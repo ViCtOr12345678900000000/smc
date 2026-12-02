@@ -4,67 +4,57 @@ const ALLOWED_SYMBOLS = ['XAUUSD', 'BTCUSD', 'ETHUSD', 'EURUSD', 'GBPUSD', 'USDJ
 const inputCls = "bg-[#FAF7F2] border border-[#E8E0D3] rounded-full px-3 py-2 text-[13px] outline-none focus:bg-white focus:border-[#C6A664] disabled:opacity-50 w-full";
 const LS_KEY = 'smc-settings-v1';
 
-// GOD MODE defaults — same as backend/services/settings.js
-// INTEGRATED: Telegram + Alerts ALWAYS ON — user cannot disable
-const DEFAULTS = { symbols: [...ALLOWED_SYMBOLS], minRR: 2.5, minScore: 15, requireDisplacement: true, requireSweep: true, requireHTFAlignment: true, requireFreshZone: true, requireHTFZone: true, blockAsiaUnlessAPlus: true, blockNewsMinutes: 30, maxTradesPerDay: 2, maxTradesPerZone: 1, mode: 'GOD', rulesFrozen: true, frozenAt: null, geminiEnabled: true, alertsEnabled: true, alertOnTesting: true, alertOnConfirmed: true, alertOnInvalidated: true, alertTelegram: true, telegramBotToken: '', telegramChatId: '', frozenRules: { minRR: 2.5, minScore: 15, requireSweep: true, requireDisplacement: true, requireHTFAlignment: true, requireFreshZone: true } };
+// INTEGRATED FIX: Was alerts ALWAYS ON + forced true in useState / merge / update / save — user had no control.
+// Now: user controls each status. Defaults = CONFIRMED only (no TESTING spam).
+const DEFAULTS = { symbols: [...ALLOWED_SYMBOLS], minRR: 2.5, minScore: 15, requireDisplacement: true, requireSweep: true, requireHTFAlignment: true, requireFreshZone: true, requireHTFZone: true, blockAsiaUnlessAPlus: true, blockNewsMinutes: 30, maxTradesPerDay: 2, maxTradesPerZone: 1, mode: 'GOD', rulesFrozen: true, frozenAt: null, geminiEnabled: true, alertsEnabled: true, alertOnTesting: false, alertOnConfirmed: true, alertOnInvalidated: false, alertTelegram: true, telegramBotToken: '', telegramChatId: '', frozenRules: { minRR: 2.5, minScore: 15, requireSweep: true, requireDisplacement: true, requireHTFAlignment: true, requireFreshZone: true } };
 
 function loadLocal() { try { const raw = localStorage.getItem(LS_KEY); if (!raw) return null; return JSON.parse(raw); } catch { return null; } }
 
 export default function SettingsPage() {
-  const [s, setS] = useState(() => ({ ...DEFAULTS, ...(loadLocal() || {}), alertsEnabled: true, alertTelegram: true, alertOnTesting: true, alertOnConfirmed: true, alertOnInvalidated: true }));
+  const [s, setS] = useState(() => ({ ...DEFAULTS, ...(loadLocal() || {}) }));
   const [saved, setSaved] = useState(false); const [error, setError] = useState(''); const [testing, setTesting] = useState(false);
 
   useEffect(() => {
     fetchSettings().then(data => {
       if (!data || !data.minScore) return;
       const local = loadLocal() || {};
-      // FIX: Backend wins for GOD MODE rules. Local only wins for Telegram secrets.
+      // INTEGRATED FIX: Was forced true here — backend/local false was overwritten. Now backend wins, local only for secrets.
       const merged = {
         ...DEFAULTS, ...local, ...data,
         telegramBotToken: local.telegramBotToken || data.telegramBotToken || '',
         telegramChatId: local.telegramChatId || data.telegramChatId || '',
         symbols: data.symbols?.length ? data.symbols : (local.symbols || DEFAULTS.symbols),
-        // INTEGRATED: Force Telegram alerts ALWAYS ON — ignore backend/local false values
-        alertsEnabled: true,
-        alertTelegram: true,
-        alertOnTesting: true,
-        alertOnConfirmed: true,
-        alertOnInvalidated: true,
+        alertsEnabled: data.alertsEnabled ?? local.alertsEnabled ?? DEFAULTS.alertsEnabled,
+        alertTelegram: data.alertTelegram ?? local.alertTelegram ?? DEFAULTS.alertTelegram,
+        alertOnTesting: data.alertOnTesting ?? local.alertOnTesting ?? DEFAULTS.alertOnTesting,
+        alertOnConfirmed: data.alertOnConfirmed ?? local.alertOnConfirmed ?? DEFAULTS.alertOnConfirmed,
+        alertOnInvalidated: data.alertOnInvalidated ?? local.alertOnInvalidated ?? DEFAULTS.alertOnInvalidated,
       };
-      // Enforce frozen GOD MODE
       if (merged.rulesFrozen) { merged.minScore = 15; merged.minRR = 2.5; merged.maxTradesPerDay = 2; merged.requireSweep = true; merged.requireDisplacement = true; merged.requireHTFAlignment = true; merged.requireFreshZone = true; }
       setS(merged);
       localStorage.setItem(LS_KEY, JSON.stringify(merged));
     }).catch(() => {});
   }, []);
 
+  // INTEGRATED FIX: Was update() forcing alert* = true on every patch. Now: plain patch, user choice sticks.
   const update = (patch) => { setS(prev => {
-    // INTEGRATED: Block any attempt to turn Telegram/alerts OFF
-    const forced = { ...patch };
-    if ('alertTelegram' in forced) forced.alertTelegram = true;
-    if ('alertsEnabled' in forced) forced.alertsEnabled = true;
-    if ('alertOnTesting' in forced) forced.alertOnTesting = true;
-    if ('alertOnConfirmed' in forced) forced.alertOnConfirmed = true;
-    if ('alertOnInvalidated' in forced) forced.alertOnInvalidated = true;
-    const next = { ...prev, ...forced, alertsEnabled: true, alertTelegram: true, alertOnTesting: true, alertOnConfirmed: true, alertOnInvalidated: true };
+    const next = { ...prev, ...patch };
     try { localStorage.setItem(LS_KEY, JSON.stringify(next)); } catch {} return next;
   }); };
   const toggleSymbol = (sym) => { const has = s.symbols.includes(sym); update({ symbols: has ? s.symbols.filter(x => x !== sym) : [...s.symbols, sym] }); };
 
   const save = async () => {
     setError('');
-    // FIX: Allow 15-16 for GOD MODE
     if (s.minScore < 0 || s.minScore > 16) return setError('Min Score must be 0-16');
     if (s.minRR < 1 || s.minRR > 5) return setError('Min R:R must be 1-5');
     if (s.maxTradesPerDay < 1 || s.maxTradesPerDay > 10) return setError('Max Trades/Day must be 1-10');
     if (!s.symbols?.length) return setError('Pick at least 1 symbol');
-    // INTEGRATED: Telegram is always on, so token/chat are now REQUIRED
-    if (!s.telegramBotToken || !s.telegramChatId) return setError('Telegram Alerts are ALWAYS ON — paste Bot Token + Chat ID below');
+    // INTEGRATED FIX: Was token/chat REQUIRED even if you wanted alerts off. Now: only required if alerts are actually on.
+    if (s.alertsEnabled && s.alertTelegram && (!s.telegramBotToken || !s.telegramChatId)) return setError('Turn on Telegram alerts? Paste Bot Token + Chat ID first — or turn Alerts / Telegram off.');
     try {
-      // INTEGRATED: Force ON in payload sent to backend, even if backend had false
-      const payload = { ...s, alertsEnabled: true, alertTelegram: true, alertOnTesting: true, alertOnConfirmed: true, alertOnInvalidated: true };
+      const payload = { ...s };
       const r = await saveSettings(payload); if (r.error) throw new Error(r.error);
-      const merged = { ...payload, ...r, alertsEnabled: true, alertTelegram: true, alertOnTesting: true, alertOnConfirmed: true, alertOnInvalidated: true };
+      const merged = { ...payload, ...r };
       setS(merged); localStorage.setItem(LS_KEY, JSON.stringify(merged)); setSaved(true); setTimeout(() => setSaved(false), 2000);
     } catch (e) { setError(e.message); }
   };
@@ -75,7 +65,13 @@ export default function SettingsPage() {
   };
 
   const Field = ({ label, children, help }) => (<div className="card p-5"><p className="font-serif font-semibold text-[14px]">{label}</p>{help && <p className="text-[11px] text-[#6B655A] mt-1">{help}</p>}<div className="mt-3">{children}</div></div>);
-  const Toggle = ({ checked, onChange }) => (<button onClick={() => onChange(!checked)} className={`w-[44px] h-[24px] rounded-full p-[2px] transition ${checked ? 'bg-[#1A1815]' : 'bg-[#D8CFC0]'}`}><div className={`w-[20px] h-[20px] bg-white rounded-full transition shadow ${checked ? 'translate-x-[20px]' : 'translate-x-0'}`} /></button>);
+  const Toggle = ({ checked, onChange, disabled }) => (<button disabled={disabled} onClick={() => onChange(!checked)} className={`w-[44px] h-[24px] rounded-full p-[2px] transition ${checked ? 'bg-[#1A1815]' : 'bg-[#D8CFC0]'} disabled:opacity-50`}><div className={`w-[20px] h-[20px] bg-white rounded-full transition shadow ${checked ? 'translate-x-[20px]' : 'translate-x-0'}`} /></button>);
+  const alertRow = (label, desc, key) => (
+    <div className="flex items-center justify-between gap-3 py-2">
+      <div><p className="font-medium">{label}</p><p className="text-[11px] text-[#6B655A]">{desc}</p></div>
+      <Toggle checked={!!s[key]} disabled={!s.alertsEnabled || !s.alertTelegram} onChange={v => update({ [key]: v })} />
+    </div>
+  );
 
   return (
     <div className="space-y-4 max-w-[800px]">
@@ -106,23 +102,29 @@ export default function SettingsPage() {
       </Field>
       <Field label="Gemini AI" help="Gemini 2.5 Flash interprets engine output. Turn off for engine-only mode."><Toggle checked={s.geminiEnabled} onChange={v => update({ geminiEnabled: v })} /></Field>
 
-      {/* INTEGRATED: Alerts + Telegram ALWAYS ON — no off toggle */}
-      <Field label="Alerts — ALWAYS ON" help="You will always get TESTING, CONFIRMED and INVALIDATED alerts. Cannot be turned off.">
-        <div className="flex items-center gap-2">
-          <span className="px-3 py-1.5 rounded-full bg-[#1A1815] text-white text-[12px] font-semibold">● ALWAYS ON</span>
-          <span className="text-[12px] text-[#6B655A]">TESTING • CONFIRMED • INVALIDATED</span>
+      {/* INTEGRATED: Alert control — user chooses TESTING / CONFIRMED / INVALIDATED */}
+      <Field label="Alerts — You Control Them" help="Master switch first. Then Telegram. Then pick which statuses ping you. TESTING can be noisy — leave it off if you only want real signals.">
+        <div className="space-y-1 text-[13px]">
+          <div className="flex items-center justify-between gap-3 py-2"><div><p className="font-medium">Alerts Enabled</p><p className="text-[11px] text-[#6B655A]">Master switch — off = no alerts at all</p></div><Toggle checked={!!s.alertsEnabled} onChange={v => update({ alertsEnabled: v })} /></div>
+          <div className="flex items-center justify-between gap-3 py-2"><div><p className="font-medium">Telegram Alerts</p><p className="text-[11px] text-[#6B655A]">Send the alerts below to Telegram</p></div><Toggle checked={!!s.alertTelegram} disabled={!s.alertsEnabled} onChange={v => update({ alertTelegram: v })} /></div>
+          <div className="border-t border-[#E8E0D3] mt-2 pt-2">
+            {alertRow('CONFIRMED', 'Real A+ signal — entry / SL / TP ready', 'alertOnConfirmed')}
+            {alertRow('TESTING', 'Almost there — waiting for alignment / zone / sweep', 'alertOnTesting')}
+            {alertRow('INVALIDATED', 'Signal killed — HTF SR blocked it / RR too low / zone used', 'alertOnInvalidated')}
+          </div>
+          {!s.alertsEnabled && <p className="text-[11px] text-[#8E3B3B]">Alerts are OFF — you will not get TESTING / CONFIRMED / INVALIDATED.</p>}
+          {s.alertsEnabled && s.alertTelegram && !s.alertOnConfirmed && !s.alertOnTesting && !s.alertOnInvalidated && <p className="text-[11px] text-[#8E3B3B]">All 3 statuses are OFF — turn at least one on or you get nothing.</p>}
         </div>
       </Field>
-      <Field label="Telegram Alerts — ALWAYS ON" help="1. Search @BotFather → /newbot → copy token. 2. Search @userinfobot → copy Chat ID. 3. Open your new bot and press START. 4. Paste below → Save → Test. Telegram cannot be disabled.">
+      <Field label="Telegram" help="1. Search @BotFather → /newbot → copy token. 2. Search @userinfobot → copy Chat ID. 3. Open your new bot and press START. 4. Paste below → Save → Test.">
         <div className="space-y-2">
-          <div className="flex items-center gap-2"><span className="px-3 py-1.5 rounded-full bg-[#1A1815] text-white text-[12px] font-semibold">● ALWAYS ON</span><span className="text-[12px] text-[#6B655A]">Telegram Alerts Enabled</span></div>
           <input placeholder="Telegram Bot Token" value={s.telegramBotToken || ''} onChange={e => update({ telegramBotToken: e.target.value })} className={inputCls} />
           <input placeholder="Telegram Chat ID" value={s.telegramChatId || ''} onChange={e => update({ telegramChatId: e.target.value })} className={inputCls} />
           <div className="flex gap-2"><button onClick={testTelegram} className="bg-white border border-[#1A1815] px-4 py-2 rounded-full text-[12px] font-semibold">{testing ? 'Sending...' : 'Send Test Telegram'}</button><span className="text-[11px] text-[#6B655A] self-center">If test fails: did you press START on your bot?</span></div>
         </div>
       </Field>
       <button onClick={save} className="bg-[#1A1815] text-white px-6 py-2.5 rounded-full text-[13px] font-semibold">{saved ? 'Saved!' : 'Save Settings'}</button>
-      <p className="text-[11px] text-[#A8A094]">Saved to LocalStorage (smc-settings-v1) + backend/data/settings.json. Engine reads backend live. Backend wins on load. Telegram Alerts are always on.</p>
+      <p className="text-[11px] text-[#A8A094]">Saved to LocalStorage (smc-settings-v1) + backend/data/settings.json. Engine reads backend live. Backend wins on load.</p>
     </div>
   );
 }
