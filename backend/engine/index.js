@@ -22,7 +22,6 @@ export function runSMCEngine(candles, symbol = 'XAUUSD', htfBias = 'Bullish', tf
   const rejection = checkRejection(closed);
   const currentPrice = closed[closed.length - 1].close;
   const atr = calcATR(closed, 14);
-  // FIX: Tag SR zones with the TF they were calculated from, not hardcoded 15m
   const srZones = findSRZones(closed, atr).map(z => ({ ...z, tf }));
 
   const breakoutRetest = detectBreakoutRetest(closed, 20);
@@ -65,7 +64,9 @@ export function runSMCEngine(candles, symbol = 'XAUUSD', htfBias = 'Bullish', tf
   const inZone = currentPrice >= activeZone.low - tolerance && currentPrice <= activeZone.high + tolerance;
   const invalidationPrice = direction === 'Bullish' ? activeZone.low : activeZone.high;
   const entry = activeZone.midpoint;
-  const sl = direction === 'Bullish' ? activeZone.low - 1 : activeZone.high + 1;
+  // FIX: ATR-based SL — was fixed $1, killed Gold
+  const slBuffer = Math.max(atr * 0.35, 0.5);
+  const sl = direction === 'Bullish' ? activeZone.low - slBuffer : activeZone.high + slBuffer;
   const risk = Math.abs(entry - sl);
   const tp1 = direction === 'Bullish' ? entry + risk * 2 : entry - risk * 2;
   const tp2 = direction === 'Bullish' ? entry + risk * 3 : entry - risk * 3;
