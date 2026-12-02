@@ -1,38 +1,93 @@
-import { useEffect, useState } from 'react';
-import { API_URL } from '../lib/api';
+import { useEffect, useState, useCallback } from 'react';
+import { fetchHistory, closeHistoryTrade, beHistoryTrade, cancelHistoryTrade, deleteHistoryTrade, cleanHistoryDuplicates } from '../lib/api';
+
 export default function HistoryPage(){
   const [data,setData]=useState({trades:[],stats:{}});
-  const load=()=>fetch(`${API_URL}/api/history`).then(r=>r.json()).then(setData);
-  useEffect(()=>{ load(); },[]);
-  const closeTrade=async(id, result, exitPrice, pnlR)=>{
-    await fetch(`${API_URL}/api/history/${id}/close`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({result,exitPrice,pnlR})}); load();
+  const [loading,setLoading]=useState(true);
+  const [error,setError]=useState('');
+  const [busyId,setBusyId]=useState(null);
+
+  const load=useCallback(async()=>{
+    try{
+      setError('');
+      const j=await fetchHistory();
+      const trades = Array.isArray(j) ? j : (j.trades || []);
+      const stats = Array.isArray(j) ? {} : (j.stats || {});
+      setData({ trades, stats });
+    }catch(e){ setError(e.message); }
+    setLoading(false);
+  },[]);
+
+  useEffect(()=>{ load(); const t=setInterval(load, 30000); return ()=>clearInterval(t); },[load]);
+
+  const closeTrade=async(t, result)=>{
+    // FIX: compute R correctly — don't trust t.rr which is often undefined
+    const rr = Number(t.rr) || 2;
+    const exitPrice = result === 'WIN' ? (t.tp1 ?? t.entry) : (t.sl ?? t.entry);
+    const pnlR = result === 'WIN' ? rr : -1;
+    setBusyId(t.id);
+    try { await closeHistoryTrade(t.id, { result, exitPrice, pnlR }); await load(); }
+    catch(e){ setError(e.message); }
+    setBusyId(null);
   };
   const beTrade=async(id)=>{
-    await fetch(`${API_URL}/api/history/${id}/be`,{method:'POST'}); load();
+    setBusyId(id);
+    try { await beHistoryTrade(id); await load(); } catch(e){ setError(e.message); }
+    setBusyId(null);
   };
   const cancelTrade=async(id)=>{
     if(!confirm('Cancel this trade? It will not count as Win/Loss.')) return;
-    await fetch(`${API_URL}/api/history/${id}/cancel`,{method:'POST'}); load();
+    setBusyId(id);
+    try { await cancelHistoryTrade(id); await load(); } catch(e){ setError(e.message); }
+    setBusyId(null);
   };
   const deleteOne=async(id)=>{
     if(!confirm('Delete this trade permanently?')) return;
-    await fetch(`${API_URL}/api/history/${id}`,{method:'DELETE'}); load();
+    setBusyId(id);
+    try { await deleteHistoryTrade(id); await load(); } catch(e){ setError(e.message); }
+    setBusyId(null);
   };
   const cleanDuplicates=async()=>{
-    const r=await fetch(`${API_URL}/api/history/duplicates`,{method:'DELETE'}).then(r=>r.json());
-    alert(`Removed ${r.removed} duplicates`);
-    load();
+    try {
+      const r=await cleanHistoryDuplicates();
+      alert(`Removed ${r.removed ?? 0} duplicates`);
+      await load();
+    } catch(e){ setError(e.message); }
   };
+
+  // FIX: Normalize each trade — score can be object, number, null, or missing
+  const norm = (t)=>{
+    const scoreObj = (t.score && typeof t.score === 'object') ? t.score : null;
+    const scoreTotal = scoreObj ? (scoreObj.total ?? 0) : (Number(t.score) || Number(t.scoreTotal) || 0);
+    const grade = scoreObj ? (scoreObj.grade || t.grade || '') : (t.grade || '');
+    // OPEN = no result yet. CANCELLED / WIN / LOSS / BE are closed, not open.
+    const rawResult = (t.result || '').toUpperCase();
+    const isOpen = !rawResult || rawResult === 'OPEN';
+    const resultLabel = isOpen ? 'OPEN' : rawResult;
+    // Direction fallback: some trades store side / bias
+    const direction = t.direction || t.side || t.bias || '—';
+    return { ...t, scoreTotal, grade, isOpen, resultLabel, direction };
+  };
+  const trades = (data.trades || []).map(norm);
+  const openCount = trades.filter(t=>t.isOpen).length;
+  const closedCount = trades.filter(t=>!t.isOpen).length;
+
   return (
     <div className="space-y-4">
-      <div className="grid grid-cols-2 md:grid-cols-5 gap-3">{[['Total',data.stats.total??0],['Open',data.stats.open??0],['Closed',data.stats.closed??0],['Win Rate',`${data.stats.winRate??0}%`],['Total R',`${data.stats.totalR??0}R`]].map(([l,v])=>(<div key={l} className="card p-5"><p className="text-[11px] uppercase tracking-[0.12em] text-[#A8A094] font-semibold">{l}</p><p className="font-serif text-[24px] font-semibold tracking-tight mt-1 tabular">{v}</p></div>))}</div>
+      {error && <div className="p-3 bg-[#8E3B3B]/10 border border-[#8E3B3B]/20 rounded-xl text-[13px] text-[#8E3B3B] font-medium">{error} — Check VITE_API_URL / Render backend is up.</div>}
+      <div className="grid grid-cols-2 md:grid-cols-5 gap-3">{[['Total',data.stats.total??trades.length],['Open',data.stats.open??openCount],['Closed',data.stats.closed??closedCount],['Win Rate',`${data.stats.winRate??0}%`],['Total R',`${data.stats.totalR??0}R`]].map(([l,v])=>(<div key={l} className="card p-5"><p className="text-[11px] uppercase tracking-[0.12em] text-[#A8A094] font-semibold">{l}</p><p className="font-serif text-[24px] font-semibold tracking-tight mt-1 tabular">{v}</p></div>))}</div>
       <div className="card overflow-hidden !p-0">
         <div className="px-5 py-4 border-b border-[#E8E0D3] flex justify-between items-center gap-3">
           <div><h2 className="font-serif font-semibold tracking-tight text-[18px]">Trade History — Persisted</h2><p className="text-[11px] text-[#6B655A] mt-0.5">Saved to backend/data/history.json. Survives refresh.</p></div>
-          <button onClick={cleanDuplicates} className="px-3 py-1.5 bg-red-50 text-[#8E3B3B] border border-red-200 rounded-full text-[11px] font-semibold shrink-0">Clean Duplicates</button>
+          <div className="flex gap-2 shrink-0">
+            <button onClick={load} className="px-3 py-1.5 bg-white border border-[#E8E0D3] rounded-full text-[11px] font-semibold">Refresh</button>
+            <button onClick={cleanDuplicates} className="px-3 py-1.5 bg-red-50 text-[#8E3B3B] border border-red-200 rounded-full text-[11px] font-semibold">Clean Duplicates</button>
+          </div>
         </div>
+        <div className="overflow-x-auto">
         <table className="w-full text-[12px]"><thead><tr className="text-left text-[#A8A094] border-b border-[#E8E0D3] bg-[#FAF7F2]">{['Symbol','Dir','Entry','SL','TP1','Score','Status','Result','Action'].map(h=><th key={h} className="px-5 py-3 text-[11px] uppercase tracking-wider font-semibold">{h}</th>)}</tr></thead>
-        <tbody>{data.trades.map(t=>(<tr key={t.id} className="border-b border-[#E8E0D3] hover:bg-[#FAF7F2]"><td className="px-5 py-3 font-serif font-semibold">{t.symbol}</td><td className="px-5 py-3">{t.direction}</td><td className="px-5 py-3 font-mono tabular">{t.entry}</td><td className="px-5 py-3 font-mono tabular">{t.sl}{t.beAt ? <span className="ml-1 text-[10px] px-1.5 py-0.5 bg-[#FEF3C7] text-[#92400E] rounded-full font-semibold">BE</span> : null}</td><td className="px-5 py-3 font-mono tabular">{t.tp1}</td><td className="px-5 py-3 tabular">{t.score}/16</td><td className="px-5 py-3">{t.status}</td><td className="px-5 py-3">{t.result}</td><td className="px-5 py-3 flex gap-1 flex-wrap">{t.result==='OPEN' && <><button onClick={()=>closeTrade(t.id,'WIN',t.tp1,t.rr)} className="px-3 py-1 bg-[#5A7A5A] text-white rounded-full text-[11px] font-semibold">Win</button><button onClick={()=>closeTrade(t.id,'LOSS',t.sl,-1)} className="px-3 py-1 bg-white text-[#8E3B3B] border border-[#E8E0D3] rounded-full text-[11px] font-semibold">Loss</button>{!t.beAt && <button onClick={()=>beTrade(t.id)} className="px-3 py-1 bg-[#D9A441] text-white rounded-full text-[11px] font-semibold">BE</button>}<button onClick={()=>cancelTrade(t.id)} className="px-3 py-1 bg-[#E8E0D3] text-[#6B655A] rounded-full text-[11px] font-semibold">Cancel</button></>}<button onClick={()=>deleteOne(t.id)} className="px-2 py-1 text-[#A8A094] text-[11px] font-semibold">🗑️</button></td></tr>))}{data.trades.length===0 && <tr><td colSpan={9} className="px-5 py-8 text-center text-[#6B655A]">No trades yet. Wait for a CONFIRMED signal — it will auto-save here.</td></tr>}</tbody></table>
+        <tbody>{trades.map(t=>(<tr key={t.id} className="border-b border-[#E8E0D3] hover:bg-[#FAF7F2]"><td className="px-5 py-3 font-serif font-semibold">{t.symbol}</td><td className="px-5 py-3">{t.direction}</td><td className="px-5 py-3 font-mono tabular">{t.entry ?? '—'}</td><td className="px-5 py-3 font-mono tabular">{t.sl ?? '—'}{t.beAt ? <span className="ml-1 text-[10px] px-1.5 py-0.5 bg-[#FEF3C7] text-[#92400E] rounded-full font-semibold">BE</span> : null}</td><td className="px-5 py-3 font-mono tabular">{t.tp1 ?? '—'}</td><td className="px-5 py-3 tabular">{t.scoreTotal}/16 {t.grade && <span className="ml-1 text-[10px] px-1.5 py-0.5 bg-[#FAF7F2] border border-[#E8E0D3] rounded-full font-semibold">{t.grade}</span>}</td><td className="px-5 py-3">{t.status}</td><td className="px-5 py-3">{t.resultLabel}</td><td className="px-5 py-3 flex gap-1 flex-wrap">{t.isOpen && <><button disabled={busyId===t.id} onClick={()=>closeTrade(t,'WIN')} className="px-3 py-1 bg-[#5A7A5A] text-white rounded-full text-[11px] font-semibold disabled:opacity-50">Win</button><button disabled={busyId===t.id} onClick={()=>closeTrade(t,'LOSS')} className="px-3 py-1 bg-white text-[#8E3B3B] border border-[#E8E0D3] rounded-full text-[11px] font-semibold disabled:opacity-50">Loss</button>{!t.beAt && <button disabled={busyId===t.id} onClick={()=>beTrade(t.id)} className="px-3 py-1 bg-[#D9A441] text-white rounded-full text-[11px] font-semibold disabled:opacity-50">BE</button>}<button disabled={busyId===t.id} onClick={()=>cancelTrade(t.id)} className="px-3 py-1 bg-[#E8E0D3] text-[#6B655A] rounded-full text-[11px] font-semibold disabled:opacity-50">Cancel</button></>}<button disabled={busyId===t.id} onClick={()=>deleteOne(t.id)} className="px-2 py-1 text-[#A8A094] text-[11px] font-semibold disabled:opacity-50">🗑️</button></td></tr>))}{!loading && trades.length===0 && <tr><td colSpan={9} className="px-5 py-8 text-center text-[#6B655A]">No trades yet. Wait for a CONFIRMED signal — it will auto-save here.</td></tr>}{loading && <tr><td colSpan={9} className="px-5 py-8 text-center text-[#6B655A]">Loading history…</td></tr>}</tbody></table>
+        </div>
       </div>
     </div>
   );

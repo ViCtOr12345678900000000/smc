@@ -8,10 +8,20 @@ function Badge({ children, tone }) {
     amber: 'bg-[#C6A664]/15 text-[#A98A4A] border-[#C6A664]/30',
     gray: 'bg-[#FAF7F2] text-[#6B655A] border-[#E8E0D3]',
   }[tone || 'gray'];
-  return <span className={`px-2.5 py-0.5 text-[11px] font-semibold border rounded-full ${c}`}>{children}</span>;
+  return <span className={`px-2.5 py-0.5 text-[11px] font-semibold border rounded-full whitespace-nowrap ${c}`}>{children}</span>;
 }
 
 const ALLOWED = ['XAUUSD', 'BTCUSD', 'ETHUSD', 'EURUSD', 'GBPUSD', 'USDJPY'];
+
+// FIX: Shorten liquidity so it never truncates: "Buy-side Sweep" -> "Buy Sweep"
+function shortLiquidity(d) {
+  const swept = d.liquidity?.swept || '';
+  if (/buy/i.test(swept)) return 'Buy Sweep';
+  if (/sell/i.test(swept)) return 'Sell Sweep';
+  if (d.liquidity?.sweepReversal?.isReversal) return d.liquidity.sweepReversal.type;
+  if (swept) return swept;
+  return '—';
+}
 
 export default function Scanner({ onSelect, selected }) {
   const [rows, setRows] = useState([]);
@@ -40,14 +50,16 @@ export default function Scanner({ onSelect, selected }) {
             price: d.price,
             bias4H: d.trend === 'Bullish' ? 'UPTREND' : d.trend === 'Bearish' ? 'DOWNTREND' : 'NEUTRAL',
             structure1H: d.structure?.type || 'NONE',
-            liquidity: d.liquidity?.swept ? `${d.liquidity.swept} Sweep` : d.liquidity?.sweepReversal?.isReversal ? d.liquidity.sweepReversal.type : '—',
+            liquidity: shortLiquidity(d),
+            liquidityFull: d.liquidity?.swept ? `${d.liquidity.swept} Sweep` : '—',
             zone: d.direction ? `${d.direction} Zone` : '—',
-            confirm15M: d.status,
+            confirm: d.status,
             status: d.status,
             score: d.score?.total ?? 0,
             scoreLabel: d.score?.label || 'Avoid',
             grade: d.score?.grade || d.grade || 'C',
             entryModel: d.entryModel || d.entry_model || '—',
+            entryTf: d.entryTf || d.tf || '1H',
             engine: d,
           })));
           setStatus('live');
@@ -81,24 +93,26 @@ export default function Scanner({ onSelect, selected }) {
         </span>
         {status === 'offline' && error && <span className="text-[11px] text-[#8E3B3B] font-medium">{error} — check backend terminal</span>}
         <input value={query} onChange={e => setQuery(e.target.value)} placeholder="Search..." className="ml-auto bg-[#FAF7F2] border border-[#E8E0D3] rounded-full px-4 py-2 text-[12px] outline-none w-[160px] placeholder:text-[#A8A094]" />
-        <div className="flex gap-1 bg-[#FAF7F2] border border-[#E8E0D3] rounded-full p-1">{['All', 'CONFIRMED', 'TESTING', 'WAITING', 'INVALIDATED'].map(f => <button key={f} onClick={() => setFilter(f)} className={`px-3 py-1.5 text-[12px] font-medium rounded-full ${filter === f ? 'bg-[#1A1815] text-white' : 'text-[#6B655A] hover:text-[#1A1815]'}`}>{f}</button>)}</div>
+        <div className="flex gap-1 bg-[#FAF7F2] border border-[#E8E0D3] rounded-full p-1">{['All', 'CONFIRMED', 'TESTING', 'WAITING', 'INVALIDATED'].map(f => <button key={f} onClick={() => setFilter(f)} className={`px-3 py-1.5 text-[12px] font-medium rounded-full whitespace-nowrap ${filter === f ? 'bg-[#1A1815] text-white' : 'text-[#6B655A] hover:text-[#1A1815]'}`}>{f}</button>)}</div>
       </div>
       <div className="overflow-x-auto">
-        <table className="w-full text-[12px] min-w-[1000px]">
-          <thead><tr className="text-left text-[#A8A094] border-b border-[#E8E0D3] bg-[#FAF7F2]">{['Instrument', 'Price', '4H Bias', '1H Structure', 'Liquidity', 'Active Zone', 'Entry Model', '15M Confirm', 'Status', 'Grade', 'Score'].map(h => <th key={h} className="px-5 py-3 font-semibold uppercase tracking-wider text-[11px]">{h}</th>)}</tr></thead>
+        {/* FIX: was min-w-[1000px] with wrapping cells -> "Buy-si" cut. Now 1180 + nowrap on liquidity */}
+        <table className="w-full text-[12px] min-w-[1180px]">
+          <thead><tr className="text-left text-[#A8A094] border-b border-[#E8E0D3] bg-[#FAF7F2]">{['Instrument', 'Price', '4H Bias', '1H Structure', 'Liquidity', 'Active Zone', 'Entry Model', 'Entry Confirm', 'Status', 'Grade', 'Score'].map(h => <th key={h} className="px-5 py-3 font-semibold uppercase tracking-wider text-[11px] whitespace-nowrap">{h}</th>)}</tr></thead>
           <tbody>{filtered.map(m => (
             <tr key={m.symbol} onClick={() => onSelect(m)} className={`border-b border-[#E8E0D3] hover:bg-[#FAF7F2] cursor-pointer ${selected?.symbol === m.symbol ? 'bg-[#FAF7F2]' : ''}`}>
-              <td className="px-5 py-4 font-serif font-semibold tracking-tight">{m.symbol}</td>
-              <td className="px-5 py-4 font-mono tabular font-semibold">{m.price?.toLocaleString()}</td>
+              <td className="px-5 py-4 font-serif font-semibold tracking-tight whitespace-nowrap">{m.symbol}</td>
+              <td className="px-5 py-4 font-mono tabular font-semibold whitespace-nowrap">{m.price?.toLocaleString()}</td>
               <td className="px-5 py-4"><Badge tone={m.bias4H === 'UPTREND' ? 'green' : m.bias4H === 'DOWNTREND' ? 'red' : 'gray'}>{m.bias4H}</Badge></td>
-              <td className="px-5 py-4 text-[#6B655A]">{m.structure1H}</td>
-              <td className="px-5 py-4 text-[#6B655A]">{m.liquidity}</td>
-              <td className="px-5 py-4 text-[#6B655A]">{m.zone}</td>
-              <td className="px-5 py-4 text-[#6B655A] max-w-[140px] truncate">{m.entryModel}</td>
-              <td className="px-5 py-4"><Badge tone={m.status === 'CONFIRMED' ? 'green' : m.status === 'TESTING' ? 'amber' : 'gray'}>{m.confirm15M}</Badge></td>
+              <td className="px-5 py-4 text-[#6B655A] whitespace-nowrap">{m.structure1H}</td>
+              {/* FIX: whitespace-nowrap + title = full value on hover, never "Buy-si" */}
+              <td className="px-5 py-4 text-[#6B655A] whitespace-nowrap" title={m.liquidityFull}>{m.liquidity}</td>
+              <td className="px-5 py-4 text-[#6B655A] whitespace-nowrap">{m.zone}</td>
+              <td className="px-5 py-4 text-[#6B655A] max-w-[160px] truncate" title={m.entryModel}>{m.entryModel}</td>
+              <td className="px-5 py-4"><Badge tone={m.status === 'CONFIRMED' ? 'green' : m.status === 'TESTING' ? 'amber' : 'gray'}>{m.confirm}</Badge></td>
               <td className="px-5 py-4"><Badge tone={m.status === 'CONFIRMED' ? 'green' : m.status === 'TESTING' ? 'amber' : m.status === 'INVALIDATED' ? 'red' : 'gray'}>{m.status}</Badge></td>
               <td className="px-5 py-4"><Badge tone={m.grade === 'A+' ? 'green' : m.grade === 'A' ? 'green' : m.grade === 'B' ? 'amber' : 'gray'}>{m.grade}</Badge></td>
-              <td className="px-5 py-4 font-mono font-semibold tabular">{m.score}/16</td>
+              <td className="px-5 py-4 font-mono font-semibold tabular whitespace-nowrap">{m.score}/16</td>
             </tr>
           ))}</tbody>
         </table>

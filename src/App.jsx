@@ -15,7 +15,7 @@ const NAV = [{ id: 'overview', label: 'Overview', icon: LayoutDashboard }, { id:
 
 function Badge({ children, tone }) {
   const c = { green: 'bg-[#5A7A5A]/10 text-[#5A7A5A] border-[#5A7A5A]/20', red: 'bg-[#8E3B3B]/10 text-[#8E3B3B] border-[#8E3B3B]/20', amber: 'bg-[#C6A664]/15 text-[#A98A4A] border-[#C6A664]/30', gray: 'bg-[#FAF7F2] text-[#6B655A] border-[#E8E0D3]' }[tone || 'gray'];
-  return <span className={`px-2.5 py-0.5 text-[11px] font-semibold border rounded-full ${c}`}>{children}</span>;
+  return <span className={`px-2.5 py-0.5 text-[11px] font-semibold border rounded-full whitespace-nowrap ${c}`}>{children}</span>;
 }
 
 export default function App() {
@@ -58,7 +58,9 @@ export default function App() {
   const wins = historyStats.wins ?? history.filter(t => t.result === 'WIN').length;
   const totalTrades = historyStats.closed ?? history.filter(t => ['WIN','LOSS'].includes(t.result)).length;
   const wrLabel = totalTrades > 0 ? `${((wins / totalTrades) * 100).toFixed(1)}% WR` : 'No live trades yet';
-  const rrs = scannerRows.filter(r => typeof r.rr === 'number' && r.rr > 0).map(r => r.rr);
+  // INTEGRATED FIX: Avg RR was reading r.rr only, scanner rows store it in r.engine.rr / r.rr
+  // Was: scannerRows.filter(r => typeof r.rr === 'number'... ) -> always empty -> "—"
+  const rrs = scannerRows.map(r => Number(r.rr ?? r.engine?.rr ?? 0)).filter(v => v > 0);
   const avgRR = rrs.length ? `${(rrs.reduce((a, b) => a + b, 0) / rrs.length).toFixed(2)}R` : '—';
   const bullCount = scannerRows.filter(r => r.trend === 'Bullish').length;
   const bearCount = scannerRows.filter(r => r.trend === 'Bearish').length;
@@ -87,7 +89,7 @@ export default function App() {
       </nav>
       <div className="space-y-3 border-t border-[#E8E0D3] pt-4 text-[12px]">
         <div className="flex justify-between"><span className="text-[#6B655A]">API Connection</span><span className={`flex items-center gap-1.5 font-medium ${live ? 'text-[#1A1815]' : 'text-[#A98A4A]'}`}><CircleDot size={12} />{live ? 'Live' : 'Mock'}</span></div>
-        <div className="flex justify-between"><span className="text-[#6B655A]">Gemini AI</span><span className="text-[#1A1815] font-medium">3.5 Flash Lite</span></div>
+        <div className="flex justify-between"><span className="text-[#6B655A]">Gemini AI</span><span className="text-[#1A1815] font-medium">2.5 Flash</span></div>
         <div className="flex items-center gap-2 pt-1">
           <div className="w-8 h-8 rounded-full bg-[#1A1815] flex items-center justify-center text-[12px] text-white font-semibold">V</div>
           <div><p className="leading-none font-medium">Victor Verde</p><p className="text-[11px] text-[#6B655A] mt-0.5">Analyst</p></div>
@@ -128,7 +130,8 @@ export default function App() {
           {(page === 'overview' || page === 'scanner' || page === 'live' || page === 'signals') && (<>
             <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
               {stats.map(([l, v, s]) => (
-                <div key={l} className="card p-4 sm:p-5"><p className="text-[11px] uppercase tracking-[0.12em] text-[#A8A094] font-semibold">{l}</p><p className="font-serif text-[26px] sm:text-[28px] font-semibold tracking-tight mt-2 tabular">{v}</p><p className="text-[12px] text-[#6B655A] mt-1">{s}</p></div>
+                // INTEGRATED FIX: was "card p-4 sm:p-5" -> value clipped on small screens, now min-w-0 + nowrap + truncate
+                <div key={l} className="card p-4 sm:p-5 min-w-0 overflow-hidden"><p className="text-[11px] uppercase tracking-[0.12em] text-[#A8A094] font-semibold truncate">{l}</p><p className="font-serif text-[26px] sm:text-[28px] font-semibold tracking-tight mt-2 tabular whitespace-nowrap">{v}</p><p className="text-[12px] text-[#6B655A] mt-1 truncate">{s}</p></div>
               ))}
             </div>
 
@@ -166,7 +169,7 @@ export default function App() {
 
             <div className="grid lg:grid-cols-[1fr_380px] gap-4">
               <div className="space-y-3 min-w-0">
-                <h2 className="font-serif font-semibold tracking-tight text-[17px] sm:text-[18px]">AI Trade Signals — Gemini 3.5 Flash Lite</h2>
+                <h2 className="font-serif font-semibold tracking-tight text-[17px] sm:text-[18px]">AI Trade Signals — Gemini 2.5 Flash</h2>
                 {!hasSignal && <div className="card p-6 sm:p-8 text-center"><p className="font-serif font-semibold text-[16px]">No valid setup currently. Monitoring the market for confirmation.</p><p className="text-[12px] text-[#6B655A] mt-2">{data?.reason || 'Engine is monitoring. Gemini only runs when engine finds TESTING / CONFIRMED.'}</p><p className="text-[11px] text-[#A8A094] mt-2 tabular">Status: {data?.status} • Score: {data?.score?.total ?? 0}/16 • Source: {data?.source || '—'}</p></div>}
                 {hasSignal && signals.map(s => (
                   <div key={s.symbol} className="card p-4 sm:p-5 !border-[#1A1815] border-2">
@@ -184,13 +187,13 @@ export default function App() {
                   {[['Market Structure', [{ label: `${data?.structure?.type || '—'} ${data?.structure?.direction || ''}`, ok: !!data?.structure?.valid }, { label: `Trend: ${data?.trend || '—'}`, ok: data?.trend !== 'RANGE' }]], ['Liquidity', [{ label: `Swept: ${data?.liquidity?.swept || 'None'}`, ok: !!data?.liquidity?.swept }, { label: `Equal Highs: ${data?.liquidity?.equalHighs?.length || 0}`, ok: true }]], ['Institutional Zones', [{ label: `OB: ${data?.orderBlocks?.[0]?.type || 'None'}`, ok: !!data?.orderBlocks?.length }, { label: `FVG: ${data?.fvgs?.length || 0} active`, ok: !!data?.fvgs?.length }]], ['Support / Resistance', [{ label: isLegit && data?.srConfluence?.atSR ? `★ OB at ${data.srConfluence.type} ${data.srConfluence.zone?.price?.toFixed(2)} (${data.srConfluence.touches}x)` : 'OB not at SR', ok: !!(isLegit && data?.srConfluence?.atSR) }, { label: isLegit && data?.srRejection?.rejected ? `↩ Rejected from SR: ${data.srRejection.reason}` : 'No SR rejection', ok: !!(isLegit && data?.srRejection?.rejected) }, { label: isLegit && data?.htfSRBlocked ? `⛔ HTF SR blocks TP: ${data.htfSRBlockingZone?.tf} ${data.htfSRBlockingZone?.price?.toFixed(2)}` : 'HTF SR clear - TP not blocked', ok: !(isLegit && data?.htfSRBlocked) }]], ['Confirmation', [{ label: `Displacement: ${data?.displacement?.isDisplacement ? 'Yes' : 'No'}`, ok: !!data?.displacement?.isDisplacement }, { label: `Engulfing: ${data?.engulfing?.type || 'None'}`, ok: !!data?.engulfing?.type }, { label: `Rejection`, ok: !!(data?.rejection?.bullish || data?.rejection?.bearish || (isLegit && data?.srRejection?.rejected)) }]],].map(([title, arr]) => (
                     <div key={title} className="mt-5"><p className="text-[11px] uppercase tracking-wider text-[#A8A094] font-semibold">{title}</p><div className="mt-2.5 space-y-2">{arr.map(i => (<div key={i.label} className="flex items-center gap-2 text-[12px]">{i.ok ? <Check size={14} className="text-[#1A1815]" /> : <X size={14} className="text-[#D8CFC0]" />}<span className={i.ok ? 'text-[#1A1815]' : 'text-[#A8A094]'}>{i.label}</span></div>))}</div></div>
                   ))}
-                  <div className="mt-5 flex gap-2 p-3 bg-[#FAF7F2] border border-[#E8E0D3] rounded-xl text-[11px] text-[#6B655A]"><AlertTriangle size={14} className="shrink-0" /> Live engine + Gemini 3.5 Flash Lite. Not a trade recommendation. Validate with risk management.</div>
+                  <div className="mt-5 flex gap-2 p-3 bg-[#FAF7F2] border border-[#E8E0D3] rounded-xl text-[11px] text-[#6B655A]"><AlertTriangle size={14} className="shrink-0" /> Live engine + Gemini 2.5 Flash. Not a trade recommendation. Validate with risk management.</div>
                 </div>
               </div>
             </div>
             <Analytics />
           </>)}
-          <p className="text-center text-[11px] text-[#A8A094] pb-4">SMC Intelligence v1.0.0 • Gemini 3.5 Flash Lite • Twelve Data WS + Binance • Engine is source of truth</p>
+          <p className="text-center text-[11px] text-[#A8A094] pb-4">SMC Intelligence v1.0.0 • Gemini 2.5 Flash • Twelve Data WS + Binance • Engine is source of truth</p>
         </main>
       </div>
     </div>

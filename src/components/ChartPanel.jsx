@@ -1,13 +1,20 @@
 import { useEffect, useRef, useMemo } from 'react';
 import { createChart, ColorType } from 'lightweight-charts';
-export default function ChartPanel({ symbol = 'XAUUSD', tf = '15m', analysis }) {
+export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis }) {
   const containerRef = useRef(null); const chartRef = useRef(null); const seriesRef = useRef(null); const priceLinesRef = useRef([]); const lastLevelsKey = useRef(''); const lastCandleKey = useRef('');
   const isLegitTrade = analysis?.status === 'CONFIRMED' || analysis?.status === 'TESTING';
   // FIX: Single source of truth for TF label — prop tf wins, then analysis.tf, never hardcoded 15m
-  const labelTF = (analysis?.tf || tf || '15m').toUpperCase();
+  const labelTF = (analysis?.tf || tf || '30m').toUpperCase();
   useEffect(() => {
     if (!containerRef.current) return;
-    const chart = createChart(containerRef.current, { layout: { background: { type: ColorType.Solid, color: '#0B0D10' }, textColor: '#9CA3AF', fontFamily: 'Inter, system-ui' }, grid: { vertLines: { color: '#16191E' }, horzLines: { color: '#16191E' } }, width: containerRef.current.clientWidth, height: 460, rightPriceScale: { borderColor: '#23262D' }, timeScale: { borderColor: '#23262D', timeVisible: true, secondsVisible: false } });
+    const chart = createChart(containerRef.current, {
+      layout: { background: { type: ColorType.Solid, color: '#0B0D10' }, textColor: '#9CA3AF', fontFamily: 'Inter, system-ui' },
+      grid: { vertLines: { color: '#16191E' }, horzLines: { color: '#16191E' } },
+      width: containerRef.current.clientWidth, height: 460,
+      // INTEGRATED FIX: was { borderColor } only -> titles like "FVG TOP 60481.80" clipped
+      rightPriceScale: { borderColor: '#23262D', entireText: true, scaleMargins: { top: 0.1, bottom: 0.1 } },
+      timeScale: { borderColor: '#23262D', timeVisible: true, secondsVisible: false }
+    });
     const series = chart.addCandlestickSeries({ upColor: '#10B981', downColor: '#F43F5E', wickUpColor: '#10B981', wickDownColor: '#F43F5E', borderVisible: false });
     chartRef.current = chart; seriesRef.current = series;
     const ro = new ResizeObserver(() => { if (containerRef.current) chart.applyOptions({ width: containerRef.current.clientWidth }); });
@@ -38,14 +45,15 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '15m', analysis }) 
       if (analysis?.tp2) add(analysis.tp2, 'TP2', '#10B981');
       if (analysis?.invalidation) add(analysis.invalidation, 'INVALIDATION', '#F43F5E');
     }
-    if (analysis?.orderBlocks?.[0]) { add(analysis.orderBlocks[0].high, 'OB HIGH', '#10B981'); add(analysis.orderBlocks[0].low, 'OB LOW', '#10B981'); }
-    if (analysis?.fvgs?.[0]) { add(analysis.fvgs[0].top, 'FVG TOP', '#F59E0B'); add(analysis.fvgs[0].bottom, 'FVG BOT', '#F59E0B'); }
+    // INTEGRATED FIX: Short titles so they fit right scale — was "OB HIGH" / "FVG TOP" etc.
+    if (analysis?.orderBlocks?.[0]) { add(analysis.orderBlocks[0].high, 'OB H', '#10B981'); add(analysis.orderBlocks[0].low, 'OB L', '#10B981'); }
+    if (analysis?.fvgs?.[0]) { add(analysis.fvgs[0].top, 'FVG T', '#F59E0B'); add(analysis.fvgs[0].bottom, 'FVG B', '#F59E0B'); }
     // FIX: Was hardcoded '15m' — now uses z.tf || labelTF, so 1H shows 1H, 4H shows 4H
-    (analysis?.srZones || []).forEach(z => { const isSupport = z.type === 'SUPPORT'; const isConfluent = legit && analysis?.srConfluence?.atSR && analysis?.srConfluence?.zone?.price === z.price; const color = isConfluent ? '#FFFFFF' : isSupport ? '#60A5FA' : '#F472B6'; const zoneTF = (z.tf || labelTF).toUpperCase(); add(z.price, `${isSupport ? 'SUP' : 'RES'} ${zoneTF} ${z.touches}x${isConfluent ? ' ★' : ''}`, color, isConfluent ? 0 : 2, isConfluent ? 2 : 1); });
-    (analysis?.srDaily || []).forEach(z => { const isBlocking = legit && analysis?.htfSRBlockingZone?.price === z.price && analysis?.htfSRBlockingZone?.tf === '1D'; add(z.price, `DAILY ${z.type === 'SUPPORT' ? 'SUP' : 'RES'} ${z.touches}x${isBlocking ? ' ⛔ BLOCKS TP' : ''}`, isBlocking ? '#EF4444' : '#FB923C', 0, isBlocking ? 2 : 1); });
-    (analysis?.srWeekly || []).forEach(z => { const isBlocking = legit && analysis?.htfSRBlockingZone?.price === z.price && analysis?.htfSRBlockingZone?.tf === '1W'; add(z.price, `WEEKLY ${z.type === 'SUPPORT' ? 'SUP' : 'RES'} ${z.touches}x${isBlocking ? ' ⛔ BLOCKS TP' : ''}`, isBlocking ? '#EF4444' : '#A78BFA', 0, 2); });
+    (analysis?.srZones || []).forEach(z => { const isSupport = z.type === 'SUPPORT'; const isConfluent = legit && analysis?.srConfluence?.atSR && analysis?.srConfluence?.zone?.price === z.price; const color = isConfluent ? '#FFFFFF' : isSupport ? '#60A5FA' : '#F472B6'; const zoneTF = (z.tf || labelTF).toUpperCase(); add(z.price, `${isSupport ? 'SUP' : 'RES'} ${zoneTF}${isConfluent ? ' ★' : ''}`, color, isConfluent ? 0 : 2, isConfluent ? 2 : 1); });
+    (analysis?.srDaily || []).forEach(z => { const isBlocking = legit && analysis?.htfSRBlockingZone?.price === z.price && analysis?.htfSRBlockingZone?.tf === '1D'; add(z.price, `DLY ${z.type === 'SUPPORT' ? 'SUP' : 'RES'}${isBlocking ? ' ⛔' : ''}`, isBlocking ? '#EF4444' : '#FB923C', 0, isBlocking ? 2 : 1); });
+    (analysis?.srWeekly || []).forEach(z => { const isBlocking = legit && analysis?.htfSRBlockingZone?.price === z.price && analysis?.htfSRBlockingZone?.tf === '1W'; add(z.price, `WKLY ${z.type === 'SUPPORT' ? 'SUP' : 'RES'}${isBlocking ? ' ⛔' : ''}`, isBlocking ? '#EF4444' : '#A78BFA', 0, 2); });
     // NEW: PDH / PDL / PWH / PWL — never confused with selected TF
-    (analysis?.srPrevious || []).forEach(z => { const isBlocking = legit && analysis?.htfSRBlockingZone?.price === z.price && analysis?.htfSRBlockingZone?.tf === z.tf; add(z.price, `${z.tf} ${z.type === 'SUPPORT' ? 'SUP' : 'RES'}${isBlocking ? ' ⛔ BLOCKS TP' : ''}`, isBlocking ? '#EF4444' : '#C6A664', 0, isBlocking ? 2 : 1); });
+    (analysis?.srPrevious || []).forEach(z => { const isBlocking = legit && analysis?.htfSRBlockingZone?.price === z.price && analysis?.htfSRBlockingZone?.tf === z.tf; add(z.price, `${z.tf} ${z.type === 'SUPPORT' ? 'SUP' : 'RES'}${isBlocking ? ' ⛔' : ''}`, isBlocking ? '#EF4444' : '#C6A664', 0, isBlocking ? 2 : 1); });
   }, [analysis?.entry, analysis?.sl, analysis?.tp1, analysis?.tp2, analysis?.invalidation, analysis?.orderBlocks, analysis?.fvgs, analysis?.srZones, analysis?.srDaily, analysis?.srWeekly, analysis?.srPrevious, analysis?.srConfluence, analysis?.htfSRBlocked, analysis?.status, labelTF]);
   useEffect(() => { if (!seriesRef.current || !analysis?.lastCandle) return; const c = analysis.lastCandle; try { seriesRef.current.update({ time: Math.floor(c.time / 1000), open: c.open, high: c.high, low: c.low, close: c.close }); } catch {} }, [analysis?.lastCandle]);
   const isLoading = !analysis?.candles?.length; const srConfluence = analysis?.srConfluence; const htfBlocked = analysis?.htfSRBlocked;

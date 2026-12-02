@@ -1,5 +1,6 @@
-export const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:3001';
-export const WS_URL = API_URL.replace('http://', 'ws://').replace('https://', 'wss://');
+// INTEGRATED: Trim trailing slash, fix default TF, use shared helpers everywhere
+export const API_URL = (import.meta.env.VITE_API_URL || 'http://localhost:3001').replace(/\/$/, '');
+export const WS_URL = API_URL.replace('https://', 'wss://').replace('http://', 'ws://');
 const BASE = `${API_URL}/api`;
 
 // Frontend cache - Scanner was refetching on every render = 429
@@ -20,6 +21,8 @@ async function fetchWithTimeout(url, opts = {}, ms = 15000) {
     return r;
   } finally { clearTimeout(t); }
 }
+
+export function clearScannerCache() { scannerCache = null; scannerCacheTime = 0; }
 
 export async function fetchScanner(force = false) {
   if (!force && scannerCache && Date.now() - scannerCacheTime < SCANNER_CACHE_TTL) {
@@ -50,21 +53,50 @@ export async function fetchScanner(force = false) {
   return scannerInflight;
 }
 
-export async function fetchAnalysis(symbol, tf = '15m') {
+export async function fetchAnalysis(symbol, tf = '1H') {
+  // INTEGRATED FIX: was '15m' (invalid, backend only allows 30m/1H/4H) -> now '1H'
+  const safeTf = ['30m','1H','4H'].includes(tf) ? tf : '1H';
   // Analysis can also hit the 9s queue + MTF (3 timeframes)
-  const r = await fetchWithTimeout(`${BASE}/analysis/${symbol}?tf=${tf}`, {}, 90000);
+  const r = await fetchWithTimeout(`${BASE}/analysis/${symbol}?tf=${safeTf}`, {}, 90000);
   if (!r.ok) throw new Error(`Analysis ${r.status}`);
   return r.json();
 }
 
 export async function fetchHistory() {
-  const r = await fetchWithTimeout(`${BASE}/history`);
+  const r = await fetchWithTimeout(`${BASE}/history`, {}, 30000);
   if (!r.ok) throw new Error(`History ${r.status}`);
   return r.json();
 }
 
+// INTEGRATED: History actions — so HistoryPage doesn't do raw fetch
+export async function closeHistoryTrade(id, body) {
+  const r = await fetchWithTimeout(`${BASE}/history/${id}/close`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }, 30000);
+  if (!r.ok) throw new Error(`Close ${r.status}`);
+  return r.json().catch(()=>({}));
+}
+export async function beHistoryTrade(id) {
+  const r = await fetchWithTimeout(`${BASE}/history/${id}/be`, { method: 'POST' }, 30000);
+  if (!r.ok) throw new Error(`BE ${r.status}`);
+  return r.json().catch(()=>({}));
+}
+export async function cancelHistoryTrade(id) {
+  const r = await fetchWithTimeout(`${BASE}/history/${id}/cancel`, { method: 'POST' }, 30000);
+  if (!r.ok) throw new Error(`Cancel ${r.status}`);
+  return r.json().catch(()=>({}));
+}
+export async function deleteHistoryTrade(id) {
+  const r = await fetchWithTimeout(`${BASE}/history/${id}`, { method: 'DELETE' }, 30000);
+  if (!r.ok) throw new Error(`Delete ${r.status}`);
+  return r.json().catch(()=>({}));
+}
+export async function cleanHistoryDuplicates() {
+  const r = await fetchWithTimeout(`${BASE}/history/duplicates`, { method: 'DELETE' }, 30000);
+  if (!r.ok) throw new Error(`Duplicates ${r.status}`);
+  return r.json();
+}
+
 export async function fetchSettings() {
-  const r = await fetchWithTimeout(`${BASE}/settings`);
+  const r = await fetchWithTimeout(`${BASE}/settings`, {}, 30000);
   if (!r.ok) throw new Error(`Settings ${r.status}`);
   return r.json();
 }
@@ -74,7 +106,7 @@ export async function saveSettings(s) {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(s),
-  });
+  }, 30000);
   if (!r.ok) throw new Error(`Save settings ${r.status}`);
   return r.json();
 }
