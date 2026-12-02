@@ -87,16 +87,23 @@ app.get('/api/test-setup', async (req, res) => {
       symbol: 'BTCUSD',
       timeframe: 'H1',
       status: 'TESTING',
+      direction: 'LONG',
       price: 97350,
       entry: 97350,
       sl: 96800,
-      tp: 98500,
+      tp1: 98500,
+      tp2: 99200,
+      rr: 2.1,
       score: { total: 9, max: 14, label: 'Watch' },
       reason: 'Sample: Trend + BOS + OB + Displacement. Missing sweep + FVG.',
       id: `SAMPLE-${Date.now()}`,
     };
-    const alert = await checkAndAlert(sampleEngine);
-    res.json({ ok: true, message: 'Sample sent to Telegram', alert });
+    const alert = await checkAndAlert(sampleEngine, true); // force = true, bypasses dedupe + settings check
+    res.json({
+      ok: !!alert?.telegramOk,
+      message: alert?.telegramOk ? 'Sample sent to Telegram' : 'Telegram NOT sent: ' + (alert?.telegramError || 'check Render logs - token/chatId missing or bot not started'),
+      alert
+    });
   } catch (e) {
     console.error('Test-setup error:', e.message);
     res.json({ ok: false, error: e.message });
