@@ -5,7 +5,7 @@ const BASE = `${API_URL}/api`;
 // Frontend cache - Scanner was refetching on every render = 429
 let scannerCache = null;
 let scannerCacheTime = 0;
-const SCANNER_CACHE_TTL = 60000; // 60s
+const SCANNER_CACHE_TTL = 300000; // 5 min, was 60000
 
 // FIXED: Share one in-flight request
 // App.jsx + Scanner.jsx both call fetchScanner() at the same time.
