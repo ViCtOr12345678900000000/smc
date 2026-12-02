@@ -70,3 +70,39 @@ export async function getHTFSRCandles(symbol) {
   const [daily, weekly] = await Promise.all([ getCandles(symbol, '1D', 200), getCandles(symbol, '1W', 100) ]);
   return { '1D': daily, '1W': weekly };
 }
+
+// NEW: PDH / PDL / PWH / PWL — previous completed candle, NOT current incomplete one
+// Daily: last candle = today (incomplete), previous = yesterday = PDH/PDL
+// Weekly: last candle = this week (incomplete), previous = last week = PWH/PWL
+export async function getPreviousLevels(symbol) {
+  const [daily, weekly] = await Promise.all([ getCandles(symbol, '1D', 10), getCandles(symbol, '1W', 10) ]);
+  const prevDay = daily.length >= 2 ? daily[daily.length - 2] : null;
+  const prevWeek = weekly.length >= 2 ? weekly[weekly.length - 2] : null;
+  return {
+    pdh: prevDay ? prevDay.high : null,
+    pdl: prevDay ? prevDay.low : null,
+    pwh: prevWeek ? prevWeek.high : null,
+    pwl: prevWeek ? prevWeek.low : null,
+    prevDayTime: prevDay ? prevDay.time : null,
+    prevWeekTime: prevWeek ? prevWeek.time : null,
+    // Raw for debugging
+    prevDay,
+    prevWeek,
+  };
+}
+
+// NEW: Same levels as SR zones, ready for analysis.js
+// Type is decided by current price: above = RESISTANCE, below = SUPPORT
+export async function getSessionLevels(symbol, currentPrice) {
+  const prev = await getPreviousLevels(symbol);
+  const zones = [];
+  const mk = (price, tf, source, strength) => {
+    if (price == null) return null;
+    return { price, type: price > currentPrice ? 'RESISTANCE' : 'SUPPORT', touches: 1, strength, tf, source };
+  };
+  const z1 = mk(prev.pdh, 'PDH', 'PDH', 'Medium'); if (z1) zones.push(z1);
+  const z2 = mk(prev.pdl, 'PDL', 'PDL', 'Medium'); if (z2) zones.push(z2);
+  const z3 = mk(prev.pwh, 'PWH', 'PWH', 'Strong'); if (z3) zones.push(z3);
+  const z4 = mk(prev.pwl, 'PWL', 'PWL', 'Strong'); if (z4) zones.push(z4);
+  return { levels: prev, zones };
+}

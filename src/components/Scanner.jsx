@@ -15,7 +15,7 @@ const ALLOWED = ['XAUUSD', 'BTCUSD', 'ETHUSD', 'EURUSD', 'GBPUSD', 'USDJPY'];
 
 export default function Scanner({ onSelect, selected }) {
   const [rows, setRows] = useState([]);
-  const [status, setStatus] = useState('loading'); // loading | live | offline
+  const [status, setStatus] = useState('loading');
   const [error, setError] = useState('');
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState('All');
@@ -40,12 +40,14 @@ export default function Scanner({ onSelect, selected }) {
             price: d.price,
             bias4H: d.trend === 'Bullish' ? 'UPTREND' : d.trend === 'Bearish' ? 'DOWNTREND' : 'NEUTRAL',
             structure1H: d.structure?.type || 'NONE',
-            liquidity: d.liquidity?.swept ? `${d.liquidity.swept} Sweep` : '—',
+            liquidity: d.liquidity?.swept ? `${d.liquidity.swept} Sweep` : d.liquidity?.sweepReversal?.isReversal ? d.liquidity.sweepReversal.type : '—',
             zone: d.direction ? `${d.direction} Zone` : '—',
             confirm15M: d.status,
             status: d.status,
             score: d.score?.total ?? 0,
             scoreLabel: d.score?.label || 'Avoid',
+            grade: d.score?.grade || d.grade || 'C',
+            entryModel: d.entryModel || d.entry_model || '—',
             engine: d,
           })));
           setStatus('live');
@@ -82,8 +84,8 @@ export default function Scanner({ onSelect, selected }) {
         <div className="flex gap-1 bg-[#FAF7F2] border border-[#E8E0D3] rounded-full p-1">{['All', 'CONFIRMED', 'TESTING', 'WAITING', 'INVALIDATED'].map(f => <button key={f} onClick={() => setFilter(f)} className={`px-3 py-1.5 text-[12px] font-medium rounded-full ${filter === f ? 'bg-[#1A1815] text-white' : 'text-[#6B655A] hover:text-[#1A1815]'}`}>{f}</button>)}</div>
       </div>
       <div className="overflow-x-auto">
-        <table className="w-full text-[12px] min-w-[900px]">
-          <thead><tr className="text-left text-[#A8A094] border-b border-[#E8E0D3] bg-[#FAF7F2]">{['Instrument', 'Price', '4H Bias', '1H Structure', 'Liquidity', 'Active Zone', '15M Confirm', 'Status', 'Score'].map(h => <th key={h} className="px-5 py-3 font-semibold uppercase tracking-wider text-[11px]">{h}</th>)}</tr></thead>
+        <table className="w-full text-[12px] min-w-[1000px]">
+          <thead><tr className="text-left text-[#A8A094] border-b border-[#E8E0D3] bg-[#FAF7F2]">{['Instrument', 'Price', '4H Bias', '1H Structure', 'Liquidity', 'Active Zone', 'Entry Model', '15M Confirm', 'Status', 'Grade', 'Score'].map(h => <th key={h} className="px-5 py-3 font-semibold uppercase tracking-wider text-[11px]">{h}</th>)}</tr></thead>
           <tbody>{filtered.map(m => (
             <tr key={m.symbol} onClick={() => onSelect(m)} className={`border-b border-[#E8E0D3] hover:bg-[#FAF7F2] cursor-pointer ${selected?.symbol === m.symbol ? 'bg-[#FAF7F2]' : ''}`}>
               <td className="px-5 py-4 font-serif font-semibold tracking-tight">{m.symbol}</td>
@@ -92,9 +94,11 @@ export default function Scanner({ onSelect, selected }) {
               <td className="px-5 py-4 text-[#6B655A]">{m.structure1H}</td>
               <td className="px-5 py-4 text-[#6B655A]">{m.liquidity}</td>
               <td className="px-5 py-4 text-[#6B655A]">{m.zone}</td>
+              <td className="px-5 py-4 text-[#6B655A] max-w-[140px] truncate">{m.entryModel}</td>
               <td className="px-5 py-4"><Badge tone={m.status === 'CONFIRMED' ? 'green' : m.status === 'TESTING' ? 'amber' : 'gray'}>{m.confirm15M}</Badge></td>
               <td className="px-5 py-4"><Badge tone={m.status === 'CONFIRMED' ? 'green' : m.status === 'TESTING' ? 'amber' : m.status === 'INVALIDATED' ? 'red' : 'gray'}>{m.status}</Badge></td>
-              <td className="px-5 py-4 font-mono font-semibold tabular">{m.score}/14</td>
+              <td className="px-5 py-4"><Badge tone={m.grade === 'A+' ? 'green' : m.grade === 'A' ? 'green' : m.grade === 'B' ? 'amber' : 'gray'}>{m.grade}</Badge></td>
+              <td className="px-5 py-4 font-mono font-semibold tabular">{m.score}/16</td>
             </tr>
           ))}</tbody>
         </table>

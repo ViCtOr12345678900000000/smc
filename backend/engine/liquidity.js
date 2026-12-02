@@ -30,5 +30,27 @@ export function findLiquidity(candles, swings, tolerancePct = 0.05) {
     const sc = last5.find(c => c.low < eq.price && c.close > eq.price);
     if (sc) { swept = 'Sell-side'; sweepDetail = { level: eq.price, type: 'Sell-side Sweep' }; break; }
   }
-  return { buySide: highs[highs.length-1]?.price ?? null, sellSide: lows[lows.length-1]?.price ?? null, equalHighs: equalHighs.map(e=>e.price), equalLows: equalLows.map(e=>e.price), swept, sweepDetail, liquiditySwept: !!swept };
+
+  // NEW: Sweep + Reversal as its own entry model
+  // Sweep wick beyond level, then close back inside + next candle confirms reversal
+  let sweepReversal = { isReversal: false, type: null, level: null, direction: null };
+  if (candles && candles.length >= 3) {
+    const last = candles[candles.length - 1];
+    const prev = candles[candles.length - 2];
+    // Bearish sweep reversal: swept buy-side high, then closed back below + bearish close
+    for (const eq of equalHighs) {
+      if (prev.high > eq.price && prev.close < eq.price && last.close < prev.close) {
+        sweepReversal = { isReversal: true, type: 'Buy-side Sweep Reversal', level: eq.price, direction: 'Bearish' };
+        break;
+      }
+    }
+    if (!sweepReversal.isReversal) for (const eq of equalLows) {
+      if (prev.low < eq.price && prev.close > eq.price && last.close > prev.close) {
+        sweepReversal = { isReversal: true, type: 'Sell-side Sweep Reversal', level: eq.price, direction: 'Bullish' };
+        break;
+      }
+    }
+  }
+
+  return { buySide: highs[highs.length-1]?.price ?? null, sellSide: lows[lows.length-1]?.price ?? null, equalHighs: equalHighs.map(e=>e.price), equalLows: equalLows.map(e=>e.price), swept, sweepDetail, liquiditySwept: !!swept, sweepReversal };
 }
