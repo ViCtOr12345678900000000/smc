@@ -3,32 +3,50 @@ import path from 'path';
 
 const FILE = path.join(process.cwd(), 'data', 'settings.json');
 
+// Free plan only — XAGUSD / AUDUSD / US30 / SPX500 cause 400 + 429
 const ALLOWED_SYMBOLS = ['XAUUSD','BTCUSD','ETHUSD','EURUSD','GBPUSD','USDJPY'];
 
-const DEFAULTS = {
-  minRR: 2.0,
-  minScore: 12,
-  requireSweep: false,
+// GOD MODE — Trades better than human by NOT trading like human
+export const DEFAULT_SETTINGS = {
+  mode: 'GOD',
+  minScore: 15, // A+ ONLY
+  minRR: 2.5,
+  maxTradesPerDay: 2,
+  maxTradesPerZone: 1,
+  requireSweep: true,
   requireDisplacement: true,
   requireHTFAlignment: true,
   requireFreshZone: true,
-  maxTradesPerDay: 3,
-  symbols: [...ALLOWED_SYMBOLS],
+  requireHTFZone: true,
+  blockAsiaUnlessAPlus: true,
+  blockNewsMinutes: 30,
   geminiEnabled: true,
   alertsEnabled: true,
-  alertTelegram: true,
+  alertTelegram: false,
   telegramChatId: '',
   telegramBotToken: '',
   alertOnTesting: true,
   alertOnConfirmed: true,
   alertOnInvalidated: true,
-  mode: 'PAPER',
-  rulesFrozen: false,
+  symbols: [...ALLOWED_SYMBOLS],
+  rulesFrozen: true,
   frozenAt: null,
+  frozenRules: { minRR: 2.5, minScore: 15, requireSweep: true, requireDisplacement: true, requireHTFAlignment: true, requireFreshZone: true },
 };
 
 function cleanSettings(s) {
   const out = { ...s };
+  // GOD MODE frozen — file / UI can never lower it
+  if (out.rulesFrozen) {
+    out.minScore = 15;
+    out.minRR = 2.5;
+    out.maxTradesPerDay = 2;
+    out.requireSweep = true;
+    out.requireDisplacement = true;
+    out.requireHTFAlignment = true;
+    out.requireFreshZone = true;
+  }
+  // Dedupe + filter to allowed only
   if (Array.isArray(out.symbols)) {
     out.symbols = [...new Set(out.symbols)]
       .map(x => String(x).toUpperCase().trim())
@@ -37,37 +55,28 @@ function cleanSettings(s) {
   } else {
     out.symbols = [...ALLOWED_SYMBOLS];
   }
-  out.minRR = Math.min(5, Math.max(1, Number(out.minRR) || 2));
-  out.minScore = Math.min(14, Math.max(0, Number(out.minScore) || 12));
-  out.maxTradesPerDay = Math.min(10, Math.max(1, Number(out.maxTradesPerDay) || 3));
+  // Clamp — minScore can go to 16, not 14
+  out.minRR = Math.min(5, Math.max(1, Number(out.minRR) || 2.5));
+  out.minScore = Math.min(16, Math.max(0, Number(out.minScore) || 15));
+  out.maxTradesPerDay = Math.min(10, Math.max(1, Number(out.maxTradesPerDay) || 2));
   for (const k of ['requireSweep','requireDisplacement','requireHTFAlignment','requireFreshZone','geminiEnabled','alertsEnabled','alertTelegram','alertOnTesting','alertOnConfirmed','alertOnInvalidated','rulesFrozen']) {
-    if (typeof out[k] !== 'boolean') out[k] = !!DEFAULTS[k];
+    if (typeof out[k] !== 'boolean') out[k] = !!DEFAULT_SETTINGS[k];
   }
   return out;
 }
 
 export function getSettings() {
-  let fileData = {};
   try {
     if (!fs.existsSync(FILE)) {
       fs.mkdirSync(path.dirname(FILE), { recursive: true });
-      fs.writeFileSync(FILE, JSON.stringify(DEFAULTS, null, 2));
-    } else {
-      fileData = JSON.parse(fs.readFileSync(FILE, 'utf8'));
+      fs.writeFileSync(FILE, JSON.stringify(DEFAULT_SETTINGS, null, 2));
+      return { ...DEFAULT_SETTINGS };
     }
-  } catch {}
-
-  let merged = cleanSettings({ ...DEFAULTS, ...fileData });
-
-  // --- FIX: Render env vars override empty file values ---
-  // This is why Telegram never sent - file had '' and false
-  if (process.env.TELEGRAM_BOT_TOKEN) merged.telegramBotToken = process.env.TELEGRAM_BOT_TOKEN.trim();
-  if (process.env.TELEGRAM_CHAT_ID) merged.telegramChatId = process.env.TELEGRAM_CHAT_ID.trim();
-  // If env has token+chat, force Telegram on even if file says false
-  if (merged.telegramBotToken && merged.telegramChatId) merged.alertTelegram = true;
-  if (merged.telegramBotToken && merged.telegramChatId) merged.alertsEnabled = true;
-
-  return merged;
+    const fileData = JSON.parse(fs.readFileSync(FILE, 'utf8'));
+    return cleanSettings({ ...DEFAULT_SETTINGS, ...fileData });
+  } catch {
+    return { ...DEFAULT_SETTINGS };
+  }
 }
 
 export function saveSettings(patch) {
@@ -77,3 +86,6 @@ export function saveSettings(patch) {
   fs.writeFileSync(FILE, JSON.stringify(next, null, 2));
   return next;
 }
+
+export const updateSettings = saveSettings;
+export default DEFAULT_SETTINGS;
