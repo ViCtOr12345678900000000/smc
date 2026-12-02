@@ -22,7 +22,7 @@ app.use(express.json());
 
 const livePrices = new Map();
 const lastTickRun = new Map();
-const TICK_THROTTLE = 60000;
+const TICK_THROTTLE = 120000; // 2 mins - WS ticks use cached candles, no extra API cost
 
 app.use('/api/optimization', optimizationRouter);
 app.use('/api/analysis', analysisRouter);
@@ -45,12 +45,17 @@ app.get('/api/scanner', async (req, res) => {
         if (livePrices.has(symbol) && candles.length > 0) {
           candles[candles.length - 1] = { ...candles[candles.length - 1], close: livePrices.get(symbol) };
         }
+        if (!candles.length) throw new Error('No candles returned');
         const engine = runSMCEngine(candles, symbol, 'Neutral');
         results.push({ ...engine, symbol, live: true, source: 'live' });
       } catch (e) {
         console.error(`Scanner ${symbol}:`, e.message);
-        results.push({ symbol, status: 'WAITING', price: livePrices.get(symbol) || 0, score: { total: 0, label: 'Avoid' }, reason: e.message, live: false });
+        // FIX: never show 0 - show last live WS price if we have it
+        const fallbackPrice = livePrices.get(symbol) || 0;
+        results.push({ symbol, status: 'WAITING', price: fallbackPrice, score: { total: 0, label: 'Avoid' }, reason: e.message, live: false });
       }
+      // Stagger scanner loop - don't burst 6 API calls at once
+      await new Promise(r => setTimeout(r, 500));
     }
     res.json({ data: results, source: 'live', timestamp: Date.now() });
   } catch (e) {
@@ -63,6 +68,7 @@ app.get('/api/signal/:symbol', async (req, res) => {
     const signal = await generateSignal(req.params.symbol.toUpperCase());
     res.json(signal);
   } catch (e) {
+    console.error('Signal error:', e.message);
     res.status(500).json({ error: e.message });
   }
 });
@@ -107,7 +113,7 @@ app.get('/api/test-setup', async (req, res) => {
   }
 });
 
-// --- DEBUG TELEGRAM SETTINGS (shows presence, NOT values) ---
+// --- DEBUG TELEGRAM ---
 app.get('/api/debug-telegram', (req, res) => {
   const s = getSettings();
   res.json({
@@ -139,6 +145,7 @@ wss.on('connection', (ws) => {
 async function runEngineFor(symbol, tf) {
   try {
     const candles = await getCandles(symbol, tf, 100);
+    if (!candles.length) { console.warn(`runEngineFor ${symbol}: no candles, skipping`); return; }
     if (livePrices.has(symbol) && candles.length > 0) {
       candles[candles.length - 1] = { ...candles[candles.length - 1], close: livePrices.get(symbol) };
     }
@@ -155,7 +162,6 @@ onPriceTick(async ({ symbol, price }) => {
   livePrices.set(symbol, price);
   const settings = getSettings();
   if (!settings.symbols.includes(symbol)) return;
-  if (clients.size === 0) return;
   const now = Date.now();
   const last = lastTickRun.get(symbol) || 0;
   if (now - last < TICK_THROTTLE) return;
@@ -165,22 +171,19 @@ onPriceTick(async ({ symbol, price }) => {
   await runEngineFor(symbol, tf);
 });
 
+// --- BACKGROUND SCANNER: runs even with 0 clients, 5 min, staggered ---
 setInterval(async () => {
-  if (clients.size === 0) return;
-  const groups = new Map();
-  for (const c of clients) {
-    const key = `${c.symbol}:${c.tf}`;
-    if (!groups.has(key)) groups.set(key, []);
-    groups.get(key).push(c);
+  try {
+    const settings = getSettings();
+    console.log('🔄 Background scan:', settings.symbols.join(', '));
+    for (const symbol of settings.symbols) {
+      await runEngineFor(symbol, '15m');
+      await new Promise(r => setTimeout(r, 2000)); // 2s gap = no burst, stays under 8/min
+    }
+  } catch (e) {
+    console.error('Background scan error:', e.message);
   }
-  for (const [key] of groups) {
-    const [symbol, tf] = key.split(':');
-    const last = lastTickRun.get(symbol) || 0;
-    if (Date.now() - last < TICK_THROTTLE) continue;
-    lastTickRun.set(symbol, Date.now());
-    await runEngineFor(symbol, tf);
-  }
-}, 60000);
+}, 300000);
 
 const PORT = process.env.PORT || 3001;
 server.listen(PORT, () => {

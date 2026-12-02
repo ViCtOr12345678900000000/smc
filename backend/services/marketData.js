@@ -3,12 +3,11 @@ import axios from 'axios';
 
 const API_KEY = process.env.TWELVE_DATA_KEY;
 
-// --- Cache + In-flight dedup: stops 429 ---
 const cache = new Map(); // key -> { time, data }
-const inflight = new Map(); // key -> Promise
-const CACHE_TTL = 60000; // 60s - free plan is 8 credits/min, so we MUST cache
+const lastGood = new Map(); // key -> data, never expires, for 429 fallback
+const inflight = new Map();
+const CACHE_TTL = 300000; // 5 mins - free plan is 8/min, we MUST cache longer
 
-// Symbols NOT on free plan - fail fast, don't waste credits
 const PAID_ONLY = ['XAG/USD', 'XAGUSD'];
 
 function toTDSymbol(symbol) {
@@ -36,25 +35,15 @@ function toTDInterval(tf) {
 
 export async function getCandles(symbol, tf = '15m', outputsize = 100) {
   if (!API_KEY) throw new Error('TWELVE_DATA_KEY missing');
-
   const tdSymbol = toTDSymbol(symbol);
-
-  // Don't even call API for paid-only symbols
-  if (PAID_ONLY.includes(tdSymbol)) {
-    throw new Error(`${tdSymbol} requires Grow/Venture plan - removed from free tier`);
-  }
+  if (PAID_ONLY.includes(tdSymbol)) throw new Error(`${tdSymbol} requires Grow/Venture plan`);
 
   const interval = toTDInterval(tf);
   const size = interval === '1h' || interval === '4h' ? Math.min(outputsize, 100) : outputsize;
   const key = `${tdSymbol}-${interval}-${size}`;
 
-  // 1. Return cache if fresh
   const cached = cache.get(key);
-  if (cached && Date.now() - cached.time < CACHE_TTL) {
-    return cached.data;
-  }
-
-  // 2. If same request already running, wait for it - don't make duplicate call
+  if (cached && Date.now() - cached.time < CACHE_TTL) return cached.data;
   if (inflight.has(key)) return inflight.get(key);
 
   const promise = (async () => {
@@ -63,17 +52,14 @@ export async function getCandles(symbol, tf = '15m', outputsize = 100) {
         params: { symbol: tdSymbol, interval, outputsize: size, apikey: API_KEY, format: 'JSON' },
         timeout: 15000,
       });
-
       if (res.data.status === 'error' || res.data.code) {
-        // On 429, return stale cache instead of crashing
-        if (res.data.code === 429 && cached) {
-          console.warn(`429 for ${key} - serving stale cache`);
-          return cached.data;
+        // FIX: on ANY error, serve last good data, don't throw 0
+        if (lastGood.has(key)) {
+          console.warn(`TwelveData error ${tdSymbol} - serving last good (${res.data.message})`);
+          return lastGood.get(key);
         }
-        console.error(`TwelveData error [${tdSymbol} ${interval}]:`, res.data.message);
         throw new Error(res.data.message || `TwelveData ${res.data.code}`);
       }
-
       const values = res.data.values || [];
       const candles = values.reverse().map(v => ({
         time: new Date(v.datetime).getTime(),
@@ -83,22 +69,22 @@ export async function getCandles(symbol, tf = '15m', outputsize = 100) {
         close: parseFloat(v.close),
         volume: parseFloat(v.volume || 0),
       }));
-
       cache.set(key, { time: Date.now(), data: candles });
+      lastGood.set(key, candles);
       return candles;
     } catch (e) {
-      // On 429, serve stale cache if we have it
-      if ((e.response?.data?.code === 429 || e.message?.includes('429')) && cached) {
-        console.warn(`429 for ${key} - serving stale cache`);
-        return cached.data;
+      // FIX: on 429 / network fail, serve stale / last good, never crash to 0
+      if (lastGood.has(key)) {
+        console.warn(`getCandles failed ${tdSymbol} - serving last good:`, e.response?.data?.message || e.message);
+        return lastGood.get(key);
       }
+      if (cached) return cached.data;
       console.error(`getCandles failed ${tdSymbol} ${interval}:`, e.response?.data || e.message);
       throw e;
     } finally {
       inflight.delete(key);
     }
   })();
-
   inflight.set(key, promise);
   return promise;
 }

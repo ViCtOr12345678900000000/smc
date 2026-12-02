@@ -2,7 +2,11 @@ export const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:3001';
 export const WS_URL = API_URL.replace('http://', 'ws://').replace('https://', 'wss://');
 const BASE = `${API_URL}/api`;
 
-// Timeout so we don't hang 30s on Twelve Data 429
+// Frontend cache - Scanner was refetching on every render = 429
+let scannerCache = null;
+let scannerCacheTime = 0;
+const SCANNER_CACHE_TTL = 60000; // 60s
+
 async function fetchWithTimeout(url, opts = {}, ms = 15000) {
   const ctrl = new AbortController();
   const t = setTimeout(() => ctrl.abort(), ms);
@@ -12,13 +16,19 @@ async function fetchWithTimeout(url, opts = {}, ms = 15000) {
   } finally { clearTimeout(t); }
 }
 
-export async function fetchScanner() {
+export async function fetchScanner(force = false) {
+  if (!force && scannerCache && Date.now() - scannerCacheTime < SCANNER_CACHE_TTL) {
+    return scannerCache;
+  }
   const r = await fetchWithTimeout(`${BASE}/scanner`);
   if (!r.ok) {
     const txt = await r.text().catch(() => '');
     throw new Error(`Scanner ${r.status}: ${txt.slice(0, 120)}`);
   }
-  return r.json();
+  const data = await r.json();
+  scannerCache = data;
+  scannerCacheTime = Date.now();
+  return data;
 }
 
 export async function fetchAnalysis(symbol, tf = '15m') {
