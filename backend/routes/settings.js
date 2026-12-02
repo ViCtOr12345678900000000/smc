@@ -1,35 +1,23 @@
-import { Router } from 'express';
-import axios from 'axios';
-import { getSettings, saveSettings } from '../services/settings.js';
+// GOD MODE — Trades better than human by NOT trading like human
+export const DEFAULT_SETTINGS = {
+  mode: 'GOD', // GOD = A+ only
+  minScore: 15, // A+ ONLY. 15-16/16. No A, no B. Human takes B, AI doesn't.
+  minRR: 2.5, // Not 2.0. Human settles for 2.0, AI waits for 2.5
+  maxTradesPerDay: 2, // Per symbol. After 2, AI stops for the day. Human revenge-trades, AI doesn't.
+  maxTradesPerZone: 1, // 1 zone = 1 trade. No re-entry. Zone is dead after 1 loss/win.
+  requireSweep: true, // A+ must have sweep. No sweep = no trade.
+  requireDisplacement: true,
+  requireHTFAlignment: true,
+  requireFreshZone: true,
+  requireHTFZone: true, // Must be in HTF zone. No chasing at market.
+  blockAsiaUnlessAPlus: true, // No Asia trades unless A+ + sweep + displacement
+  blockNewsMinutes: 30, // Block 30 min before/after high-impact news
+  geminiEnabled: true,
+  symbols: ['XAUUSD','XAGUSD','BTCUSD','ETHUSD','GBPUSD','EURUSD','AUDUSD'],
+  rulesFrozen: true,
+  frozenRules: { minRR: 2.5, minScore: 15, requireSweep: true, requireDisplacement: true, requireHTFAlignment: true, requireFreshZone: true },
+};
 
-const router = Router();
-
-router.get('/', (req, res) => res.json(getSettings()));
-
-router.post('/', (req, res) => res.json(saveSettings(req.body)));
-
-// NEW: Test Telegram - used by SettingsPage "Send Test Telegram" button
-router.post('/test-telegram', async (req, res) => {
-  // Use body if provided, else use saved settings
-  const saved = getSettings();
-  const telegramBotToken = req.body?.telegramBotToken || saved.telegramBotToken;
-  const telegramChatId = req.body?.telegramChatId || saved.telegramChatId;
-
-  if (!telegramBotToken || !telegramChatId) {
-    return res.status(400).json({ error: 'Bot Token + Chat ID required. Paste them in Settings first.' });
-  }
-
-  try {
-    const r = await axios.post(`https://api.telegram.org/bot${telegramBotToken}/sendMessage`, {
-      chat_id: telegramChatId,
-      text: '✅ SMC Intelligence connected!\nYou will get TESTING / CONFIRMED / INVALIDATED alerts here.',
-    });
-    res.json({ ok: true, messageId: r.data?.result?.message_id });
-  } catch (e) {
-    const desc = e.response?.data?.description || e.message;
-    console.error('Test Telegram failed:', desc);
-    res.status(400).json({ error: desc + ' — Did you press START on your bot?' });
-  }
-});
-
-export default router;
+let current = { ...DEFAULT_SETTINGS };
+export function getSettings() { return current; }
+export function updateSettings(patch) { current = { ...current, ...patch }; return current; }

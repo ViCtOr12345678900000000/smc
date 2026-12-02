@@ -7,8 +7,14 @@ import { getEMAAlignment, getSession } from '../engine/structure.js';
 import { interpretWithGemini } from '../ai/gemini.js';
 import { addTrade } from '../services/history.js';
 import { getSettings } from '../services/settings.js';
+// GOD MODE — must be at top, never inside function
+import { getTradesToday, getTradesForZone } from '../services/history.js';
+
 const router = Router();
 const SYMBOLS = ['XAUUSD','XAGUSD','BTCUSD','ETHUSD','GBPUSD','EURUSD','AUDUSD'];
+const ALLOWED_ENTRY_TFS = ['30m', '1H', '4H'];
+const SETUP_MAP = { '30m': '1H', '1H': '4H', '4H': '1D' };
+
 function stripFakeLevels(r) {
   if (r.status !== 'CONFIRMED' && r.status !== 'TESTING') {
     r.entry = null; r.sl = null; r.tp1 = null; r.tp2 = null; r.invalidation = null;
@@ -18,48 +24,103 @@ function stripFakeLevels(r) {
   }
   return r;
 }
-// FIX: Score can never be >16 (8 categories x 2). Clamps the 18/16 bug.
 function clampScore(score) {
   if (!score || typeof score.total !== 'number') return score;
   if (score.total <= 16) return score;
-  const total = 16;
-  const grade = total >= 15 ? 'A+' : total >= 13 ? 'A' : total >= 11 ? 'B' : 'C';
-  return { ...score, total, grade, label: total >= 15 ? 'High-quality setup' : 'Valid setup' };
+  return { ...score, total: 16, grade: 'A+', label: 'High-quality setup' };
 }
+
 router.get('/:symbol', async (req, res) => {
-  const symbol = req.params.symbol.toUpperCase(); const tf = req.query.tf || '15m'; const cacheKey = `${symbol}:${tf}`;
+  const symbol = req.params.symbol.toUpperCase();
+  let entryTf = req.query.tf || '1H';
+  if (!ALLOWED_ENTRY_TFS.includes(entryTf)) entryTf = '30m';
+  const setupTf = SETUP_MAP[entryTf] || '4H';
+  const cacheKey = `${symbol}:${entryTf}:setup-${setupTf}`;
   const cached = getCached(cacheKey); if (cached) return res.json({ ...cached, cached: true });
   try {
     const settings = getSettings();
-    const candles = await getCandles(symbol, tf);
+
+    // === 1. HTF SETUP ===
+    const setupCandles = await getCandles(symbol, setupTf);
+    const setupResult = runSMCEngine(setupCandles, symbol, 'Neutral', setupTf);
+    const htfZone = setupResult.orderBlocks?.[0] || null;
+    const htfDirection = setupResult.direction;
+    const htfScore = setupResult.score;
+
+    // === 2. LTF ENTRY ===
+    const candles = await getCandles(symbol, entryTf);
     const mtf = await getMTFCandles(symbol);
-    // FIX: Pass TF through — was runSMCEngine(mtf['4H'], symbol) with no TF, defaulted to 15m
     const htfResult = runSMCEngine(mtf['4H'], symbol, 'Neutral', '4H');
     const htfBias = htfResult.direction || 'Neutral';
-    // FIX: Pass TF through — was runSMCEngine(candles, symbol, htfBias) with no TF
-    const engineResult = runSMCEngine(candles, symbol, htfBias, tf);
-    engineResult.tf = tf; engineResult.htfBias = htfBias;
-    engineResult.htfAligned = htfBias === 'Neutral' ? true : (engineResult.direction === htfBias);
+    const engineResult = runSMCEngine(candles, symbol, htfDirection || htfBias, entryTf);
+    engineResult.tf = entryTf;
+    engineResult.entryTf = entryTf;
+    engineResult.setupTf = setupTf;
+    engineResult.setupLabel = `From ${setupTf} Entry on ${entryTf}`;
+    engineResult.htfBias = htfBias;
+    engineResult.setupDirection = htfDirection;
+    engineResult.setupZone = htfZone;
+    engineResult.setupScore = htfScore;
+    engineResult.htfAligned = htfBias === 'Neutral' ? true : (htfDirection === htfBias);
     engineResult.candles = candles;
-    // FIX: Re-tag srZones with selected TF as safety net + clamp score
-    if (engineResult.srZones) engineResult.srZones = engineResult.srZones.map(z => ({ ...z, tf }));
+    engineResult.setupCandles = setupCandles;
+
+    // === 3. HTF/LTF COMBINE ===
+    if (htfZone && htfDirection) {
+      const inHtfZone = engineResult.price >= htfZone.low - 2 && engineResult.price <= htfZone.high + 2;
+      engineResult.inSetupZone = inHtfZone;
+      engineResult.inHtfZone = inHtfZone;
+      if (engineResult.direction !== htfDirection) {
+        if (engineResult.status === 'CONFIRMED') engineResult.status = 'TESTING';
+        engineResult.reason = `${entryTf} ${engineResult.direction} conflicts with ${setupTf} ${htfDirection} — waiting for alignment`;
+        engineResult.direction = htfDirection;
+      }
+      if (!inHtfZone) {
+        if (engineResult.status === 'CONFIRMED') engineResult.status = 'TESTING';
+        engineResult.reason = `Waiting for price to reach ${setupTf} ${htfZone.type} ${htfZone.low.toFixed(2)} - ${htfZone.high.toFixed(2)}`;
+      } else if (engineResult.status === 'CONFIRMED' || engineResult.status === 'TESTING') {
+        const ltfZone = engineResult.orderBlocks?.[0] || null;
+        if (ltfZone) {
+          const atr = calcATR(candles, 14);
+          const slBuffer = Math.max(atr * 0.35, 1);
+          const entry = ltfZone.midpoint;
+          const sl = htfDirection === 'Bullish' ? htfZone.low - slBuffer : htfZone.high + slBuffer;
+          const risk = Math.abs(entry - sl);
+          const minRisk = atr * 0.8;
+          if (risk < minRisk) {
+            engineResult.status = 'TESTING';
+            engineResult.reason = `Risk $${risk.toFixed(2)} too small — HTF zone too tight, waiting`;
+          } else {
+            engineResult.entry = +entry.toFixed(2);
+            engineResult.sl = +sl.toFixed(2);
+            engineResult.invalidation = sl;
+            engineResult.tp1 = +(htfDirection === 'Bullish' ? entry + risk * 2 : entry - risk * 2).toFixed(2);
+            engineResult.tp2 = +(htfDirection === 'Bullish' ? entry + risk * 3 : entry - risk * 3).toFixed(2);
+            engineResult.rr = 2;
+            engineResult.zoneSource = `${setupTf} ${htfZone.type} + ${entryTf} ${ltfZone.type}`;
+            engineResult.htfZone = htfZone;
+            engineResult.ltfZone = ltfZone;
+            engineResult.setupZoneUsed = true;
+          }
+        }
+      }
+    }
+
+    if (engineResult.srZones) engineResult.srZones = engineResult.srZones.map(z => ({ ...z, tf: entryTf }));
     if (engineResult.score) engineResult.score = clampScore(engineResult.score);
-    engineResult.selectedTF = tf;
+    engineResult.selectedTF = entryTf;
 
     try {
       const ema = getEMAAlignment(candles);
-      engineResult.ema = ema;
-      engineResult.emaAligned = ema.emaAligned;
+      engineResult.ema = ema; engineResult.emaAligned = ema.emaAligned;
     } catch { engineResult.ema = { emaAligned: false }; engineResult.emaAligned = false; }
     const session = getSession();
-    engineResult.session = session;
-    engineResult.sessionAligned = session.sessionAligned;
+    engineResult.session = session; engineResult.sessionAligned = session.sessionAligned;
 
     try {
       const htfCandles = await getHTFSRCandles(symbol);
       const srDaily = findSRZones(htfCandles['1D'], calcATR(htfCandles['1D'], 14)).map(z => ({ ...z, tf: '1D' }));
       const srWeekly = findSRZones(htfCandles['1W'], calcATR(htfCandles['1W'], 14)).map(z => ({ ...z, tf: '1W' }));
-
       let pdhZones = [];
       try {
         const prev = await getPreviousLevels(symbol);
@@ -70,7 +131,6 @@ router.get('/:symbol', async (req, res) => {
         if (prev.pwl) pdhZones.push({ price: prev.pwl, type: prev.pwl > cur ? 'RESISTANCE' : 'SUPPORT', touches: 1, strength: 'Strong', tf: 'PWL', source: 'PWL' });
         engineResult.previousLevels = prev;
       } catch (e) { console.warn('Previous levels failed:', e.message); engineResult.previousLevels = null; }
-
       engineResult.srDaily = srDaily; engineResult.srWeekly = srWeekly;
       engineResult.srPrevious = pdhZones;
       engineResult.srZonesHTF = [...srDaily, ...srWeekly, ...pdhZones];
@@ -89,6 +149,57 @@ router.get('/:symbol', async (req, res) => {
       }
     } catch (e) { console.warn('HTF SR failed:', e.message); engineResult.srDaily = []; engineResult.srWeekly = []; engineResult.srPrevious = []; engineResult.srZonesHTF = []; }
 
+    // === GOD MODE — Better than human ===
+    // FIX: session is a string from getSession(), not session.session
+    const sessionName = typeof session === 'string' ? session : (session?.session || session?.name || '');
+    // 1. Max 2 trades / day — stops revenge trading
+    const tradesToday = getTradesToday(symbol);
+    if (tradesToday.length >= (settings.maxTradesPerDay || 2)) {
+      engineResult.status = 'TESTING';
+      engineResult.reason = `GOD MODE: Max ${settings.maxTradesPerDay || 2} trades today reached — AI stopped, human would revenge-trade`;
+    }
+    // 2. 1 zone = 1 trade — no re-entry
+    if (engineResult.status === 'CONFIRMED' && htfZone) {
+      const zoneKey = `${htfZone.low.toFixed(2)}-${htfZone.high.toFixed(2)}`;
+      const zoneTrades = getTradesForZone(symbol, zoneKey);
+      if (zoneTrades.length >= 1) {
+        engineResult.status = 'TESTING';
+        engineResult.reason = `GOD MODE: Zone ${zoneKey} already traded — waiting for new zone`;
+      }
+    }
+    // 3. No Asia unless A+ — human trades Asia and loses
+    if (settings.blockAsiaUnlessAPlus && sessionName === 'Asia') {
+      const isAPlus = (engineResult.score?.total ?? 0) >= 15;
+      const hasSweep = !!engineResult.liquidity?.liquiditySwept;
+      if (!isAPlus || !hasSweep) {
+        if (engineResult.status === 'CONFIRMED') engineResult.status = 'TESTING';
+        engineResult.reason = `GOD MODE: Asia session — only A+ + Sweep allowed`;
+      }
+    }
+    // 4. A+ must have sweep + displacement — human takes A without sweep
+    if (engineResult.status === 'CONFIRMED') {
+      if (settings.requireSweep && !engineResult.liquidity?.liquiditySwept) {
+        engineResult.status = 'TESTING';
+        engineResult.reason = `GOD MODE: No liquidity sweep — A+ requires sweep`;
+      }
+      if (settings.requireDisplacement && !engineResult.displacement?.isDisplacement) {
+        engineResult.status = 'TESTING';
+        engineResult.reason = `GOD MODE: No displacement — waiting for impulse`;
+      }
+    }
+    // 5. Adaptive TP — human forces 2R into resistance, AI takes what market gives
+    if (engineResult.status === 'CONFIRMED' && engineResult.htfSRBlockingZone) {
+      const srPrice = engineResult.htfSRBlockingZone.price;
+      const distToSR = Math.abs(srPrice - engineResult.entry);
+      const risk = Math.abs(engineResult.entry - engineResult.sl);
+      if (risk > 0 && distToSR / risk < 2.5 && distToSR / risk >= 1.5) {
+        engineResult.tp1 = +(engineResult.direction === 'Bullish' ? engineResult.entry + distToSR * 0.85 : engineResult.entry - distToSR * 0.85).toFixed(2);
+        engineResult.rr = +((Math.abs(engineResult.tp1 - engineResult.entry) / risk).toFixed(2));
+        engineResult.adaptiveTP = true;
+        engineResult.reason = `GOD MODE: Adaptive TP — HTF SR at ${srPrice}, taking ${engineResult.rr}R instead of forcing 2.5R`;
+      }
+    }
+
     if (engineResult.status === 'CONFIRMED') {
       if (settings.requireHTFAlignment && htfBias !== 'Neutral' && engineResult.direction && htfBias !== engineResult.direction) engineResult.status = 'TESTING';
       if (settings.requireFreshZone && engineResult.orderBlocks?.[0]?.mitigated) engineResult.status = 'TESTING';
@@ -99,38 +210,27 @@ router.get('/:symbol', async (req, res) => {
     }
     stripFakeLevels(engineResult);
     if (engineResult.status === 'CONFIRMED') addTrade({ ...engineResult, id: `${symbol}-${engineResult.entry}-${Date.now()}`, rulesSnapshot: settings.rulesFrozen ? settings.frozenRules : { minRR: settings.minRR, minScore: settings.minScore, requireSweep: settings.requireSweep, requireDisplacement: settings.requireDisplacement, requireHTFAlignment: settings.requireHTFAlignment, requireFreshZone: settings.requireFreshZone }, mode: settings.mode });
-    if (engineResult.noTrade || (engineResult.status !== 'CONFIRMED' && engineResult.status !== 'TESTING')) { const out = { ...engineResult, mtf: summarizeMTF(mtf), aiExplanation: 'No valid setup. Monitoring for confirmation.', source: 'engine-only' }; setCached(cacheKey, tf, out); return res.json(out); }
-    if (!settings.geminiEnabled) { const out = { ...engineResult, mtf: summarizeMTF(mtf), aiExplanation: engineResult.explanation, source: 'engine-only (Gemini off)' }; setCached(cacheKey, tf, out); return res.json(out); }
+    if (engineResult.noTrade || (engineResult.status !== 'CONFIRMED' && engineResult.status !== 'TESTING')) { const out = { ...engineResult, mtf: summarizeMTF(mtf), aiExplanation: 'No valid setup. Monitoring for confirmation.', source: 'engine-only' }; setCached(cacheKey, entryTf, out); return res.json(out); }
+    if (!settings.geminiEnabled) { const out = { ...engineResult, mtf: summarizeMTF(mtf), aiExplanation: engineResult.explanation, source: 'engine-only (Gemini off)' }; setCached(cacheKey, entryTf, out); return res.json(out); }
     const ai = await interpretWithGemini(engineResult);
     const out = { ...stripFakeLevels(engineResult), ...ai, mtf: summarizeMTF(mtf), source: 'engine+gemini-3.5-flash-lite' };
     if (out.status !== 'CONFIRMED' && out.status !== 'TESTING') { out.entry = null; out.sl = null; out.tp1 = null; out.tp2 = null; out.entryModel = null; }
     if (!out.score?.grade && engineResult.score?.grade) out.score = { ...out.score, grade: engineResult.score.grade };
     if (!out.grade && engineResult.score?.grade) out.grade = engineResult.score.grade;
-    // FIX: Clamp again after Gemini merge + preserve TF
     if (out.score) out.score = clampScore(out.score);
-    out.tf = tf; out.selectedTF = tf;
-    if (out.srZones) out.srZones = out.srZones.map(z => ({ ...z, tf }));
-    setCached(cacheKey, tf, out); res.json(out);
+    out.tf = entryTf; out.entryTf = entryTf; out.setupTf = setupTf; out.setupLabel = engineResult.setupLabel; out.selectedTF = entryTf;
+    if (out.srZones) out.srZones = out.srZones.map(z => ({ ...z, tf: entryTf }));
+    setCached(cacheKey, entryTf, out); res.json(out);
   } catch (e) { console.error(e); res.status(500).json({ error: e.message }); }
 });
+
 router.get('/', async (req, res) => {
   const settings = getSettings();
   const symbols = settings.symbols || SYMBOLS;
   const results = await Promise.allSettled(symbols.map(async s => {
-    const candles = await getCandles(s, '15m', 100);
-    const engine = runSMCEngine(candles, s, 'Neutral', '15m');
-    return {
-      symbol: s, price: engine.price, status: engine.status,
-      score: clampScore(engine.score || { total: 0, grade: 'C', label: 'Avoid' }),
-      grade: engine.score?.grade || 'C',
-      direction: engine.direction, bias4H: engine.trend, rr: engine.rr,
-      setupType: engine.structure?.type, zoneType: engine.orderBlocks?.[0]?.type,
-      entryModel: engine.entryModel || null,
-      hasSweep: engine.liquidity?.liquiditySwept,
-      sweepReversal: engine.liquidity?.sweepReversal || null,
-      breakoutRetest: engine.breakoutRetest || null,
-      trend: engine.trend, structure: engine.structure, liquidity: engine.liquidity,
-    };
+    const candles = await getCandles(s, '1H', 100);
+    const engine = runSMCEngine(candles, s, 'Neutral', '1H');
+    return { symbol: s, price: engine.price, status: engine.status, score: clampScore(engine.score || { total: 0, grade: 'C', label: 'Avoid' }), grade: engine.score?.grade || 'C', direction: engine.direction, bias4H: engine.trend, rr: engine.rr, setupType: engine.structure?.type, zoneType: engine.orderBlocks?.[0]?.type, entryModel: engine.entryModel || null, hasSweep: engine.liquidity?.liquiditySwept, sweepReversal: engine.liquidity?.sweepReversal || null, breakoutRetest: engine.breakoutRetest || null, trend: engine.trend, structure: engine.structure, liquidity: engine.liquidity };
   }));
   const list = results.filter(r => r.status === 'fulfilled').map(r => r.value);
   list.sort((a, b) => { const rank = { CONFIRMED: 0, TESTING: 1, WAITING: 2, INVALIDATED: 3 }; if (rank[a.status] !== rank[b.status]) return rank[a.status] - rank[b.status]; if ((b.score?.total ?? 0) !== (a.score?.total ?? 0)) return (b.score?.total ?? 0) - (a.score?.total ?? 0); return (b.rr || 0) - (a.rr || 0); });
