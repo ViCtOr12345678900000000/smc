@@ -19,7 +19,6 @@ export function findOrderBlocks(candles, structureEvent) {
   }
   return obs.filter(o => !o.mitigated);
 }
-
 export function findBreakerBlocks(candles, orderBlocks) {
   const out = [];
   for (const ob of orderBlocks) {
@@ -29,7 +28,6 @@ export function findBreakerBlocks(candles, orderBlocks) {
   }
   return out;
 }
-
 export function findFVG(candles) {
   const fvgs = [];
   for (let i = 1; i < candles.length - 1; i++) {
@@ -47,7 +45,6 @@ export function findFVG(candles) {
   }
   return fvgs;
 }
-
 export function findIFVG(candles, fvgs) {
   return fvgs.map(fvg => {
     const after = candles.slice(fvg.index + 2);
@@ -55,8 +52,6 @@ export function findIFVG(candles, fvgs) {
     return violated ? { ...fvg, type: fvg.type.includes('Bullish') ? 'Bearish IFVG' : 'Bullish IFVG', status: 'inverted' } : null;
   }).filter(Boolean);
 }
-
-// ===== SUPPORT / RESISTANCE =====
 export function calcATR(candles, period = 14) {
   if (!candles || candles.length < period + 1) return 0;
   let sum = 0;
@@ -66,11 +61,9 @@ export function calcATR(candles, period = 14) {
   }
   return sum / period;
 }
-
 export function findSRZones(candles, atr) {
   if (!candles || candles.length < 30 || !atr) return [];
-  const swingHighs = [];
-  const swingLows = [];
+  const swingHighs = []; const swingLows = [];
   for (let i = 2; i < candles.length - 2; i++) {
     const h = candles[i].high, l = candles[i].low;
     if (h > candles[i-1].high && h > candles[i-2].high && h > candles[i+1].high && h > candles[i+2].high) swingHighs.push({ price: h, index: i, time: candles[i].time });
@@ -87,12 +80,15 @@ export function findSRZones(candles, atr) {
   };
   const resistance = cluster(swingHighs, 'RESISTANCE');
   const support = cluster(swingLows, 'SUPPORT');
+  const currentPrice = candles[candles.length - 1].close;
   return [...resistance, ...support].sort((a,b) => b.touches - a.touches).slice(0, 4).map(z => ({
-    ...z, top: z.price + atr * 0.3, bottom: z.price - atr * 0.3, midpoint: z.price, high: z.price + atr * 0.3, low: z.price - atr * 0.3,
+    ...z,
+    // FIX: Above price = Resistance, Below = Support — no matter where swing came from
+    type: z.price > currentPrice ? 'RESISTANCE' : 'SUPPORT',
+    top: z.price + atr * 0.3, bottom: z.price - atr * 0.3, midpoint: z.price, high: z.price + atr * 0.3, low: z.price - atr * 0.3,
     strength: z.touches >= 3 ? 'STRONG' : 'MEDIUM', status: 'fresh',
   }));
 }
-
 export function checkSRConfluence(activeZone, srZones, atr, direction) {
   if (!activeZone || !srZones?.length || !atr) return { atSR: false, zone: null, touches: 0 };
   for (const sr of srZones) {
@@ -102,7 +98,6 @@ export function checkSRConfluence(activeZone, srZones, atr, direction) {
   }
   return { atSR: false, zone: null, touches: 0 };
 }
-
 export function checkSRRejection(candles, srZones, atr) {
   if (!candles?.length || !srZones?.length || !atr) return { rejected: false, type: null, zone: null };
   const last = candles[candles.length - 1];

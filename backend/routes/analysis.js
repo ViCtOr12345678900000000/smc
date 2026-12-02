@@ -8,6 +8,14 @@ import { addTrade } from '../services/history.js';
 import { getSettings } from '../services/settings.js';
 const router = Router();
 const SYMBOLS = ['XAUUSD','XAGUSD','BTCUSD','ETHUSD','GBPUSD','EURUSD','AUDUSD'];
+function stripFakeLevels(r) {
+  if (r.status !== 'CONFIRMED' && r.status !== 'TESTING') {
+    r.entry = null; r.sl = null; r.tp1 = null; r.tp2 = null; r.invalidation = null;
+    r.srWarning = null; r.htfSRBlocked = false; r.htfSRBlockingZone = null;
+    if (r.srConfluence) r.srConfluence = { ...r.srConfluence, atSR: false };
+  }
+  return r;
+}
 router.get('/:symbol', async (req, res) => {
   const symbol = req.params.symbol.toUpperCase(); const tf = req.query.tf || '15m'; const cacheKey = `${symbol}:${tf}`;
   const cached = getCached(cacheKey); if (cached) return res.json({ ...cached, cached: true });
@@ -49,11 +57,15 @@ router.get('/:symbol', async (req, res) => {
       if ((engineResult.rr ?? 0) < settings.minRR) engineResult.status = 'INVALIDATED';
       if (engineResult.htfSRBlocked) { engineResult.status = 'INVALIDATED'; engineResult.reason = engineResult.srWarning; }
     }
+    // Re-strip after downgrades
+    stripFakeLevels(engineResult);
     if (engineResult.status === 'CONFIRMED') addTrade({ ...engineResult, id: `${symbol}-${engineResult.entry}-${Date.now()}`, rulesSnapshot: settings.rulesFrozen ? settings.frozenRules : { minRR: settings.minRR, minScore: settings.minScore, requireSweep: settings.requireSweep, requireDisplacement: settings.requireDisplacement, requireHTFAlignment: settings.requireHTFAlignment, requireFreshZone: settings.requireFreshZone }, mode: settings.mode });
     if (engineResult.noTrade || (engineResult.status !== 'CONFIRMED' && engineResult.status !== 'TESTING')) { const out = { ...engineResult, mtf: summarizeMTF(mtf), aiExplanation: 'No valid setup. Monitoring for confirmation.', source: 'engine-only' }; setCached(cacheKey, tf, out); return res.json(out); }
     if (!settings.geminiEnabled) { const out = { ...engineResult, mtf: summarizeMTF(mtf), aiExplanation: engineResult.explanation, source: 'engine-only (Gemini off)' }; setCached(cacheKey, tf, out); return res.json(out); }
     const ai = await interpretWithGemini(engineResult);
-    const out = { ...engineResult, ...ai, mtf: summarizeMTF(mtf), source: 'engine+gemini-3.5-flash-lite' };
+    const out = { ...stripFakeLevels(engineResult), ...ai, mtf: summarizeMTF(mtf), source: 'engine+gemini-3.5-flash-lite' };
+    // Gemini must not resurrect fake levels — if Gemini says not CONFIRMED, strip again
+    if (out.status !== 'CONFIRMED' && out.status !== 'TESTING') { out.entry = null; out.sl = null; out.tp1 = null; out.tp2 = null; }
     setCached(cacheKey, tf, out); res.json(out);
   } catch (e) { console.error(e); res.status(500).json({ error: e.message }); }
 });
