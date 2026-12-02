@@ -3,10 +3,24 @@ import axios from 'axios';
 
 const API_KEY = process.env.TWELVE_DATA_KEY;
 
-const cache = new Map(); // key -> { time, data }
-const lastGood = new Map(); // key -> data, never expires, for 429 fallback
+const cache = new Map();
+const lastGood = new Map();
 const inflight = new Map();
-const CACHE_TTL = 300000; // 5 mins - free plan is 8/min, we MUST cache longer
+const CACHE_TTL = 300000; // 5 mins
+
+// --- GLOBAL RATE LIMITER: max 1 TwelveData call per 9s = ~6/min, under free 8/min ---
+let lastCallTime = 0;
+let queue = Promise.resolve();
+function queuedCall(fn) {
+  const run = queue.then(async () => {
+    const wait = Math.max(0, 9000 - (Date.now() - lastCallTime));
+    if (wait > 0) await new Promise(r => setTimeout(r, wait));
+    lastCallTime = Date.now();
+    return fn();
+  });
+  queue = run.catch(() => {}); // keep queue alive even if one fails
+  return run;
+}
 
 const PAID_ONLY = ['XAG/USD', 'XAGUSD'];
 
@@ -46,16 +60,15 @@ export async function getCandles(symbol, tf = '15m', outputsize = 100) {
   if (cached && Date.now() - cached.time < CACHE_TTL) return cached.data;
   if (inflight.has(key)) return inflight.get(key);
 
-  const promise = (async () => {
+  const promise = queuedCall(async () => {
     try {
       const res = await axios.get('https://api.twelvedata.com/time_series', {
         params: { symbol: tdSymbol, interval, outputsize: size, apikey: API_KEY, format: 'JSON' },
         timeout: 15000,
       });
       if (res.data.status === 'error' || res.data.code) {
-        // FIX: on ANY error, serve last good data, don't throw 0
         if (lastGood.has(key)) {
-          console.warn(`TwelveData error ${tdSymbol} - serving last good (${res.data.message})`);
+          console.warn(`TwelveData error ${tdSymbol} - serving last good: ${res.data.message}`);
           return lastGood.get(key);
         }
         throw new Error(res.data.message || `TwelveData ${res.data.code}`);
@@ -73,7 +86,6 @@ export async function getCandles(symbol, tf = '15m', outputsize = 100) {
       lastGood.set(key, candles);
       return candles;
     } catch (e) {
-      // FIX: on 429 / network fail, serve stale / last good, never crash to 0
       if (lastGood.has(key)) {
         console.warn(`getCandles failed ${tdSymbol} - serving last good:`, e.response?.data?.message || e.message);
         return lastGood.get(key);
@@ -84,7 +96,8 @@ export async function getCandles(symbol, tf = '15m', outputsize = 100) {
     } finally {
       inflight.delete(key);
     }
-  })();
+  });
+
   inflight.set(key, promise);
   return promise;
 }
