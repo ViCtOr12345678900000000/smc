@@ -1,0 +1,25 @@
+{
+  "minRR": 2,
+  "minScore": 12,
+  "requireSweep": false,
+  "requireDisplacement": true,
+  "requireHTFAlignment": true,
+  "requireFreshZone": true,
+  "maxTradesPerDay": 3,
+  "symbols": [
+    "XAUUSD",
+    "BTCUSD",
+    "ETHUSD",
+    "EURUSD",
+    "GBPUSD",
+    "USDJPY"
+  ],
+  "geminiEnabled": true,
+  "alertsEnabled": true,
+  "alertTelegram": false,
+  "telegramChatId": "",
+  "telegramBotToken": "",
+  "alertOnTesting": true,
+  "alertOnConfirmed": true,
+  "alertOnInvalidated": true
+}
