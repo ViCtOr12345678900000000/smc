@@ -7,6 +7,11 @@ let scannerCache = null;
 let scannerCacheTime = 0;
 const SCANNER_CACHE_TTL = 60000; // 60s
 
+// FIXED: Share one in-flight request
+// App.jsx + Scanner.jsx both call fetchScanner() at the same time.
+// Without this, 2 parallel /api/scanner = 2 x 54s = 108s > 90s timeout = abort
+let scannerInflight = null;
+
 async function fetchWithTimeout(url, opts = {}, ms = 15000) {
   const ctrl = new AbortController();
   const t = setTimeout(() => ctrl.abort(), ms);
@@ -20,18 +25,29 @@ export async function fetchScanner(force = false) {
   if (!force && scannerCache && Date.now() - scannerCacheTime < SCANNER_CACHE_TTL) {
     return scannerCache;
   }
-  // FIXED: Cold scan = 6 symbols x 9s Twelve Data queue = ~60s
-  // Was 15000 (default) -> aborted every time -> OFFLINE
-  // Now 90000 -> waits for backend to finish
-  const r = await fetchWithTimeout(`${BASE}/scanner`, {}, 90000);
-  if (!r.ok) {
-    const txt = await r.text().catch(() => '');
-    throw new Error(`Scanner ${r.status}: ${txt.slice(0, 120)}`);
-  }
-  const data = await r.json();
-  scannerCache = data;
-  scannerCacheTime = Date.now();
-  return data;
+  // If a scan is already running, join it instead of starting a second one
+  if (scannerInflight) return scannerInflight;
+
+  scannerInflight = (async () => {
+    try {
+      // Cold scan = 6 symbols x 9s Twelve Data queue = ~60s
+      // Was 15000 (default) -> aborted every time -> OFFLINE
+      // Now 90000 -> waits for backend to finish
+      const r = await fetchWithTimeout(`${BASE}/scanner`, {}, 90000);
+      if (!r.ok) {
+        const txt = await r.text().catch(() => '');
+        throw new Error(`Scanner ${r.status}: ${txt.slice(0, 120)}`);
+      }
+      const data = await r.json();
+      scannerCache = data;
+      scannerCacheTime = Date.now();
+      return data;
+    } finally {
+      scannerInflight = null;
+    }
+  })();
+
+  return scannerInflight;
 }
 
 export async function fetchAnalysis(symbol, tf = '15m') {

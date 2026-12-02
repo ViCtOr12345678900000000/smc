@@ -3,10 +3,10 @@ import { fetchScanner } from '../lib/api';
 
 function Badge({ children, tone }) {
   const c = {
-    green: 'bg-black text-white border-black',
-    red: 'bg-white text-black border-black',
-    amber: 'bg-zinc-100 text-zinc-800 border-zinc-200',
-    gray: 'bg-zinc-100 text-zinc-500 border-zinc-200',
+    green: 'bg-[#5A7A5A]/10 text-[#5A7A5A] border-[#5A7A5A]/20',
+    red: 'bg-[#8E3B3B]/10 text-[#8E3B3B] border-[#8E3B3B]/20',
+    amber: 'bg-[#C6A664]/15 text-[#A98A4A] border-[#C6A664]/30',
+    gray: 'bg-[#FAF7F2] text-[#6B655A] border-[#E8E0D3]',
   }[tone || 'gray'];
   return <span className={`px-2.5 py-0.5 text-[11px] font-semibold border rounded-full ${c}`}>{children}</span>;
 }
@@ -14,11 +14,9 @@ function Badge({ children, tone }) {
 const ALLOWED = ['XAUUSD', 'BTCUSD', 'ETHUSD', 'EURUSD', 'GBPUSD', 'USDJPY'];
 
 export default function Scanner({ onSelect, selected }) {
-  // FIXED: start EMPTY, not MARKETS mock. Mock was why you saw XAGUSD + fake CONFIRMED
   const [rows, setRows] = useState([]);
-  const [live, setLive] = useState(false);
+  const [status, setStatus] = useState('loading'); // loading | live | offline
   const [error, setError] = useState('');
-  const [loading, setLoading] = useState(true);
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState('All');
 
@@ -50,20 +48,18 @@ export default function Scanner({ onSelect, selected }) {
             scoreLabel: d.score?.label || 'Avoid',
             engine: d,
           })));
-          setLive(true);
+          setStatus('live');
           setError('');
         } else {
+          setStatus('offline');
           setError('Backend returned empty data');
-          setLive(false);
         }
       } catch (e) {
         if (!mounted) return;
         console.error('Scanner fetch failed:', e.message);
-        setLive(false);
+        setStatus('offline');
         setError(e.message);
-        setRows([]); // FIXED: never fall back to mock
-      } finally {
-        if (mounted) setLoading(false);
+        setRows([]);
       }
     };
     load();
@@ -72,36 +68,39 @@ export default function Scanner({ onSelect, selected }) {
   }, []);
 
   const filtered = rows.filter(r => r.symbol.includes(query.toUpperCase()) && (filter === 'All' || r.status === filter));
+  const live = status === 'live';
 
   return (
     <section className="card overflow-hidden !p-0">
-      <div className="flex flex-wrap items-center gap-3 px-5 py-4 border-b border-zinc-200">
-        <h2 className="font-bold tracking-tight text-[15px]">Market Scanner</h2>
-        <span className={`text-[11px] px-3 py-1 rounded-full border font-semibold ${live ? 'bg-black text-white border-black' : 'bg-amber-50 text-amber-700 border-amber-200'}`}>{live ? '● LIVE • Backend' : '○ OFFLINE • Backend not reachable'}</span>
-        {error && <span className="text-[11px] text-red-600 font-medium">{error} — check backend terminal</span>}
-        <input value={query} onChange={e => setQuery(e.target.value)} placeholder="Search..." className="ml-auto bg-zinc-100 rounded-full px-4 py-2 text-[12px] outline-none w-[160px] placeholder:text-zinc-400" />
-        <div className="flex gap-1 bg-zinc-100 rounded-full p-1">{['All', 'CONFIRMED', 'TESTING', 'WAITING', 'INVALIDATED'].map(f => <button key={f} onClick={() => setFilter(f)} className={`px-3 py-1.5 text-[12px] font-medium rounded-full ${filter === f ? 'bg-black text-white' : 'text-zinc-500 hover:text-black'}`}>{f}</button>)}</div>
+      <div className="flex flex-wrap items-center gap-3 px-5 py-4 border-b border-[#E8E0D3]">
+        <h2 className="font-serif font-semibold tracking-tight text-[16px]">Market Scanner</h2>
+        <span className={`text-[11px] px-3 py-1 rounded-full border font-semibold ${status === 'live' ? 'bg-[#5A7A5A]/10 text-[#5A7A5A] border-[#5A7A5A]/20' : status === 'loading' ? 'bg-[#C6A664]/10 text-[#A98A4A] border-[#C6A664]/30' : 'bg-[#8E3B3B]/10 text-[#8E3B3B] border-[#8E3B3B]/20'}`}>
+          {status === 'live' ? '● LIVE • Backend' : status === 'loading' ? '○ CONNECTING • Waiting for first scan (~60s)...' : '○ OFFLINE • Backend not reachable'}
+        </span>
+        {status === 'offline' && error && <span className="text-[11px] text-[#8E3B3B] font-medium">{error} — check backend terminal</span>}
+        <input value={query} onChange={e => setQuery(e.target.value)} placeholder="Search..." className="ml-auto bg-[#FAF7F2] border border-[#E8E0D3] rounded-full px-4 py-2 text-[12px] outline-none w-[160px] placeholder:text-[#A8A094]" />
+        <div className="flex gap-1 bg-[#FAF7F2] border border-[#E8E0D3] rounded-full p-1">{['All', 'CONFIRMED', 'TESTING', 'WAITING', 'INVALIDATED'].map(f => <button key={f} onClick={() => setFilter(f)} className={`px-3 py-1.5 text-[12px] font-medium rounded-full ${filter === f ? 'bg-[#1A1815] text-white' : 'text-[#6B655A] hover:text-[#1A1815]'}`}>{f}</button>)}</div>
       </div>
       <div className="overflow-x-auto">
         <table className="w-full text-[12px] min-w-[900px]">
-          <thead><tr className="text-left text-zinc-400 border-b border-zinc-200 bg-zinc-50/80">{['Instrument', 'Price', '4H Bias', '1H Structure', 'Liquidity', 'Active Zone', '15M Confirm', 'Status', 'Score'].map(h => <th key={h} className="px-5 py-3 font-semibold uppercase tracking-wider text-[11px]">{h}</th>)}</tr></thead>
+          <thead><tr className="text-left text-[#A8A094] border-b border-[#E8E0D3] bg-[#FAF7F2]">{['Instrument', 'Price', '4H Bias', '1H Structure', 'Liquidity', 'Active Zone', '15M Confirm', 'Status', 'Score'].map(h => <th key={h} className="px-5 py-3 font-semibold uppercase tracking-wider text-[11px]">{h}</th>)}</tr></thead>
           <tbody>{filtered.map(m => (
-            <tr key={m.symbol} onClick={() => onSelect(m)} className={`border-b border-zinc-100 hover:bg-zinc-50 cursor-pointer ${selected?.symbol === m.symbol ? 'bg-zinc-50' : ''}`}>
-              <td className="px-5 py-4 font-bold tracking-tight">{m.symbol}</td>
+            <tr key={m.symbol} onClick={() => onSelect(m)} className={`border-b border-[#E8E0D3] hover:bg-[#FAF7F2] cursor-pointer ${selected?.symbol === m.symbol ? 'bg-[#FAF7F2]' : ''}`}>
+              <td className="px-5 py-4 font-serif font-semibold tracking-tight">{m.symbol}</td>
               <td className="px-5 py-4 font-mono tabular font-semibold">{m.price?.toLocaleString()}</td>
               <td className="px-5 py-4"><Badge tone={m.bias4H === 'UPTREND' ? 'green' : m.bias4H === 'DOWNTREND' ? 'red' : 'gray'}>{m.bias4H}</Badge></td>
-              <td className="px-5 py-4 text-zinc-600">{m.structure1H}</td>
-              <td className="px-5 py-4 text-zinc-600">{m.liquidity}</td>
-              <td className="px-5 py-4 text-zinc-600">{m.zone}</td>
+              <td className="px-5 py-4 text-[#6B655A]">{m.structure1H}</td>
+              <td className="px-5 py-4 text-[#6B655A]">{m.liquidity}</td>
+              <td className="px-5 py-4 text-[#6B655A]">{m.zone}</td>
               <td className="px-5 py-4"><Badge tone={m.status === 'CONFIRMED' ? 'green' : m.status === 'TESTING' ? 'amber' : 'gray'}>{m.confirm15M}</Badge></td>
               <td className="px-5 py-4"><Badge tone={m.status === 'CONFIRMED' ? 'green' : m.status === 'TESTING' ? 'amber' : m.status === 'INVALIDATED' ? 'red' : 'gray'}>{m.status}</Badge></td>
-              <td className="px-5 py-4 font-mono font-bold tabular">{m.score}/14</td>
+              <td className="px-5 py-4 font-mono font-semibold tabular">{m.score}/14</td>
             </tr>
           ))}</tbody>
         </table>
       </div>
-      {loading && <div className="p-8 text-center text-zinc-500 text-[13px]">Loading live scanner from backend...</div>}
-      {!loading && filtered.length === 0 && <div className="p-8 text-center text-zinc-500 text-[13px]">{live ? 'No valid setup currently. Monitoring the market for confirmation.' : 'Backend not reachable. Start backend: cd backend → npm run dev'}</div>}
+      {status === 'loading' && <div className="p-8 text-center text-[#6B655A] text-[13px]">Loading live scanner from backend... First scan takes ~50-60s (Twelve Data queue). Please wait, don't refresh.</div>}
+      {status !== 'loading' && filtered.length === 0 && <div className="p-8 text-center text-[#6B655A] text-[13px]">{live ? 'No valid setup currently. Monitoring the market for confirmation.' : 'Backend not reachable. Start backend: cd backend → npm run dev'}</div>}
     </section>
   );
 }
