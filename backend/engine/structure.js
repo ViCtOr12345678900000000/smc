@@ -3,8 +3,7 @@
   const lows = [];
   for (let i = lookback; i < candles.length - lookback; i++) {
     const c = candles[i];
-    let isHigh = true;
-    let isLow = true;
+    let isHigh = true, isLow = true;
     for (let j = 1; j <= lookback; j++) {
       if (candles[i - j].high > c.high || candles[i + j].high > c.high) isHigh = false;
       if (candles[i - j].low < c.low || candles[i + j].low < c.low) isLow = false;
@@ -14,20 +13,24 @@
   }
   return { highs, lows };
 }
+
 export function detectBOS_CHOCH(candles) {
   const { highs, lows } = findSwings(candles, 5);
-  if (highs.length < 2 || lows.length < 2) return { type: "NONE", price: candles[candles.length - 1].close };
+  const close = candles[candles.length - 1].close;
+  const none = { type: "NONE", price: close, valid: false, direction: null };
+  if (highs.length < 2 || lows.length < 2) return none;
   const lastHigh = highs[highs.length - 1].price;
   const prevHigh = highs[highs.length - 2].price;
   const lastLow = lows[lows.length - 1].price;
   const prevLow = lows[lows.length - 2].price;
-  const close = candles[candles.length - 1].close;
-  if (close > lastHigh && lastHigh > prevHigh) return { type: "BOS_BULLISH", price: lastHigh };
-  if (close < lastLow && lastLow < prevLow) return { type: "BOS_BEARISH", price: lastLow };
-  if (close > lastHigh && lastHigh < prevHigh) return { type: "CHOCH_BULLISH", price: lastHigh };
-  if (close < lastLow && lastLow > prevLow) return { type: "CHOCH_BEARISH", price: lastLow };
-  return { type: "NONE", price: close };
+  // Spec 1: BOS must be meaningful break, not wick. Use close beyond level.
+  if (close > lastHigh && lastHigh > prevHigh) return { type: "BOS_BULLISH", price: lastHigh, valid: true, direction: "Bullish" };
+  if (close < lastLow && lastLow < prevLow) return { type: "BOS_BEARISH", price: lastLow, valid: true, direction: "Bearish" };
+  if (close > lastHigh && lastHigh < prevHigh) return { type: "CHOCH_BULLISH", price: lastHigh, valid: true, direction: "Bullish" };
+  if (close < lastLow && lastLow > prevLow) return { type: "CHOCH_BEARISH", price: lastLow, valid: true, direction: "Bearish" };
+  return none;
 }
+
 export function getTrend(candles) {
   if (candles.length < 50) return "Neutral";
   const recent = candles.slice(-50);
