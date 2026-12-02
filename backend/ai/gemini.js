@@ -1,5 +1,16 @@
 import { GoogleGenerativeAI } from '@google/generative-ai';
-const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
+
+// Lazy init — so dotenv / Render env is loaded before we read the key
+let _genAI = null;
+function getClient() {
+  if (!_genAI) {
+    const key = process.env.GEMINI_API_KEY;
+    if (!key) throw new Error('GEMINI_API_KEY missing in env');
+    _genAI = new GoogleGenerativeAI(key);
+  }
+  return _genAI;
+}
+
 const SYSTEM_PROMPT = `Act as an institutional-grade Smart Money Concepts (SMC) trading analyst and quantitative market-structure engineer.
 
 CORE PRINCIPLES:
@@ -29,23 +40,22 @@ NEW ARCHITECTURE — HTF ZONE / LTF ENTRY — THIS OVERRIDES OLD LOGIC:
 `;
 
 export async function interpretWithGemini(engineResult){
-  const model = genAI.getGenerativeModel({ model: 'gemini-3.5-flash-lite', systemInstruction: SYSTEM_PROMPT, generationConfig: { responseMimeType: 'application/json', temperature: 0.1 } });
-  const prompt = `You MUST use ONLY this engine output as ground truth. Do NOT recalculate BOS, CHOCH, OB, FVG, or sweeps. If engine says no BOS, do not invent one. Engine Output: ${JSON.stringify(engineResult, null, 2)} Return STRICT JSON ONLY: {"aiExplanation":"2-3 sentences, institutional tone, mention grade + entry model + confluence + setupLabel","validatedScore":number,"validatedStatus":"WAITING | TESTING | CONFIRMED | INVALIDATED","grade":"A+ | A | B | C","entryModel":"string or null","riskNote":"1 sentence","missingConditions":["..."]} Rules: validatedScore <= engine score. Never inflate. Grade must match validatedScore: 15-16=A+, 13-14=A, 11-12=B, <11=C. If engine is WAITING, validatedStatus must be WAITING. If engine grade is B, validatedStatus must be TESTING, never CONFIRMED. If RR < 2, INVALIDATED. If entryModel is null, validatedStatus cannot be CONFIRMED. PROMPT RULES: Entry TF is ${engineResult.entryTf || engineResult.tf}, Setup TF is ${engineResult.setupTf}. SetupLabel is "${engineResult.setupLabel || ''}". NEVER mention 5m or 15m. NEVER ask for 5m/15m confirmation. If price is NOT in HTF zone (inSetupZone=false), validatedStatus must be TESTING/WAITING, never CONFIRMED. If SL risk is $1-2 or < ATR*0.8, INVALIDATED. If engineResult.invalidation !== engineResult.sl, use sl as invalidation.`;
   try {
+    const genAI = getClient();
+    // FIX: gemini-3.5-flash-lite does NOT exist. Use real model.
+    const model = genAI.getGenerativeModel({ model: 'gemini-2.5-flash', systemInstruction: SYSTEM_PROMPT, generationConfig: { responseMimeType: 'application/json', temperature: 0.1 } });
+    const prompt = `You MUST use ONLY this engine output as ground truth. Do NOT recalculate BOS, CHOCH, OB, FVG, or sweeps. If engine says no BOS, do not invent one. Engine Output: ${JSON.stringify(engineResult, null, 2)} Return STRICT JSON ONLY: {"aiExplanation":"2-3 sentences, institutional tone, mention grade + entry model + confluence + setupLabel","validatedScore":number,"validatedStatus":"WAITING | TESTING | CONFIRMED | INVALIDATED","grade":"A+ | A | B | C","entryModel":"string or null","riskNote":"1 sentence","missingConditions":["..."]} Rules: validatedScore <= engine score. Never inflate. Grade must match validatedScore: 15-16=A+, 13-14=A, 11-12=B, <11=C. If engine is WAITING, validatedStatus must be WAITING. If engine grade is B, validatedStatus must be TESTING, never CONFIRMED. If RR < 2, INVALIDATED. If entryModel is null, validatedStatus cannot be CONFIRMED. PROMPT RULES: Entry TF is ${engineResult.entryTf || engineResult.tf}, Setup TF is ${engineResult.setupTf}. SetupLabel is "${engineResult.setupLabel || ''}". NEVER mention 5m or 15m. NEVER ask for 5m/15m confirmation. If price is NOT in HTF zone (inSetupZone=false), validatedStatus must be TESTING/WAITING, never CONFIRMED. If SL risk is $1-2 or < ATR*0.8, INVALIDATED. If engineResult.invalidation !== engineResult.sl, use sl as invalidation.`;
     const res = await model.generateContent(prompt);
     const text = res.response.text().replace(/```json|```/g, '').trim();
     const parsed = JSON.parse(text);
-    // Safety: never let Gemini inflate grade or resurrect B as CONFIRMED
     if ((parsed.validatedScore ?? 0) > (engineResult.score?.total ?? 0)) parsed.validatedScore = engineResult.score?.total ?? 0;
     if (parsed.grade === 'B' && parsed.validatedStatus === 'CONFIRMED') parsed.validatedStatus = 'TESTING';
     if (engineResult.status === 'WAITING' || engineResult.status === 'INVALIDATED') parsed.validatedStatus = engineResult.status;
-    // PROMPT SAFETY: Gemini cannot confirm if not in HTF zone
     if (engineResult.inSetupZone === false && parsed.validatedStatus === 'CONFIRMED') parsed.validatedStatus = 'TESTING';
-    // PROMPT SAFETY: Gemini cannot use 5m/15m language
     if (parsed.aiExplanation && /5m|15m/i.test(parsed.aiExplanation)) parsed.aiExplanation = parsed.aiExplanation.replace(/5m|15m/gi, engineResult.entryTf || '30m');
-    return parsed;
+    return { ...parsed, source: 'gemini' };
   } catch (e) {
-    console.error('Gemini 3.5 Flash Lite failed, fallback:', e.message);
-    return { aiExplanation: engineResult.explanation || 'Engine analysis only.', validatedScore: engineResult.score?.total ?? 0, validatedStatus: engineResult.status, grade: engineResult.score?.grade || 'C', entryModel: engineResult.entryModel || null, riskNote: `Invalidation: ${engineResult.invalidation}`, missingConditions: engineResult.missingConditions || [] };
+    console.error('Gemini failed, fallback to engine-only:', e.message);
+    return { aiExplanation: engineResult.explanation || 'Engine analysis only.', validatedScore: engineResult.score?.total ?? 0, validatedStatus: engineResult.status, grade: engineResult.score?.grade || 'C', entryModel: engineResult.entryModel || null, riskNote: `Invalidation: ${engineResult.invalidation}`, missingConditions: engineResult.missingConditions || [], source: 'engine-only', geminiError: e.message };
   }
 }
