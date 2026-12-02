@@ -1,78 +1,71 @@
-@import url('https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@500;600;700&family=Manrope:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=EB+Garamond:wght@500;600;700&family=Manrope:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap');
+@import "tailwindcss";
 
-@tailwind base;
-@tailwind components;
-@tailwind utilities;
+@theme {
+  --font-serif: "EB Garamond", Georgia, serif;
+  --font-sans: Manrope, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", monospace;
+  --color-ivory: #FAF7F2;
+  --color-ink: #1A1815;
+  --color-gold: #C6A664;
+  --color-gold-deep: #A98A4A;
+  --color-line: #E8E0D3;
+  --color-burgundy: #8E3B3B;
+  --color-sage: #5A7A5A;
+}
 
 :root {
-  --ivory: #FAF7F2;
-  --ink: #1A1815;
-  --ink-soft: #5C574E;
-  --line: #E8E0D3;
-  --card: #FFFFFF;
-  --gold: #C6A664;
-  --gold-deep: #A98A4A;
-  --burgundy: #8E3B3B;
-  --sage: #5A7A5A;
+  --bg: #FAF7F2;
+  --surface: #FFFFFF;
+  --border: #E8E0D3;
+  --text: #1A1815;
 }
 
 body {
-  background: var(--ivory);
-  color: var(--ink);
+  background: var(--bg);
+  color: var(--text);
   font-family: 'Manrope', system-ui, sans-serif;
   -webkit-font-smoothing: antialiased;
+  letter-spacing: -0.005em;
 }
 
-h1, h2, h3, .serif {
-  font-family: 'Cormorant Garamond', Georgia, serif;
+/* Headings - EB Garamond, true classic book serif */
+h1, h2, h3, .font-bold {
+  font-family: 'EB Garamond', Georgia, serif;
   font-weight: 600;
   letter-spacing: -0.01em;
-  line-height: 1.1;
+  line-height: 1.15;
 }
 
-.font-mono, code {
-  font-family: 'JetBrains Mono', monospace;
+/* Keep small labels / buttons in sans, not serif */
+button, .text-\[11px\], .text-\[10px\], .text-xs {
+  font-family: 'Manrope', system-ui, sans-serif;
+  letter-spacing: 0.02em;
 }
 
-/* Cards - soft, editorial, no harsh black boxes */
-.bg-\[\#0E1114\], .bg-\[\#0B0D10\], .bg-\[\#08090B\], .bg-\[\#12161B\] {
-  background: var(--card) !important;
-  border-color: var(--line) !important;
-  box-shadow: 0 1px 3px rgba(26,24,21,0.04), 0 8px 24px rgba(26,24,21,0.04);
+/* Numbers - JetBrains Mono, tabular */
+.font-mono, .tabular, td:nth-child(2) {
+  font-family: 'JetBrains Mono', monospace !important;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
 }
 
-/* Text - zinc -> warm ink */
-.text-zinc-100 { color: var(--ink) !important; }
-.text-zinc-200 { color: #2A2723 !important; }
-.text-zinc-300 { color: #3D3933 !important; }
-.text-zinc-400 { color: var(--ink-soft) !important; }
-.text-zinc-500 { color: #8A847A !important; }
-.text-zinc-600 { color: #8A847A !important; }
-
-/* Borders */
-.border-\[\#1E2228\], .border-\[\#1A1E24\], .border-\[\#23262D\], .border-\[\#15191F\] {
-  border-color: var(--line) !important;
+/* Premium ivory card - warmer, softer than pure white */
+.card {
+  background: #FFFFFF;
+  border: 1px solid #E8E0D3;
+  border-radius: 18px;
+  box-shadow: 0 1px 2px rgba(26,24,21,0.03), 0 12px 32px rgba(26,24,21,0.04);
 }
 
-/* Buttons / active states - gold, not white */
-.bg-white { background: var(--ink) !important; color: #FAF7F2 !important; }
-.bg-\[\#15191F\] { background: #F1EBDF !important; }
-
-/* Bullish green -> sage, Bearish red -> burgundy, Amber -> gold */
-.text-emerald-400, .text-emerald-500, .bg-emerald-500 { color: var(--sage) !important; }
+/* Elegant overrides - gold / sage / burgundy instead of neon */
+.text-emerald-400, .text-emerald-500 { color: #5A7A5A !important; }
 .bg-emerald-500\/10 { background: rgba(90,122,90,0.08) !important; }
-.border-emerald-500\/20 { border-color: rgba(90,122,90,0.2) !important; }
-.text-rose-400, .text-rose-500 { color: var(--burgundy) !important; }
+.text-rose-400, .text-rose-500 { color: #8E3B3B !important; }
 .bg-rose-500\/10 { background: rgba(142,59,59,0.07) !important; }
-.text-amber-400, .text-amber-200 { color: var(--gold-deep) !important; }
+.text-amber-400, .text-amber-200 { color: #A98A4A !important; }
 .bg-amber-500\/10 { background: rgba(198,166,100,0.12) !important; }
-.border-amber-500\/20 { border-color: rgba(198,166,100,0.3) !important; }
 
-/* Scrollbar - elegant thin */
 ::-webkit-scrollbar { width: 6px; height: 6px; }
 ::-webkit-scrollbar-thumb { background: #D8CFC0; border-radius: 99px; }
 ::-webkit-scrollbar-track { background: transparent; }
-
-/* Inputs */
-input { color: var(--ink); }
-input::placeholder { color: #B0A898; }
