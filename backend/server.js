@@ -20,7 +20,6 @@ const app = express();
 app.use(cors({ origin: true, credentials: true }));
 app.use(express.json());
 
-// Live prices MUST be defined BEFORE routes use it
 const livePrices = new Map();
 const lastTickRun = new Map();
 const TICK_THROTTLE = 60000;
@@ -78,6 +77,29 @@ app.get('/api/candles/:symbol', async (req, res) => {
     res.json(candles);
   } catch (e) {
     res.status(500).json({ error: e.message });
+  }
+});
+
+// --- TEST SAMPLE SETUP ---
+app.get('/api/test-setup', async (req, res) => {
+  try {
+    const sampleEngine = {
+      symbol: 'BTCUSD',
+      timeframe: 'H1',
+      status: 'TESTING',
+      price: 97350,
+      entry: 97350,
+      sl: 96800,
+      tp: 98500,
+      score: { total: 9, max: 14, label: 'Watch' },
+      reason: 'Sample: Trend + BOS + OB + Displacement. Missing sweep + FVG.',
+      id: `SAMPLE-${Date.now()}`,
+    };
+    const alert = await checkAndAlert(sampleEngine);
+    res.json({ ok: true, message: 'Sample sent to Telegram', alert });
+  } catch (e) {
+    console.error('Test-setup error:', e.message);
+    res.json({ ok: false, error: e.message });
   }
 });
 

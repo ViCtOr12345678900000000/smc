@@ -58,3 +58,9 @@ export async function runBacktest(body) {
   if (!r.ok) throw new Error(`Backtest ${r.status}`);
   return r.json();
 }
+
+export async function fetchTestSetup() {
+  const r = await fetchWithTimeout(`${BASE}/test-setup`, {}, 15000);
+  if (!r.ok) throw new Error(`Test-setup ${r.status}`);
+  return r.json();
+}
