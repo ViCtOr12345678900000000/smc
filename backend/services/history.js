@@ -11,6 +11,15 @@ export function getSession(date = new Date()) {
 }
 export function addTrade(trade) {
   const list = getHistory();
+  // DEDUPE: same symbol + entry + direction today = already saved, don't re-add
+  const today = new Date().toISOString().slice(0,10);
+  const exists = list.find(t =>
+    t.symbol === trade.symbol &&
+    Math.abs(Number(t.entry) - Number(trade.entry)) < 0.01 &&
+    t.direction === trade.direction &&
+    t.createdAt?.startsWith(today)
+  );
+  if (exists) return list;
   if (list.find(t => t.id === trade.id)) return list;
   const entry = {
     id: trade.id || `${trade.symbol}-${Date.now()}`,
@@ -52,26 +61,34 @@ export function updateTradeResult(id, result, exitPrice, pnlR, opts = {}) {
   const list = getHistory(); const t = list.find(x => x.id === id);
   if (t) {
     if (result === 'BE' && opts.moveSLToBE) {
-      // BE: SL = Entry, stay OPEN, can still Win later
-      t.sl = t.entry;
-      t.status = 'BE';
-      t.beAt = new Date().toISOString();
-      // result stays OPEN, pnl stays null
+      t.sl = t.entry; t.status = 'BE'; t.beAt = new Date().toISOString();
     } else if (result === 'CANCELLED') {
-      t.result = 'CANCELLED';
-      t.status = 'CANCELLED';
-      t.pnlR = 0;
-      t.rrAchieved = 0;
-      t.cancelledAt = new Date().toISOString();
-      t.closedAt = new Date().toISOString();
+      t.result = 'CANCELLED'; t.status = 'CANCELLED'; t.pnlR = 0; t.rrAchieved = 0;
+      t.cancelledAt = new Date().toISOString(); t.closedAt = new Date().toISOString();
     } else {
       t.result = result; t.exitPrice = exitPrice; t.pnlR = pnlR;
-      t.rrAchieved = pnlR;
-      t.closedAt = new Date().toISOString();
+      t.rrAchieved = pnlR; t.closedAt = new Date().toISOString();
     }
     fs.writeFileSync(FILE, JSON.stringify(list, null, 2));
   }
   return t;
+}
+export function deleteTrade(id) {
+  const list = getHistory();
+  const filtered = list.filter(t => t.id !== id);
+  fs.writeFileSync(FILE, JSON.stringify(filtered, null, 2));
+  return filtered;
+}
+export function deleteDuplicates() {
+  const list = getHistory();
+  const seen = new Set(); const clean = [];
+  for (const t of list) {
+    const key = `${t.symbol}-${t.entry}-${t.direction}-${t.createdAt?.slice(0,10)}`;
+    if (seen.has(key)) continue;
+    seen.add(key); clean.push(t);
+  }
+  fs.writeFileSync(FILE, JSON.stringify(clean, null, 2));
+  return { removed: list.length - clean.length, trades: clean };
 }
 export function getTradesToday(symbol) {
   const today = new Date().toISOString().slice(0, 10);
@@ -83,7 +100,6 @@ export function getTradesForZone(symbol, zoneKey) {
 }
 export function getStats() {
   const list = getHistory();
-  // CANCELLED ignored. BE is still OPEN, not closed. Only WIN/LOSS count.
   const closed = list.filter(t => ['WIN','LOSS'].includes(t.result));
   const wins = closed.filter(t => t.result === 'WIN');
   const losses = closed.filter(t => t.result === 'LOSS');
