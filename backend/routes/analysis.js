@@ -4,7 +4,8 @@ import { getCached, setCached } from '../services/cache.js';
 import { runSMCEngine } from '../engine/index.js';
 import { calcATR, findSRZones } from '../engine/zones.js';
 import { getEMAAlignment, getSession } from '../engine/structure.js';
-import { interpretWithGemini } from '../ai/gemini.js';
+// INTEGRATED FIX 1: was '../ai/gemini.js' (old 3.5 file, never updated) -> now services/gemini.js (2.5-flash)
+import { interpretWithGemini } from '../services/gemini.js';
 import { addTrade } from '../services/history.js';
 import { getSettings } from '../services/settings.js';
 // GOD MODE — must be at top, never inside function
@@ -35,7 +36,8 @@ router.get('/:symbol', async (req, res) => {
   let entryTf = req.query.tf || '1H';
   if (!ALLOWED_ENTRY_TFS.includes(entryTf)) entryTf = '30m';
   const setupTf = SETUP_MAP[entryTf] || '4H';
-  const cacheKey = `${symbol}:${entryTf}:setup-${setupTf}`;
+  // INTEGRATED FIX 3: v2 cache key — busts old engine-only cache
+  const cacheKey = `${symbol}:${entryTf}:setup-${setupTf}:v2`;
   const cached = getCached(cacheKey); if (cached) return res.json({ ...cached, cached: true });
   try {
     const settings = getSettings();
@@ -149,16 +151,13 @@ router.get('/:symbol', async (req, res) => {
       }
     } catch (e) { console.warn('HTF SR failed:', e.message); engineResult.srDaily = []; engineResult.srWeekly = []; engineResult.srPrevious = []; engineResult.srZonesHTF = []; }
 
-    // === GOD MODE — Better than human ===
-    // FIX: session is a string from getSession(), not session.session
+    // === GOD MODE ===
     const sessionName = typeof session === 'string' ? session : (session?.session || session?.name || '');
-    // 1. Max 2 trades / day — stops revenge trading
     const tradesToday = getTradesToday(symbol);
     if (tradesToday.length >= (settings.maxTradesPerDay || 2)) {
       engineResult.status = 'TESTING';
       engineResult.reason = `GOD MODE: Max ${settings.maxTradesPerDay || 2} trades today reached — AI stopped, human would revenge-trade`;
     }
-    // 2. 1 zone = 1 trade — no re-entry
     if (engineResult.status === 'CONFIRMED' && htfZone) {
       const zoneKey = `${htfZone.low.toFixed(2)}-${htfZone.high.toFixed(2)}`;
       const zoneTrades = getTradesForZone(symbol, zoneKey);
@@ -167,7 +166,6 @@ router.get('/:symbol', async (req, res) => {
         engineResult.reason = `GOD MODE: Zone ${zoneKey} already traded — waiting for new zone`;
       }
     }
-    // 3. No Asia unless A+ — human trades Asia and loses
     if (settings.blockAsiaUnlessAPlus && sessionName === 'Asia') {
       const isAPlus = (engineResult.score?.total ?? 0) >= 15;
       const hasSweep = !!engineResult.liquidity?.liquiditySwept;
@@ -176,7 +174,6 @@ router.get('/:symbol', async (req, res) => {
         engineResult.reason = `GOD MODE: Asia session — only A+ + Sweep allowed`;
       }
     }
-    // 4. A+ must have sweep + displacement — human takes A without sweep
     if (engineResult.status === 'CONFIRMED') {
       if (settings.requireSweep && !engineResult.liquidity?.liquiditySwept) {
         engineResult.status = 'TESTING';
@@ -187,7 +184,6 @@ router.get('/:symbol', async (req, res) => {
         engineResult.reason = `GOD MODE: No displacement — waiting for impulse`;
       }
     }
-    // 5. Adaptive TP — human forces 2R into resistance, AI takes what market gives
     if (engineResult.status === 'CONFIRMED' && engineResult.htfSRBlockingZone) {
       const srPrice = engineResult.htfSRBlockingZone.price;
       const distToSR = Math.abs(srPrice - engineResult.entry);
@@ -210,10 +206,14 @@ router.get('/:symbol', async (req, res) => {
     }
     stripFakeLevels(engineResult);
     if (engineResult.status === 'CONFIRMED') addTrade({ ...engineResult, id: `${symbol}-${engineResult.entry}-${Date.now()}`, rulesSnapshot: settings.rulesFrozen ? settings.frozenRules : { minRR: settings.minRR, minScore: settings.minScore, requireSweep: settings.requireSweep, requireDisplacement: settings.requireDisplacement, requireHTFAlignment: settings.requireHTFAlignment, requireFreshZone: settings.requireFreshZone }, mode: settings.mode });
-    if (engineResult.noTrade || (engineResult.status !== 'CONFIRMED' && engineResult.status !== 'TESTING')) { const out = { ...engineResult, mtf: summarizeMTF(mtf), aiExplanation: 'No valid setup. Monitoring for confirmation.', source: 'engine-only' }; setCached(cacheKey, entryTf, out); return res.json(out); }
+
+    // INTEGRATED FIX 2: REMOVED old WAITING early-return that skipped Gemini.
+    // WAITING / INVALIDATED now fall through to Gemini below for explanation.
+    // Only skip Gemini if user turned it OFF.
     if (!settings.geminiEnabled) { const out = { ...engineResult, mtf: summarizeMTF(mtf), aiExplanation: engineResult.explanation, source: 'engine-only (Gemini off)' }; setCached(cacheKey, entryTf, out); return res.json(out); }
     const ai = await interpretWithGemini(engineResult);
-    const out = { ...stripFakeLevels(engineResult), ...ai, mtf: summarizeMTF(mtf), source: 'engine+gemini-3.5-flash-lite' };
+    // INTEGRATED FIX 4: use ai.source (gemini / engine-only + error) — not hardcoded 3.5 string
+    const out = { ...stripFakeLevels(engineResult), ...ai, mtf: summarizeMTF(mtf), source: ai.source || 'engine-only', geminiError: ai.geminiError || null };
     if (out.status !== 'CONFIRMED' && out.status !== 'TESTING') { out.entry = null; out.sl = null; out.tp1 = null; out.tp2 = null; out.entryModel = null; }
     if (!out.score?.grade && engineResult.score?.grade) out.score = { ...out.score, grade: engineResult.score.grade };
     if (!out.grade && engineResult.score?.grade) out.grade = engineResult.score.grade;
