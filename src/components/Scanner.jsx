@@ -13,7 +13,13 @@ function Badge({ children, tone }) {
 
 const ALLOWED = ['XAUUSD', 'BTCUSD', 'ETHUSD', 'EURUSD', 'GBPUSD', 'USDJPY'];
 
-// FIX: Shorten liquidity so it never truncates: "Buy-side Sweep" -> "Buy Sweep"
+// INTEGRATED FIX: Same fmt as App.jsx — was toLocaleString() -> EURUSD 1.08386 showed as 1.084
+const DECIMALS = { XAUUSD: 2, XAGUSD: 2, BTCUSD: 0, ETHUSD: 2, EURUSD: 5, GBPUSD: 5, USDJPY: 3 };
+function fmt(symbol, price) {
+  if (price === null || price === undefined || isNaN(Number(price))) return '—';
+  return Number(price).toFixed(DECIMALS[symbol] ?? 2);
+}
+
 function shortLiquidity(d) {
   const swept = d.liquidity?.swept || '';
   if (/buy/i.test(swept)) return 'Buy Sweep';
@@ -32,9 +38,11 @@ export default function Scanner({ onSelect, selected }) {
 
   useEffect(() => {
     let mounted = true;
-    const load = async () => {
+    const load = async (force = false) => {
       try {
-        const res = await fetchScanner();
+        // INTEGRATED FIX: Was fetchScanner() every 60s but api.js caches 5 min, so flips looked stuck.
+        // Now: first load uses cache (fast), interval passes force=true (fresh scan).
+        const res = await fetchScanner(force);
         const data = Array.isArray(res) ? res : res?.data;
         if (!mounted) return;
         if (data && data.length) {
@@ -76,8 +84,8 @@ export default function Scanner({ onSelect, selected }) {
         setRows([]);
       }
     };
-    load();
-    const t = setInterval(load, 60000);
+    load(false);
+    const t = setInterval(() => load(true), 60000);
     return () => { mounted = false; clearInterval(t); };
   }, []);
 
@@ -96,16 +104,14 @@ export default function Scanner({ onSelect, selected }) {
         <div className="flex gap-1 bg-[#FAF7F2] border border-[#E8E0D3] rounded-full p-1">{['All', 'CONFIRMED', 'TESTING', 'WAITING', 'INVALIDATED'].map(f => <button key={f} onClick={() => setFilter(f)} className={`px-3 py-1.5 text-[12px] font-medium rounded-full whitespace-nowrap ${filter === f ? 'bg-[#1A1815] text-white' : 'text-[#6B655A] hover:text-[#1A1815]'}`}>{f}</button>)}</div>
       </div>
       <div className="overflow-x-auto">
-        {/* FIX: was min-w-[1000px] with wrapping cells -> "Buy-si" cut. Now 1180 + nowrap on liquidity */}
         <table className="w-full text-[12px] min-w-[1180px]">
           <thead><tr className="text-left text-[#A8A094] border-b border-[#E8E0D3] bg-[#FAF7F2]">{['Instrument', 'Price', '4H Bias', '1H Structure', 'Liquidity', 'Active Zone', 'Entry Model', 'Entry Confirm', 'Status', 'Grade', 'Score'].map(h => <th key={h} className="px-5 py-3 font-semibold uppercase tracking-wider text-[11px] whitespace-nowrap">{h}</th>)}</tr></thead>
           <tbody>{filtered.map(m => (
             <tr key={m.symbol} onClick={() => onSelect(m)} className={`border-b border-[#E8E0D3] hover:bg-[#FAF7F2] cursor-pointer ${selected?.symbol === m.symbol ? 'bg-[#FAF7F2]' : ''}`}>
               <td className="px-5 py-4 font-serif font-semibold tracking-tight whitespace-nowrap">{m.symbol}</td>
-              <td className="px-5 py-4 font-mono tabular font-semibold whitespace-nowrap">{m.price?.toLocaleString()}</td>
+              <td className="px-5 py-4 font-mono tabular font-semibold whitespace-nowrap">{fmt(m.symbol, m.price)}</td>
               <td className="px-5 py-4"><Badge tone={m.bias4H === 'UPTREND' ? 'green' : m.bias4H === 'DOWNTREND' ? 'red' : 'gray'}>{m.bias4H}</Badge></td>
               <td className="px-5 py-4 text-[#6B655A] whitespace-nowrap">{m.structure1H}</td>
-              {/* FIX: whitespace-nowrap + title = full value on hover, never "Buy-si" */}
               <td className="px-5 py-4 text-[#6B655A] whitespace-nowrap" title={m.liquidityFull}>{m.liquidity}</td>
               <td className="px-5 py-4 text-[#6B655A] whitespace-nowrap">{m.zone}</td>
               <td className="px-5 py-4 text-[#6B655A] max-w-[160px] truncate" title={m.entryModel}>{m.entryModel}</td>

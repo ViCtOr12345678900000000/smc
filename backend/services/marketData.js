@@ -31,7 +31,7 @@ function toTDInterval(tf) {
   const map = { '15m': '15min', '15min': '15min', '5m': '5min', '5min': '5min', '1m': '1min', '1min': '1min', '30m': '30min', '30min': '30min', '1h': '1h', '60m': '1h', '1hour': '1h', '4h': '4h', '4hour': '4h', '1d': '1day', '1day': '1day', 'daily': '1day', '1w': '1week', '1week': '1week', 'weekly': '1week' };
   return map[t] || t;
 }
-export async function getCandles(symbol, tf = '15m', outputsize = 100) {
+export async function getCandles(symbol, tf = '30m', outputsize = 100) {
   if (!API_KEY) throw new Error('TWELVE_DATA_KEY missing');
   const tdSymbol = toTDSymbol(symbol);
   if (PAID_ONLY.includes(tdSymbol)) throw new Error(`${tdSymbol} requires Grow/Venture plan`);
@@ -63,43 +63,23 @@ export async function getCandles(symbol, tf = '15m', outputsize = 100) {
   return promise;
 }
 export async function getMTFCandles(symbol) {
-  const [m15, h1, h4] = await Promise.all([ getCandles(symbol, '15m', 100), getCandles(symbol, '1h', 100), getCandles(symbol, '4h', 100) ]);
-  return { '15m': m15, '1H': h1, '4H': h4, '1h': h1, '4h': h4 };
+  const [m30, h1, h4] = await Promise.all([ getCandles(symbol, '30m', 100), getCandles(symbol, '1h', 100), getCandles(symbol, '4h', 100) ]);
+  return { '30m': m30, '1H': h1, '4H': h4, '1h': h1, '4h': h4 };
 }
 export async function getHTFSRCandles(symbol) {
   const [daily, weekly] = await Promise.all([ getCandles(symbol, '1D', 200), getCandles(symbol, '1W', 100) ]);
   return { '1D': daily, '1W': weekly };
 }
-
-// NEW: PDH / PDL / PWH / PWL — previous completed candle, NOT current incomplete one
-// Daily: last candle = today (incomplete), previous = yesterday = PDH/PDL
-// Weekly: last candle = this week (incomplete), previous = last week = PWH/PWL
 export async function getPreviousLevels(symbol) {
   const [daily, weekly] = await Promise.all([ getCandles(symbol, '1D', 10), getCandles(symbol, '1W', 10) ]);
   const prevDay = daily.length >= 2 ? daily[daily.length - 2] : null;
   const prevWeek = weekly.length >= 2 ? weekly[weekly.length - 2] : null;
-  return {
-    pdh: prevDay ? prevDay.high : null,
-    pdl: prevDay ? prevDay.low : null,
-    pwh: prevWeek ? prevWeek.high : null,
-    pwl: prevWeek ? prevWeek.low : null,
-    prevDayTime: prevDay ? prevDay.time : null,
-    prevWeekTime: prevWeek ? prevWeek.time : null,
-    // Raw for debugging
-    prevDay,
-    prevWeek,
-  };
+  return { pdh: prevDay ? prevDay.high : null, pdl: prevDay ? prevDay.low : null, pwh: prevWeek ? prevWeek.high : null, pwl: prevWeek ? prevWeek.low : null, prevDayTime: prevDay ? prevDay.time : null, prevWeekTime: prevWeek ? prevWeek.time : null, prevDay, prevWeek };
 }
-
-// NEW: Same levels as SR zones, ready for analysis.js
-// Type is decided by current price: above = RESISTANCE, below = SUPPORT
 export async function getSessionLevels(symbol, currentPrice) {
   const prev = await getPreviousLevels(symbol);
   const zones = [];
-  const mk = (price, tf, source, strength) => {
-    if (price == null) return null;
-    return { price, type: price > currentPrice ? 'RESISTANCE' : 'SUPPORT', touches: 1, strength, tf, source };
-  };
+  const mk = (price, tf, source, strength) => { if (price == null) return null; return { price, type: price > currentPrice ? 'RESISTANCE' : 'SUPPORT', touches: 1, strength, tf, source }; };
   const z1 = mk(prev.pdh, 'PDH', 'PDH', 'Medium'); if (z1) zones.push(z1);
   const z2 = mk(prev.pdl, 'PDL', 'PDL', 'Medium'); if (z2) zones.push(z2);
   const z3 = mk(prev.pwh, 'PWH', 'PWH', 'Strong'); if (z3) zones.push(z3);

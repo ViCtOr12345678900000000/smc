@@ -1,6 +1,14 @@
 import { useEffect, useState, useCallback } from 'react';
 import { fetchHistory, closeHistoryTrade, beHistoryTrade, cancelHistoryTrade, deleteHistoryTrade, cleanHistoryDuplicates } from '../lib/api';
 
+// INTEGRATED FIX: Same fmt as App.jsx / Scanner.jsx
+// Was: raw {t.entry} -> 1.08386 printed as 1.08386 sometimes, 1.08380 trimmed to 1.0838, EURUSD old trades 1.08
+const DECIMALS = { XAUUSD: 2, XAGUSD: 2, BTCUSD: 0, ETHUSD: 2, EURUSD: 5, GBPUSD: 5, USDJPY: 3 };
+function fmt(symbol, price) {
+  if (price === null || price === undefined || price === '' || isNaN(Number(price))) return '—';
+  return Number(price).toFixed(DECIMALS[symbol] ?? 2);
+}
+
 export default function HistoryPage(){
   const [data,setData]=useState({trades:[],stats:{}});
   const [loading,setLoading]=useState(true);
@@ -21,7 +29,6 @@ export default function HistoryPage(){
   useEffect(()=>{ load(); const t=setInterval(load, 30000); return ()=>clearInterval(t); },[load]);
 
   const closeTrade=async(t, result)=>{
-    // FIX: compute R correctly — don't trust t.rr which is often undefined
     const rr = Number(t.rr) || 2;
     const exitPrice = result === 'WIN' ? (t.tp1 ?? t.entry) : (t.sl ?? t.entry);
     const pnlR = result === 'WIN' ? rr : -1;
@@ -55,16 +62,13 @@ export default function HistoryPage(){
     } catch(e){ setError(e.message); }
   };
 
-  // FIX: Normalize each trade — score can be object, number, null, or missing
   const norm = (t)=>{
     const scoreObj = (t.score && typeof t.score === 'object') ? t.score : null;
     const scoreTotal = scoreObj ? (scoreObj.total ?? 0) : (Number(t.score) || Number(t.scoreTotal) || 0);
     const grade = scoreObj ? (scoreObj.grade || t.grade || '') : (t.grade || '');
-    // OPEN = no result yet. CANCELLED / WIN / LOSS / BE are closed, not open.
     const rawResult = (t.result || '').toUpperCase();
     const isOpen = !rawResult || rawResult === 'OPEN';
     const resultLabel = isOpen ? 'OPEN' : rawResult;
-    // Direction fallback: some trades store side / bias
     const direction = t.direction || t.side || t.bias || '—';
     return { ...t, scoreTotal, grade, isOpen, resultLabel, direction };
   };
@@ -74,7 +78,7 @@ export default function HistoryPage(){
 
   return (
     <div className="space-y-4">
-      {error && <div className="p-3 bg-[#8E3B3B]/10 border border-[#8E3B3B]/20 rounded-xl text-[13px] text-[#8E3B3B] font-medium">{error} — Check VITE_API_URL / Render backend is up.</div>}
+      {error && <div className="p-3 bg-[#8E3B3B]/10 border border-[#E8E0D3] rounded-xl text-[13px] text-[#8E3B3B] font-medium">{error} — Check VITE_API_URL / Render backend is up.</div>}
       <div className="grid grid-cols-2 md:grid-cols-5 gap-3">{[['Total',data.stats.total??trades.length],['Open',data.stats.open??openCount],['Closed',data.stats.closed??closedCount],['Win Rate',`${data.stats.winRate??0}%`],['Total R',`${data.stats.totalR??0}R`]].map(([l,v])=>(<div key={l} className="card p-5"><p className="text-[11px] uppercase tracking-[0.12em] text-[#A8A094] font-semibold">{l}</p><p className="font-serif text-[24px] font-semibold tracking-tight mt-1 tabular">{v}</p></div>))}</div>
       <div className="card overflow-hidden !p-0">
         <div className="px-5 py-4 border-b border-[#E8E0D3] flex justify-between items-center gap-3">
@@ -85,8 +89,21 @@ export default function HistoryPage(){
           </div>
         </div>
         <div className="overflow-x-auto">
-        <table className="w-full text-[12px]"><thead><tr className="text-left text-[#A8A094] border-b border-[#E8E0D3] bg-[#FAF7F2]">{['Symbol','Dir','Entry','SL','TP1','Score','Status','Result','Action'].map(h=><th key={h} className="px-5 py-3 text-[11px] uppercase tracking-wider font-semibold">{h}</th>)}</tr></thead>
-        <tbody>{trades.map(t=>(<tr key={t.id} className="border-b border-[#E8E0D3] hover:bg-[#FAF7F2]"><td className="px-5 py-3 font-serif font-semibold">{t.symbol}</td><td className="px-5 py-3">{t.direction}</td><td className="px-5 py-3 font-mono tabular">{t.entry ?? '—'}</td><td className="px-5 py-3 font-mono tabular">{t.sl ?? '—'}{t.beAt ? <span className="ml-1 text-[10px] px-1.5 py-0.5 bg-[#FEF3C7] text-[#92400E] rounded-full font-semibold">BE</span> : null}</td><td className="px-5 py-3 font-mono tabular">{t.tp1 ?? '—'}</td><td className="px-5 py-3 tabular">{t.scoreTotal}/16 {t.grade && <span className="ml-1 text-[10px] px-1.5 py-0.5 bg-[#FAF7F2] border border-[#E8E0D3] rounded-full font-semibold">{t.grade}</span>}</td><td className="px-5 py-3">{t.status}</td><td className="px-5 py-3">{t.resultLabel}</td><td className="px-5 py-3 flex gap-1 flex-wrap">{t.isOpen && <><button disabled={busyId===t.id} onClick={()=>closeTrade(t,'WIN')} className="px-3 py-1 bg-[#5A7A5A] text-white rounded-full text-[11px] font-semibold disabled:opacity-50">Win</button><button disabled={busyId===t.id} onClick={()=>closeTrade(t,'LOSS')} className="px-3 py-1 bg-white text-[#8E3B3B] border border-[#E8E0D3] rounded-full text-[11px] font-semibold disabled:opacity-50">Loss</button>{!t.beAt && <button disabled={busyId===t.id} onClick={()=>beTrade(t.id)} className="px-3 py-1 bg-[#D9A441] text-white rounded-full text-[11px] font-semibold disabled:opacity-50">BE</button>}<button disabled={busyId===t.id} onClick={()=>cancelTrade(t.id)} className="px-3 py-1 bg-[#E8E0D3] text-[#6B655A] rounded-full text-[11px] font-semibold disabled:opacity-50">Cancel</button></>}<button disabled={busyId===t.id} onClick={()=>deleteOne(t.id)} className="px-2 py-1 text-[#A8A094] text-[11px] font-semibold disabled:opacity-50">🗑️</button></td></tr>))}{!loading && trades.length===0 && <tr><td colSpan={9} className="px-5 py-8 text-center text-[#6B655A]">No trades yet. Wait for a CONFIRMED signal — it will auto-save here.</td></tr>}{loading && <tr><td colSpan={9} className="px-5 py-8 text-center text-[#6B655A]">Loading history…</td></tr>}</tbody></table>
+        <table className="w-full text-[12px] min-w-[900px]"><thead><tr className="text-left text-[#A8A094] border-b border-[#E8E0D3] bg-[#FAF7F2]">{['Symbol','Dir','Entry','SL','TP1','Score','Status','Result','Action'].map(h=><th key={h} className="px-5 py-3 text-[11px] uppercase tracking-wider font-semibold whitespace-nowrap">{h}</th>)}</tr></thead>
+        <tbody>{trades.map(t=>(
+          <tr key={t.id} className="border-b border-[#E8E0D3] hover:bg-[#FAF7F2]">
+            <td className="px-5 py-3 font-serif font-semibold whitespace-nowrap">{t.symbol}</td>
+            <td className="px-5 py-3 whitespace-nowrap">{t.direction}</td>
+            {/* INTEGRATED FIX: Was {t.entry ?? '—'} — now fmt(symbol, entry) with full decimals + title for hover */}
+            <td className="px-5 py-3 font-mono tabular whitespace-nowrap" title={`Entry: ${t.entry}`}>{fmt(t.symbol, t.entry)}</td>
+            <td className="px-5 py-3 font-mono tabular whitespace-nowrap" title={`SL: ${t.sl}`}>{fmt(t.symbol, t.sl)}{t.beAt ? <span className="ml-1 text-[10px] px-1.5 py-0.5 bg-[#FEF3C7] text-[#92400E] rounded-full font-semibold">BE</span> : null}</td>
+            <td className="px-5 py-3 font-mono tabular whitespace-nowrap" title={`TP1: ${t.tp1}`}>{fmt(t.symbol, t.tp1)}</td>
+            <td className="px-5 py-3 tabular whitespace-nowrap">{t.scoreTotal}/16 {t.grade && <span className="ml-1 text-[10px] px-1.5 py-0.5 bg-[#FAF7F2] border border-[#E8E0D3] rounded-full font-semibold">{t.grade}</span>}</td>
+            <td className="px-5 py-3 whitespace-nowrap">{t.status}</td>
+            <td className="px-5 py-3 whitespace-nowrap">{t.resultLabel}</td>
+            <td className="px-5 py-3 flex gap-1 flex-wrap">{t.isOpen && <><button disabled={busyId===t.id} onClick={()=>closeTrade(t,'WIN')} className="px-3 py-1 bg-[#5A7A5A] text-white rounded-full text-[11px] font-semibold disabled:opacity-50">Win</button><button disabled={busyId===t.id} onClick={()=>closeTrade(t,'LOSS')} className="px-3 py-1 bg-white text-[#8E3B3B] border border-[#E8E0D3] rounded-full text-[11px] font-semibold disabled:opacity-50">Loss</button>{!t.beAt && <button disabled={busyId===t.id} onClick={()=>beTrade(t.id)} className="px-3 py-1 bg-[#D9A441] text-white rounded-full text-[11px] font-semibold disabled:opacity-50">BE</button>}<button disabled={busyId===t.id} onClick={()=>cancelTrade(t.id)} className="px-3 py-1 bg-[#E8E0D3] text-[#6B655A] rounded-full text-[11px] font-semibold disabled:opacity-50">Cancel</button></>}<button disabled={busyId===t.id} onClick={()=>deleteOne(t.id)} className="px-2 py-1 text-[#A8A094] text-[11px] font-semibold disabled:opacity-50">🗑️</button></td>
+          </tr>
+        ))}{!loading && trades.length===0 && <tr><td colSpan={9} className="px-5 py-8 text-center text-[#6B655A]">No trades yet. Wait for a CONFIRMED signal — it will auto-save here.</td></tr>}{loading && <tr><td colSpan={9} className="px-5 py-8 text-center text-[#6B655A]">Loading history…</td></tr>}</tbody></table>
         </div>
       </div>
     </div>

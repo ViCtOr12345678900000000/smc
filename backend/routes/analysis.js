@@ -4,12 +4,11 @@ import { getCached, setCached } from '../services/cache.js';
 import { runSMCEngine } from '../engine/index.js';
 import { calcATR, findSRZones } from '../engine/zones.js';
 import { getEMAAlignment, getSession } from '../engine/structure.js';
-// INTEGRATED FIX 1: was '../ai/gemini.js' (old 3.5 file, never updated) -> now services/gemini.js (2.5-flash)
 import { interpretWithGemini } from '../services/gemini.js';
 import { addTrade } from '../services/history.js';
 import { getSettings } from '../services/settings.js';
-// GOD MODE — must be at top, never inside function
 import { getTradesToday, getTradesForZone } from '../services/history.js';
+import { decimalsFor, fmt } from '../services/telegram.js';
 
 const router = Router();
 const SYMBOLS = ['XAUUSD','XAGUSD','BTCUSD','ETHUSD','GBPUSD','EURUSD','AUDUSD'];
@@ -30,26 +29,29 @@ function clampScore(score) {
   if (score.total <= 16) return score;
   return { ...score, total: 16, grade: 'A+', label: 'High-quality setup' };
 }
+// INTEGRATED FIX: Tolerance must be ATR-based, not hardcoded ±2
+function inZone(price, zone, atr) {
+  const tol = Math.max(atr * 0.5, 0.0001);
+  return price >= zone.low - tol && price <= zone.high + tol;
+}
 
 router.get('/:symbol', async (req, res) => {
   const symbol = req.params.symbol.toUpperCase();
   let entryTf = req.query.tf || '1H';
   if (!ALLOWED_ENTRY_TFS.includes(entryTf)) entryTf = '30m';
   const setupTf = SETUP_MAP[entryTf] || '4H';
-  // INTEGRATED FIX 3: v2 cache key — busts old engine-only cache
   const cacheKey = `${symbol}:${entryTf}:setup-${setupTf}:v2`;
   const cached = getCached(cacheKey); if (cached) return res.json({ ...cached, cached: true });
   try {
     const settings = getSettings();
+    const dec = decimalsFor(symbol);
 
-    // === 1. HTF SETUP ===
     const setupCandles = await getCandles(symbol, setupTf);
     const setupResult = runSMCEngine(setupCandles, symbol, 'Neutral', setupTf);
     const htfZone = setupResult.orderBlocks?.[0] || null;
     const htfDirection = setupResult.direction;
     const htfScore = setupResult.score;
 
-    // === 2. LTF ENTRY ===
     const candles = await getCandles(symbol, entryTf);
     const mtf = await getMTFCandles(symbol);
     const htfResult = runSMCEngine(mtf['4H'], symbol, 'Neutral', '4H');
@@ -69,7 +71,8 @@ router.get('/:symbol', async (req, res) => {
 
     // === 3. HTF/LTF COMBINE ===
     if (htfZone && htfDirection) {
-      const inHtfZone = engineResult.price >= htfZone.low - 2 && engineResult.price <= htfZone.high + 2;
+      const atrForZone = calcATR(candles, 14);
+      const inHtfZone = inZone(engineResult.price, htfZone, atrForZone);
       engineResult.inSetupZone = inHtfZone;
       engineResult.inHtfZone = inHtfZone;
       if (engineResult.direction !== htfDirection) {
@@ -79,25 +82,25 @@ router.get('/:symbol', async (req, res) => {
       }
       if (!inHtfZone) {
         if (engineResult.status === 'CONFIRMED') engineResult.status = 'TESTING';
-        engineResult.reason = `Waiting for price to reach ${setupTf} ${htfZone.type} ${htfZone.low.toFixed(2)} - ${htfZone.high.toFixed(2)}`;
+        engineResult.reason = `Waiting for price to reach ${setupTf} ${htfZone.type} ${fmt(symbol, htfZone.low)} - ${fmt(symbol, htfZone.high)}`;
       } else if (engineResult.status === 'CONFIRMED' || engineResult.status === 'TESTING') {
         const ltfZone = engineResult.orderBlocks?.[0] || null;
         if (ltfZone) {
           const atr = calcATR(candles, 14);
-          const slBuffer = Math.max(atr * 0.35, 1);
+          const slBuffer = atr * 0.35;
           const entry = ltfZone.midpoint;
           const sl = htfDirection === 'Bullish' ? htfZone.low - slBuffer : htfZone.high + slBuffer;
           const risk = Math.abs(entry - sl);
           const minRisk = atr * 0.8;
           if (risk < minRisk) {
             engineResult.status = 'TESTING';
-            engineResult.reason = `Risk $${risk.toFixed(2)} too small — HTF zone too tight, waiting`;
+            engineResult.reason = `Risk ${fmt(symbol, risk)} too small — HTF zone too tight, waiting`;
           } else {
-            engineResult.entry = +entry.toFixed(2);
-            engineResult.sl = +sl.toFixed(2);
+            engineResult.entry = +entry.toFixed(dec);
+            engineResult.sl = +sl.toFixed(dec);
             engineResult.invalidation = sl;
-            engineResult.tp1 = +(htfDirection === 'Bullish' ? entry + risk * 2 : entry - risk * 2).toFixed(2);
-            engineResult.tp2 = +(htfDirection === 'Bullish' ? entry + risk * 3 : entry - risk * 3).toFixed(2);
+            engineResult.tp1 = +(htfDirection === 'Bullish' ? entry + risk * 2 : entry - risk * 2).toFixed(dec);
+            engineResult.tp2 = +(htfDirection === 'Bullish' ? entry + risk * 3 : entry - risk * 3).toFixed(dec);
             engineResult.rr = 2;
             engineResult.zoneSource = `${setupTf} ${htfZone.type} + ${entryTf} ${ltfZone.type}`;
             engineResult.htfZone = htfZone;
@@ -106,6 +109,14 @@ router.get('/:symbol', async (req, res) => {
           }
         }
       }
+      engineResult.gates = {
+        bos: !!(engineResult.structure?.type && engineResult.structure.type !== 'NONE'),
+        atZone: inHtfZone,
+        displacement: !!engineResult.displacement?.isDisplacement,
+        sweepReversal: !!(engineResult.liquidity?.sweepReversal?.isReversal || engineResult.liquidity?.liquiditySwept),
+        htfSRBlocked: !!engineResult.htfSRBlocked,
+        entryModel: engineResult.entryModel || null,
+      };
     }
 
     if (engineResult.srZones) engineResult.srZones = engineResult.srZones.map(z => ({ ...z, tf: entryTf }));
@@ -143,7 +154,7 @@ router.get('/:symbol', async (req, res) => {
           if (engineResult.direction === 'Bearish' && z.type === 'SUPPORT' && z.price < engineResult.entry && z.price > engineResult.tp1) { blocking = z; break; }
         }
         engineResult.htfSRBlocked = !!blocking; engineResult.htfSRBlockingZone = blocking || null;
-        if (blocking) engineResult.srWarning = `HTF ${blocking.tf} ${blocking.type} ${blocking.price.toFixed(2)} (${blocking.touches}x) blocks TP1 - DO NOT TAKE`;
+        if (blocking) engineResult.srWarning = `HTF ${blocking.tf} ${blocking.type} ${fmt(symbol, blocking.price)} (${blocking.touches}x) blocks TP1 - DO NOT TAKE`;
         else {
           const inFavor = engineResult.srZonesHTF.find(z => (engineResult.direction === 'Bullish' && z.type === 'SUPPORT' && Math.abs(engineResult.entry - z.price) <= calcATR(candles, 14) * 2) || (engineResult.direction === 'Bearish' && z.type === 'RESISTANCE' && Math.abs(engineResult.entry - z.price) <= calcATR(candles, 14) * 2));
           engineResult.htfSRConfluence = !!inFavor; engineResult.htfSRConfluenceZone = inFavor || null;
@@ -151,7 +162,6 @@ router.get('/:symbol', async (req, res) => {
       }
     } catch (e) { console.warn('HTF SR failed:', e.message); engineResult.srDaily = []; engineResult.srWeekly = []; engineResult.srPrevious = []; engineResult.srZonesHTF = []; }
 
-    // === GOD MODE ===
     const sessionName = typeof session === 'string' ? session : (session?.session || session?.name || '');
     const tradesToday = getTradesToday(symbol);
     if (tradesToday.length >= (settings.maxTradesPerDay || 2)) {
@@ -159,7 +169,7 @@ router.get('/:symbol', async (req, res) => {
       engineResult.reason = `GOD MODE: Max ${settings.maxTradesPerDay || 2} trades today reached — AI stopped, human would revenge-trade`;
     }
     if (engineResult.status === 'CONFIRMED' && htfZone) {
-      const zoneKey = `${htfZone.low.toFixed(2)}-${htfZone.high.toFixed(2)}`;
+      const zoneKey = `${htfZone.low.toFixed(dec)}-${htfZone.high.toFixed(dec)}`;
       const zoneTrades = getTradesForZone(symbol, zoneKey);
       if (zoneTrades.length >= 1) {
         engineResult.status = 'TESTING';
@@ -189,10 +199,10 @@ router.get('/:symbol', async (req, res) => {
       const distToSR = Math.abs(srPrice - engineResult.entry);
       const risk = Math.abs(engineResult.entry - engineResult.sl);
       if (risk > 0 && distToSR / risk < 2.5 && distToSR / risk >= 1.5) {
-        engineResult.tp1 = +(engineResult.direction === 'Bullish' ? engineResult.entry + distToSR * 0.85 : engineResult.entry - distToSR * 0.85).toFixed(2);
+        engineResult.tp1 = +(engineResult.direction === 'Bullish' ? engineResult.entry + distToSR * 0.85 : engineResult.entry - distToSR * 0.85).toFixed(dec);
         engineResult.rr = +((Math.abs(engineResult.tp1 - engineResult.entry) / risk).toFixed(2));
         engineResult.adaptiveTP = true;
-        engineResult.reason = `GOD MODE: Adaptive TP — HTF SR at ${srPrice}, taking ${engineResult.rr}R instead of forcing 2.5R`;
+        engineResult.reason = `GOD MODE: Adaptive TP — HTF SR at ${fmt(symbol, srPrice)}, taking ${engineResult.rr}R instead of forcing 2.5R`;
       }
     }
 
@@ -207,18 +217,16 @@ router.get('/:symbol', async (req, res) => {
     stripFakeLevels(engineResult);
     if (engineResult.status === 'CONFIRMED') addTrade({ ...engineResult, id: `${symbol}-${engineResult.entry}-${Date.now()}`, rulesSnapshot: settings.rulesFrozen ? settings.frozenRules : { minRR: settings.minRR, minScore: settings.minScore, requireSweep: settings.requireSweep, requireDisplacement: settings.requireDisplacement, requireHTFAlignment: settings.requireHTFAlignment, requireFreshZone: settings.requireFreshZone }, mode: settings.mode });
 
-    // INTEGRATED FIX 2: REMOVED old WAITING early-return that skipped Gemini.
-    // WAITING / INVALIDATED now fall through to Gemini below for explanation.
-    // Only skip Gemini if user turned it OFF.
     if (!settings.geminiEnabled) { const out = { ...engineResult, mtf: summarizeMTF(mtf), aiExplanation: engineResult.explanation, source: 'engine-only (Gemini off)' }; setCached(cacheKey, entryTf, out); return res.json(out); }
     const ai = await interpretWithGemini(engineResult);
-    // INTEGRATED FIX 4: use ai.source (gemini / engine-only + error) — not hardcoded 3.5 string
     const out = { ...stripFakeLevels(engineResult), ...ai, mtf: summarizeMTF(mtf), source: ai.source || 'engine-only', geminiError: ai.geminiError || null };
     if (out.status !== 'CONFIRMED' && out.status !== 'TESTING') { out.entry = null; out.sl = null; out.tp1 = null; out.tp2 = null; out.entryModel = null; }
     if (!out.score?.grade && engineResult.score?.grade) out.score = { ...out.score, grade: engineResult.score.grade };
     if (!out.grade && engineResult.score?.grade) out.grade = engineResult.score.grade;
     if (out.score) out.score = clampScore(out.score);
     out.tf = entryTf; out.entryTf = entryTf; out.setupTf = setupTf; out.setupLabel = engineResult.setupLabel; out.selectedTF = entryTf;
+    // INTEGRATED FIX: Gemini must not drop gates — restore them if ai overwrote
+    if (engineResult.gates) out.gates = { ...engineResult.gates, htfSRBlocked: !!out.htfSRBlocked };
     if (out.srZones) out.srZones = out.srZones.map(z => ({ ...z, tf: entryTf }));
     setCached(cacheKey, entryTf, out); res.json(out);
   } catch (e) { console.error(e); res.status(500).json({ error: e.message }); }

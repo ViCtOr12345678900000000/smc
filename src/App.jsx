@@ -13,6 +13,14 @@ import { fetchScanner, fetchHistory } from './lib/api';
 
 const NAV = [{ id: 'overview', label: 'Overview', icon: LayoutDashboard }, { id: 'scanner', label: 'Market Scanner', icon: ScanSearch }, { id: 'live', label: 'Live Analysis', icon: CandlestickChart }, { id: 'signals', label: 'Trade Signals', icon: Zap }, { id: 'backtest', label: 'Strategy Backtesting', icon: History }, { id: 'history', label: 'Trade History', icon: History }, { id: 'analytics', label: 'Performance Analytics', icon: BarChart3 }, { id: 'settings', label: 'Settings', icon: Settings }];
 
+// INTEGRATED FIX: Frontend fmt — was .toFixed(2) everywhere in App.jsx
+// EURUSD 1.08386 -> 1.08, USDJPY 168.785 -> 168.79. Now per-symbol.
+const DECIMALS = { XAUUSD: 2, XAGUSD: 2, BTCUSD: 0, ETHUSD: 2, EURUSD: 5, GBPUSD: 5, USDJPY: 3 };
+function fmt(symbol, price) {
+  if (price === null || price === undefined || isNaN(Number(price))) return '—';
+  return Number(price).toFixed(DECIMALS[symbol] ?? 2);
+}
+
 function Badge({ children, tone }) {
   const c = { green: 'bg-[#5A7A5A]/10 text-[#5A7A5A] border-[#5A7A5A]/20', red: 'bg-[#8E3B3B]/10 text-[#8E3B3B] border-[#8E3B3B]/20', amber: 'bg-[#C6A664]/15 text-[#A98A4A] border-[#C6A664]/30', gray: 'bg-[#FAF7F2] text-[#6B655A] border-[#E8E0D3]' }[tone || 'gray'];
   return <span className={`px-2.5 py-0.5 text-[11px] font-semibold border rounded-full whitespace-nowrap ${c}`}>{children}</span>;
@@ -22,14 +30,14 @@ export default function App() {
   const [page, setPage] = useState('overview');
   const [menuOpen, setMenuOpen] = useState(false);
   const [selected, setSelected] = useState({ symbol: 'XAUUSD', price: 2648 });
-  // FIX 1: 30m default — 15m is blocked by backend
   const [tf, setTf] = useState('30m');
   const { data, loading, live } = useLiveAnalysis(selected.symbol, tf);
 
-  // FIX 2: Only CONFIRMED + entry counts as signal. TESTING shows reason, not Entry/SL/TP.
   const isLegit = data?.status === 'CONFIRMED' || data?.status === 'TESTING';
   const signals = data && data.status === 'CONFIRMED' && data.entry ? [data] : [];
   const hasSignal = signals.length > 0;
+  // INTEGRATED FIX: Show TESTING / high-score WAITING instead of blank "No signal"
+  const showTesting = data && (data.status === 'TESTING' || (data.status === 'WAITING' && (data.score?.total ?? 0) >= 12));
 
   const [scannerRows, setScannerRows] = useState([]);
   const [history, setHistory] = useState([]);
@@ -40,7 +48,6 @@ export default function App() {
       try { const res = await fetchScanner(); setScannerRows(Array.isArray(res) ? res : res?.data || []); } catch {}
       try {
         const h = await fetchHistory();
-        // FIX 3: fetchHistory returns { trades, stats }, not array
         const trades = Array.isArray(h) ? h : (h?.trades || h?.data || []);
         setHistory(trades);
         if (h?.stats) setHistoryStats(h.stats);
@@ -54,12 +61,9 @@ export default function App() {
   const go = (id) => { setPage(id); setMenuOpen(false); };
   const activeCount = scannerRows.filter(r => r.status === 'TESTING' || r.status === 'CONFIRMED').length;
   const confirmedCount = scannerRows.filter(r => r.status === 'CONFIRMED').length;
-  // FIX 4: Use backend stats when available, fallback to local calc. CANCELLED ignored.
   const wins = historyStats.wins ?? history.filter(t => t.result === 'WIN').length;
   const totalTrades = historyStats.closed ?? history.filter(t => ['WIN','LOSS'].includes(t.result)).length;
   const wrLabel = totalTrades > 0 ? `${((wins / totalTrades) * 100).toFixed(1)}% WR` : 'No live trades yet';
-  // INTEGRATED FIX: Avg RR was reading r.rr only, scanner rows store it in r.engine.rr / r.rr
-  // Was: scannerRows.filter(r => typeof r.rr === 'number'... ) -> always empty -> "—"
   const rrs = scannerRows.map(r => Number(r.rr ?? r.engine?.rr ?? 0)).filter(v => v > 0);
   const avgRR = rrs.length ? `${(rrs.reduce((a, b) => a + b, 0) / rrs.length).toFixed(2)}R` : '—';
   const bullCount = scannerRows.filter(r => r.trend === 'Bullish').length;
@@ -130,7 +134,6 @@ export default function App() {
           {(page === 'overview' || page === 'scanner' || page === 'live' || page === 'signals') && (<>
             <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
               {stats.map(([l, v, s]) => (
-                // INTEGRATED FIX: was "card p-4 sm:p-5" -> value clipped on small screens, now min-w-0 + nowrap + truncate
                 <div key={l} className="card p-4 sm:p-5 min-w-0 overflow-hidden"><p className="text-[11px] uppercase tracking-[0.12em] text-[#A8A094] font-semibold truncate">{l}</p><p className="font-serif text-[26px] sm:text-[28px] font-semibold tracking-tight mt-2 tabular whitespace-nowrap">{v}</p><p className="text-[12px] text-[#6B655A] mt-1 truncate">{s}</p></div>
               ))}
             </div>
@@ -155,12 +158,12 @@ export default function App() {
 
                 <div className="card p-5"><h3 className="font-serif font-semibold tracking-tight text-[15px]">Support / Resistance</h3>
                   {isLegit && data?.htfSRBlocked && (<div className="mt-3 p-3 bg-red-50 border border-red-200 rounded-xl text-[12px] text-red-700">⛔ {data.srWarning || 'HTF SR blocks TP - DO NOT TAKE'}</div>)}
-                  {isLegit && data?.srConfluence?.atSR && (<div className="mt-3 p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-[12px] text-emerald-700">★ SR + OB Confluence: {data.srConfluence.type} {data.srConfluence.zone?.price?.toFixed(2)} ({data.srConfluence.touches}x {data.srConfluence.strength})</div>)}
+                  {isLegit && data?.srConfluence?.atSR && (<div className="mt-3 p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-[12px] text-emerald-700">★ SR + OB Confluence: {data.srConfluence.type} {fmt(selected.symbol, data.srConfluence.zone?.price)} ({data.srConfluence.touches}x {data.srConfluence.strength})</div>)}
                   {isLegit && data?.srRejection?.rejected && (<div className="mt-3 p-3 bg-blue-50 border border-blue-200 rounded-xl text-[12px] text-blue-700">↩ {data.srRejection.reason}</div>)}
                   <div className="mt-4 space-y-2">
-                    {(data?.srWeekly || []).map((z, i) => (<div key={`w-${i}`} className="flex justify-between text-[12px]"><span className="text-purple-600 font-medium">Weekly {z.type}</span><span className="font-mono tabular">{z.price.toFixed(2)} • {z.touches}x • {z.strength}</span></div>))}
-                    {(data?.srDaily || []).map((z, i) => (<div key={`d-${i}`} className="flex justify-between text-[12px]"><span className="text-orange-600 font-medium">Daily {z.type}</span><span className="font-mono tabular">{z.price.toFixed(2)} • {z.touches}x • {z.strength}</span></div>))}
-                    {(data?.srZones || []).map((z, i) => (<div key={`m-${i}`} className="flex justify-between text-[12px]"><span className="text-zinc-600 font-medium">30m {z.type}</span><span className="font-mono tabular">{z.price.toFixed(2)} • {z.touches}x • {z.strength}</span></div>))}
+                    {(data?.srWeekly || []).map((z, i) => (<div key={`w-${i}`} className="flex justify-between text-[12px]"><span className="text-purple-600 font-medium">Weekly {z.type}</span><span className="font-mono tabular">{fmt(selected.symbol, z.price)} • {z.touches}x • {z.strength}</span></div>))}
+                    {(data?.srDaily || []).map((z, i) => (<div key={`d-${i}`} className="flex justify-between text-[12px]"><span className="text-orange-600 font-medium">Daily {z.type}</span><span className="font-mono tabular">{fmt(selected.symbol, z.price)} • {z.touches}x • {z.strength}</span></div>))}
+                    {(data?.srZones || []).map((z, i) => (<div key={`m-${i}`} className="flex justify-between text-[12px]"><span className="text-zinc-600 font-medium">30m {z.type}</span><span className="font-mono tabular">{fmt(selected.symbol, z.price)} • {z.touches}x • {z.strength}</span></div>))}
                     {!(data?.srZones?.length || data?.srDaily?.length || data?.srWeekly?.length) && <p className="text-[12px] text-[#6B655A]">No SR zones yet — loading...</p>}
                   </div>
                 </div>
@@ -170,11 +173,29 @@ export default function App() {
             <div className="grid lg:grid-cols-[1fr_380px] gap-4">
               <div className="space-y-3 min-w-0">
                 <h2 className="font-serif font-semibold tracking-tight text-[17px] sm:text-[18px]">AI Trade Signals — Gemini 2.5 Flash</h2>
-                {!hasSignal && <div className="card p-6 sm:p-8 text-center"><p className="font-serif font-semibold text-[16px]">No valid setup currently. Monitoring the market for confirmation.</p><p className="text-[12px] text-[#6B655A] mt-2">{data?.reason || 'Engine is monitoring. Gemini only runs when engine finds TESTING / CONFIRMED.'}</p><p className="text-[11px] text-[#A8A094] mt-2 tabular">Status: {data?.status} • Score: {data?.score?.total ?? 0}/16 • Source: {data?.source || '—'}</p></div>}
+                {!hasSignal && (
+                  <div className="card p-6 sm:p-8 text-center">
+                    <p className="font-serif font-semibold text-[16px]">
+                      {showTesting ? `High Score (${data?.score?.total}/16) — Waiting for Entry` : 'No valid setup currently. Monitoring the market for confirmation.'}
+                    </p>
+                    <p className="text-[12px] text-[#6B655A] mt-2">{data?.reason || 'Engine is monitoring. Gemini only runs when engine finds TESTING / CONFIRMED.'}</p>
+                    {data?.gates && (
+                      <div className="mt-4 text-left max-w-[420px] mx-auto space-y-1.5 text-[12px]">
+                        <div className="flex justify-between"><span>BOS / CHoCH</span><span>{data.gates.bos ? '✅ Pass' : '❌ Fail'}</span></div>
+                        <div className="flex justify-between"><span>Price at HTF Zone</span><span>{data.gates.atZone ? '✅ Pass' : '❌ Fail — waiting for retracement'}</span></div>
+                        <div className="flex justify-between"><span>Displacement</span><span>{data.gates.displacement ? '✅ Pass' : '❌ Fail'}</span></div>
+                        <div className="flex justify-between"><span>Sweep + Reversal</span><span>{data.gates.sweepReversal ? '✅ Pass' : '❌ Fail'}</span></div>
+                        <div className="flex justify-between"><span>HTF SR Blocks TP</span><span>{data.gates.htfSRBlocked ? '⛔ BLOCKED' : '✅ Clear'}</span></div>
+                        <div className="flex justify-between"><span>Entry Model</span><span>{data.gates.entryModel || '—'}</span></div>
+                      </div>
+                    )}
+                    <p className="text-[11px] text-[#A8A094] mt-2 tabular">Status: {data?.status} • Score: {data?.score?.total ?? 0}/16 • Source: {data?.source || '—'}</p>
+                  </div>
+                )}
                 {hasSignal && signals.map(s => (
                   <div key={s.symbol} className="card p-4 sm:p-5 !border-[#1A1815] border-2">
                     <div className="flex flex-wrap gap-2 justify-between"><div className="flex items-center gap-2 flex-wrap"><span className="font-serif font-semibold">{s.symbol}</span><Badge tone={s.direction === 'Bullish' ? 'green' : 'red'}>{s.direction === 'Bullish' ? 'LONG' : 'SHORT'}</Badge><Badge tone="green">{s.validatedStatus || s.status}</Badge>{s.srConfluence?.atSR && <Badge tone="amber">★ SR Confluence</Badge>}</div><span className="text-[11px] text-[#A8A094]">{s.source}</span></div>
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-4 text-[12px]"><div><p className="text-[#A8A094]">Entry</p><p className="font-mono font-semibold tabular mt-0.5">{s.entry}</p></div><div><p className="text-[#A8A094]">SL</p><p className="font-mono font-semibold tabular mt-0.5">{s.sl}</p></div><div><p className="text-[#A8A094]">TP1 / TP2</p><p className="font-mono font-semibold tabular mt-0.5">{s.tp1} / {s.tp2}</p></div><div><p className="text-[#A8A094]">R:R • Score</p><p className="font-mono font-semibold tabular mt-0.5">{s.rr}R • {s.validatedScore ?? s.score?.total}/16</p></div></div>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-4 text-[12px]"><div><p className="text-[#A8A094]">Entry</p><p className="font-mono font-semibold tabular mt-0.5">{fmt(s.symbol, s.entry)}</p></div><div><p className="text-[#A8A094]">SL</p><p className="font-mono font-semibold tabular mt-0.5">{fmt(s.symbol, s.sl)}</p></div><div><p className="text-[#A8A094]">TP1 / TP2</p><p className="font-mono font-semibold tabular mt-0.5">{fmt(s.symbol, s.tp1)} / {fmt(s.symbol, s.tp2)}</p></div><div><p className="text-[#A8A094]">R:R • Score</p><p className="font-mono font-semibold tabular mt-0.5">{s.rr}R • {s.validatedScore ?? s.score?.total}/16</p></div></div>
                     <p className="text-[13px] text-[#3A352E] mt-4 leading-relaxed">{s.aiExplanation || s.explanation}</p>
                     <p className="text-[11px] text-[#A98A4A] mt-2">{s.riskNote}</p>
                     <p className="text-[11px] text-[#A8A094] mt-1">Analysis only, not a recommendation.</p>
@@ -184,7 +205,7 @@ export default function App() {
               <div className="space-y-4">
                 {data?.score && <QualityScore q={{ ...data.score.breakdown, total: data.score.total }} />}
                 <div className="card p-5"><h3 className="font-serif font-semibold tracking-tight text-[15px]">SMC Breakdown — {selected.symbol}</h3>
-                  {[['Market Structure', [{ label: `${data?.structure?.type || '—'} ${data?.structure?.direction || ''}`, ok: !!data?.structure?.valid }, { label: `Trend: ${data?.trend || '—'}`, ok: data?.trend !== 'RANGE' }]], ['Liquidity', [{ label: `Swept: ${data?.liquidity?.swept || 'None'}`, ok: !!data?.liquidity?.swept }, { label: `Equal Highs: ${data?.liquidity?.equalHighs?.length || 0}`, ok: true }]], ['Institutional Zones', [{ label: `OB: ${data?.orderBlocks?.[0]?.type || 'None'}`, ok: !!data?.orderBlocks?.length }, { label: `FVG: ${data?.fvgs?.length || 0} active`, ok: !!data?.fvgs?.length }]], ['Support / Resistance', [{ label: isLegit && data?.srConfluence?.atSR ? `★ OB at ${data.srConfluence.type} ${data.srConfluence.zone?.price?.toFixed(2)} (${data.srConfluence.touches}x)` : 'OB not at SR', ok: !!(isLegit && data?.srConfluence?.atSR) }, { label: isLegit && data?.srRejection?.rejected ? `↩ Rejected from SR: ${data.srRejection.reason}` : 'No SR rejection', ok: !!(isLegit && data?.srRejection?.rejected) }, { label: isLegit && data?.htfSRBlocked ? `⛔ HTF SR blocks TP: ${data.htfSRBlockingZone?.tf} ${data.htfSRBlockingZone?.price?.toFixed(2)}` : 'HTF SR clear - TP not blocked', ok: !(isLegit && data?.htfSRBlocked) }]], ['Confirmation', [{ label: `Displacement: ${data?.displacement?.isDisplacement ? 'Yes' : 'No'}`, ok: !!data?.displacement?.isDisplacement }, { label: `Engulfing: ${data?.engulfing?.type || 'None'}`, ok: !!data?.engulfing?.type }, { label: `Rejection`, ok: !!(data?.rejection?.bullish || data?.rejection?.bearish || (isLegit && data?.srRejection?.rejected)) }]],].map(([title, arr]) => (
+                  {[['Market Structure', [{ label: `${data?.structure?.type || '—'} ${data?.structure?.direction || ''}`, ok: !!data?.structure?.valid }, { label: `Trend: ${data?.trend || '—'}`, ok: data?.trend !== 'RANGE' }]], ['Liquidity', [{ label: `Swept: ${data?.liquidity?.swept || 'None'}`, ok: !!data?.liquidity?.swept }, { label: `Equal Highs: ${data?.liquidity?.equalHighs?.length || 0}`, ok: true }]], ['Institutional Zones', [{ label: `OB: ${data?.orderBlocks?.[0]?.type || 'None'}`, ok: !!data?.orderBlocks?.length }, { label: `FVG: ${data?.fvgs?.length || 0} active`, ok: !!data?.fvgs?.length }]], ['Support / Resistance', [{ label: isLegit && data?.srConfluence?.atSR ? `★ OB at ${data.srConfluence.type} ${fmt(selected.symbol, data.srConfluence.zone?.price)} (${data.srConfluence.touches}x)` : 'OB not at SR', ok: !!(isLegit && data?.srConfluence?.atSR) }, { label: isLegit && data?.srRejection?.rejected ? `↩ Rejected from SR: ${data.srRejection.reason}` : 'No SR rejection', ok: !!(isLegit && data?.srRejection?.rejected) }, { label: isLegit && data?.htfSRBlocked ? `⛔ HTF SR blocks TP: ${data.htfSRBlockingZone?.tf} ${fmt(selected.symbol, data.htfSRBlockingZone?.price)}` : 'HTF SR clear - TP not blocked', ok: !(isLegit && data?.htfSRBlocked) }]], ['Confirmation', [{ label: `Displacement: ${data?.displacement?.isDisplacement ? 'Yes' : 'No'}`, ok: !!data?.displacement?.isDisplacement }, { label: `Engulfing: ${data?.engulfing?.type || 'None'}`, ok: !!data?.engulfing?.type }, { label: `Rejection`, ok: !!(data?.rejection?.bullish || data?.rejection?.bearish || (isLegit && data?.srRejection?.rejected)) }]],].map(([title, arr]) => (
                     <div key={title} className="mt-5"><p className="text-[11px] uppercase tracking-wider text-[#A8A094] font-semibold">{title}</p><div className="mt-2.5 space-y-2">{arr.map(i => (<div key={i.label} className="flex items-center gap-2 text-[12px]">{i.ok ? <Check size={14} className="text-[#1A1815]" /> : <X size={14} className="text-[#D8CFC0]" />}<span className={i.ok ? 'text-[#1A1815]' : 'text-[#A8A094]'}>{i.label}</span></div>))}</div></div>
                   ))}
                   <div className="mt-5 flex gap-2 p-3 bg-[#FAF7F2] border border-[#E8E0D3] rounded-xl text-[11px] text-[#6B655A]"><AlertTriangle size={14} className="shrink-0" /> Live engine + Gemini 2.5 Flash. Not a trade recommendation. Validate with risk management.</div>
