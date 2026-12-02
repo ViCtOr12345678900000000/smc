@@ -20,7 +20,10 @@ export async function fetchScanner(force = false) {
   if (!force && scannerCache && Date.now() - scannerCacheTime < SCANNER_CACHE_TTL) {
     return scannerCache;
   }
-  const r = await fetchWithTimeout(`${BASE}/scanner`);
+  // FIXED: Cold scan = 6 symbols x 9s Twelve Data queue = ~60s
+  // Was 15000 (default) -> aborted every time -> OFFLINE
+  // Now 90000 -> waits for backend to finish
+  const r = await fetchWithTimeout(`${BASE}/scanner`, {}, 90000);
   if (!r.ok) {
     const txt = await r.text().catch(() => '');
     throw new Error(`Scanner ${r.status}: ${txt.slice(0, 120)}`);
@@ -32,7 +35,8 @@ export async function fetchScanner(force = false) {
 }
 
 export async function fetchAnalysis(symbol, tf = '15m') {
-  const r = await fetchWithTimeout(`${BASE}/analysis/${symbol}?tf=${tf}`);
+  // Analysis can also hit the 9s queue + MTF (3 timeframes)
+  const r = await fetchWithTimeout(`${BASE}/analysis/${symbol}?tf=${tf}`, {}, 90000);
   if (!r.ok) throw new Error(`Analysis ${r.status}`);
   return r.json();
 }
@@ -60,11 +64,12 @@ export async function saveSettings(s) {
 }
 
 export async function runBacktest(body) {
+  // Backtest replays 500 candles, can take >30s on cold cache
   const r = await fetchWithTimeout(`${BASE}/backtest`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
-  }, 30000);
+  }, 90000);
   if (!r.ok) throw new Error(`Backtest ${r.status}`);
   return r.json();
 }
