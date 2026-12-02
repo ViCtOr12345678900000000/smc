@@ -83,4 +83,4 @@ export function runSMCEngine(candles, symbol = 'XAUUSD', htfBias = 'Bullish') {
   const statusInfo = determineStatus({ inZone, rejection: rejection.bullish || rejection.bearish, engulfing: engulfing.bullish || engulfing.bearish, displacement: displacement.isDisplacement, score, invalidationPrice, currentPrice, direction });
   if (statusInfo.status === 'CONFIRMED' && rr < 2) { statusInfo.status = 'INVALIDATED'; statusInfo.reason = `RR ${rr.toFixed(2)} < 2.0 - rejected`; }
   return { symbol, price: currentPrice, trend, structure, liquidity, orderBlocks, breakers, fvgs, ifvgs, displacement, engulfing, rejection, direction, entry: +entry.toFixed(2), sl: +sl.toFixed(2), tp1: +tp1.toFixed(2), tp2: +tp2.toFixed(2), rr: +rr.toFixed(2), invalidation: invalidationPrice, inZone, score, status: statusInfo.status, reason: statusInfo.reason, missingConditions: statusInfo.missing || [], noTrade: statusInfo.status !== 'CONFIRMED', zoneSource, explanation: statusInfo.status === 'CONFIRMED' ? `${direction} ${structure?.type} with displacement, swept ${liquidity.swept || 'no'} liquidity, mitigated ${activeOB.type} + FVG.` : `Not confirmed: ${statusInfo.reason}` };
-}
+} 
