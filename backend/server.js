@@ -42,7 +42,6 @@ app.get('/api/scanner', async (req, res) => {
     for (const symbol of settings.symbols) {
       try {
         const candles = await getCandles(symbol, '15m', 100);
-        console.log(`  ${symbol}: ${candles.length} candles`);
         if (livePrices.has(symbol) && candles.length > 0) {
           candles[candles.length - 1] = { ...candles[candles.length - 1], close: livePrices.get(symbol) };
         }
@@ -55,7 +54,6 @@ app.get('/api/scanner', async (req, res) => {
     }
     res.json({ data: results, source: 'live', timestamp: Date.now() });
   } catch (e) {
-    console.error('Scanner fatal:', e.message);
     res.status(500).json({ error: e.message });
   }
 });
@@ -65,7 +63,6 @@ app.get('/api/signal/:symbol', async (req, res) => {
     const signal = await generateSignal(req.params.symbol.toUpperCase());
     res.json(signal);
   } catch (e) {
-    console.error('Signal error:', e.message);
     res.status(500).json({ error: e.message });
   }
 });
@@ -98,7 +95,7 @@ app.get('/api/test-setup', async (req, res) => {
       reason: 'Sample: Trend + BOS + OB + Displacement. Missing sweep + FVG.',
       id: `SAMPLE-${Date.now()}`,
     };
-    const alert = await checkAndAlert(sampleEngine, true); // force = true, bypasses dedupe + settings check
+    const alert = await checkAndAlert(sampleEngine, true);
     res.json({
       ok: !!alert?.telegramOk,
       message: alert?.telegramOk ? 'Sample sent to Telegram' : 'Telegram NOT sent: ' + (alert?.telegramError || 'check Render logs - token/chatId missing or bot not started'),
@@ -108,6 +105,20 @@ app.get('/api/test-setup', async (req, res) => {
     console.error('Test-setup error:', e.message);
     res.json({ ok: false, error: e.message });
   }
+});
+
+// --- DEBUG TELEGRAM SETTINGS (shows presence, NOT values) ---
+app.get('/api/debug-telegram', (req, res) => {
+  const s = getSettings();
+  res.json({
+    settings_alertsEnabled: s.alertsEnabled,
+    settings_alertTelegram: s.alertTelegram,
+    settings_hasToken: !!s.telegramBotToken,
+    settings_hasChatId: !!s.telegramChatId,
+    env_has_TOKEN: !!process.env.TELEGRAM_BOT_TOKEN,
+    env_has_CHATID: !!process.env.TELEGRAM_CHAT_ID,
+    allEnvKeys_with_TELEGRAM: Object.keys(process.env).filter(k => k.toUpperCase().includes('TELEGRAM')),
+  });
 });
 
 const server = http.createServer(app);

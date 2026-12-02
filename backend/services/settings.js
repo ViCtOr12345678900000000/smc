@@ -3,8 +3,6 @@ import path from 'path';
 
 const FILE = path.join(process.cwd(), 'data', 'settings.json');
 
-// FIXED: Free plan only - 6 symbols, no duplicates, no paid-only symbols
-// XAGUSD / US30 / SPX500 need Grow/Venture plan - they were causing 400 + 429
 const ALLOWED_SYMBOLS = ['XAUUSD','BTCUSD','ETHUSD','EURUSD','GBPUSD','USDJPY'];
 
 const DEFAULTS = {
@@ -18,7 +16,7 @@ const DEFAULTS = {
   symbols: [...ALLOWED_SYMBOLS],
   geminiEnabled: true,
   alertsEnabled: true,
-  alertTelegram: false,
+  alertTelegram: true,
   telegramChatId: '',
   telegramBotToken: '',
   alertOnTesting: true,
@@ -31,8 +29,6 @@ const DEFAULTS = {
 
 function cleanSettings(s) {
   const out = { ...s };
-
-  // 1. Dedupe + filter to allowed only - kills XAGUSD/US30/SPX500/duplicates
   if (Array.isArray(out.symbols)) {
     out.symbols = [...new Set(out.symbols)]
       .map(x => String(x).toUpperCase().trim())
@@ -41,33 +37,37 @@ function cleanSettings(s) {
   } else {
     out.symbols = [...ALLOWED_SYMBOLS];
   }
-
-  // 2. Clamp numbers - prevents saving minScore:99 / minRR:0 from UI
   out.minRR = Math.min(5, Math.max(1, Number(out.minRR) || 2));
   out.minScore = Math.min(14, Math.max(0, Number(out.minScore) || 12));
   out.maxTradesPerDay = Math.min(10, Math.max(1, Number(out.maxTradesPerDay) || 3));
-
-  // 3. Booleans
   for (const k of ['requireSweep','requireDisplacement','requireHTFAlignment','requireFreshZone','geminiEnabled','alertsEnabled','alertTelegram','alertOnTesting','alertOnConfirmed','alertOnInvalidated','rulesFrozen']) {
     if (typeof out[k] !== 'boolean') out[k] = !!DEFAULTS[k];
   }
-
   return out;
 }
 
 export function getSettings() {
+  let fileData = {};
   try {
     if (!fs.existsSync(FILE)) {
       fs.mkdirSync(path.dirname(FILE), { recursive: true });
       fs.writeFileSync(FILE, JSON.stringify(DEFAULTS, null, 2));
-      return { ...DEFAULTS };
+    } else {
+      fileData = JSON.parse(fs.readFileSync(FILE, 'utf8'));
     }
-    const fileData = JSON.parse(fs.readFileSync(FILE, 'utf8'));
-    // DEFAULTS first, file overrides, then clean - file can never re-introduce bad symbols
-    return cleanSettings({ ...DEFAULTS, ...fileData });
-  } catch {
-    return { ...DEFAULTS };
-  }
+  } catch {}
+
+  let merged = cleanSettings({ ...DEFAULTS, ...fileData });
+
+  // --- FIX: Render env vars override empty file values ---
+  // This is why Telegram never sent - file had '' and false
+  if (process.env.TELEGRAM_BOT_TOKEN) merged.telegramBotToken = process.env.TELEGRAM_BOT_TOKEN.trim();
+  if (process.env.TELEGRAM_CHAT_ID) merged.telegramChatId = process.env.TELEGRAM_CHAT_ID.trim();
+  // If env has token+chat, force Telegram on even if file says false
+  if (merged.telegramBotToken && merged.telegramChatId) merged.alertTelegram = true;
+  if (merged.telegramBotToken && merged.telegramChatId) merged.alertsEnabled = true;
+
+  return merged;
 }
 
 export function saveSettings(patch) {
