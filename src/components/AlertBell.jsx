@@ -15,7 +15,7 @@ export default function AlertBell({ symbol }){
     setSending(true);
     try {
       const d = await fetchTestSetup();
-      alert(d.ok ? 'Sample sent! Check Telegram' : 'Failed: ' + (d.error || 'unknown'));
+      alert(d.ok ? 'Sample sent! Check Telegram' : 'Failed: ' + (d.message || d.error || 'unknown'));
     } catch (e) {
       alert('Failed: ' + e.message);
     } finally { setSending(false); }
