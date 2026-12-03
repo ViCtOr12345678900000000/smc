@@ -90,19 +90,22 @@ router.get('/:symbol', async (req, res) => {
     engineResult.htfBias = htfBias; engineResult.setupDirection = htfDirection; engineResult.setupZone = htfZone;
     engineResult.setupScore = htfScore; engineResult.htfAligned = htfBias === 'Neutral' ? true : (htfDirection === htfBias);
     engineResult.candles = candles; engineResult.setupCandles = setupCandles;
+
+    // INTEGRATED FLIP: Engine is CANDIDATE only. It NEVER sets CONFIRMED.
+    // Its entry/sl/tp/rr are HINTS for Gemini, not the signal.
+    // All market gates (sweep, displacement, HTF alignment, fresh zone, minScore, minRR, Asia, HTF SR) are DELETED here — Gemini decides them from candles + prompt.
     if (htfZone && htfDirection) {
       const atrForZone = calcATR(candles, 14);
       const inHtfZone = inZone(engineResult.price, htfZone, atrForZone);
       engineResult.inSetupZone = inHtfZone; engineResult.inHtfZone = inHtfZone;
+      // Keep direction hint aligned to HTF, but do NOT downgrade status here — Gemini decides.
       if (engineResult.direction !== htfDirection) {
-        if (engineResult.status === 'CONFIRMED') engineResult.status = 'TESTING';
-        engineResult.reason = `${entryTf} ${engineResult.direction} conflicts with ${setupTf} ${htfDirection} — waiting for alignment`;
+        engineResult.reason = `${entryTf} ${engineResult.direction} conflicts with ${setupTf} ${htfDirection} — AI to judge`;
         engineResult.direction = htfDirection;
       }
       if (!inHtfZone) {
-        if (engineResult.status === 'CONFIRMED') engineResult.status = 'TESTING';
         engineResult.reason = `Waiting for price to reach ${setupTf} ${htfZone.type} ${fmt(symbol, htfZone.low)} - ${fmt(symbol, htfZone.high)}`;
-      } else if (engineResult.status === 'CONFIRMED' || engineResult.status === 'TESTING') {
+      } else {
         const ltfZone = engineResult.orderBlocks?.[0] || null;
         if (ltfZone) {
           const atr = calcATR(candles, 14);
@@ -110,21 +113,13 @@ router.get('/:symbol', async (req, res) => {
           const entry = ltfZone.midpoint;
           const sl = htfDirection === 'Bullish' ? htfZone.low - slBuffer : htfZone.high + slBuffer;
           const risk = Math.abs(entry - sl);
-          const minRisk = atr * 0.8;
-          if (risk < minRisk) {
-            engineResult.status = 'TESTING';
-            engineResult.reason = `Risk ${fmt(symbol, risk)} too small — HTF zone too tight, waiting`;
-          } else {
-            engineResult.entry = +entry.toFixed(dec); engineResult.sl = +sl.toFixed(dec); engineResult.invalidation = sl;
-            // INTEGRATED RR FIX: Was tp1 = risk*2, tp2 = risk*3, rr = 2 — hardcoded, ignored Settings minRR 2.5, then got INVALIDATED for rr < 2.5.
-            // Now: TP1 = risk * settings.minRR, TP2 = risk * (minRR + 1), rr = minRR.
-            const targetRR = settings.minRR || 2.5;
-            engineResult.tp1 = +(htfDirection === 'Bullish' ? entry + risk * targetRR : entry - risk * targetRR).toFixed(dec);
-            engineResult.tp2 = +(htfDirection === 'Bullish' ? entry + risk * (targetRR + 1) : entry - risk * (targetRR + 1)).toFixed(dec);
-            engineResult.rr = targetRR;
-            engineResult.zoneSource = `${setupTf} ${htfZone.type} + ${entryTf} ${ltfZone.type}`;
-            engineResult.htfZone = htfZone; engineResult.ltfZone = ltfZone; engineResult.setupZoneUsed = true;
-          }
+          const targetRR = settings.minRR || 2.5;
+          engineResult.entry = +entry.toFixed(dec); engineResult.sl = +sl.toFixed(dec); engineResult.invalidation = sl;
+          engineResult.tp1 = +(htfDirection === 'Bullish' ? entry + risk * targetRR : entry - risk * targetRR).toFixed(dec);
+          engineResult.tp2 = +(htfDirection === 'Bullish' ? entry + risk * (targetRR + 1) : entry - risk * (targetRR + 1)).toFixed(dec);
+          engineResult.rr = targetRR;
+          engineResult.zoneSource = `${setupTf} ${htfZone.type} + ${entryTf} ${ltfZone.type}`;
+          engineResult.htfZone = htfZone; engineResult.ltfZone = ltfZone; engineResult.setupZoneUsed = true;
         }
       }
       engineResult.gates = { bos: !!(engineResult.structure?.type && engineResult.structure.type !== 'NONE'), atZone: inHtfZone, displacement: !!engineResult.displacement?.isDisplacement, sweepReversal: !!(engineResult.liquidity?.sweepReversal?.isReversal || engineResult.liquidity?.liquiditySwept), htfSRBlocked: !!engineResult.htfSRBlocked, entryModel: engineResult.entryModel || null };
@@ -158,59 +153,75 @@ router.get('/:symbol', async (req, res) => {
       }
     } catch (e) { console.warn('HTF SR failed:', e.message); engineResult.srDaily = []; engineResult.srWeekly = []; engineResult.srPrevious = []; engineResult.srZonesHTF = []; }
     const sessionName = typeof session === 'string' ? session : (session?.session || session?.name || '');
-    const tradesToday = getTradesToday(symbol);
-    if (tradesToday.length >= (settings.maxTradesPerDay || 2)) { engineResult.status = 'TESTING'; engineResult.reason = `GOD MODE: Max ${settings.maxTradesPerDay || 2} trades today reached — AI stopped, human would revenge-trade`; }
-    if (engineResult.status === 'CONFIRMED' && htfZone) {
-      const zoneKey = `${htfZone.low.toFixed(dec)}-${htfZone.high.toFixed(dec)}`;
-      const zoneTrades = getTradesForZone(symbol, zoneKey);
-      if (zoneTrades.length >= 1) { engineResult.status = 'TESTING'; engineResult.reason = `GOD MODE: Zone ${zoneKey} already traded — waiting for new zone`; }
-    }
-    if (settings.blockAsiaUnlessAPlus && sessionName === 'Asia') {
-      const isAPlus = (engineResult.score?.total ?? 0) >= 15; const hasSweep = !!engineResult.liquidity?.liquiditySwept;
-      if (!isAPlus || !hasSweep) { if (engineResult.status === 'CONFIRMED') engineResult.status = 'TESTING'; engineResult.reason = `GOD MODE: Asia session — only A+ + Sweep allowed`; }
-    }
-    if (engineResult.status === 'CONFIRMED') {
-      if (settings.requireSweep && !engineResult.liquidity?.liquiditySwept) { engineResult.status = 'TESTING'; engineResult.reason = `GOD MODE: No liquidity sweep — A+ requires sweep`; }
-      if (settings.requireDisplacement && !engineResult.displacement?.isDisplacement) { engineResult.status = 'TESTING'; engineResult.reason = `GOD MODE: No displacement — waiting for impulse`; }
-    }
-    if (engineResult.status === 'CONFIRMED' && engineResult.htfSRBlockingZone) {
-      const srPrice = engineResult.htfSRBlockingZone.price; const distToSR = Math.abs(srPrice - engineResult.entry); const risk = Math.abs(engineResult.entry - engineResult.sl);
-      // INTEGRATED RR FIX: Was hardcoded 2.5 here too. Now uses settings.minRR, so adaptive TP stays consistent with TP1.
-      const minRR = settings.minRR || 2.5;
-      if (risk > 0 && distToSR / risk < minRR && distToSR / risk >= 1.5) {
-        engineResult.tp1 = +(engineResult.direction === 'Bullish' ? engineResult.entry + distToSR * 0.85 : engineResult.entry - distToSR * 0.85).toFixed(dec);
-        engineResult.rr = +((Math.abs(engineResult.tp1 - engineResult.entry) / risk).toFixed(2)); engineResult.adaptiveTP = true;
-        engineResult.reason = `GOD MODE: Adaptive TP — HTF SR at ${fmt(symbol, srPrice)}, taking ${engineResult.rr}R instead of forcing ${minRR}R`;
-      }
-    }
-    if (engineResult.status === 'CONFIRMED') {
-      if (settings.requireHTFAlignment && htfBias !== 'Neutral' && engineResult.direction && htfBias !== engineResult.direction) engineResult.status = 'TESTING';
-      if (settings.requireFreshZone && engineResult.orderBlocks?.[0]?.mitigated) engineResult.status = 'TESTING';
-      if ((engineResult.score?.total ?? 0) < settings.minScore) engineResult.status = 'TESTING';
-      if ((engineResult.rr ?? 0) < settings.minRR) engineResult.status = 'INVALIDATED';
-      if (engineResult.htfSRBlocked) { engineResult.status = 'INVALIDATED'; engineResult.reason = engineResult.srWarning; }
-      if (engineResult.status === 'TESTING' && engineResult.score?.grade === 'A+') engineResult.score = { ...engineResult.score, grade: 'A' };
-    }
+
+    // INTEGRATED: Engine status -> CANDIDATE. Only Gemini can set CONFIRMED.
+    engineResult.status = 'CANDIDATE';
+    engineResult.engineStatus = 'CANDIDATE';
+
     let ai = null;
     if (!settings.geminiEnabled) {
-      const out = { ...engineResult, mtf: summarizeMTF(mtf), aiExplanation: engineResult.explanation, source: 'engine-only (Gemini off)' };
-      if (out.status === 'CONFIRMED') addTrade({ ...out, id: `${symbol}-${out.entry}-${Date.now()}`, rulesSnapshot: settings.rulesFrozen ? settings.frozenRules : { minRR: settings.minRR, minScore: settings.minScore, requireSweep: settings.requireSweep, requireDisplacement: settings.requireDisplacement, requireHTFAlignment: settings.requireHTFAlignment, requireFreshZone: settings.requireFreshZone }, mode: settings.mode });
+      // INTEGRATED: Gemini OFF = NO CONFIRMED. Engine must not spam. Hold at TESTING.
+      const out = { ...engineResult, status: 'TESTING', mtf: summarizeMTF(mtf), aiExplanation: 'Gemini OFF — AI decider disabled, holding. No signal.', source: 'gemini-off-hold' };
+      stripFakeLevels(out);
       maybeSendTelegram(settings, out, symbol);
       setCached(cacheKey, entryTf, out); return res.json(out);
     }
-    ai = await interpretWithGemini(engineResult);
-    const finalStatus = ai.validatedStatus || engineResult.status;
-    const finalResult = { ...engineResult, status: finalStatus };
+
+    // INTEGRATED: Pass settings + candles. Gemini is the decider. See gemini.js.
+    ai = await interpretWithGemini(engineResult, {
+      settings,
+      candles: {
+        '30m': mtf['30m'], '1H': h1Candles, '4H': h4Candles,
+        '1D': dailyCandles, '1W': weeklyCandles,
+      },
+    });
+
+    const finalStatus = ai.validatedStatus || 'TESTING';
+    // INTEGRATED: AI levels WIN over engine hints. Do NOT keep engine entry/sl/tp if AI gave its own.
+    const finalResult = {
+      ...engineResult,
+      status: finalStatus,
+      direction: ai.direction && ai.direction !== 'Neutral' ? (ai.direction === 'Bullish' ? 'Bullish' : ai.direction === 'Bearish' ? 'Bearish' : engineResult.direction) : engineResult.direction,
+      entry: ai.entry ?? null,
+      sl: ai.sl ?? null,
+      tp1: ai.tp1 ?? null,
+      tp2: ai.tp2 ?? null,
+      rr: ai.rr ?? null,
+      invalidation: ai.sl ?? ai.invalidation ?? null,
+      score20: ai.score20 ?? null,
+      scoreBreakdown: ai.scoreBreakdown || null,
+      reasoningFor: ai.reasoningFor || null,
+      reasoningAgainst: ai.reasoningAgainst || null,
+      missingConditions: ai.missingConditions || [],
+    };
     if (ai.grade) finalResult.score = { ...engineResult.score, grade: ai.grade };
     if (ai.validatedScore !== undefined) finalResult.score = { ...finalResult.score, total: ai.validatedScore };
     if (ai.entryModel) finalResult.entryModel = ai.entryModel;
+    if (ai.finalDecision) finalResult.finalDecision = ai.finalDecision;
+
+    // INTEGRATED: Only operational risk limits can veto AI CONFIRMED (not market gates).
+    if (finalResult.status === 'CONFIRMED') {
+      const tradesToday = getTradesToday(symbol);
+      if (tradesToday.length >= (settings.maxTradesPerDay || 2)) {
+        finalResult.status = 'TESTING';
+        finalResult.reason = `Max ${settings.maxTradesPerDay || 2} trades today reached — AI stopped, human would revenge-trade`;
+      }
+    }
+    if (finalResult.status === 'CONFIRMED' && htfZone) {
+      const zoneKey = `${htfZone.low.toFixed(dec)}-${htfZone.high.toFixed(dec)}`;
+      const zoneTrades = getTradesForZone(symbol, zoneKey);
+      if (zoneTrades.length >= 1) { finalResult.status = 'TESTING'; finalResult.reason = `Zone ${zoneKey} already traded — waiting for new zone`; }
+    }
+
     stripFakeLevels(finalResult);
     if (finalResult.status === 'CONFIRMED') {
       addTrade({ ...finalResult, id: `${symbol}-${finalResult.entry}-${Date.now()}`, rulesSnapshot: settings.rulesFrozen ? settings.frozenRules : { minRR: settings.minRR, minScore: settings.minScore, requireSweep: settings.requireSweep, requireDisplacement: settings.requireDisplacement, requireHTFAlignment: settings.requireHTFAlignment, requireFreshZone: settings.requireFreshZone }, mode: settings.mode });
     }
     maybeSendTelegram(settings, finalResult, symbol);
-    const out = { ...finalResult, ...ai, mtf: summarizeMTF(mtf), source: ai.source || 'engine-only', geminiError: ai.geminiError || null };
-    out.status = finalStatus; out.validatedStatus = finalStatus;
+    const out = { ...finalResult, ...ai, mtf: summarizeMTF(mtf), source: ai.source || 'gemini-decider', geminiError: ai.geminiError || null };
+    out.status = finalResult.status; out.validatedStatus = finalResult.status;
+    // INTEGRATED: Keep AI levels — do NOT let ...ai overwrite status/entry with engine hints, and do NOT strip CONFIRMED levels.
+    out.entry = finalResult.entry; out.sl = finalResult.sl; out.tp1 = finalResult.tp1; out.tp2 = finalResult.tp2; out.rr = finalResult.rr;
     if (out.status !== 'CONFIRMED' && out.status !== 'TESTING') { out.entry = null; out.sl = null; out.tp1 = null; out.tp2 = null; out.entryModel = null; }
     if (out.score) out.score = clampScore(out.score);
     out.tf = entryTf; out.entryTf = entryTf; out.setupTf = setupTf; out.setupLabel = engineResult.setupLabel; out.selectedTF = entryTf;
@@ -226,8 +237,6 @@ router.get('/', async (req, res) => {
   const results = await Promise.allSettled(symbols.map(async s => {
     const candles = await getCandles(s, '1H', 100);
     const engine = runSMCEngine(candles, s, 'Neutral', '1H');
-    // INTEGRATED RR FIX: Was rr: engine.rr (engine placeholder 2) for every row, any status — dashboard averaged it to 2.00R with 0 trades.
-    // Now: rr only for CONFIRMED, else null. Dashboard skips nulls.
     return { symbol: s, price: engine.price, status: engine.status, score: clampScore(engine.score || { total: 0, grade: 'C', label: 'Avoid' }), grade: engine.score?.grade || 'C', direction: engine.direction, bias4H: engine.trend, rr: engine.status === 'CONFIRMED' ? (engine.rr ?? null) : null, setupType: engine.structure?.type, zoneType: engine.orderBlocks?.[0]?.type, entryModel: engine.entryModel || null, hasSweep: engine.liquidity?.liquiditySwept, sweepReversal: engine.liquidity?.sweepReversal || null, breakoutRetest: engine.breakoutRetest || null, trend: engine.trend, structure: engine.structure, liquidity: engine.liquidity };
   }));
   const list = results.filter(r => r.status === 'fulfilled').map(r => r.value);
