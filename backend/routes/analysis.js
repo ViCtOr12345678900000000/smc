@@ -9,17 +9,14 @@ import { addTrade } from '../services/history.js';
 import { getSettings } from '../services/settings.js';
 import { getTradesToday, getTradesForZone } from '../services/history.js';
 import { decimalsFor, fmt, sendTelegram, formatSignalAlert } from '../services/telegram.js';
-
 const router = Router();
 const SYMBOLS = ['XAUUSD','XAGUSD','BTCUSD','ETHUSD','GBPUSD','EURUSD','AUDUSD'];
 const ALLOWED_ENTRY_TFS = ['30m', '1H', '4H'];
 const SETUP_MAP = { '30m': '1H', '1H': '4H', '4H': '1D' };
-
 function stripFakeLevels(r) {
   if (r.status !== 'CONFIRMED' && r.status !== 'TESTING') {
     r.entry = null; r.sl = null; r.tp1 = null; r.tp2 = null; r.invalidation = null;
-    r.srWarning = null; r.htfSRBlocked = false; r.htfSRBlockingZone = null;
-    r.entryModel = null;
+    r.srWarning = null; r.htfSRBlocked = false; r.htfSRBlockingZone = null; r.entryModel = null;
     if (r.srConfluence) r.srConfluence = { ...r.srConfluence, atSR: false };
   }
   return r;
@@ -29,10 +26,7 @@ function clampScore(score) {
   if (score.total <= 16) return score;
   return { ...score, total: 16, grade: 'A+', label: 'High-quality setup' };
 }
-function inZone(price, zone, atr) {
-  const tol = Math.max(atr * 0.5, 0.0001);
-  return price >= zone.low - tol && price <= zone.high + tol;
-}
+function inZone(price, zone, atr) { const tol = Math.max(atr * 0.5, 0.0001); return price >= zone.low - tol && price <= zone.high + tol; }
 const sentSignals = new Set();
 function telegramKey(symbol, entry) { return `${symbol}-${entry}`; }
 function shouldSendAlert(settings, result) {
@@ -44,18 +38,14 @@ function shouldSendAlert(settings, result) {
   return false;
 }
 function maybeSendTelegram(settings, result, symbol) {
-  if (!shouldSendAlert(settings, result)) {
-    console.log(`[Telegram] Skipped ${symbol} status=${result.status} alerts=${settings.alertsEnabled} telegram=${settings.alertTelegram} confirmed=${settings.alertOnConfirmed} testing=${settings.alertOnTesting} invalidated=${settings.alertOnInvalidated}`);
-    return;
-  }
+  if (!shouldSendAlert(settings, result)) { console.log(`[Telegram] Skipped ${symbol} status=${result.status}`); return; }
   const grade = result.score?.grade || '';
   if (result.status === 'CONFIRMED' && grade !== 'A' && grade !== 'A+') { console.log(`[Telegram] Skipped ${symbol} CONFIRMED grade=${grade} — need A/A+`); return; }
-  const key = telegramKey(symbol, `${result.status}-${result.entry || result.reason || ''}`);
+  const key = telegramKey(symbol, `${result.status}-${result.alertType || ''}-${result.activeZone?.id || result.entry || result.reason || ''}`);
   if (sentSignals.has(key)) { console.log(`[Telegram] Skipped ${symbol} already sent ${key}`); return; }
   sentSignals.add(key); if (sentSignals.size > 100) sentSignals.delete([...sentSignals][0]);
   sendTelegram(formatSignalAlert(result, symbol)).catch(e => console.log('[Telegram] Failed:', e.message));
 }
-
 router.get('/:symbol', async (req, res) => {
   const symbol = req.params.symbol.toUpperCase();
   let entryTf = req.query.tf || '1H';
@@ -67,12 +57,7 @@ router.get('/:symbol', async (req, res) => {
     const settings = getSettings();
     const dec = decimalsFor(symbol);
     const [setupCandles, candles, h1Candles, h4Candles, dailyCandles, weeklyCandles] = await Promise.all([
-      getCandles(symbol, setupTf),
-      getCandles(symbol, entryTf),
-      getCandles(symbol, '1h'),
-      getCandles(symbol, '4h'),
-      getCandles(symbol, '1D'),
-      getCandles(symbol, '1W'),
+      getCandles(symbol, setupTf), getCandles(symbol, entryTf), getCandles(symbol, '1h'), getCandles(symbol, '4h'), getCandles(symbol, '1D'), getCandles(symbol, '1W'),
     ]);
     const mtf = { '30m': entryTf === '30m' ? candles : await getCandles(symbol, '30m').catch(() => []), '1H': h1Candles, '4H': h4Candles, '1h': h1Candles, '4h': h4Candles };
     const prevDay = dailyCandles.length >= 2 ? dailyCandles[dailyCandles.length - 2] : null;
@@ -90,35 +75,22 @@ router.get('/:symbol', async (req, res) => {
     engineResult.htfBias = htfBias; engineResult.setupDirection = htfDirection; engineResult.setupZone = htfZone;
     engineResult.setupScore = htfScore; engineResult.htfAligned = htfBias === 'Neutral' ? true : (htfDirection === htfBias);
     engineResult.candles = candles; engineResult.setupCandles = setupCandles;
-
-    // INTEGRATED FLIP: Engine is CANDIDATE only. It NEVER sets CONFIRMED.
-    // Its entry/sl/tp/rr are HINTS for Gemini, not the signal.
-    // All market gates (sweep, displacement, HTF alignment, fresh zone, minScore, minRR, Asia, HTF SR) are DELETED here — Gemini decides them from candles + prompt.
     if (htfZone && htfDirection) {
       const atrForZone = calcATR(candles, 14);
       const inHtfZone = inZone(engineResult.price, htfZone, atrForZone);
       engineResult.inSetupZone = inHtfZone; engineResult.inHtfZone = inHtfZone;
-      // Keep direction hint aligned to HTF, but do NOT downgrade status here — Gemini decides.
-      if (engineResult.direction !== htfDirection) {
-        engineResult.reason = `${entryTf} ${engineResult.direction} conflicts with ${setupTf} ${htfDirection} — AI to judge`;
-        engineResult.direction = htfDirection;
-      }
-      if (!inHtfZone) {
-        engineResult.reason = `Waiting for price to reach ${setupTf} ${htfZone.type} ${fmt(symbol, htfZone.low)} - ${fmt(symbol, htfZone.high)}`;
-      } else {
+      if (engineResult.direction !== htfDirection) { engineResult.reason = `${entryTf} ${engineResult.direction} conflicts with ${setupTf} ${htfDirection} — AI to judge`; engineResult.direction = htfDirection; }
+      if (!inHtfZone) { engineResult.reason = `Waiting for price to reach ${setupTf} ${htfZone.type} ${fmt(symbol, htfZone.low)} - ${fmt(symbol, htfZone.high)}`; }
+      else {
         const ltfZone = engineResult.orderBlocks?.[0] || null;
         if (ltfZone) {
-          const atr = calcATR(candles, 14);
-          const slBuffer = atr * 0.35;
-          const entry = ltfZone.midpoint;
+          const atr = calcATR(candles, 14); const slBuffer = atr * 0.35; const entry = ltfZone.midpoint;
           const sl = htfDirection === 'Bullish' ? htfZone.low - slBuffer : htfZone.high + slBuffer;
-          const risk = Math.abs(entry - sl);
-          const targetRR = settings.minRR || 2.5;
+          const risk = Math.abs(entry - sl); const targetRR = settings.minRR || 2.5;
           engineResult.entry = +entry.toFixed(dec); engineResult.sl = +sl.toFixed(dec); engineResult.invalidation = sl;
           engineResult.tp1 = +(htfDirection === 'Bullish' ? entry + risk * targetRR : entry - risk * targetRR).toFixed(dec);
           engineResult.tp2 = +(htfDirection === 'Bullish' ? entry + risk * (targetRR + 1) : entry - risk * (targetRR + 1)).toFixed(dec);
-          engineResult.rr = targetRR;
-          engineResult.zoneSource = `${setupTf} ${htfZone.type} + ${entryTf} ${ltfZone.type}`;
+          engineResult.rr = targetRR; engineResult.zoneSource = `${setupTf} ${htfZone.type} + ${entryTf} ${ltfZone.type}`;
           engineResult.htfZone = htfZone; engineResult.ltfZone = ltfZone; engineResult.setupZoneUsed = true;
         }
       }
@@ -132,15 +104,12 @@ router.get('/:symbol', async (req, res) => {
     try {
       const srDaily = findSRZones(dailyCandles, calcATR(dailyCandles, 14)).map(z => ({ ...z, tf: '1D' }));
       const srWeekly = findSRZones(weeklyCandles, calcATR(weeklyCandles, 14)).map(z => ({ ...z, tf: '1W' }));
-      let pdhZones = [];
-      const cur = candles[candles.length - 1]?.close ?? engineResult.price;
+      let pdhZones = []; const cur = candles[candles.length - 1]?.close ?? engineResult.price;
       if (prev.pdh) pdhZones.push({ price: prev.pdh, type: prev.pdh > cur ? 'RESISTANCE' : 'SUPPORT', touches: 1, strength: 'Medium', tf: 'PDH', source: 'PDH' });
       if (prev.pdl) pdhZones.push({ price: prev.pdl, type: prev.pdl > cur ? 'RESISTANCE' : 'SUPPORT', touches: 1, strength: 'Medium', tf: 'PDL', source: 'PDL' });
       if (prev.pwh) pdhZones.push({ price: prev.pwh, type: prev.pwh > cur ? 'RESISTANCE' : 'SUPPORT', touches: 1, strength: 'Strong', tf: 'PWH', source: 'PWH' });
       if (prev.pwl) pdhZones.push({ price: prev.pwl, type: prev.pwl > cur ? 'RESISTANCE' : 'SUPPORT', touches: 1, strength: 'Strong', tf: 'PWL', source: 'PWL' });
-      engineResult.previousLevels = prev;
-      engineResult.srDaily = srDaily; engineResult.srWeekly = srWeekly; engineResult.srPrevious = pdhZones;
-      engineResult.srZonesHTF = [...srDaily, ...srWeekly, ...pdhZones];
+      engineResult.previousLevels = prev; engineResult.srDaily = srDaily; engineResult.srWeekly = srWeekly; engineResult.srPrevious = pdhZones; engineResult.srZonesHTF = [...srDaily, ...srWeekly, ...pdhZones];
       if (engineResult.entry && engineResult.tp1 && engineResult.direction) {
         let blocking = null;
         for (const z of engineResult.srZonesHTF) {
@@ -152,76 +121,45 @@ router.get('/:symbol', async (req, res) => {
         else { const inFavor = engineResult.srZonesHTF.find(z => (engineResult.direction === 'Bullish' && z.type === 'SUPPORT' && Math.abs(engineResult.entry - z.price) <= calcATR(candles, 14) * 2) || (engineResult.direction === 'Bearish' && z.type === 'RESISTANCE' && Math.abs(engineResult.entry - z.price) <= calcATR(candles, 14) * 2)); engineResult.htfSRConfluence = !!inFavor; engineResult.htfSRConfluenceZone = inFavor || null; }
       }
     } catch (e) { console.warn('HTF SR failed:', e.message); engineResult.srDaily = []; engineResult.srWeekly = []; engineResult.srPrevious = []; engineResult.srZonesHTF = []; }
-    const sessionName = typeof session === 'string' ? session : (session?.session || session?.name || '');
-
-    // INTEGRATED: Engine status -> CANDIDATE. Only Gemini can set CONFIRMED.
-    engineResult.status = 'CANDIDATE';
-    engineResult.engineStatus = 'CANDIDATE';
-
+    // INTEGRATED: Engine NEVER decides status. CANDIDATE + hints only.
+    engineResult.status = 'CANDIDATE'; engineResult.engineStatus = 'CANDIDATE';
     let ai = null;
     if (!settings.geminiEnabled) {
-      // INTEGRATED: Gemini OFF = NO CONFIRMED. Engine must not spam. Hold at TESTING.
-      const out = { ...engineResult, status: 'TESTING', mtf: summarizeMTF(mtf), aiExplanation: 'Gemini OFF — AI decider disabled, holding. No signal.', source: 'gemini-off-hold' };
-      stripFakeLevels(out);
-      maybeSendTelegram(settings, out, symbol);
-      setCached(cacheKey, entryTf, out); return res.json(out);
+      const out = { ...engineResult, status: 'TESTING', mtf: summarizeMTF(mtf), aiExplanation: 'Gemini OFF — AI decider disabled, holding. No signal.', source: 'gemini-off-hold', reactionZones: [], activeZone: null, signalType: null, alertType: 'NO ALERT', alertReason: '' };
+      stripFakeLevels(out); maybeSendTelegram(settings, out, symbol); setCached(cacheKey, entryTf, out); return res.json(out);
     }
-
-    // INTEGRATED: Pass settings + candles. Gemini is the decider. See gemini.js.
-    ai = await interpretWithGemini(engineResult, {
-      settings,
-      candles: {
-        '30m': mtf['30m'], '1H': h1Candles, '4H': h4Candles,
-        '1D': dailyCandles, '1W': weeklyCandles,
-      },
-    });
-
+    // INTEGRATED: Gemini decides WAITING / TESTING / CONFIRMED / INVALIDATED / NO_TRADE from prompt + candles
+    ai = await interpretWithGemini(engineResult, { settings, candles: { '30m': mtf['30m'], '1H': h1Candles, '4H': h4Candles, '1D': dailyCandles, '1W': weeklyCandles } });
     const finalStatus = ai.validatedStatus || 'TESTING';
-    // INTEGRATED: AI levels WIN over engine hints. Do NOT keep engine entry/sl/tp if AI gave its own.
     const finalResult = {
-      ...engineResult,
-      status: finalStatus,
+      ...engineResult, status: finalStatus,
       direction: ai.direction && ai.direction !== 'Neutral' ? (ai.direction === 'Bullish' ? 'Bullish' : ai.direction === 'Bearish' ? 'Bearish' : engineResult.direction) : engineResult.direction,
-      entry: ai.entry ?? null,
-      sl: ai.sl ?? null,
-      tp1: ai.tp1 ?? null,
-      tp2: ai.tp2 ?? null,
-      rr: ai.rr ?? null,
-      invalidation: ai.sl ?? ai.invalidation ?? null,
-      score20: ai.score20 ?? null,
-      scoreBreakdown: ai.scoreBreakdown || null,
-      reasoningFor: ai.reasoningFor || null,
-      reasoningAgainst: ai.reasoningAgainst || null,
-      missingConditions: ai.missingConditions || [],
+      entry: ai.entry ?? null, sl: ai.sl ?? null, tp1: ai.tp1 ?? null, tp2: ai.tp2 ?? null, rr: ai.rr ?? null,
+      invalidation: ai.sl ?? ai.invalidation ?? null, score20: ai.score20 ?? null, scoreBreakdown: ai.scoreBreakdown || null,
+      reasoningFor: ai.reasoningFor || null, reasoningAgainst: ai.reasoningAgainst || null, missingConditions: ai.missingConditions || [],
+      reactionZones: ai.reactionZones || [], activeZone: ai.activeZone || null, signalType: ai.signalType || null, alertType: ai.alertType || 'NO ALERT', alertReason: ai.alertReason || '',
     };
     if (ai.grade) finalResult.score = { ...engineResult.score, grade: ai.grade };
     if (ai.validatedScore !== undefined) finalResult.score = { ...finalResult.score, total: ai.validatedScore };
     if (ai.entryModel) finalResult.entryModel = ai.entryModel;
     if (ai.finalDecision) finalResult.finalDecision = ai.finalDecision;
-
-    // INTEGRATED: Only operational risk limits can veto AI CONFIRMED (not market gates).
     if (finalResult.status === 'CONFIRMED') {
       const tradesToday = getTradesToday(symbol);
-      if (tradesToday.length >= (settings.maxTradesPerDay || 2)) {
-        finalResult.status = 'TESTING';
-        finalResult.reason = `Max ${settings.maxTradesPerDay || 2} trades today reached — AI stopped, human would revenge-trade`;
-      }
+      if (tradesToday.length >= (settings.maxTradesPerDay || 2)) { finalResult.status = 'TESTING'; finalResult.reason = `Max ${settings.maxTradesPerDay || 2} trades today reached — AI stopped, human would revenge-trade`; }
     }
     if (finalResult.status === 'CONFIRMED' && htfZone) {
       const zoneKey = `${htfZone.low.toFixed(dec)}-${htfZone.high.toFixed(dec)}`;
       const zoneTrades = getTradesForZone(symbol, zoneKey);
       if (zoneTrades.length >= 1) { finalResult.status = 'TESTING'; finalResult.reason = `Zone ${zoneKey} already traded — waiting for new zone`; }
     }
-
     stripFakeLevels(finalResult);
-    if (finalResult.status === 'CONFIRMED') {
-      addTrade({ ...finalResult, id: `${symbol}-${finalResult.entry}-${Date.now()}`, rulesSnapshot: settings.rulesFrozen ? settings.frozenRules : { minRR: settings.minRR, minScore: settings.minScore, requireSweep: settings.requireSweep, requireDisplacement: settings.requireDisplacement, requireHTFAlignment: settings.requireHTFAlignment, requireFreshZone: settings.requireFreshZone }, mode: settings.mode });
-    }
+    if (finalResult.status === 'CONFIRMED') addTrade({ ...finalResult, id: `${symbol}-${finalResult.entry}-${Date.now()}`, rulesSnapshot: settings.rulesFrozen ? settings.frozenRules : { minRR: settings.minRR, minScore: settings.minScore, requireSweep: settings.requireSweep, requireDisplacement: settings.requireDisplacement, requireHTFAlignment: settings.requireHTFAlignment, requireFreshZone: settings.requireFreshZone }, mode: settings.mode });
     maybeSendTelegram(settings, finalResult, symbol);
     const out = { ...finalResult, ...ai, mtf: summarizeMTF(mtf), source: ai.source || 'gemini-decider', geminiError: ai.geminiError || null };
     out.status = finalResult.status; out.validatedStatus = finalResult.status;
-    // INTEGRATED: Keep AI levels — do NOT let ...ai overwrite status/entry with engine hints, and do NOT strip CONFIRMED levels.
     out.entry = finalResult.entry; out.sl = finalResult.sl; out.tp1 = finalResult.tp1; out.tp2 = finalResult.tp2; out.rr = finalResult.rr;
+    out.reactionZones = finalResult.reactionZones; out.activeZone = finalResult.activeZone; out.signalType = finalResult.signalType; out.alertType = finalResult.alertType; out.alertReason = finalResult.alertReason;
+    out.score20 = finalResult.score20; out.scoreBreakdown = finalResult.scoreBreakdown;
     if (out.status !== 'CONFIRMED' && out.status !== 'TESTING') { out.entry = null; out.sl = null; out.tp1 = null; out.tp2 = null; out.entryModel = null; }
     if (out.score) out.score = clampScore(out.score);
     out.tf = entryTf; out.entryTf = entryTf; out.setupTf = setupTf; out.setupLabel = engineResult.setupLabel; out.selectedTF = entryTf;
@@ -230,17 +168,38 @@ router.get('/:symbol', async (req, res) => {
     setCached(cacheKey, entryTf, out); res.json(out);
   } catch (e) { console.error(e); res.status(500).json({ error: e.message }); }
 });
-
+// INTEGRATED FIX: Was engine-only — status: engine.status, score: engine.score. Now Gemini-first per symbol.
 router.get('/', async (req, res) => {
-  const settings = getSettings();
-  const symbols = settings.symbols || SYMBOLS;
+  const settings = getSettings(); const symbols = settings.symbols || SYMBOLS;
   const results = await Promise.allSettled(symbols.map(async s => {
-    const candles = await getCandles(s, '1H', 100);
-    const engine = runSMCEngine(candles, s, 'Neutral', '1H');
-    return { symbol: s, price: engine.price, status: engine.status, score: clampScore(engine.score || { total: 0, grade: 'C', label: 'Avoid' }), grade: engine.score?.grade || 'C', direction: engine.direction, bias4H: engine.trend, rr: engine.status === 'CONFIRMED' ? (engine.rr ?? null) : null, setupType: engine.structure?.type, zoneType: engine.orderBlocks?.[0]?.type, entryModel: engine.entryModel || null, hasSweep: engine.liquidity?.liquiditySwept, sweepReversal: engine.liquidity?.sweepReversal || null, breakoutRetest: engine.breakoutRetest || null, trend: engine.trend, structure: engine.structure, liquidity: engine.liquidity };
+    try {
+      const [candles, h1, h4, d1, w1] = await Promise.all([getCandles(s, '1H', 120), getCandles(s, '1H', 120), getCandles(s, '4H', 120), getCandles(s, '1D', 80), getCandles(s, '1W', 60)]);
+      const engine = runSMCEngine(candles, s, 'Neutral', '1H');
+      engine.tf = '1H'; engine.entryTf = '1H'; engine.setupTf = '4H'; engine.setupLabel = 'From 4H Entry on 1H';
+      if (!settings.geminiEnabled) {
+        return { symbol: s, price: engine.price, status: 'TESTING', validatedStatus: 'TESTING', score20: 0, scoreBreakdown: null, score: { total: 0, grade: 'C', label: 'Hold' }, grade: 'C', direction: engine.direction, bias4H: engine.trend, rr: null, setupType: engine.structure?.type, zoneType: engine.orderBlocks?.[0]?.type, entryModel: null, hasSweep: engine.liquidity?.liquiditySwept, trend: engine.trend, structure: engine.structure, liquidity: engine.liquidity, reactionZones: [], activeZone: null, signalType: null, alertType: 'NO ALERT', alertReason: 'Gemini OFF — holding', source: 'gemini-off-hold' };
+      }
+      const ai = await interpretWithGemini(engine, { settings, candles: { '30m': [], '1H': h1, '4H': h4, '1D': d1, '1W': w1 } });
+      return {
+        symbol: s, price: engine.price,
+        status: ai.validatedStatus, validatedStatus: ai.validatedStatus,
+        score20: ai.score20 ?? 0, scoreBreakdown: ai.scoreBreakdown || null,
+        score: { total: ai.validatedScore ?? 0, grade: ai.grade || 'C', label: ai.finalDecision || '' },
+        grade: ai.grade || 'C', direction: ai.direction || engine.direction, bias4H: engine.trend,
+        rr: ai.validatedStatus === 'CONFIRMED' ? ai.rr ?? null : null,
+        setupType: engine.structure?.type, zoneType: engine.orderBlocks?.[0]?.type,
+        entryModel: ai.entryModel || null, entry: ai.entry ?? null, sl: ai.sl ?? null, tp1: ai.tp1 ?? null, tp2: ai.tp2 ?? null,
+        hasSweep: engine.liquidity?.liquiditySwept, trend: engine.trend, structure: engine.structure, liquidity: engine.liquidity,
+        reactionZones: ai.reactionZones || [], activeZone: ai.activeZone || null,
+        signalType: ai.signalType || null, alertType: ai.alertType || 'NO ALERT', alertReason: ai.alertReason || '',
+        finalDecision: ai.finalDecision || null, aiExplanation: ai.aiExplanation || '', source: ai.source || 'gemini-decider',
+      };
+    } catch (e) {
+      return { symbol: s, price: null, status: 'TESTING', validatedStatus: 'TESTING', score20: 0, scoreBreakdown: null, score: { total: 0, grade: 'C' }, grade: 'C', direction: 'Neutral', rr: null, source: 'gemini-failed-hold', geminiError: e.message };
+    }
   }));
   const list = results.filter(r => r.status === 'fulfilled').map(r => r.value);
-  list.sort((a, b) => { const rank = { CONFIRMED: 0, TESTING: 1, WAITING: 2, INVALIDATED: 3 }; if (rank[a.status] !== rank[b.status]) return rank[a.status] - rank[b.status]; if ((b.score?.total ?? 0) !== (a.score?.total ?? 0)) return (b.score?.total ?? 0) - (a.score?.total ?? 0); return (b.rr || 0) - (a.rr || 0); });
+  list.sort((a, b) => { const rank = { CONFIRMED: 0, TESTING: 1, WAITING: 2, INVALIDATED: 3, NO_TRADE: 4 }; if (rank[a.status] !== rank[b.status]) return rank[a.status] - rank[b.status]; if ((b.score20 ?? 0) !== (a.score20 ?? 0)) return (b.score20 ?? 0) - (a.score20 ?? 0); return (b.rr || 0) - (a.rr || 0); });
   res.json(list.slice(0, 20));
 });
 function summarizeMTF(mtf) { const out = {}; for (const [tf, candles] of Object.entries(mtf)) { if (!candles?.length) { out[tf] = { direction: 'Unknown' }; continue; } const r = runSMCEngine(candles, 'MTF', 'Neutral', tf); out[tf] = { direction: r.direction, trend: r.trend, structure: r.structure?.type, score: r.score?.total }; } return out; }

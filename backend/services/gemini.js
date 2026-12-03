@@ -1,5 +1,5 @@
-// INTEGRATED: Your full prompt is the decider. Engine = hints only. Gemini = CONFIRMED / NO TRADE.
-// Transport: REST fetch + gemini-3.5-flash-lite (your working method). No SDK. No 2.5-flash.
+// INTEGRATED: Prompt v1 (decider, 20-pt) + Prompt v2 (dynamic reaction zones)
+// Transport: REST fetch + gemini-3.5-flash-lite. No SDK.
 
 const GEMINI_MODEL = 'gemini-3.5-flash-lite';
 const GEMINI_URL = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`;
@@ -7,33 +7,25 @@ const GEMINI_URL = `https://generativelanguage.googleapis.com/v1beta/models/${GE
 async function callGemini(systemPrompt, userPrompt) {
   const key = process.env.GEMINI_API_KEY;
   if (!key) throw new Error('GEMINI_API_KEY missing in env — add it in Render > Environment');
-
   const res = await fetch(`${GEMINI_URL}?key=${key}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       system_instruction: { parts: [{ text: systemPrompt }] },
       contents: [{ parts: [{ text: userPrompt }] }],
-      generationConfig: {
-        temperature: 0.1,
-        responseMimeType: 'application/json',
-      },
+      generationConfig: { temperature: 0.1, responseMimeType: 'application/json' },
     }),
   });
-
   if (!res.ok) {
     const errText = await res.text().catch(() => '');
     throw new Error(`Gemini ${res.status}: ${errText.slice(0, 300)}`);
   }
-
   const data = await res.json();
   const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
   if (!text) throw new Error('Gemini returned no text: ' + JSON.stringify(data).slice(0, 300));
   return text;
 }
 
-// INTEGRATED: Your full prompt is now the SYSTEM_PROMPT. Engine is NO LONGER ground truth.
-// Overrides (app constraints, win over prompt): Min TF 30m, no 5m/15m, HTF zone / LTF entry pairs only.
 const SYSTEM_PROMPT = `ADVANCED INSTITUTIONAL TRADING INTELLIGENCE ENGINE
 
 1. PRIMARY OBJECTIVE
@@ -105,10 +97,21 @@ Use completed candles. Distinguish live vs confirmed candle. Never invent missin
 Return STRICT JSON ONLY (see function spec). Include Market Overview, S/R, SMC Analysis, Trade Opportunity (model, direction, status, entry, SL, TP1, TP2, RR, score), Reasoning (strongest FOR + strongest AGAINST), Invalidation (exact price action that kills thesis), Final Decision: STRONG BUY / BUY / WAIT FOR CONFIRMATION / NO TRADE / SELL / STRONG SELL.
 Never issue BUY/SELL without defined entry, SL, target and invalidation.
 
-FINAL OPERATING PRINCIPLE: Disciplined, evidence-driven professional analyst. Do not behave like an indicator searching for familiar patterns. Understand structure + liquidity + S/R + displacement + price action + risk together. Recognise valid opportunities even without every textbook SMC component. Do NOT reject a strong S/R reversal just because there is no textbook OB. Do NOT buy just because price touches support. Do NOT sell just because price touches resistance. Goal is NOT most trades. Goal is demonstrable positive expectancy while protecting capital when conditions are unfavourable.
+14. DYNAMIC REACTION ZONE DETECTION AND SIGNAL GENERATION — THIS OVERRIDES PASSIVE ANALYSIS
+You must proactively analyse, identify reaction zones, and monitor price behaviour around them. Do NOT wait for the user to request another analysis. Do NOT just describe what price is doing. Tell the user where price MAY react, why, what to watch for, whether it rejected or broke, and whether a trade is justified.
+REACTION ZONE IDENTIFICATION — identify from candles + hints: Major/minor support/resistance, Supply/Demand, Bullish/Bearish OB, Breaker Blocks, FVGs, PDH/PDL, PWH/PWL, PMH/PML, Equal highs/lows, Historical swing highs/lows, Liquidity pools, Previous breakout/breakdown levels, Consolidation boundaries, Strong historical rejection areas.
+A zone can be 1 confluence — do NOT require every component. Prioritise meaningful historical reactions, strong displacement, liquidity significance, HTF relevance.
+ZONE QUALITY — for every zone evaluate: historical reaction strength, touches, freshness, HTF relevance, liquidity around zone, SMC confluence, distance from price, invalidated?, liquidity already consumed? Assign: HIGH / MEDIUM / LOW. Do NOT display weak/arbitrary levels as major zones. Return max 6 zones, best first.
+ZONE LIFECYCLE — set status per zone: APPROACHING = price near zone but not in it | TESTING = price inside zone | REACTION DETECTED = rejection inside zone but confirmation pending | CONFIRMED = confirmed directional move from zone | BROKEN / INVALIDATED = price closed beyond zone + accepted, original thesis dead | EXPIRED = no longer relevant. Do NOT generate a trade simply because price entered a zone. Zone contact = observation, not entry.
+BULLISH REJECTION — check: entered zone? swept nearby SSL? buyers showed control? rejected zone? bullish engulfing / displacement? LTF structure shift bullish? room to next resistance / BSL? HTF permits?
+BEARISH REJECTION — mirror: entered zone? swept BSL? sellers control? rejected? bearish displacement/engulfing? LTF shift bearish? room to next support / SSL? HTF permits? Wick alone = NOT enough. Wick above resistance = NOT a breakout. Close below support without acceptance / immediately reclaimed = NOT a breakdown.
+BREAKOUT / BREAKDOWN: Bullish breakout = CLOSE above resistance zone + body strength + displacement + liquidity taken + acceptance above + retest holds + former resistance becomes support. Bearish breakdown = CLOSE below support + displacement + SSL involved + acceptance below + retest holds + former support becomes resistance.
+SIGNAL TYPES: A. Reversal = price reaches zone + confirmed rejection opposite direction | B. Continuation = price breaks zone + acceptance beyond + continuation | C. Retest = price breaks zone + returns to test from opposite side + continuation.
+ALERTS — set alertType on every response: ZONE APPROACHING / ZONE TESTED / BULLISH REJECTION / BEARISH REJECTION / BULLISH BREAKOUT / BEARISH BREAKDOWN / BUY SIGNAL / SELL SIGNAL / ZONE INVALIDATED / NO ALERT. Include 1-line alertReason. Do NOT repeat same alert for same zone + same event.
+SIGNAL QUALITY — mandatory for CONFIRMED: valid reaction zone exists + price interacted with zone OR confirmed breakout/breakdown + directional evidence + entry + structural invalidation identifiable + sufficient target space + RR >= minRR + setup not already invalid. Do NOT issue signal on zone contact alone. Do NOT issue after entry opportunity already passed. Use closed-candle confirmation for final signals. Live candle = early warning only.
+FINAL OPERATING PRINCIPLE: Disciplined, evidence-driven professional analyst. Do not behave like an indicator searching for familiar patterns. Understand structure + liquidity + S/R + displacement + price action + risk together. Recognise valid opportunities even without every textbook SMC component. Do NOT reject a strong S/R reversal just because there is no textbook OB. Do NOT buy just because price touches support. Do NOT sell just because price touches resistance. Goal is NOT most trades. Goal is demonstrable positive expectancy while protecting capital when conditions are unfavourable. Identify the location first. Monitor the reaction second. Generate the signal only when the evidence justifies it.
 `;
 
-// Slim engine hints — HINTS ONLY, NOT ground truth. AI must verify against candles.
 function slimHints(e) {
   return {
     symbol: e.symbol, engineStatus: e.status, engineDirection: e.direction,
@@ -122,8 +125,6 @@ function slimHints(e) {
     engineReason: e.reason, session: e.session, emaAligned: e.emaAligned,
   };
 }
-
-// Compress candles: [time, open, high, low, close] — last N only, no formatting bloat
 function compressCandles(candles, n = 120) {
   if (!candles?.length) return [];
   return candles.slice(-n).map(c => [c.time, +Number(c.open).toFixed(5), +Number(c.high).toFixed(5), +Number(c.low).toFixed(5), +Number(c.close).toFixed(5)]);
@@ -132,26 +133,18 @@ function compressCandles(candles, n = 120) {
 export async function interpretWithGemini(engineResult, opts = {}) {
   const settings = opts.settings || {};
   const minRR = settings.minRR ?? 2.5;
-  const minScore20 = settings.minScore20 ?? 15; // 20-point scale: 15+ = Strong
-  const candles = opts.candles || {}; // { '30m': [...], '1H': [...], '4H': [...], '1D': [...], '1W': [...] }
-
+  const minScore20 = settings.minScore20 ?? 15;
+  const candles = opts.candles || {};
   try {
     const prompt = `You are the DECIDER. The engine below is HINTS ONLY — do NOT trust its status/score/entry. You must independently analyse the CANDLES and decide.
-
-USER SETTINGS (hard rules, override prompt defaults):
-- minRR = ${minRR} (reject CONFIRMED if RR < ${minRR})
-- minScore20 = ${minScore20} on 20-point scale (CONFIRMED requires score >= ${minScore20} AND all hard invalidations pass)
-- Entry TF = ${engineResult.entryTf || engineResult.tf}, Setup TF = ${engineResult.setupTf}, SetupLabel = "${engineResult.setupLabel || ''}"
-
+USER SETTINGS: minRR = ${minRR} (reject CONFIRMED if RR < ${minRR}) | minScore20 = ${minScore20} (CONFIRMED requires score >= ${minScore20} AND all hard invalidations pass) | Entry TF = ${engineResult.entryTf || engineResult.tf}, Setup TF = ${engineResult.setupTf}, SetupLabel = "${engineResult.setupLabel || ''}"
 ENGINE HINTS (verify, do not copy): ${JSON.stringify(slimHints(engineResult))}
-
-CANDLES [time, open, high, low, close] — analyse these, this is the chart:
+CANDLES [time, open, high, low, close]:
 30m: ${JSON.stringify(compressCandles(candles['30m'] || candles[engineResult.entryTf] || [], 120))}
 1H: ${JSON.stringify(compressCandles(candles['1H'] || [], 120))}
 4H: ${JSON.stringify(compressCandles(candles['4H'] || [], 120))}
 1D: ${JSON.stringify(compressCandles(candles['1D'] || [], 80))}
 1W: ${JSON.stringify(compressCandles(candles['1W'] || [], 60))}
-
 Return STRICT JSON ONLY:
 {
   "aiExplanation": "2-3 sentences, institutional tone, mention model + confluence + setupLabel + strongest AGAINST",
@@ -163,62 +156,52 @@ Return STRICT JSON ONLY:
   "entryModel": "SR Rejection | OB Mitigation | Breaker Retest | FVG Retracement | Liquidity Sweep Reversal | Breakout Retest | null",
   "entry": number|null, "sl": number|null, "tp1": number|null, "tp2": number|null, "rr": number|null,
   "invalidation": "exact price action that kills thesis",
-  "reasoningFor": "strongest evidence FOR",
-  "reasoningAgainst": "strongest evidence AGAINST",
-  "missingConditions": ["..."]
+  "reasoningFor": "strongest evidence FOR", "reasoningAgainst": "strongest evidence AGAINST", "missingConditions": ["..."],
+  "reactionZones": [{"id":"HTF-DEMAND-1","name":"HTF DEMAND ZONE","type":"DEMAND | SUPPLY | BULLISH OB | BEARISH OB | BULLISH BREAKER | BEARISH BREAKER | BULLISH FVG | BEARISH FVG | MAJOR SUPPORT | MAJOR RESISTANCE | BUY-SIDE LIQUIDITY | SELL-SIDE LIQUIDITY","direction":"Bullish | Bearish | Neutral","low":number,"high":number,"midpoint":number,"timeframe":"1H | 4H | 1D | 1W","quality":"HIGH | MEDIUM | LOW","status":"APPROACHING | TESTING | REACTION DETECTED | CONFIRMED | BROKEN | INVALIDATED | EXPIRED","touches":number,"freshness":"Fresh | Tested 1x | Mitigated","distanceToPrice":number,"whyItMatters":"1 sentence"}],
+  "activeZone": {"id":"...","name":"..."} | null,
+  "signalType": "Reversal | Continuation | Retest | null",
+  "alertType": "ZONE APPROACHING | ZONE TESTED | BULLISH REJECTION | BEARISH REJECTION | BULLISH BREAKOUT | BEARISH BREAKDOWN | BUY SIGNAL | SELL SIGNAL | ZONE INVALIDATED | NO ALERT",
+  "alertReason": "1 sentence"
 }
 Rules:
 - CONFIRMED ONLY if: score20 >= ${minScore20} AND RR >= ${minRR} AND entry inside HTF zone AND closed-candle confirmation AND identifiable invalidation AND no HTF SR blocking TP1 AND price has NOT run far from zone.
-- If ANY hard rule fails -> TESTING / WAITING / INVALIDATED, NEVER CONFIRMED. Do NOT inflate score to reach ${minScore20}.
+- Return max 6 reactionZones, HIGH/MEDIUM only, sorted by quality + distance. Zone boundaries must come from actual swing highs/lows in the candles — do NOT invent round numbers.
+- activeZone = zone price is in / nearest to. If price is nowhere near any zone, activeZone = null and validatedStatus CANNOT be CONFIRMED (reversal/retest). For Continuation/Breakout, activeZone = broken zone.
+- If NO zone is TESTING / REACTION DETECTED / CONFIRMED, validatedStatus must be WAITING / TESTING, never CONFIRMED.
+- If ANY hard rule fails -> TESTING / WAITING / INVALIDATED, NEVER CONFIRMED. Do NOT inflate score.
 - If entryModel is null or entry/sl/tp1 is null -> validatedStatus CANNOT be CONFIRMED.
-- If you cannot see a clean entry/sl from candles -> TESTING, not CONFIRMED.
-- RR must be calculated from YOUR entry/sl/tp1: RR = |tp1-entry| / |entry-sl|. Do NOT copy engine RR.
-- SL must be beyond structural invalidation + buffer. Reject if Risk < ATR*0.8 (estimate ATR from candles).
+- RR = |tp1-entry| / |entry-sl|. Do NOT copy engine RR. SL must be beyond structural invalidation + buffer. Reject if Risk < ATR*0.8.
 - NEVER mention 5m or 15m. NEVER ask for 5m/15m confirmation.
-- If candles are insufficient / unclear -> NO_TRADE / WAITING, never force a trade.
+- If candles insufficient / unclear -> NO_TRADE / WAITING, never force a trade.
 `;
-
     const rawText = await callGemini(SYSTEM_PROMPT, prompt);
     const text = rawText.replace(/```json|```/g, '').trim();
     const parsed = JSON.parse(text);
-
-    // AI is decider — we VALIDATE its output, we do NOT override it with engine status.
-    // Safety rails only: math check + hard-rule check, never "engine said X so AI must say X".
     const rrOk = parsed.entry != null && parsed.sl != null && parsed.tp1 != null && Math.abs(parsed.entry - parsed.sl) > 0;
-    if (rrOk) {
-      const calcRR = Math.abs(parsed.tp1 - parsed.entry) / Math.abs(parsed.entry - parsed.sl);
-      parsed.rr = +calcRR.toFixed(2);
-    }
+    if (rrOk) parsed.rr = +((Math.abs(parsed.tp1 - parsed.entry) / Math.abs(parsed.entry - parsed.sl)).toFixed(2));
     if (parsed.validatedStatus === 'CONFIRMED') {
       if ((parsed.score20 ?? 0) < minScore20) parsed.validatedStatus = 'TESTING';
       if ((parsed.rr ?? 0) < minRR) parsed.validatedStatus = 'INVALIDATED';
       if (parsed.entry == null || parsed.sl == null || parsed.tp1 == null) parsed.validatedStatus = 'TESTING';
     }
-    // Map 20-point AI score to app's 16-point UI for now: 20 -> 16 scale
     const validatedScore16 = Math.round(((parsed.score20 ?? 0) / 20) * 16);
     const grade = (parsed.score20 ?? 0) >= 18 ? 'A+' : (parsed.score20 ?? 0) >= 15 ? 'A+' : (parsed.score20 ?? 0) >= 12 ? 'A' : (parsed.score20 ?? 0) >= 8 ? 'B' : 'C';
-
     return {
       ...parsed,
-      validatedScore: validatedScore16, // for existing UI / clampScore
-      score20: parsed.score20 ?? 0,
-      grade,
+      validatedScore: validatedScore16, score20: parsed.score20 ?? 0, grade,
       entry: parsed.entry, sl: parsed.sl, tp1: parsed.tp1, tp2: parsed.tp2, rr: parsed.rr,
+      reactionZones: parsed.reactionZones || [], activeZone: parsed.activeZone || null,
+      signalType: parsed.signalType || null, alertType: parsed.alertType || 'NO ALERT', alertReason: parsed.alertReason || '',
       source: 'gemini-decider',
     };
   } catch (e) {
     console.error('Gemini failed, NO fallback to engine CONFIRMED:', e.message);
-    // Old code fell back to engine status — that caused the burst. Now: Gemini down = NO CONFIRMED, ever.
     return {
       aiExplanation: 'Gemini unavailable — no AI decision, holding. Engine hints only, not a signal.',
-      validatedScore: 0, score20: 0, grade: 'C',
-      validatedStatus: 'TESTING', // never CONFIRMED on fallback
-      finalDecision: 'WAIT FOR CONFIRMATION',
-      direction: engineResult.direction || 'Neutral',
-      entryModel: null, entry: null, sl: null, tp1: null, tp2: null, rr: null,
-      missingConditions: ['Gemini unavailable'],
-      source: 'gemini-failed-hold',
-      geminiError: e.message
+      validatedScore: 0, score20: 0, grade: 'C', validatedStatus: 'TESTING', finalDecision: 'WAIT FOR CONFIRMATION',
+      direction: engineResult.direction || 'Neutral', entryModel: null, entry: null, sl: null, tp1: null, tp2: null, rr: null,
+      missingConditions: ['Gemini unavailable'], reactionZones: [], activeZone: null, signalType: null, alertType: 'NO ALERT', alertReason: '',
+      source: 'gemini-failed-hold', geminiError: e.message
     };
   }
 }
