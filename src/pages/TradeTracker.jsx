@@ -1,7 +1,7 @@
 import { useEffect, useState, useRef } from 'react';
 import { fetchHistory } from '../lib/api';
-
 const API = import.meta.env.VITE_API_URL || '';
+const LS_KEY = 'smc-tracker-manual-trades';
 
 export default function TradeTracker() {
   const [history, setHistory] = useState([]);
@@ -10,24 +10,41 @@ export default function TradeTracker() {
   const [question, setQuestion] = useState('Should I set this trade to BE or not?');
   const [review, setReview] = useState(null);
   const [loading, setLoading] = useState(false);
+  const [showManual, setShowManual] = useState(false);
+  const [manual, setManual] = useState({ symbol: 'BTCUSD', direction: 'SELL', entry: '56170', sl: '57150', tp1: '53500', tp2: '', status: 'CONFIRMED' });
   const pasteRef = useRef(null);
 
-  useEffect(() => {
-    const load = async () => {
-      try {
-        const h = await fetchHistory();
-        const trades = Array.isArray(h) ? h : (h?.trades || h?.data || h?.history || []);
-        setHistory(trades);
-      } catch {
-        try {
-          const r = await fetch(`${API}/api/history`);
-          const h = await r.json();
-          setHistory(Array.isArray(h) ? h : (h?.trades || h?.data || h?.history || []));
-        } catch {}
-      }
-    };
-    load();
-  }, []);
+  const loadHistory = async () => {
+    let backendTrades = [];
+    try {
+      const h = await fetchHistory();
+      backendTrades = Array.isArray(h) ? h : (h?.trades || h?.data || h?.history || []);
+    } catch {}
+    // INTEGRATED: Merge backend + localStorage — so redeploy wiping Render disk doesn't wipe Tracker
+    let local = [];
+    try { local = JSON.parse(localStorage.getItem(LS_KEY) || '[]'); } catch {}
+    const seen = new Set();
+    const merged = [...backendTrades, ...local].filter(t => {
+      const k = `${t.symbol}-${t.entry}-${t.sl}`;
+      if (seen.has(k)) return false;
+      seen.add(k); return true;
+    });
+    setHistory(merged);
+  };
+
+  useEffect(() => { loadHistory(); }, []);
+
+  const saveManual = async () => {
+    const trade = { ...manual, entry: Number(manual.entry), sl: Number(manual.sl), tp1: Number(manual.tp1), tp2: manual.tp2 ? Number(manual.tp2) : null, id: `${manual.symbol}-${manual.entry}-${Date.now()}`, timestamp: new Date().toISOString(), source: 'manual-telegram-restore' };
+    // 1. Save to phone browser — survives Render redeploy
+    const local = JSON.parse(localStorage.getItem(LS_KEY) || '[]');
+    localStorage.setItem(LS_KEY, JSON.stringify([trade, ...local]));
+    // 2. Try save to backend too (will be wiped on next redeploy, but try anyway)
+    try { await fetch(`${API}/api/history`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(trade) }); } catch {}
+    setShowManual(false);
+    setSelected(trade);
+    loadHistory();
+  };
 
   const handlePaste = (e) => {
     const item = [...(e.clipboardData?.items || [])].find(i => i.type.startsWith('image/'));
@@ -37,7 +54,6 @@ export default function TradeTracker() {
     reader.onload = () => setImage(reader.result);
     reader.readAsDataURL(file);
   };
-
   const handleFile = (e) => {
     const file = e.target.files[0];
     if (!file) return;
@@ -45,44 +61,49 @@ export default function TradeTracker() {
     reader.onload = () => setImage(reader.result);
     reader.readAsDataURL(file);
   };
-
   const askGemini = async () => {
     if (!selected || !image) return;
     setLoading(true); setReview(null);
     try {
-      const res = await fetch(`${API}/api/trade-review`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ trade: selected, imageBase64: image, question }),
-      });
-      const j = await res.json();
-      setReview(j);
+      const res = await fetch(`${API}/api/trade-review`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ trade: selected, imageBase64: image, question }) });
+      setReview(await res.json());
     } catch { setReview({ verdict: 'ERROR', reason: 'Backend failed. Check Render logs.' }); }
     setLoading(false);
   };
-
-  const verdictColor = {
-    MOVE_TO_BE: 'bg-emerald-500 text-white',
-    HOLD_SL: 'bg-amber-500 text-black',
-    CLOSE_PARTIAL_THEN_BE: 'bg-blue-500 text-white',
-    CLOSE_NOW: 'bg-rose-500 text-white',
-  };
+  const verdictColor = { MOVE_TO_BE: 'bg-emerald-500 text-white', HOLD_SL: 'bg-amber-500 text-black', CLOSE_PARTIAL_THEN_BE: 'bg-blue-500 text-white', CLOSE_NOW: 'bg-rose-500 text-white' };
 
   return (
     <div className="space-y-4">
-      <div>
-        <h1 className="font-serif font-semibold tracking-tight text-[20px]">📋 Trade Tracker</h1>
-        <p className="text-[13px] text-[#6B655A] mt-1">Click a trade → paste your broker screenshot (Ctrl+V) → ask Gemini if you should move to BE.</p>
+      <div className="flex flex-wrap gap-2 items-center justify-between">
+        <div>
+          <h1 className="font-serif font-semibold tracking-tight text-[20px]">📋 Trade Tracker</h1>
+          <p className="text-[13px] text-[#6B655A] mt-1">Click a trade → paste screenshot → ask Gemini if you should move to BE.</p>
+        </div>
+        <button onClick={() => setShowManual(!showManual)} className="px-4 py-2 rounded-full bg-[#1A1815] text-white text-[13px] font-semibold">+ Add Telegram Trade Manually</button>
       </div>
 
+      {showManual && (
+        <div className="card p-4 space-y-3">
+          <p className="text-[13px] font-semibold">Restore a trade Telegram sent but History lost (after redeploy)</p>
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+            {['symbol', 'direction', 'entry', 'sl', 'tp1', 'tp2'].map(k => (
+              <label key={k} className="text-[12px] text-[#6B655A]">{k.toUpperCase()}
+                <input value={manual[k]} onChange={e => setManual({ ...manual, [k]: e.target.value })} className="w-full mt-1 bg-white border border-[#E8E0D3] rounded-lg px-3 py-2 text-[13px] text-black outline-none" />
+              </label>
+            ))}
+          </div>
+          <button onClick={saveManual} className="w-full py-2.5 rounded-full bg-emerald-600 text-white font-bold text-[13px]">Save BTC Trade → Tracker</button>
+          <p className="text-[11px] text-[#A8A094]">Prefilled with your BTC trade: SELL 56170 / SL 57150 / TP1 53500. Edit if needed, then Save.</p>
+        </div>
+      )}
+
       <div className="grid gap-2">
-        {history.length === 0 && <p className="text-[#6B655A] text-[13px] card p-4">No trades in history yet. CONFIRMED trades will appear here.</p>}
+        {history.length === 0 && <p className="text-[#6B655A] text-[13px] card p-4">No trades yet. Tap “+ Add Telegram Trade Manually” to restore the BTC one.</p>}
         {history.map((t, i) => {
           const key = t.id || `${t.symbol}-${t.entry}-${i}`;
           const active = selected && (selected.id === t.id || (selected.symbol === t.symbol && String(selected.entry) === String(t.entry)));
           return (
-            <button key={key} onClick={() => { setSelected(t); setReview(null); setImage(null); }}
-              className={`text-left p-3 rounded-xl border flex flex-wrap gap-3 items-center ${active ? 'border-[#1A1815] bg-white border-2' : 'border-[#E8E0D3] bg-white'}`}>
+            <button key={key} onClick={() => { setSelected(t); setReview(null); setImage(null); }} className={`text-left p-3 rounded-xl border flex flex-wrap gap-3 items-center ${active ? 'border-[#1A1815] bg-white border-2' : 'border-[#E8E0D3] bg-white'}`}>
               <span className="font-bold">{t.symbol}</span>
               <span className={`text-[12px] px-2 py-0.5 rounded-full ${String(t.direction).toLowerCase().includes('sell') || t.direction === 'Bearish' ? 'bg-[#8E3B3B]/10 text-[#8E3B3B]' : 'bg-[#5A7A5A]/10 text-[#5A7A5A]'}`}>{t.direction}</span>
               <span className="text-[12px] text-[#6B655A]">Entry {t.entry}</span>
@@ -98,36 +119,18 @@ export default function TradeTracker() {
       {selected && (
         <div className="card p-4 sm:p-5 space-y-3">
           <h2 className="font-bold">{selected.symbol} {selected.direction} @ {selected.entry} <span className="text-[#6B655A] text-[13px] font-normal">— SL {selected.sl} • TP1 {selected.tp1} • TP2 {selected.tp2}</span></h2>
-
-          <div
-            ref={pasteRef}
-            onPaste={handlePaste}
-            tabIndex={0}
-            onClick={() => pasteRef.current?.focus()}
-            className="border-2 border-dashed border-[#E8E0D3] rounded-xl p-6 text-center cursor-pointer outline-none focus:border-[#1A1815]"
-          >
-            {image
-              ? <img src={image} alt="trade screenshot" className="max-h-[320px] mx-auto rounded" />
-              : <div><p className="text-[14px]">📸 Click here then press <b>Ctrl+V</b> to paste your broker screenshot</p><p className="text-[12px] text-[#6B655A] mt-1">Screenshot from Binance / MT5 / TradingView — showing price + floating P/L</p></div>}
+          <div ref={pasteRef} onPaste={handlePaste} tabIndex={0} onClick={() => pasteRef.current?.focus()} className="border-2 border-dashed border-[#E8E0D3] rounded-xl p-6 text-center cursor-pointer outline-none focus:border-[#1A1815]">
+            {image ? <img src={image} alt="trade screenshot" className="max-h-[320px] mx-auto rounded" /> : <div><p className="text-[14px]">📸 Click here then press <b>Ctrl+V</b> to paste your broker screenshot</p><p className="text-[12px] text-[#6B655A] mt-1">Screenshot from Binance — showing price + floating P/L</p></div>}
           </div>
           <div className="flex gap-2">
             <label className="text-[12px] px-3 py-2 rounded-full bg-[#FAF7F2] border border-[#E8E0D3] cursor-pointer">Or upload image<input type="file" accept="image/*" onChange={handleFile} className="hidden" /></label>
             {image && <button onClick={() => setImage(null)} className="text-[12px] px-3 py-2 rounded-full bg-[#FAF7F2] border border-[#E8E0D3]">Remove</button>}
           </div>
-
-          <textarea value={question} onChange={e => setQuestion(e.target.value)} rows={2}
-            className="w-full bg-white border border-[#E8E0D3] rounded-xl p-3 text-[13px] outline-none" />
-
-          <button onClick={askGemini} disabled={!image || loading}
-            className="w-full py-3 rounded-full bg-[#1A1815] text-white font-bold disabled:opacity-50">
-            {loading ? 'Gemini is looking at your screenshot…' : '👁 Ask Gemini — Should I move to BE?'}
-          </button>
-
+          <textarea value={question} onChange={e => setQuestion(e.target.value)} rows={2} className="w-full bg-white border border-[#E8E0D3] rounded-xl p-3 text-[13px] outline-none" />
+          <button onClick={askGemini} disabled={!image || loading} className="w-full py-3 rounded-full bg-[#1A1815] text-white font-bold disabled:opacity-50">{loading ? 'Gemini is looking at your screenshot…' : '👁 Ask Gemini — Should I move to BE?'}</button>
           {review && (
             <div className="rounded-xl border border-[#E8E0D3] p-4 space-y-2 bg-[#FAF7F2]/60">
-              <span className={`inline-block px-3 py-1 rounded-full font-bold text-[13px] ${verdictColor[review.verdict] || 'bg-[#1A1815] text-white'}`}>
-                {review.verdict === 'MOVE_TO_BE' ? '✅ MOVE TO BE' : review.verdict === 'HOLD_SL' ? '⏳ HOLD — DON’T MOVE TO BE YET' : review.verdict === 'CLOSE_PARTIAL_THEN_BE' ? '✂️ CLOSE PARTIAL, THEN BE' : review.verdict === 'CLOSE_NOW' ? '🚨 CLOSE NOW' : review.verdict}
-              </span>
+              <span className={`inline-block px-3 py-1 rounded-full font-bold text-[13px] ${verdictColor[review.verdict] || 'bg-[#1A1815] text-white'}`}>{review.verdict === 'MOVE_TO_BE' ? '✅ MOVE TO BE' : review.verdict === 'HOLD_SL' ? '⏳ HOLD — DON’T MOVE TO BE YET' : review.verdict === 'CLOSE_PARTIAL_THEN_BE' ? '✂️ CLOSE PARTIAL, THEN BE' : review.verdict === 'CLOSE_NOW' ? '🚨 CLOSE NOW' : review.verdict}</span>
               <p className="text-[14px]">{review.reason}</p>
               {review.currentPriceSeen && <p className="text-[12px] text-[#6B655A]">Price Gemini saw: {review.currentPriceSeen} {review.distanceToTP1_pct != null && `• ${review.distanceToTP1_pct}% to TP1`}</p>}
               {review.action && <p className="text-[13px]"><b>Do this:</b> {review.action}</p>}
