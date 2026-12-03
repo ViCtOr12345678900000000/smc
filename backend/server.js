@@ -19,10 +19,6 @@ import { renderChartImage } from './services/chartImage.js';
 
 const app = express();
 
-// INTEGRATED CORS FIX — this is what your screenshot was hitting:
-// "blocked by CORS policy: No 'Access-Control-Allow-Origin' header"
-// cors({ origin: true }) + Render cold-start = preflight fails, browser blocks /api/scanner.
-// Now: explicit allowlist + any *.vercel.app (preview deploys) + proper OPTIONS handling.
 const ALLOWED_ORIGINS = [
   'https://smc-gamma-ochre.vercel.app',
   'http://localhost:5173',
@@ -31,13 +27,11 @@ const ALLOWED_ORIGINS = [
 ];
 const corsOptions = {
   origin: (origin, cb) => {
-    // Allow no-origin (curl, Render health checks, mobile apps) + allowlist + any vercel.app
     if (!origin) return cb(null, true);
     if (ALLOWED_ORIGINS.includes(origin)) return cb(null, true);
     if (origin.endsWith('.vercel.app')) return cb(null, true);
-    // Allow FRONTEND_URL env if you set it in Render later
     if (process.env.FRONTEND_URL && origin === process.env.FRONTEND_URL) return cb(null, true);
-    return cb(null, true); // INTEGRATED: fail-open — never block the frontend with CORS again
+    return cb(null, true);
   },
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
@@ -214,7 +208,7 @@ setInterval(async () => {
     }
     scannerCacheTime = 0;
   } catch (e) { console.error('Background scan error:', e.message); }
-}, 300000);
+}, 900000); // INTEGRATED: Was 300000 (5 min) — burned Twelve Data credits even with nobody watching. Now 15 min.
 
 const PORT = process.env.PORT || 3001;
 server.listen(PORT, () => {
