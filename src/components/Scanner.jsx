@@ -24,6 +24,7 @@ export default function Scanner({ onSelect, selected }) {
   const [status, setStatus] = useState('live');
   const [updating, setUpdating] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  const [forceScanning, setForceScanning] = useState(false);
   const [lastUpdated, setLastUpdated] = useState(null);
   const [error, setError] = useState('');
   const [query, setQuery] = useState('');
@@ -31,12 +32,17 @@ export default function Scanner({ onSelect, selected }) {
   const rowsRef = useRef(rows);
   rowsRef.current = rows;
   const mountedRef = useRef(true);
+  const loadRef = useRef(false); // INTEGRATED: blocks overlapping scans — poll + Refresh at once was 2x slow
 
-  // INTEGRATED: load(force) extracted so Refresh button + 60s poll + mount all use same code.
-  // force=true = Refresh button → bypass api.js 5-min cache. force=false = poll/mount → use cache.
+  // INTEGRATED: load(force)
+  // force=false → Refresh / mount / poll → fetchScanner(false) → backend cache, INSTANT
+  // force=true  → Force Rescan only → fetchScanner(true) → full Gemini rescan, SLOW ~60s
   const load = useCallback(async (force = false) => {
-    if (force) setRefreshing(true);
+    if (loadRef.current) return;
+    loadRef.current = true;
+    if (force) setForceScanning(true);
     else if (!rowsRef.current.length) setUpdating(true);
+    else setRefreshing(true);
     try {
       const res = await fetchScanner(force);
       const data = Array.isArray(res) ? res : res?.data;
@@ -79,9 +85,10 @@ export default function Scanner({ onSelect, selected }) {
       if (!mountedRef.current) return;
       console.error('Scanner fetch failed:', e.message);
       if (!rowsRef.current.length) { setStatus('offline'); setError(e.message); }
-      else setError(e.message); // Keep rows, show error inline with Try again
+      else setError(e.message);
     } finally {
-      if (mountedRef.current) { setUpdating(false); setRefreshing(false); }
+      loadRef.current = false;
+      if (mountedRef.current) { setUpdating(false); setRefreshing(false); setForceScanning(false); }
     }
   }, []);
 
@@ -94,17 +101,22 @@ export default function Scanner({ onSelect, selected }) {
 
   const filtered = rows.filter(r => r.symbol.includes(query.toUpperCase()) && (filter === 'All' || r.status === filter));
   const live = status === 'live';
+  const busy = refreshing || updating || forceScanning;
 
   return (
     <section className="card overflow-hidden !p-0">
       <div className="flex flex-wrap items-center gap-3 px-5 py-4 border-b border-[#E8E0D3]">
         <h2 className="font-serif font-semibold tracking-tight text-[16px]">Market Scanner</h2>
-        <span className={`text-[11px] px-3 py-1 rounded-full border font-semibold ${status === 'live' ? 'bg-[#5A7A5A]/10 text-[#5A7A5A] border-[#5A7A5A]/20' : 'bg-[#8E3B3B]/10 text-[#8E3B3B] border-[#8E3B3B]/20'}`}>{status === 'live' ? `● LIVE • Gemini Decider${updating || refreshing ? ' • Updating…' : ''}` : '○ OFFLINE • Backend not reachable'}</span>
+        <span className={`text-[11px] px-3 py-1 rounded-full border font-semibold ${status === 'live' ? 'bg-[#5A7A5A]/10 text-[#5A7A5A] border-[#5A7A5A]/20' : 'bg-[#8E3B3B]/10 text-[#8E3B3B] border-[#8E3B3B]/20'}`}>{status === 'live' ? `● LIVE • Gemini Decider${busy ? ' • Updating…' : ''}` : '○ OFFLINE • Backend not reachable'}</span>
 
-        {/* INTEGRATED: Refresh — no full page reload, bypasses 5-min cache */}
-        <button onClick={() => load(true)} disabled={refreshing || updating} className="px-3 py-1.5 rounded-full bg-[#1A1815] text-white text-[12px] font-semibold disabled:opacity-50 flex items-center gap-1.5">
+        {/* INTEGRATED: Refresh = FAST, reads backend cache. Force Rescan = SLOW, real Gemini rescan. */}
+        <button onClick={() => load(false)} disabled={busy} className="px-3 py-1.5 rounded-full bg-[#1A1815] text-white text-[12px] font-semibold disabled:opacity-50 flex items-center gap-1.5">
           <span className={refreshing ? 'animate-spin inline-block' : 'inline-block'}>↻</span>
           {refreshing ? 'Refreshing...' : 'Refresh'}
+        </button>
+        <button onClick={() => load(true)} disabled={busy} title="Full Gemini re-scan of all 6 symbols. Slow, ~60s. Only use if data looks stale." className="px-3 py-1.5 rounded-full border border-[#E8E0D3] bg-[#FAF7F2] text-[12px] font-semibold disabled:opacity-50 flex items-center gap-1.5">
+          <span className={forceScanning ? 'animate-spin inline-block' : 'inline-block'}>⟳</span>
+          {forceScanning ? 'Rescanning...' : 'Force Rescan (slow)'}
         </button>
         {lastUpdated && <span className="text-[11px] text-[#A8A094]">Updated {lastUpdated.toLocaleTimeString()}</span>}
 
@@ -116,7 +128,7 @@ export default function Scanner({ onSelect, selected }) {
       {error && rows.length > 0 && (
         <div className="mx-5 mt-3 p-2 bg-[#8E3B3B]/10 border border-[#8E3B3B]/20 rounded-xl text-[12px] text-[#8E3B3B] flex items-center justify-between">
           <span>{error}</span>
-          <button onClick={() => load(true)} className="font-semibold underline whitespace-nowrap ml-2">Try again ↻</button>
+          <button onClick={() => load(false)} className="font-semibold underline whitespace-nowrap ml-2">Try again ↻</button>
         </div>
       )}
 

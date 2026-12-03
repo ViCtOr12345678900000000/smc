@@ -31,9 +31,10 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis }) 
   const symbolTfKey = `${symbol}:${labelTF}`;
   const isVision = analysis?.source === 'gemini-decider-vision' || !!analysis?.geminiMTF || !!analysis?.geminiSR;
 
+  // INTEGRATED FIX: Was setKeptCandles([]) here — wiped chart on every select → spinner 30-60s.
+  // Now: keep old candles visible, only reset level/line keys so lines redraw for new symbol.
   useEffect(() => {
     if (keptKeyRef.current && keptKeyRef.current !== symbolTfKey) {
-      setKeptCandles([]);
       lastCandleKey.current = '';
       lastLevelsKey.current = '';
       fittedRef.current = false;
@@ -99,7 +100,6 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis }) 
     } catch {}
   }, [formatted, symbolTfKey]);
 
-  // INTEGRATED VISION: Draw Gemini's zones, not engine's. Engine only as faint fallback.
   useEffect(() => {
     if (!seriesRef.current) return;
     const legit = analysis?.status === 'CONFIRMED' || analysis?.status === 'TESTING';
@@ -125,7 +125,6 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis }) 
       if (analysis?.tp2) add(analysis.tp2, 'TP2 (Gemini)', '#10B981');
       if (analysis?.invalidation) add(analysis.invalidation, 'INVALIDATION', '#F43F5E');
     }
-    // Gemini reaction zones
     geminiZones.slice(0, 6).forEach(z => {
       const isActive = z.id === analysis?.activeZone?.id;
       const isBullish = z.direction === 'Bullish' || String(z.type || '').includes('DEMAND') || String(z.type || '').includes('BULLISH');
@@ -134,11 +133,9 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis }) 
       if (z.low) add(z.low, `${label} L${z.status === 'TESTING' ? ' ●' : ''}`, color, 0, isActive ? 2 : 1);
       if (z.high) add(z.high, `${label} H`, color, 0, 1);
     });
-    // Gemini SR
     geminiSR.forEach(z => {
       add(z.price, `Gemini ${z.tf || ''} ${z.type === 'SUPPORT' ? 'SUP' : 'RES'} ${z.touches || ''}x`, z.type === 'SUPPORT' ? '#60A5FA' : '#F472B6', 2, 1);
     });
-    // Fallback: only if Gemini hasn't allocated yet
     if (!geminiZones.length && !geminiSR.length) {
       (analysis?.srZones || []).forEach(z => add(z.price, `SR ${z.tf} (engine)`, '#3F3F46', 2, 1));
       if (analysis?.orderBlocks?.[0]) { add(analysis.orderBlocks[0].high, 'OB H (engine)', '#3F3F46'); add(analysis.orderBlocks[0].low, 'OB L (engine)', '#3F3F46'); }

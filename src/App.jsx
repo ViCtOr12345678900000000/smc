@@ -24,9 +24,10 @@ function Badge({ children, tone }) {
   return <span className={`px-2.5 py-0.5 text-[11px] font-semibold border rounded-full whitespace-nowrap ${c}`}>{children}</span>;
 }
 
+// INTEGRATED: Score is /20 everywhere — was /16 fallback here
 function scoreLabel(d) {
   if (d?.score20 != null) return `${d.score20}/20`;
-  if (d?.score?.total != null) return `${d.score.total}/16`;
+  if (d?.score?.total != null) return `${d.score.total}/20`;
   return '—';
 }
 function geminiStatus(r) { return r?.validatedStatus || r?.status || 'WAITING'; }
@@ -43,7 +44,6 @@ export default function App() {
   const hasSignal = signals.length > 0;
   const showTesting = data && (data.status === 'TESTING' || (data.status === 'WAITING' && (data.score20 ?? data.score?.total ?? 0) >= 12));
 
-  // INTEGRATED VISION: Gemini allocation drives the 3 panels. Engine only as fallback.
   const mtfData = data?.geminiMTF || data?.mtf || null;
   const isGeminiMTF = !!data?.geminiMTF;
   const srData = data?.geminiSR || null;
@@ -71,6 +71,13 @@ export default function App() {
     return () => clearInterval(t);
   }, []);
 
+  // INTEGRATED: handleSelect — was inline setSelected + setPage.
+  // Never clears analysis/data. Old chart stays up while new symbol loads.
+  const handleSelect = (m) => {
+    setSelected(m);
+    setPage('live');
+  };
+
   const go = (id) => { setPage(id); setMenuOpen(false); };
   const activeCount = scannerRows.filter(r => geminiStatus(r) === 'TESTING' || geminiStatus(r) === 'CONFIRMED').length;
   const confirmedCount = scannerRows.filter(r => geminiStatus(r) === 'CONFIRMED').length;
@@ -82,7 +89,6 @@ export default function App() {
   const rrs = historyRRs.length ? historyRRs : confirmedRRs;
   const avgRR = rrs.length ? `${(rrs.reduce((a, b) => a + b, 0) / rrs.length).toFixed(2)}R` : '—';
   const avgRRSub = rrs.length ? (historyRRs.length ? 'Closed trades' : 'Confirmed signals') : 'No trades yet';
-  // INTEGRATED: Sentiment from Gemini direction first, engine trend as fallback
   const geminiDir = (r) => r.direction || r.geminiMTF?.['1H']?.direction || r.trend;
   const bullCount = scannerRows.filter(r => geminiDir(r) === 'Bullish').length;
   const bearCount = scannerRows.filter(r => geminiDir(r) === 'Bearish').length;
@@ -156,23 +162,27 @@ export default function App() {
                 <div key={l} className="card p-4 sm:p-5 min-w-0 overflow-hidden"><p className="text-[11px] uppercase tracking-[0.12em] text-[#A8A094] font-semibold truncate">{l}</p><p className="font-serif text-[26px] sm:text-[28px] font-semibold tracking-tight mt-2 tabular whitespace-nowrap">{v}</p><p className="text-[12px] text-[#6B655A] mt-1 truncate">{s}</p></div>
               ))}
             </div>
-            <Scanner onSelect={(m) => { setSelected(m); setPage('live'); }} selected={selected} />
+            <Scanner onSelect={handleSelect} selected={selected} />
             <div className="grid lg:grid-cols-[1fr_320px] gap-4">
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
                   <h2 className="font-serif font-semibold tracking-tight text-[17px] sm:text-[18px]">Live Analysis — {selected.symbol}</h2>
                   <div className="flex gap-1 bg-white border border-[#E8E0D3] rounded-full p-1 overflow-x-auto max-w-full">{['30m', '1H', '4H'].map(t => <button key={t} onClick={() => setTf(t)} className={`px-2.5 sm:px-3 py-1.5 text-[12px] font-medium rounded-full whitespace-nowrap ${t === tf ? 'bg-[#1A1815] text-white' : 'text-[#6B655A] hover:text-[#1A1815]'}`}>{t}</button>)}</div>
                 </div>
-                {loading ? <div className="card h-[360px] sm:h-[460px] flex items-center justify-center text-[#6B655A] text-[13px] px-4 text-center">Loading live candles from {selected.symbol}...</div> : <ChartPanel symbol={selected.symbol} tf={tf} analysis={data} />}
+                {/* INTEGRATED: Was loading ? spinner-div : ChartPanel — blanked chart on every select.
+                    Now: ChartPanel always mounted. Spinner only if NO data yet at all (first load). */}
+                {!data && loading ? (
+                  <div className="card h-[360px] sm:h-[460px] flex items-center justify-center text-[#6B655A] text-[13px] px-4 text-center">Loading live candles from {selected.symbol}...</div>
+                ) : (
+                  <ChartPanel symbol={selected.symbol} tf={tf} analysis={data} />
+                )}
               </div>
               <div className="space-y-4">
-                {/* INTEGRATED: MTF = Gemini allocation from chart image, not engine hint */}
                 <div className="card p-5 h-fit"><h3 className="font-serif font-semibold tracking-tight text-[15px]">Multi-Timeframe Analysis {isGeminiMTF && <span className="text-[11px] text-violet-600 font-sans font-medium">• Gemini Vision</span>}</h3>
                   <div className="mt-4 space-y-3">{mtfData ? Object.entries(mtfData).map(([tfName, r]) => (
-                    <div key={tfName} className="border border-[#E8E0D3] rounded-xl p-3.5 bg-[#FAF7F2]/60"><div className="flex justify-between items-center"><span className="font-serif font-semibold text-[13px]">{tfName}</span><Badge tone={r.direction === 'Bullish' ? 'green' : r.direction === 'Bearish' ? 'red' : 'gray'}>{r.direction || '—'}</Badge></div><p className="text-[12px] text-[#6B655A] mt-1.5">{r.trend || '—'} • {r.structure || '—'}</p>{r.note ? <p className="text-[11px] text-[#6B655A] mt-1 leading-relaxed">{r.note}</p> : <p className="text-[11px] text-[#A8A094] mt-1 tabular">{isGeminiMTF ? 'Gemini — from chart' : `Engine hint — Score: ${r.score ?? 0}/16`}</p>}</div>
+                    <div key={tfName} className="border border-[#E8E0D3] rounded-xl p-3.5 bg-[#FAF7F2]/60"><div className="flex justify-between items-center"><span className="font-serif font-semibold text-[13px]">{tfName}</span><Badge tone={r.direction === 'Bullish' ? 'green' : r.direction === 'Bearish' ? 'red' : 'gray'}>{r.direction || '—'}</Badge></div><p className="text-[12px] text-[#6B655A] mt-1.5">{r.trend || '—'} • {r.structure || '—'}</p>{r.note ? <p className="text-[11px] text-[#6B655A] mt-1 leading-relaxed">{r.note}</p> : <p className="text-[11px] text-[#A8A094] mt-1 tabular">{isGeminiMTF ? 'Gemini — from chart' : `Engine hint — Score: ${r.score ?? 0}/20`}</p>}</div>
                   )) : <p className="text-[12px] text-[#6B655A] mt-3">Gemini is reading the chart...</p>}</div>
                 </div>
-                {/* INTEGRATED: SR = Gemini allocation from chart image, not engine SR list */}
                 <div className="card p-5"><h3 className="font-serif font-semibold tracking-tight text-[15px]">Support / Resistance {isGeminiSR && <span className="text-[11px] text-violet-600 font-sans font-medium">• Gemini Vision</span>}</h3>
                   {isLegit && data?.htfSRBlocked && (<div className="mt-3 p-3 bg-red-50 border border-red-200 rounded-xl text-[12px] text-red-700">⛔ {data.srWarning || 'HTF SR blocks TP - DO NOT TAKE'}</div>)}
                   {isLegit && data?.srConfluence?.atSR && (<div className="mt-3 p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-[12px] text-emerald-700">★ SR + OB Confluence: {data.srConfluence.type} {fmt(selected.symbol, data.srConfluence.zone?.price)} ({data.srConfluence.touches}x {data.srConfluence.strength})</div>)}
@@ -260,7 +270,6 @@ export default function App() {
               </div>
               <div className="space-y-4">
                 {data && <QualityScore q={data?.score} score20={data?.score20} scoreBreakdown={data?.scoreBreakdown} />}
-                {/* INTEGRATED: SMC Breakdown = Gemini allocation from chart image, not engine ticks */}
                 <div className="card p-5"><h3 className="font-serif font-semibold tracking-tight text-[15px]">SMC Breakdown — {selected.symbol} {isGeminiSMC && <span className="text-[11px] text-violet-600 font-sans font-medium">• Gemini Vision</span>}</h3>
                   {isGeminiSMC ? smcData.map((group) => (
                     <div key={group.title} className="mt-5"><p className="text-[11px] uppercase tracking-wider text-[#A8A094] font-semibold">{group.title}</p><div className="mt-2.5 space-y-2">{(group.items || []).map(i => (<div key={i.label} className="flex items-center gap-2 text-[12px]">{i.ok ? <Check size={14} className="text-[#1A1815]" /> : <X size={14} className="text-[#D8CFC0]" />}<span className={i.ok ? 'text-[#1A1815]' : 'text-[#A8A094]'}>{i.label}</span></div>))}</div></div>

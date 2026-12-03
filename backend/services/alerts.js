@@ -1,5 +1,5 @@
-import axios from 'axios';
 import { getSettings } from './settings.js';
+import { sendTelegram, formatWsAlert } from './telegram.js';
 
 const lastStatus = new Map();
 
@@ -23,13 +23,61 @@ export async function checkAndAlert(engineResult, force = false) {
 
   if (!shouldAlert) return null;
 
-  const emoji = curr === 'CONFIRMED' ? '🚨' : curr === 'TESTING' ? '👀' : '❌';
+  // INTEGRATED: Build the shape AlertBell + Telegram both expect.
+  // Was: { status, message } only — bell couldn't read alertType / zone / score.
+  const alertType = curr === 'CONFIRMED'
+    ? (engineResult.direction === 'Bullish' ? 'BUY SIGNAL' : engineResult.direction === 'Bearish' ? 'SELL SIGNAL' : 'CONFIRMED')
+    : curr === 'TESTING' ? 'ZONE TESTED'
+    : curr === 'INVALIDATED' ? 'ZONE INVALIDATED'
+    : curr;
 
-  const msg = `${emoji} SMC Intelligence\n` +
+  const alert = {
+    type: 'alert',
+    symbol: engineResult.symbol,
+    validatedStatus: curr,
+    status: curr,
+    alertType,
+    alertReason: engineResult.aiExplanation || engineResult.reason || '',
+    activeZone: engineResult.activeZone || null,
+    signalType: engineResult.entryModel || engineResult.signalType || '',
+    score20: engineResult.score20 ?? engineResult.score?.total ?? 0,
+    // INTEGRATED: Score is /20 everywhere — was /14 here, wrong label
+    entry: engineResult.entry ?? null,
+    sl: engineResult.sl ?? null,
+    tp1: engineResult.tp1 ?? engineResult.tp ?? null,
+    tp2: engineResult.tp2 ?? null,
+    price: engineResult.price,
+    direction: engineResult.direction,
+    time: Date.now(),
+  };
+
+  // INTEGRATED: Use telegram.js — live Settings token, HTML format, deduped.
+  // Was: own axios.post with plain text, bypassed telegram.js.
+  // alertTelegram is ALWAYS ON (settings.js forces true) — no check needed, but keep log if disabled.
+  const msg = formatWsAlert(alert);
+  let telegramOk = false;
+  let telegramError = null;
+
+  if (msg) {
+    try {
+      telegramOk = await sendTelegram(msg);
+      if (telegramOk) console.log(`📩 Telegram sent: ${engineResult.symbol} ${curr} • ${alertType}`);
+      else telegramError = 'Telegram send returned false — check Bot Token / Chat ID in Settings';
+    } catch (e) {
+      telegramError = e.message;
+      console.error('Telegram alert failed:', telegramError);
+    }
+  } else {
+    telegramError = 'formatWsAlert returned null (NO ALERT)';
+  }
+
+  // INTEGRATED: Keep plain-text message for WS / bell fallback + logs
+  const emoji = curr === 'CONFIRMED' ? '🚨' : curr === 'TESTING' ? '👀' : '❌';
+  const textMsg = `${emoji} SMC Intelligence\n` +
     `${engineResult.symbol} → ${curr}\n` +
     `Dir: ${engineResult.direction || '-'}\n` +
     `Price: ${engineResult.price}\n` +
-    `Score: ${engineResult.score?.total ?? 0}/14\n` +
+    `Score: ${alert.score20}/20\n` +
     `Entry: ${engineResult.entry || '-'}\n` +
     `SL: ${engineResult.sl || '-'}\n` +
     `TP1: ${engineResult.tp1 || engineResult.tp || '-'}\n` +
@@ -37,31 +85,11 @@ export async function checkAndAlert(engineResult, force = false) {
     `RR: ${engineResult.rr || '-'}R\n` +
     `${engineResult.aiExplanation || engineResult.reason || ''}`;
 
-  // Use settings first, fall back to env vars (Render)
-  const token = settings.telegramBotToken || process.env.TELEGRAM_BOT_TOKEN;
-  const chatId = settings.telegramChatId || process.env.TELEGRAM_CHAT_ID;
-  const telegramEnabled = settings.alertTelegram ?? true;
+  return { ...alert, message: textMsg, time: new Date().toISOString(), telegramOk, telegramError };
+}
 
-  if (!telegramEnabled) console.log('Telegram skipped: alertTelegram is false in settings');
-  if (!token) console.log('Telegram skipped: no bot token in settings or TELEGRAM_BOT_TOKEN env');
-  if (!chatId) console.log('Telegram skipped: no chat id in settings or TELEGRAM_CHAT_ID env');
-
-  let telegramOk = false;
-  let telegramError = null;
-
-  if (telegramEnabled && token && chatId) {
-    try {
-      await axios.post(`https://api.telegram.org/bot${token}/sendMessage`, {
-        chat_id: chatId,
-        text: msg,
-      });
-      console.log(`📩 Telegram sent: ${engineResult.symbol} ${curr}`);
-      telegramOk = true;
-    } catch (e) {
-      telegramError = e.response?.data?.description || e.message;
-      console.error('Telegram alert failed:', telegramError);
-    }
-  }
-
-  return { type: 'alert', symbol: engineResult.symbol, status: curr, message: msg, time: new Date().toISOString(), telegramOk, telegramError };
+// INTEGRATED: For tests / Sample button — clears last-status so next real alert fires again
+export function clearAlertHistory(symbol) {
+  if (symbol) lastStatus.delete(symbol);
+  else lastStatus.clear();
 }

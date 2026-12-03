@@ -14,8 +14,7 @@ import { checkAndAlert } from './services/alerts.js';
 import { addTrade } from './services/history.js';
 import { startTwelveDataWS, onPriceTick } from './services/twelvedataWS.js';
 import { getSettings } from './services/settings.js';
-import { generateSignal } from './services/signalEngine.js'; // INTEGRATED: single decider
-import { sendTelegram, formatSignalAlert } from './services/telegram.js';
+import { generateSignal } from './services/signalEngine.js';
 import { renderChartImage } from './services/chartImage.js';
 
 const app = express();
@@ -26,6 +25,13 @@ const livePrices = new Map();
 const lastTickRun = new Map();
 const TICK_THROTTLE = 120000;
 
+// INTEGRATED: Scanner cache — Refresh in frontend is now instant.
+// Was: every /api/scanner = 6x generateSignal = 60-90s. Refresh felt broken.
+// Now: cache 5 min, ?force=true (Force Rescan button) bypasses it.
+let scannerCache = null;
+let scannerCacheTime = 0;
+const SCANNER_TTL = 300000;
+
 app.use('/api/optimization', optimizationRouter);
 app.use('/api/analysis', analysisRouter);
 app.use('/api/backtest', backtestRouter);
@@ -35,12 +41,13 @@ app.use('/api/settings', settingsRouter);
 app.get('/health', (req, res) => res.json({ status: 'ok', model: 'gemini-3.5-flash-lite', time: new Date().toISOString() }));
 app.get('/api/health', (req, res) => res.json({ status: 'ok', model: 'gemini-3.5-flash-lite', time: new Date().toISOString() }));
 
-// INTEGRATED: Deleted old geminiDecide() — it duplicated generateSignal on a different TF (15m).
-// Everything now calls generateSignal(symbol, '1H') — one path, one TF, one result.
-
-// Scanner — used by frontend Alerts / Dashboard
+// Scanner — cached. force=true only from Force Rescan button.
 app.get('/api/scanner', async (req, res) => {
   try {
+    const force = req.query.force === 'true';
+    if (!force && scannerCache && Date.now() - scannerCacheTime < SCANNER_TTL) {
+      return res.json({ ...scannerCache, cached: true });
+    }
     const settings = getSettings();
     const results = [];
     for (const symbol of settings.symbols) {
@@ -55,11 +62,14 @@ app.get('/api/scanner', async (req, res) => {
     }
     const rank = { CONFIRMED: 0, TESTING: 1, WAITING: 2, INVALIDATED: 3, NO_TRADE: 4 };
     results.sort((a, b) => (rank[a.status] ?? 5) - (rank[b.status] ?? 5) || (b.score20 ?? 0) - (a.score20 ?? 0) || (b.rr || 0) - (a.rr || 0));
-    res.json({ data: results, source: 'gemini-decider', timestamp: Date.now() });
+    const payload = { data: results, source: 'gemini-decider', timestamp: Date.now(), cached: false };
+    scannerCache = payload;
+    scannerCacheTime = Date.now();
+    res.json(payload);
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
-// Single signal — PURE READ, never sends Telegram (old bug: opening page sent Telegram)
+// Single signal — PURE READ, never sends Telegram
 app.get('/api/signal/:symbol', async (req, res) => {
   try {
     const signal = await generateSignal(req.params.symbol.toUpperCase(), '1H');
@@ -101,15 +111,19 @@ app.get('/api/chart/:symbol', async (req, res) => {
 
 app.get('/api/test-setup', async (req, res) => {
   try {
+    // INTEGRATED: Was TESTING + score /14 + direction LONG — checkAndAlert + formatSignalAlert would kill it.
+    // Now: CONFIRMED + Grade A shape that actually passes, so Sample proves Telegram works.
     const sampleEngine = {
-      symbol: 'BTCUSD', timeframe: 'H1', status: 'TESTING', direction: 'LONG',
+      symbol: 'BTCUSD', timeframe: 'H1', status: 'CONFIRMED', validatedStatus: 'CONFIRMED',
+      direction: 'Bullish', bias: 'Bullish', alertType: 'BUY SIGNAL',
       price: 97350, entry: 97350, sl: 96800, tp1: 98500, tp2: 99200, rr: 2.1,
-      score: { total: 9, max: 14, label: 'Watch' },
-      reason: 'Sample: Trend + BOS + OB + Displacement. Missing sweep + FVG.',
+      score20: 16, score: { total: 16, label: 'High-quality setup', grade: 'A' }, grade: 'A',
+      reason: 'Sample: Trend + BOS + OB + Displacement + Sweep Reversal.',
+      activeZone: { id: 'SAMPLE', name: 'Sample OB' },
       id: `SAMPLE-${Date.now()}`,
     };
     const alert = await checkAndAlert(sampleEngine, true);
-    res.json({ ok: !!alert?.telegramOk, message: alert?.telegramOk ? 'Sample sent to Telegram' : 'Telegram NOT sent: ' + (alert?.telegramError || 'check Render logs - token/chatId missing or bot not started'), alert });
+    res.json({ ok: !!alert?.telegramOk, message: alert?.telegramOk ? 'Sample sent to Telegram' : 'Telegram NOT sent: ' + (alert?.telegramError || 'check logs - token/chatId missing or bot not started'), alert });
   } catch (e) { console.error('Test-setup error:', e.message); res.json({ ok: false, error: e.message }); }
 });
 
@@ -146,42 +160,27 @@ globalThis.__broadcastAlert = (msg) => {
   }
 };
 
-const sentTelegramKeys = new Set();
-function telegramKeyFor(result, symbol) {
-  return `${symbol}-${result.status}-${result.alertType || ''}-${result.activeZone?.id || result.entry || result.reason || ''}`;
-}
-
-// INTEGRATED: ONLY place that sends Telegram in the whole app.
-// formatSignalAlert() already returns null unless CONFIRMED + A/A+ + alertType + levels.
-// So TESTING / WAITING / INVALIDATED can never reach Telegram, even if a setting is ON.
-async function sendGeminiAlert(decided, symbol) {
-  const settings = getSettings();
-  const msg = formatSignalAlert(decided, symbol);
-  if (!msg) return null;
-  if (settings.alertsEnabled === false || settings.alertTelegram === false) return null;
-  if (settings.alertOnConfirmed === false) return null;
-  const key = telegramKeyFor(decided, symbol);
-  if (sentTelegramKeys.has(key)) return null;
-  sentTelegramKeys.add(key);
-  if (sentTelegramKeys.size > 100) sentTelegramKeys.delete([...sentTelegramKeys][0]);
-  try {
-    await sendTelegram(msg);
-    globalThis.__broadcastAlert({ type: 'alert', symbol, validatedStatus: decided.status, alertType: decided.alertType, alertReason: decided.alertReason, activeZone: decided.activeZone, signalType: decided.signalType, score20: decided.score20, time: Date.now() });
-    return { telegramOk: true };
-  } catch (e) { console.log('[Telegram] Failed:', e.message); return { telegramOk: false, telegramError: e.message }; }
-}
+// INTEGRATED: DELETED sendGeminiAlert() — it was the ONLY place sending Telegram,
+// and it used formatSignalAlert() which returns null unless CONFIRMED + A/A+.
+// So TESTING / INVALIDATED / ZONE alerts never reached Telegram.
+// Now: checkAndAlert() is the ONLY sender (in services/alerts.js).
+// It sends EVERY status change the user enabled (TESTING / CONFIRMED / INVALIDATED)
+// via formatWsAlert + sendTelegram, deduped by status-change.
 
 async function runEngineFor(symbol, tf = '1H') {
   try {
-    const decided = await generateSignal(symbol, '1H'); // INTEGRATED: always 1H, same as website
+    const decided = await generateSignal(symbol, '1H');
     const candles = await getCandles(symbol, tf, 100);
     if (decided.status === 'CONFIRMED' && decided.entry) {
       addTrade({ ...decided, id: `${symbol}-${decided.entry}-${Date.now()}` });
     }
-    const alert = await sendGeminiAlert(decided, symbol);
+    // INTEGRATED: ONE alert path. checkAndAlert sends Telegram itself.
+    // Was: sendGeminiAlert broadcast + then broadcast again below = duplicate bell alerts.
+    const alert = await checkAndAlert(decided);
+    if (alert) globalThis.__broadcastAlert(alert); // broadcast ONCE
+
     const payload = JSON.stringify({ type: 'update', symbol, tf, price: decided.price, status: decided.status, validatedStatus: decided.validatedStatus, score: decided.score, score20: decided.score20, candle: candles[candles.length - 1], candles, engine: decided, alert: alert || null });
     for (const c of clients) if (c.ws.readyState === 1 && c.symbol === symbol) c.ws.send(payload);
-    if (alert) for (const c of clients) if (c.ws.readyState === 1) c.ws.send(JSON.stringify({ type: 'alert', symbol, validatedStatus: decided.status, alertType: decided.alertType, alertReason: decided.alertReason, activeZone: decided.activeZone, signalType: decided.signalType, score20: decided.score20, time: Date.now() }));
   } catch (e) { console.error('Tick engine:', e.message); }
 }
 
@@ -204,6 +203,9 @@ setInterval(async () => {
       await runEngineFor(symbol, '1H');
       await new Promise(r => setTimeout(r, 2000));
     }
+    // INTEGRATED: Background scan just refreshed everything — invalidate scanner cache
+    // so next Refresh shows fresh data without a full rescan.
+    scannerCacheTime = 0;
   } catch (e) { console.error('Background scan error:', e.message); }
 }, 300000);
 

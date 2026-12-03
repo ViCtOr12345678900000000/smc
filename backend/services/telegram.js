@@ -1,8 +1,6 @@
 import axios from 'axios';
 import { getSettings } from './settings.js';
 
-// INTEGRATED: Do NOT cache token at import — read live from Settings every send.
-// Settings UI is source of truth, .env is fallback.
 function getCreds(overrideToken, overrideChatId) {
   let token = overrideToken, chatId = overrideChatId;
   if (!token || !chatId) {
@@ -28,9 +26,8 @@ export function fmt(symbol, price) {
   return Number(price).toFixed(decimalsFor(symbol));
 }
 
-// INTEGRATED: sendTelegram(message, token?, chatId?) — routes can pass Settings token directly
 export async function sendTelegram(message, overrideToken, overrideChatId) {
-  if (!message) return false; // null = do not send, never send empty
+  if (!message) return false;
   const { token, chatId } = getCreds(overrideToken, overrideChatId);
   if (!token || !chatId) { console.log('[Telegram] Skipped - no token/chat_id in Settings or .env'); return false; }
   try {
@@ -45,40 +42,64 @@ export async function sendTelegram(message, overrideToken, overrideChatId) {
   }
 }
 
-// INTEGRATED: SINGLE gate for Telegram.
-// Returns null = DO NOT SEND. Caller must check: if (msg) sendTelegram(msg)
-// Rule: ONLY CONFIRMED + Grade A/A+ + real entry/SL/TP1 sends.
-// TESTING / INVALIDATED / Grade B / missing levels = null, no fake signal.
+// INTEGRATED: Every WS / bell alert → Telegram.
+// formatSignalAlert() returns null for non-CONFIRMED / non-A alerts — correct for BUY/SELL signals.
+// This one is for ZONE APPROACHING / TESTED / REJECTION / INVALIDATED — they have no entry/SL/TP yet.
+export function formatWsAlert(a) {
+  const t = a.alertType || a.validatedStatus || a.status || 'ALERT';
+  if (!t || t === 'NO ALERT') return null;
+  const emoji = /BUY|BULLISH/.test(t) ? '🟢' : /SELL|BEARISH/.test(t) ? '🔴' : /INVALIDATED/.test(t) ? '⛔' : /APPROACHING|TESTED/.test(t) ? '👁️' : '🔔';
+  let out = `<b>${emoji} ${a.symbol} — ${t}</b>\n\n` +
+    `<b>Status:</b> ${a.validatedStatus || a.status || '—'}\n` +
+    `<b>Zone:</b> ${a.activeZone?.name || a.activeZone?.type || '—'}\n`;
+  if (a.score20 != null) out += `<b>Score:</b> ${a.score20}/20\n`;
+  if (a.entry != null) out += `<b>Entry:</b> ${fmt(a.symbol, a.entry)}\n`;
+  if (a.sl != null) out += `<b>SL:</b> ${fmt(a.symbol, a.sl)}\n`;
+  if (a.tp1 != null) out += `<b>TP1:</b> ${fmt(a.symbol, a.tp1)}\n`;
+  out += `<b>Reason:</b> ${a.alertReason || a.message || a.reason || '—'}\n\n` +
+    `<i>SMC Intelligence • ${new Date().toLocaleString()}</i>`;
+  return out;
+}
+
+// INTEGRATED: Dedupe — same symbol + alertType + zone = same alert, send once.
+// Without this, every 60s poll re-sends the same ZONE APPROACHING 10x.
+const _sentAlerts = new Set();
+export function wsAlertKey(a) {
+  return `${a.symbol}-${a.alertType || a.validatedStatus || ''}-${a.activeZone?.id || a.activeZone?.name || ''}-${a.validatedStatus || ''}`;
+}
+export async function sendWsAlert(a) {
+  const key = wsAlertKey(a);
+  if (_sentAlerts.has(key)) return false;
+  const msg = formatWsAlert(a);
+  if (!msg) return false;
+  const ok = await sendTelegram(msg);
+  if (ok) {
+    _sentAlerts.add(key);
+    if (_sentAlerts.size > 200) _sentAlerts.delete([..._sentAlerts][0]);
+  }
+  return ok;
+}
+
+// Your original CONFIRMED-only gate — UNCHANGED, for real BUY/SELL signals only.
 export function formatSignalAlert(signal, symbol) {
   const sym = symbol || signal.symbol;
   const validated = signal.validatedStatus || signal.status;
   if (validated !== 'CONFIRMED') return null;
-
-  // INTEGRATED: Grade can be top-level (signal.grade) OR nested (signal.score.grade) — Sample uses nested
   const grade = signal.grade || signal.score?.grade || signal.score?.label;
   if (grade !== 'A' && grade !== 'A+') return null;
-
-  // INTEGRATED: Sample Setup has no alertType — default it, don't kill it.
-  // Real signals must still have a real alertType, sample is explicitly marked isSample.
   const alertType = signal.alertType || (signal.isSample ? 'SAMPLE SETUP' : null);
   if (!alertType || alertType === 'NO ALERT') return null;
-
   if (signal.entry == null || signal.sl == null || signal.tp1 == null) return null;
-
   const emoji = signal.direction === 'BUY' || signal.direction === 'Bullish' ? '🟢' : '🔴';
   const dirLabel = signal.direction === 'BUY' || signal.direction === 'Bullish' ? 'BUY' : 'SELL';
   const biasEmoji = signal.bias === 'Bullish' ? '📈' : signal.bias === 'Bearish' ? '📉' : '➡️';
-
   const entry = signal.entry, sl = signal.sl ?? signal.stopLoss, tp1 = signal.tp1 ?? signal.takeProfit, tp2 = signal.tp2;
-
   let rr = null;
   const risk = Math.abs(Number(entry) - Number(sl));
   const reward = Math.abs(Number(tp1) - Number(entry));
   if (risk > 0) rr = reward / risk;
   if (!Number.isFinite(rr)) { try { rr = getSettings()?.minRR || 2.5; } catch { rr = 2.5; } }
-
   const scoreText = signal.score20 != null ? `${signal.score20}/20` : `${signal.score?.total ?? signal.confidence ?? '—'}`;
-
   let out = `<b>${emoji} ${sym} — ${dirLabel} SIGNAL • ${alertType}</b>\n\n` +
     `<b>Status:</b> CONFIRMED • Grade ${grade}\n` +
     `<b>Bias:</b> ${biasEmoji} ${signal.bias || signal.direction}\n` +
@@ -95,4 +116,4 @@ export function formatSignalAlert(signal, symbol) {
 }
 
 export const formatAlert = formatSignalAlert;
-export default { sendTelegram, formatSignalAlert, formatAlert, fmt, decimalsFor };
+export default { sendTelegram, formatSignalAlert, formatAlert, formatWsAlert, sendWsAlert, wsAlertKey, fmt, decimalsFor };
