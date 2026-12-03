@@ -10,7 +10,7 @@ import HistoryPage from './pages/HistoryPage';
 import SettingsPage from './pages/SettingsPage';
 import TradeTracker from './pages/TradeTracker';
 import { useLiveAnalysis } from './hooks/useLiveAnalysis';
-import { fetchScanner, fetchHistory } from './lib/api';
+import { fetchScanner, fetchHistory, fetchSignals } from './lib/api';
 
 const NAV = [{ id: 'overview', label: 'Overview', icon: LayoutDashboard }, { id: 'scanner', label: 'Market Scanner', icon: ScanSearch }, { id: 'live', label: 'Live Analysis', icon: CandlestickChart }, { id: 'signals', label: 'Trade Signals', icon: Zap }, { id: 'backtest', label: 'Strategy Backtesting', icon: History }, { id: 'history', label: 'Trade History', icon: History }, { id: 'tracker', label: 'Trade Tracker', icon: History }, { id: 'analytics', label: 'Performance Analytics', icon: BarChart3 }, { id: 'settings', label: 'Settings', icon: Settings }];
 
@@ -32,9 +32,6 @@ function scoreLabel(d) {
 }
 function geminiStatus(r) { return r?.validatedStatus || r?.status || 'WAITING'; }
 
-// Backend base — same as your lib/api uses. Change only if your api.js uses a different env name.
-const API_BASE = (import.meta.env.VITE_API_URL || import.meta.env.VITE_BACKEND_URL || '').replace(/\/$/, '');
-
 export default function App() {
   const [page, setPage] = useState('overview');
   const [menuOpen, setMenuOpen] = useState(false);
@@ -43,15 +40,6 @@ export default function App() {
   const { data, loading, live } = useLiveAnalysis(selected.symbol, tf);
 
   const isLegit = data?.status === 'CONFIRMED' || data?.status === 'TESTING';
-
-  // ===== INTEGRATED FIX: SINGLE SOURCE OF TRUTH =====
-  // BEFORE (bug): signals = only clicked symbol's live data. If clicked symbol wasn't
-  // CONFIRMED, AI Signals showed 0 even when Scanner showed CONFIRMED for Gold etc.
-  // AFTER: signals = PRINTED CONFIRMED rows from Scanner. A signal must first be
-  // printed in Scanner, then it appears here. Same object, same entry/SL/TP/score.
-  // The clicked symbol is only added if Scanner hasn't refreshed yet.
-  // NOTE: scannerRows is declared below, but this derivation runs after it in render —
-  // see printedSignals below after scannerRows state.
 
   const mtfData = data?.geminiMTF || data?.mtf || null;
   const isGeminiMTF = !!data?.geminiMTF;
@@ -65,7 +53,9 @@ export default function App() {
   const [history, setHistory] = useState([]);
   const [historyStats, setHistoryStats] = useState({});
 
-  // ===== INTEGRATED: signals derived from scannerRows (printed list) =====
+  // ===== SINGLE SOURCE OF TRUTH =====
+  // signals = PRINTED CONFIRMED from Scanner. Must first print, then show here.
+  // Clicked symbol only added if Scanner hasn't refreshed yet.
   const printedSignals = scannerRows.filter(
     (r) => (r?.validatedStatus || r?.status) === 'CONFIRMED' && r?.entry
   );
@@ -75,18 +65,14 @@ export default function App() {
     ...selectedConfirmed.filter((s) => !printedSignals.find((p) => p.symbol === s.symbol)),
   ];
   const hasSignal = signals.length > 0;
-  // For the selected-symbol empty state, still use `data` (below) — not `signals`
   const showTesting = data && (data.status === 'TESTING' || (data.status === 'WAITING' && (data.score20 ?? data.score?.total ?? 0) >= 12));
 
   useEffect(() => {
     const load = async () => {
       try { const res = await fetchScanner(); setScannerRows(Array.isArray(res) ? res : res?.data || []); } catch {}
-      // Merge /api/signals (printed CONFIRMED) into scannerRows so Scanner + AI Signals
-      // can never diverge, even if scanner cache is stale on refresh.
+      // Merge /api/signals (printed CONFIRMED) into scannerRows — Scanner + AI Signals never diverge
       try {
-        const url = API_BASE ? `${API_BASE}/api/signals` : '/api/signals';
-        const s = await fetch(url).then((r) => r.json()).catch(() => null);
-        const printed = Array.isArray(s) ? s : (s?.data || []);
+        const printed = await fetchSignals();
         if (printed.length) {
           setScannerRows((prev) => {
             const merged = [...prev];
@@ -281,7 +267,6 @@ export default function App() {
                     {data?.signalType && <p className="text-[11px] text-[#A8A094] mt-2">Signal type: {data.signalType} {data.activeZone ? `• Active zone: ${data.activeZone.name}` : ''}</p>}
                   </div>
                 )}
-                {/* ===== AI SIGNALS — now from printed Scanner list, not clicked symbol alone ===== */}
                 <h2 className="font-serif font-semibold tracking-tight text-[17px] sm:text-[18px]">AI Trade Signals — {signals.length} Confirmed (from Scanner) • Gemini 3.5 Flash Lite (Decider)</h2>
                 {!hasSignal && (
                   <div className="card p-6 sm:p-8 text-center">
