@@ -1,5 +1,5 @@
 // INTEGRATED api.js — single source for all frontend <-> backend calls
-// - Scanner: cached + deduped, never 2 parallel scans
+// - Scanner: cached + deduped, never 2 parallel scans. Refresh = fetchScanner(true) bypasses cache.
 // - Backtest: matches services/backtest.js { symbol, tf, limit, minScore, minRR }, 120s timeout for 2000 bars
 // - All calls: shared timeout helper, no raw fetch in pages
 
@@ -24,11 +24,17 @@ async function fetchWithTimeout(url, opts = {}, ms = 15000) {
 
 export function clearScannerCache() { scannerCache = null; scannerCacheTime = 0; }
 
-// INTEGRATED: fetchScanner() takes NO force arg anymore.
-// Old bug: App.jsx + Scanner.jsx both called fetchScanner(true) at same time = 2x 60s scans = abort.
-// New: every caller joins the same in-flight request, cache is shared.
-// Backend now returns cached scanner instantly, so this is fast after first scan.
-export async function fetchScanner() {
+// INTEGRATED: fetchScanner(force = false)
+// - force=false (mount + 60s poll): return 5-min cache instantly, join in-flight if scanning.
+//   Old bug: App.jsx + Scanner.jsx both called fetchScanner(true) at same time = 2x 60s scans = abort.
+// - force=true (Refresh button in Scanner.jsx): clear cache, start/join a fresh scan.
+//   Old bug: fetchScanner() took NO arg, so Refresh returned cached data and looked broken.
+export async function fetchScanner(force = false) {
+  if (force) {
+    scannerCache = null;
+    scannerCacheTime = 0;
+    if (scannerInflight) return scannerInflight;
+  }
   if (scannerCache && Date.now() - scannerCacheTime < SCANNER_CACHE_TTL) {
     return scannerCache;
   }
@@ -111,8 +117,10 @@ export async function fetchSettings() {
 }
 
 export async function saveSettings(s) {
+  // INTEGRATED: Telegram ALWAYS ON — force here too, so no caller can save false
+  const payload = { ...s, alertTelegram: true };
   const r = await fetchWithTimeout(`${BASE}/settings`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(s),
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
   }, 30000);
   if (!r.ok) throw new Error(`Save settings ${r.status}`);
   return r.json();
