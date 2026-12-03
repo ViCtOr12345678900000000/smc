@@ -7,7 +7,7 @@ const ALLOWED_SYMBOLS = ['XAUUSD','BTCUSD','ETHUSD','EURUSD','GBPUSD','USDJPY'];
 export const DEFAULT_SETTINGS = {
   mode: 'GOD',
   minScore: 15,
-  minRR: 2.5,
+  minRR: 2.0,
   maxTradesPerDay: 2,
   maxTradesPerZone: 1,
   requireSweep: true,
@@ -28,14 +28,14 @@ export const DEFAULT_SETTINGS = {
   symbols: [...ALLOWED_SYMBOLS],
   rulesFrozen: true,
   frozenAt: null,
-  frozenRules: { minRR: 2.5, minScore: 15, requireSweep: true, requireDisplacement: true, requireHTFAlignment: true, requireFreshZone: true },
+  frozenRules: { minRR: 2.0, minScore: 15, requireSweep: true, requireDisplacement: true, requireHTFAlignment: true, requireFreshZone: true },
 };
 
 function cleanSettings(s) {
   const out = { ...s };
   if (out.rulesFrozen) {
     out.minScore = 15;
-    out.minRR = 2.5;
+    out.minRR = 2.0;
     out.maxTradesPerDay = 2;
     out.requireSweep = true;
     out.requireDisplacement = true;
@@ -54,7 +54,7 @@ function cleanSettings(s) {
   } else {
     out.symbols = [...ALLOWED_SYMBOLS];
   }
-  out.minRR = Math.min(5, Math.max(1, Number(out.minRR) || 2.5));
+  out.minRR = Math.min(5, Math.max(1, Number(out.minRR) || 2.0));
   out.minScore = Math.min(16, Math.max(0, Number(out.minScore) || 15));
   out.maxTradesPerDay = Math.min(10, Math.max(1, Number(out.maxTradesPerDay) || 2));
   for (const k of ['requireSweep','requireDisplacement','requireHTFAlignment','requireFreshZone','geminiEnabled','rulesFrozen']) {
