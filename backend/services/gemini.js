@@ -20,14 +20,16 @@ function isDeadModel(m) {
 
 function isQuotaError(msg) {
   const m = String(msg || '').toLowerCase();
-  return m.includes('429') || m.includes('quota') || m.includes('exceeded') || m.includes('rate limit') || m.includes('resource exhausted') || m.includes('404') || m.includes('not found') || m.includes('no longer available');
+  return m.includes('429') || m.includes('quota') || m.includes('exceeded') || m.includes('rate limit') || m.includes('resource exhausted') || m.includes('404') || m.includes('not found') || m.includes('no longer available') || m.includes('thinking level') || m.includes('thinkingconfig');
 }
 
-// INTEGRATED FIX v2 — CORRECTED:
+// INTEGRATED FIX v3 — 3.8 THINKING BUG:
 // - DO NOT send `model` in body. Native generateContent: model goes ONLY in URL path.
 //   Sending model in body = 400 "GenerateContentRequest.model: unexpected model name format" (what 3.6 just hit)
 // - REMOVE temperature — deprecated/rejected for 3.5 / 3.6
 // - thinkingLevel must be UPPERCASE: "MINIMAL", not "minimal"
+// - NEW: gemini-3.8-flash REJECTS thinkingLevel MINIMAL with 400 "Thinking level MINIMAL is not supported for this model".
+//   So: skip thinkingConfig entirely for 3.8, and if Google still complains about thinking, retry once without it.
 async function callGemini(systemPrompt, userPrompt, chartB64 = null, model = GEMINI_MODELS[0]) {
   const key = process.env.GEMINI_API_KEY;
   if (!key) throw new Error('GEMINI_API_KEY missing in env — add it in Render > Environment');
@@ -35,21 +37,40 @@ async function callGemini(systemPrompt, userPrompt, chartB64 = null, model = GEM
   const parts = [];
   if (chartB64) parts.push({ inlineData: { mimeType: 'image/png', data: chartB64 } });
   parts.push({ text: userPrompt });
-  const res = await fetch(`${url}?key=${key}`, {
+
+  const buildBody = (withThinking) => ({
+    system_instruction: { parts: [{ text: systemPrompt }] },
+    contents: [{ role: 'user', parts }],
+    generationConfig: withThinking
+      ? { responseMimeType: 'application/json', thinkingConfig: { thinkingLevel: 'MINIMAL' } }
+      : { responseMimeType: 'application/json' },
+  });
+
+  const supportsThinking = !String(model).toLowerCase().includes('3.8');
+
+  let res = await fetch(`${url}?key=${key}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      system_instruction: { parts: [{ text: systemPrompt }] },
-      contents: [{ role: 'user', parts }],
-      generationConfig: {
-        responseMimeType: 'application/json',
-        thinkingConfig: { thinkingLevel: 'MINIMAL' },
-      },
-    }),
+    body: JSON.stringify(buildBody(supportsThinking)),
   });
+
   if (!res.ok) {
     const errText = await res.text().catch(() => '');
-    throw new Error(`Gemini ${res.status} [${model}]: ${errText.slice(0, 300)}`);
+    const isThinkingErr = errText.toLowerCase().includes('thinking level') || errText.toLowerCase().includes('thinkingconfig');
+    if (isThinkingErr && supportsThinking) {
+      console.log(`⚠️ ${model} rejected thinkingConfig, retrying without it...`);
+      res = await fetch(`${url}?key=${key}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(buildBody(false)),
+      });
+      if (!res.ok) {
+        const err2 = await res.text().catch(() => '');
+        throw new Error(`Gemini ${res.status} [${model}]: ${err2.slice(0, 300)}`);
+      }
+    } else {
+      throw new Error(`Gemini ${res.status} [${model}]: ${errText.slice(0, 300)}`);
+    }
   }
   const data = await res.json();
   const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
