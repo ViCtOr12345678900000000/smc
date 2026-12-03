@@ -7,6 +7,8 @@ const router = express.Router();
 // - NO temperature (rejected for 3.5 / 3.6)
 // - thinkingLevel UPPERCASE "MINIMAL"
 // - Strips data:image/... prefix before sending to Gemini
+// - INTEGRATED FIX v3: gemini-3.8-flash REJECTS thinkingLevel MINIMAL with 400.
+//   Skip thinkingConfig for 3.8, retry without thinking if Google complains.
 const TRADE_REVIEW_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.6-flash', 'gemini-3.8-flash'];
 
 async function callTradeReviewGemini(systemPrompt, userPrompt, imageBase64) {
@@ -21,19 +23,38 @@ async function callTradeReviewGemini(systemPrompt, userPrompt, imageBase64) {
       const parts = [];
       if (cleanB64) parts.push({ inlineData: { mimeType: 'image/png', data: cleanB64 } });
       parts.push({ text: userPrompt });
-      const res = await fetch(`${url}?key=${key}`, {
+
+      const buildBody = (withThinking) => ({
+        system_instruction: { parts: [{ text: systemPrompt }] },
+        contents: [{ role: 'user', parts }],
+        generationConfig: withThinking
+          ? { responseMimeType: 'application/json', thinkingConfig: { thinkingLevel: 'MINIMAL' } }
+          : { responseMimeType: 'application/json' },
+      });
+
+      const supportsThinking = !String(model).toLowerCase().includes('3.8');
+
+      let res = await fetch(`${url}?key=${key}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          system_instruction: { parts: [{ text: systemPrompt }] },
-          contents: [{ role: 'user', parts }],
-          generationConfig: {
-            responseMimeType: 'application/json',
-            thinkingConfig: { thinkingLevel: 'MINIMAL' },
-          },
-        }),
+        body: JSON.stringify(buildBody(supportsThinking)),
       });
-      if (!res.ok) throw new Error(`Gemini ${res.status} [${model}]: ${(await res.text()).slice(0, 300)}`);
+
+      if (!res.ok) {
+        const errText = (await res.text()).slice(0, 300);
+        const isThinkingErr = errText.toLowerCase().includes('thinking level') || errText.toLowerCase().includes('thinkingconfig');
+        if (isThinkingErr && supportsThinking) {
+          console.log(`⚠️ Trade-Review ${model} rejected thinkingConfig, retrying without it...`);
+          res = await fetch(`${url}?key=${key}`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(buildBody(false)),
+          });
+          if (!res.ok) throw new Error(`Gemini ${res.status} [${model}]: ${(await res.text()).slice(0, 300)}`);
+        } else {
+          throw new Error(`Gemini ${res.status} [${model}]: ${errText}`);
+        }
+      }
       const data = await res.json();
       const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
       if (!text) throw new Error(`No text [${model}]`);
