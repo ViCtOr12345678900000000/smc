@@ -1,22 +1,24 @@
 // INTEGRATED: Prompt v1 (decider, 20-pt) + Prompt v2 (dynamic reaction zones) + VISION
 // Transport: REST fetch + multi-model fallback. No SDK.
-// Gemini now SEES the chart: every call re-renders a fresh JPEG from live candles + live price.
-// Fallback: gemini-3.5-flash-lite -> gemini-3.6-flash -> gemini-3.8-flash -> gemini-2.0-flash
-// If one is 429 / quota, next lifts the weight. If all are 429, return gemini-failed-hold (signalEngine uses local engine).
+// Gemini SEES the chart: every call re-renders a fresh JPEG from live candles + live price.
+// Fallback: gemini-3.5-flash-lite -> gemini-3.6-flash -> gemini-3.8-flash -> gemini-2.5-flash -> gemini-2.5-flash-lite
+// If one is 429 / 404 / quota, next lifts the weight. If all fail, return gemini-failed-hold (signalEngine uses local engine).
 
 import { renderChartImage } from './chartImage.js';
 
-// INTEGRATED: Multi-model list — was single 'gemini-3.5-flash-lite' (16/15 RPM, 395K/250K TPM = dead)
+// INTEGRATED FIX: 2.0-flash removed — Google returns 404 "no longer available" for it.
 const GEMINI_MODELS = [
   'gemini-3.5-flash-lite',
   'gemini-3.6-flash',
   'gemini-3.8-flash',
-  'gemini-2.0-flash',
+  'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
 ];
 
+// INTEGRATED FIX: 404 must be retryable — before, 404 did break and stopped fallback.
 function isQuotaError(msg) {
   const m = String(msg || '').toLowerCase();
-  return m.includes('429') || m.includes('quota') || m.includes('exceeded') || m.includes('rate limit') || m.includes('resource exhausted');
+  return m.includes('429') || m.includes('quota') || m.includes('exceeded') || m.includes('rate limit') || m.includes('resource exhausted') || m.includes('404') || m.includes('not found') || m.includes('no longer available');
 }
 
 async function callGemini(systemPrompt, userPrompt, chartB64 = null, model = GEMINI_MODELS[0]) {
@@ -213,8 +215,8 @@ Rules:
 - If candles insufficient / unclear -> NO_TRADE / WAITING, never force a trade.
 `;
 
-    // INTEGRATED: Try models in order — opts.model (from signalEngine) first, then rest.
-    // Was: single call to 3.5-flash-lite -> 429 -> throw -> Score 0/20
+    // Try models in order — opts.model first (if signalEngine passed one), then rest.
+    // 404 now retries next model, it does NOT break.
     const preferred = opts.model || process.env.GEMINI_MODEL || GEMINI_MODELS[0];
     const tryOrder = [preferred, ...GEMINI_MODELS.filter(m => m !== preferred)];
     let rawText = null;
@@ -228,7 +230,7 @@ Rules:
       } catch (e) {
         lastError = e;
         console.log(`Gemini ${model} failed: ${e.message.slice(0, 150)} — trying next model...`);
-        if (!isQuotaError(e.message)) break; // not quota — don't waste other models
+        if (!isQuotaError(e.message)) break;
         await new Promise(r => setTimeout(r, 2000));
         continue;
       }
