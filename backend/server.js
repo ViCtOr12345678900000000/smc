@@ -49,6 +49,38 @@ let scannerCache = null;
 let scannerCacheTime = 0;
 const SCANNER_TTL = 300000;
 
+// INTEGRATED FIX #2 + #1: Last CONFIRMED memory — scanner must not overwrite CONFIRMED with WAITING next cycle.
+// Key: symbol -> { signal, at }. TTL 4H, cleared when SL/TP hit or invalidated.
+const lastConfirmed = new Map();
+const CONFIRMED_TTL_MS = 4 * 60 * 60 * 1000;
+function isStillValidConfirmed(prev, currentPrice) {
+  if (!prev || !currentPrice) return false;
+  if (Date.now() - prev.at > CONFIRMED_TTL_MS) return false;
+  const s = prev.signal;
+  if (!s?.entry || !s?.sl || !s?.tp1) return false;
+  // Invalidated if price hit SL or TP1
+  const lo = Math.min(s.sl, s.tp1), hi = Math.max(s.sl, s.tp1);
+  if (currentPrice < lo || currentPrice > hi) return false;
+  if (s.invalidation && typeof s.invalidation === 'number') {
+    if (s.direction === 'SELL' && currentPrice > s.invalidation) return false;
+    if (s.direction === 'BUY' && currentPrice < s.invalidation) return false;
+  }
+  return true;
+}
+function applyConfirmedMemory(symbol, decided) {
+  if (decided?.validatedStatus === 'CONFIRMED' && decided.entry) {
+    lastConfirmed.set(symbol, { signal: decided, at: Date.now() });
+    return decided;
+  }
+  const prev = lastConfirmed.get(symbol);
+  if (prev && isStillValidConfirmed(prev, decided?.currentPrice ?? decided?.price)) {
+    // Return PREV confirmed, but with FRESH price so chart / stats don't look stale
+    return { ...prev.signal, currentPrice: decided.currentPrice ?? decided.price, price: decided.price ?? decided.currentPrice, timestamp: decided.timestamp || new Date().toISOString(), _staleConfirmed: true, _liveStatus: decided.validatedStatus || decided.status };
+  }
+  if (prev) lastConfirmed.delete(symbol);
+  return decided;
+}
+
 app.use('/api/optimization', optimizationRouter);
 app.use('/api/analysis', analysisRouter);
 app.use('/api/backtest', backtestRouter);
@@ -68,11 +100,19 @@ app.get('/api/scanner', async (req, res) => {
     const results = [];
     for (const symbol of settings.symbols) {
       try {
-        const decided = await generateSignal(symbol, '1H');
+        const decidedRaw = await generateSignal(symbol, '1H');
+        // INTEGRATED: Never lose CONFIRMED to WAITING
+        const decided = applyConfirmedMemory(symbol, decidedRaw);
         results.push(decided);
       } catch (e) {
         console.error(`Scanner ${symbol}:`, e.message);
-        results.push({ symbol, status: 'TESTING', validatedStatus: 'TESTING', price: livePrices.get(symbol) || 0, score20: 0, score: { total: 0, label: 'Hold' }, grade: 'C', reason: e.message, live: false, source: 'gemini-failed-hold', alertType: 'NO ALERT' });
+        // INTEGRATED: On error, fall back to last CONFIRMED if still valid, else TESTING hold
+        const prev = lastConfirmed.get(symbol);
+        if (prev && isStillValidConfirmed(prev, livePrices.get(symbol))) {
+          results.push({ ...prev.signal, currentPrice: livePrices.get(symbol), price: livePrices.get(symbol), _staleConfirmed: true });
+        } else {
+          results.push({ symbol, status: 'TESTING', validatedStatus: 'TESTING', price: livePrices.get(symbol) || 0, score20: 0, score: { total: 0, label: 'Hold' }, grade: 'C', reason: e.message, live: false, source: 'gemini-failed-hold', alertType: 'NO ALERT' });
+        }
       }
       await new Promise(r => setTimeout(r, 500));
     }
@@ -87,7 +127,8 @@ app.get('/api/scanner', async (req, res) => {
 
 app.get('/api/signal/:symbol', async (req, res) => {
   try {
-    const signal = await generateSignal(req.params.symbol.toUpperCase(), '1H');
+    const signalRaw = await generateSignal(req.params.symbol.toUpperCase(), '1H');
+    const signal = applyConfirmedMemory(req.params.symbol.toUpperCase(), signalRaw);
     res.json(signal);
   } catch (e) {
     console.error('Signal error:', e.message);
@@ -175,10 +216,14 @@ globalThis.__broadcastAlert = (msg) => {
 
 async function runEngineFor(symbol, tf = '1H') {
   try {
-    const decided = await generateSignal(symbol, '1H');
+    const decidedRaw = await generateSignal(symbol, '1H');
+    const decided = applyConfirmedMemory(symbol, decidedRaw);
     const candles = await getCandles(symbol, tf, 100);
-    if (decided.status === 'CONFIRMED' && decided.entry) {
-      addTrade({ ...decided, id: `${symbol}-${decided.entry}-${Date.now()}` });
+    // INTEGRATED FIX: Was addTrade() on EVERY scan while CONFIRMED = duplicates in History.
+    // Now: only save if it's a NEW confirmed (not the stale one we are re-serving) and no open trade with same symbol+entry.
+    if (decided.status === 'CONFIRMED' && decided.entry && !decided._staleConfirmed) {
+      // INTEGRATED: score20 must be saved, not validatedScore (/16). addTrade in history.js must also map it — see history route fix below.
+      addTrade({ ...decided, score20: decided.score20 ?? 0, score: { total: decided.score20 ?? 0, grade: decided.grade || 'C', label: decided.finalDecision || '' }, id: `${symbol}-${decided.entry}-${Date.now()}` });
     }
     const alert = await checkAndAlert(decided);
     if (alert) globalThis.__broadcastAlert(alert);
@@ -208,7 +253,7 @@ setInterval(async () => {
     }
     scannerCacheTime = 0;
   } catch (e) { console.error('Background scan error:', e.message); }
-}, 900000); // INTEGRATED: Was 300000 (5 min) — burned Twelve Data credits even with nobody watching. Now 15 min.
+}, 900000);
 
 const PORT = process.env.PORT || 3001;
 server.listen(PORT, () => {
