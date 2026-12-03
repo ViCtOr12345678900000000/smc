@@ -45,9 +45,12 @@ function localFallbackSignal(sym, engine, currentPrice, dec, reason) {
   };
 }
 
-export async function generateSignal(symbol, tf = '1H') {
+// INTEGRATED: Prior CONFIRMED passthrough — server.js passes lastConfirmed.get(symbol)?.signal here.
+// Without this, gemini.js gets the LOCKED ZONE rule but never the actual prior trade to judge.
+export async function generateSignal(symbol, tf = '1H', opts = {}) {
   const settings = getSettings();
   const sym = symbol.toUpperCase();
+  const priorConfirmed = opts.priorConfirmed || null;
 
   const [m30, h1, h4, d1, w1] = await Promise.all([
     getCandles(sym, '30m', 200),
@@ -89,22 +92,46 @@ export async function generateSignal(symbol, tf = '1H') {
 
   // INTEGRATED: ONE call — gemini.js tries 3.5 -> 3.6 -> 3.8 -> 2.5 -> 2.5-lite internally.
   // Do NOT loop models here, or you multiply calls.
+  // INTEGRATED: Pass priorConfirmed so Gemini judges the OPEN trade first (STILL VALID / INVALIDATED / EXPIRED),
+  // instead of inventing a new zone 1800 points away and calling the old trade WAITING.
   let ai = null;
   try {
     ai = await interpretWithGemini(engine, {
       settings,
       candles: { '30m': m30, '1H': h1, '4H': h4, '1D': d1, '1W': w1 },
       livePrice: currentPrice,
+      priorConfirmed: priorConfirmed ? {
+        symbol: priorConfirmed.symbol || sym,
+        direction: priorConfirmed.direction,
+        entry: priorConfirmed.entry,
+        sl: priorConfirmed.sl,
+        tp1: priorConfirmed.tp1,
+        tp2: priorConfirmed.tp2,
+        rr: priorConfirmed.rr,
+        score20: priorConfirmed.score20,
+        entryModel: priorConfirmed.entryModel,
+        activeZone: priorConfirmed.activeZone,
+        invalidation: priorConfirmed.invalidation,
+        confirmedAt: priorConfirmed.timestamp,
+      } : null,
       // No model param — gemini.js picks tryOrder from GEMINI_MODELS + GEMINI_MODEL env
     });
   } catch (e) {
     console.log(`Gemini call failed for ${sym}: ${e.message} — using local fallback`);
+    // INTEGRATED: Gemini threw but we have a prior CONFIRMED — don't wipe it to entry:null. Return it stale.
+    if (priorConfirmed?.entry) {
+      return { ...priorConfirmed, currentPrice: +currentPrice.toFixed(dec), price: +currentPrice.toFixed(dec), timestamp: new Date().toISOString(), _staleConfirmed: true, _liveStatus: 'TESTING', geminiError: e.message };
+    }
     return localFallbackSignal(sym, engine, currentPrice, dec, `Gemini failed: ${e.message}. Using local SMC engine.`);
   }
 
   // INTEGRATED: gemini.js returned gemini-failed-hold (all models 429/404) — local engine, never throw
+  // BUT: if prior CONFIRMED exists, keep it stale instead of wiping entry/sl/tp1 to null.
   if (!ai || ai.source === 'gemini-failed-hold' || (ai.geminiError && isQuotaError(ai.geminiError))) {
     console.log(`All Gemini models exhausted for ${sym} — using local engine fallback: ${ai?.geminiError || ''}`);
+    if (priorConfirmed?.entry) {
+      return { ...priorConfirmed, currentPrice: +currentPrice.toFixed(dec), price: +currentPrice.toFixed(dec), timestamp: new Date().toISOString(), _staleConfirmed: true, _liveStatus: 'TESTING', geminiError: ai?.geminiError || 'Gemini unavailable' };
+    }
     return localFallbackSignal(sym, engine, currentPrice, dec, `All Gemini models quota-exceeded: ${ai?.geminiError || '429/404'}. Using local SMC engine.`);
   }
 
@@ -123,7 +150,10 @@ export async function generateSignal(symbol, tf = '1H') {
     grade: ai.grade || 'C',
     score20: ai.score20 ?? 0,
     scoreBreakdown: ai.scoreBreakdown || null,
-    score: { total: ai.validatedScore ?? 0, grade: ai.grade || 'C', label: ai.finalDecision || '' },
+    // INTEGRATED FIX: Was score.total = ai.validatedScore (/16) — that leaked as "13/16" in History.
+    // Now score.total = score20 (/20) everywhere. validatedScore kept only for legacy readers.
+    validatedScore: ai.validatedScore ?? Math.round(((ai.score20 ?? 0) / 20) * 16),
+    score: { total: ai.score20 ?? 0, grade: ai.grade || 'C', label: ai.finalDecision || '' },
     entry: ai.entry ?? null,
     sl: ai.sl ?? null,
     stopLoss: ai.sl ?? null,
@@ -153,7 +183,7 @@ export async function generateSignal(symbol, tf = '1H') {
     timestamp: new Date().toISOString(),
     source: ai.source || 'gemini-decider-vision',
     geminiError: ai.geminiError || null,
-    geminiModel: ai._usedModel || null, // which model actually answered (from gemini.js)
+    geminiModel: ai._usedModel || null,
     live: true,
   };
 
