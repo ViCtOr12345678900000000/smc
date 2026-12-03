@@ -4,26 +4,17 @@ import { runSMCEngine } from '../engine/index.js';
 import { interpretWithGemini } from './gemini.js';
 import { getSettings } from './settings.js';
 
-// INTEGRATED: Gemini multi-model fallback — 3.5 -> 3.6 -> 3.8
-// Was: single model (3.5-flash-lite) -> 429 -> throw -> "Score 0/20 gemini-failed-hold"
-// Now: if one model is 429 / quota, next model lifts the weight.
-// If ALL models are 429, local SMC engine decides (no throw, no 500).
-
-const GEMINI_MODELS = [
-  process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite', // your primary — try first
-  'gemini-3.6-flash',  // backup 1 — you have 1/5 RPM free here
-  'gemini-3.8-flash',  // backup 2 — you have 3/5 RPM free here
-  'gemini-2.0-flash',  // backup 3 — old but huge quota
-];
+// INTEGRATED: Single Gemini call — gemini.js does 3.5 -> 3.6 -> 3.8 -> 2.5 -> 2.5-lite internally.
+// Was: signalEngine looped models AND gemini.js looped models = 4x calls = quota burned fast.
+// Now: 1 call, gemini.js handles fallback. If ALL models fail, local SMC engine decides.
 
 function isQuotaError(e) {
   const msg = (e?.message || String(e)).toLowerCase();
-  return msg.includes('429') || msg.includes('quota') || msg.includes('exceeded') || msg.includes('rate limit') || msg.includes('resource exhausted');
+  return msg.includes('429') || msg.includes('quota') || msg.includes('exceeded') || msg.includes('rate limit') || msg.includes('resource exhausted') || msg.includes('404') || msg.includes('not found') || msg.includes('no longer available');
 }
 
 // Local fallback — uses runSMCEngine only, 0 Gemini calls, 0 quota
 function localFallbackSignal(sym, engine, currentPrice, dec, reason) {
-  const status = engine.status || 'TESTING';
   return {
     symbol: sym,
     direction: engine.direction === 'Bullish' ? 'BUY' : engine.direction === 'Bearish' ? 'SELL' : null,
@@ -96,37 +87,25 @@ export async function generateSignal(symbol, tf = '1H') {
     };
   }
 
-  // INTEGRATED: Try each Gemini model in order until one works
+  // INTEGRATED: ONE call — gemini.js tries 3.5 -> 3.6 -> 3.8 -> 2.5 -> 2.5-lite internally.
+  // Do NOT loop models here, or you multiply calls.
   let ai = null;
-  let lastError = null;
-  for (const model of GEMINI_MODELS) {
-    try {
-      ai = await interpretWithGemini(engine, {
-        settings,
-        candles: { '30m': m30, '1H': h1, '4H': h4, '1D': d1, '1W': w1 },
-        livePrice: currentPrice,
-        model, // <-- pass model down, see gemini.js patch below
-      });
-      if (ai?.geminiError && isQuotaError(ai.geminiError)) {
-        throw new Error(ai.geminiError);
-      }
-      // Success — stop trying other models
-      ai._usedModel = model;
-      break;
-    } catch (e) {
-      lastError = e;
-      console.log(`Gemini ${model} failed for ${sym}: ${e.message} — trying next model...`);
-      if (!isQuotaError(e)) break; // real error (not quota) — don't waste other models
-      // wait 2s before next model so we don't hammer quota
-      await new Promise(r => setTimeout(r, 2000));
-      continue;
-    }
+  try {
+    ai = await interpretWithGemini(engine, {
+      settings,
+      candles: { '30m': m30, '1H': h1, '4H': h4, '1D': d1, '1W': w1 },
+      livePrice: currentPrice,
+      // No model param — gemini.js picks tryOrder from GEMINI_MODELS + GEMINI_MODEL env
+    });
+  } catch (e) {
+    console.log(`Gemini call failed for ${sym}: ${e.message} — using local fallback`);
+    return localFallbackSignal(sym, engine, currentPrice, dec, `Gemini failed: ${e.message}. Using local SMC engine.`);
   }
 
-  // INTEGRATED: All Gemini models 429 — local engine lifts the weight, never throw
-  if (!ai) {
-    console.log(`All Gemini models exhausted for ${sym} — using local engine fallback`);
-    return localFallbackSignal(sym, engine, currentPrice, dec, `All Gemini models quota-exceeded: ${lastError?.message || '429'}. Using local SMC engine.`);
+  // INTEGRATED: gemini.js returned gemini-failed-hold (all models 429/404) — local engine, never throw
+  if (!ai || ai.source === 'gemini-failed-hold' || (ai.geminiError && isQuotaError(ai.geminiError))) {
+    console.log(`All Gemini models exhausted for ${sym} — using local engine fallback: ${ai?.geminiError || ''}`);
+    return localFallbackSignal(sym, engine, currentPrice, dec, `All Gemini models quota-exceeded: ${ai?.geminiError || '429/404'}. Using local SMC engine.`);
   }
 
   const validatedStatus = ai.validatedStatus || 'TESTING';
@@ -174,7 +153,7 @@ export async function generateSignal(symbol, tf = '1H') {
     timestamp: new Date().toISOString(),
     source: ai.source || 'gemini-decider-vision',
     geminiError: ai.geminiError || null,
-    geminiModel: ai._usedModel || null, // which model actually answered
+    geminiModel: ai._usedModel || null, // which model actually answered (from gemini.js)
     live: true,
   };
 
