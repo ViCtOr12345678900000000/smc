@@ -57,7 +57,7 @@ async function askGemini(systemPrompt, userPrompt) {
   if (!key) throw new Error('GEMINI_API_KEY missing in env');
   const errors = [];
   for (const model of ASK_MODELS) {
-    try {
+    try { 
       const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
       const supportsThinking = !String(model).toLowerCase().includes('3.8');
       const buildBody = (withThinking) => ({
