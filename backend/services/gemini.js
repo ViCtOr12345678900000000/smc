@@ -1,20 +1,32 @@
 // INTEGRATED: Prompt v1 (decider, 20-pt) + Prompt v2 (dynamic reaction zones) + VISION
-// Transport: REST fetch + gemini-3.5-flash-lite. No SDK.
+// Transport: REST fetch + multi-model fallback. No SDK.
 // Gemini now SEES the chart: every call re-renders a fresh JPEG from live candles + live price.
-// That JPEG is the chart "as it is changing" — not one stale PNG.
+// Fallback: gemini-3.5-flash-lite -> gemini-3.6-flash -> gemini-3.8-flash -> gemini-2.0-flash
+// If one is 429 / quota, next lifts the weight. If all are 429, return gemini-failed-hold (signalEngine uses local engine).
 
 import { renderChartImage } from './chartImage.js';
 
-const GEMINI_MODEL = 'gemini-3.5-flash-lite';
-const GEMINI_URL = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`;
+// INTEGRATED: Multi-model list — was single 'gemini-3.5-flash-lite' (16/15 RPM, 395K/250K TPM = dead)
+const GEMINI_MODELS = [
+  'gemini-3.5-flash-lite',
+  'gemini-3.6-flash',
+  'gemini-3.8-flash',
+  'gemini-2.0-flash',
+];
 
-async function callGemini(systemPrompt, userPrompt, chartB64 = null) {
+function isQuotaError(msg) {
+  const m = String(msg || '').toLowerCase();
+  return m.includes('429') || m.includes('quota') || m.includes('exceeded') || m.includes('rate limit') || m.includes('resource exhausted');
+}
+
+async function callGemini(systemPrompt, userPrompt, chartB64 = null, model = GEMINI_MODELS[0]) {
   const key = process.env.GEMINI_API_KEY;
   if (!key) throw new Error('GEMINI_API_KEY missing in env — add it in Render > Environment');
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
   const parts = [];
   if (chartB64) parts.push({ inlineData: { mimeType: 'image/png', data: chartB64 } });
   parts.push({ text: userPrompt });
-  const res = await fetch(`${GEMINI_URL}?key=${key}`, {
+  const res = await fetch(`${url}?key=${key}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -25,11 +37,11 @@ async function callGemini(systemPrompt, userPrompt, chartB64 = null) {
   });
   if (!res.ok) {
     const errText = await res.text().catch(() => '');
-    throw new Error(`Gemini ${res.status}: ${errText.slice(0, 300)}`);
+    throw new Error(`Gemini ${res.status} [${model}]: ${errText.slice(0, 300)}`);
   }
   const data = await res.json();
   const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
-  if (!text) throw new Error('Gemini returned no text: ' + JSON.stringify(data).slice(0, 300));
+  if (!text) throw new Error(`Gemini returned no text [${model}]: ` + JSON.stringify(data).slice(0, 300));
   return text;
 }
 
@@ -144,8 +156,6 @@ export async function interpretWithGemini(engineResult, opts = {}) {
   const minScore20 = settings.minScore20 ?? 15;
   const candles = opts.candles || {};
   try {
-    // INTEGRATED VISION: Fresh live chart snapshot every call — this is how Gemini sees the chart "as it is changing".
-    // JPEG, not PNG — smaller/faster, so we can re-send every cycle. Live price drawn on chart from opts.livePrice || engine price.
     let chartB64 = null;
     try {
       const chartCandles = candles[engineResult.entryTf] || candles['1H'] || candles['30m'] || [];
@@ -202,7 +212,29 @@ Rules:
 - NEVER mention 5m or 15m. NEVER ask for 5m/15m confirmation.
 - If candles insufficient / unclear -> NO_TRADE / WAITING, never force a trade.
 `;
-    const rawText = await callGemini(SYSTEM_PROMPT, prompt, chartB64);
+
+    // INTEGRATED: Try models in order — opts.model (from signalEngine) first, then rest.
+    // Was: single call to 3.5-flash-lite -> 429 -> throw -> Score 0/20
+    const preferred = opts.model || process.env.GEMINI_MODEL || GEMINI_MODELS[0];
+    const tryOrder = [preferred, ...GEMINI_MODELS.filter(m => m !== preferred)];
+    let rawText = null;
+    let usedModel = null;
+    let lastError = null;
+    for (const model of tryOrder) {
+      try {
+        rawText = await callGemini(SYSTEM_PROMPT, prompt, chartB64, model);
+        usedModel = model;
+        break;
+      } catch (e) {
+        lastError = e;
+        console.log(`Gemini ${model} failed: ${e.message.slice(0, 150)} — trying next model...`);
+        if (!isQuotaError(e.message)) break; // not quota — don't waste other models
+        await new Promise(r => setTimeout(r, 2000));
+        continue;
+      }
+    }
+    if (!rawText) throw lastError || new Error('All Gemini models failed');
+
     const text = rawText.replace(/```json|```/g, '').trim();
     const parsed = JSON.parse(text);
     const rrOk = parsed.entry != null && parsed.sl != null && parsed.tp1 != null && Math.abs(parsed.entry - parsed.sl) > 0;
@@ -222,6 +254,7 @@ Rules:
       signalType: parsed.signalType || null, alertType: parsed.alertType || 'NO ALERT', alertReason: parsed.alertReason || '',
       geminiMTF: parsed.geminiMTF || null, geminiSMC: parsed.geminiSMC || null, geminiSR: parsed.geminiSR || null,
       source: 'gemini-decider-vision',
+      _usedModel: usedModel,
     };
   } catch (e) {
     console.error('Gemini failed, NO fallback to engine CONFIRMED:', e.message);

@@ -4,11 +4,55 @@ import { runSMCEngine } from '../engine/index.js';
 import { interpretWithGemini } from './gemini.js';
 import { getSettings } from './settings.js';
 
-// INTEGRATED: Single source of truth for Gemini decision.
-// - Engine = hints only, never decides
-// - Gemini = decides status / direction / entry / SL / TP / zones / alert
-// - This file NEVER sends Telegram. server.js is the only sender.
-// - Pure function: generateSignal() returns signal, caller decides what to do.
+// INTEGRATED: Gemini multi-model fallback — 3.5 -> 3.6 -> 3.8
+// Was: single model (3.5-flash-lite) -> 429 -> throw -> "Score 0/20 gemini-failed-hold"
+// Now: if one model is 429 / quota, next model lifts the weight.
+// If ALL models are 429, local SMC engine decides (no throw, no 500).
+
+const GEMINI_MODELS = [
+  process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite', // your primary — try first
+  'gemini-3.6-flash',  // backup 1 — you have 1/5 RPM free here
+  'gemini-3.8-flash',  // backup 2 — you have 3/5 RPM free here
+  'gemini-2.0-flash',  // backup 3 — old but huge quota
+];
+
+function isQuotaError(e) {
+  const msg = (e?.message || String(e)).toLowerCase();
+  return msg.includes('429') || msg.includes('quota') || msg.includes('exceeded') || msg.includes('rate limit') || msg.includes('resource exhausted');
+}
+
+// Local fallback — uses runSMCEngine only, 0 Gemini calls, 0 quota
+function localFallbackSignal(sym, engine, currentPrice, dec, reason) {
+  const status = engine.status || 'TESTING';
+  return {
+    symbol: sym,
+    direction: engine.direction === 'Bullish' ? 'BUY' : engine.direction === 'Bearish' ? 'SELL' : null,
+    bias: engine.direction || 'Neutral',
+    confidence: 0,
+    status: 'TESTING',
+    validatedStatus: 'TESTING',
+    grade: 'C',
+    score20: 0,
+    score: { total: 0, grade: 'C', label: 'Hold — local engine' },
+    entry: null, sl: null, stopLoss: null, tp1: null, takeProfit: null, tp2: null, rr: 0,
+    reason,
+    aiExplanation: reason,
+    reasoningFor: null, reasoningAgainst: null, missingConditions: [],
+    entryModel: null, finalDecision: null,
+    invalidation: null,
+    reactionZones: engine.orderBlocks || [],
+    activeZone: engine.orderBlocks?.[0] || null,
+    signalType: null,
+    alertType: 'NO ALERT', alertReason: '',
+    geminiMTF: null, geminiSMC: null, geminiSR: null, mtf: null,
+    currentPrice: +currentPrice.toFixed(dec),
+    price: +currentPrice.toFixed(dec),
+    timestamp: new Date().toISOString(),
+    source: 'local-engine-fallback',
+    geminiError: reason,
+    live: true,
+  };
+}
 
 export async function generateSignal(symbol, tf = '1H') {
   const settings = getSettings();
@@ -52,11 +96,38 @@ export async function generateSignal(symbol, tf = '1H') {
     };
   }
 
-  const ai = await interpretWithGemini(engine, {
-    settings,
-    candles: { '30m': m30, '1H': h1, '4H': h4, '1D': d1, '1W': w1 },
-    livePrice: currentPrice,
-  });
+  // INTEGRATED: Try each Gemini model in order until one works
+  let ai = null;
+  let lastError = null;
+  for (const model of GEMINI_MODELS) {
+    try {
+      ai = await interpretWithGemini(engine, {
+        settings,
+        candles: { '30m': m30, '1H': h1, '4H': h4, '1D': d1, '1W': w1 },
+        livePrice: currentPrice,
+        model, // <-- pass model down, see gemini.js patch below
+      });
+      if (ai?.geminiError && isQuotaError(ai.geminiError)) {
+        throw new Error(ai.geminiError);
+      }
+      // Success — stop trying other models
+      ai._usedModel = model;
+      break;
+    } catch (e) {
+      lastError = e;
+      console.log(`Gemini ${model} failed for ${sym}: ${e.message} — trying next model...`);
+      if (!isQuotaError(e)) break; // real error (not quota) — don't waste other models
+      // wait 2s before next model so we don't hammer quota
+      await new Promise(r => setTimeout(r, 2000));
+      continue;
+    }
+  }
+
+  // INTEGRATED: All Gemini models 429 — local engine lifts the weight, never throw
+  if (!ai) {
+    console.log(`All Gemini models exhausted for ${sym} — using local engine fallback`);
+    return localFallbackSignal(sym, engine, currentPrice, dec, `All Gemini models quota-exceeded: ${lastError?.message || '429'}. Using local SMC engine.`);
+  }
 
   const validatedStatus = ai.validatedStatus || 'TESTING';
   const direction = ai.direction === 'Bullish' ? 'BUY' : ai.direction === 'Bearish' ? 'SELL' : null;
@@ -103,16 +174,15 @@ export async function generateSignal(symbol, tf = '1H') {
     timestamp: new Date().toISOString(),
     source: ai.source || 'gemini-decider-vision',
     geminiError: ai.geminiError || null,
+    geminiModel: ai._usedModel || null, // which model actually answered
     live: true,
   };
 
-  // Strip fake levels if not CONFIRMED / TESTING — never show Entry for WAITING / INVALIDATED
   if (validatedStatus !== 'CONFIRMED' && validatedStatus !== 'TESTING') {
     signal.entry = null; signal.sl = null; signal.stopLoss = null;
     signal.tp1 = null; signal.takeProfit = null; signal.tp2 = null; signal.rr = 0;
     signal.entryModel = null;
   }
 
-  // NO Telegram here. server.js decides to send.
   return signal;
 }
