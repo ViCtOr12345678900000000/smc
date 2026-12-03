@@ -8,7 +8,7 @@ const API = import.meta.env.VITE_API_URL || 'http://localhost:3001';
 
 const DEFAULTS = {
   symbols: [...ALLOWED_SYMBOLS],
-  minRR: 2.5, minScore: 15,
+  minRR: 2.0, minScore: 15,
   requireDisplacement: true, requireSweep: true, requireHTFAlignment: true, requireFreshZone: true, requireHTFZone: true,
   blockAsiaUnlessAPlus: true, blockNewsMinutes: 30,
   maxTradesPerDay: 2, maxTradesPerZone: 1,
@@ -18,7 +18,7 @@ const DEFAULTS = {
   alertOnTesting: false, alertOnConfirmed: true, alertOnInvalidated: false,
   alertTelegram: true, // ALWAYS ON — no toggle in UI
   telegramBotToken: '', telegramChatId: '',
-  frozenRules: { minRR: 2.5, minScore: 15, requireSweep: true, requireDisplacement: true, requireHTFAlignment: true, requireFreshZone: true },
+  frozenRules: { minRR: 2.0, minScore: 15, requireSweep: true, requireDisplacement: true, requireHTFAlignment: true, requireFreshZone: true },
 };
 
 function loadLocal() { try { const raw = localStorage.getItem(LS_KEY); if (!raw) return null; return JSON.parse(raw); } catch { return null; } }
@@ -46,7 +46,7 @@ export default function SettingsPage() {
         alertOnInvalidated: data.alertOnInvalidated ?? local.alertOnInvalidated ?? DEFAULTS.alertOnInvalidated,
       };
       if (merged.rulesFrozen) {
-        merged.minScore = 15; merged.minRR = 2.5; merged.maxTradesPerDay = 2;
+        merged.minScore = 15; merged.minRR = 2.0; merged.maxTradesPerDay = 2;
         merged.requireSweep = true; merged.requireDisplacement = true;
         merged.requireHTFAlignment = true; merged.requireFreshZone = true;
       }
@@ -157,7 +157,7 @@ export default function SettingsPage() {
         </div>
       </Field>
 
-      <Field label="Gemini AI" help="Gemini 2.5 Flash interprets engine output. Turn off for engine-only mode."><Toggle checked={s.geminiEnabled} onChange={v => update({ geminiEnabled: v })} /></Field>
+      <Field label="Gemini AI" help="Gemini 3.5 Flash Lite interprets engine output. Turn off for engine-only mode."><Toggle checked={s.geminiEnabled} onChange={v => update({ geminiEnabled: v })} /></Field>
 
       <Field label="Alerts — You Control Them" help="Master switch first. Telegram is ALWAYS ON. Then pick which statuses ping you. TESTING can be noisy — leave it off if you only want real signals.">
         <div className="space-y-1 text-[13px]">
