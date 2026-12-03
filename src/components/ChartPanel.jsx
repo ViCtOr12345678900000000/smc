@@ -31,8 +31,6 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis }) 
   const symbolTfKey = `${symbol}:${labelTF}`;
   const isVision = analysis?.source === 'gemini-decider-vision' || !!analysis?.geminiMTF || !!analysis?.geminiSR;
 
-  // INTEGRATED FIX: Was setKeptCandles([]) here — wiped chart on every select → spinner 30-60s.
-  // Now: keep old candles visible, only reset level/line keys so lines redraw for new symbol.
   useEffect(() => {
     if (keptKeyRef.current && keptKeyRef.current !== symbolTfKey) {
       lastCandleKey.current = '';
@@ -125,15 +123,29 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis }) 
       if (analysis?.tp2) add(analysis.tp2, 'TP2 (Gemini)', '#10B981');
       if (analysis?.invalidation) add(analysis.invalidation, 'INVALIDATION', '#F43F5E');
     }
+    // INTEGRATED FIX: Dedupe zones — Gemini zones + Gemini SR within 0.3% are the SAME level, draw once.
+    // Was: 58400 (OB H) + 58300 (Gemini RES) + 58000 (OB L) = 3 lines for 1 zone.
+    const seenPrices = [];
+    const isDupe = (price) => {
+      const tol = Math.abs(price) * 0.003;
+      if (seenPrices.some(p => Math.abs(p - price) <= tol)) return true;
+      seenPrices.push(price);
+      return false;
+    };
     geminiZones.slice(0, 6).forEach(z => {
       const isActive = z.id === analysis?.activeZone?.id;
       const isBullish = z.direction === 'Bullish' || String(z.type || '').includes('DEMAND') || String(z.type || '').includes('BULLISH');
       const color = isActive ? '#FFFFFF' : isBullish ? '#10B981' : '#F43F5E';
       const label = (z.name || z.type || 'ZONE').slice(0, 18);
-      if (z.low) add(z.low, `${label} L${z.status === 'TESTING' ? ' ●' : ''}`, color, 0, isActive ? 2 : 1);
-      if (z.high) add(z.high, `${label} H`, color, 0, 1);
+      if (z.low && z.high && Math.abs(z.high - z.low) / Math.abs(z.low) < 0.003) {
+        if (!isDupe((z.low + z.high) / 2)) add((z.low + z.high) / 2, `${label}`, color, 0, isActive ? 2 : 1);
+      } else {
+        if (z.low && !isDupe(z.low)) add(z.low, `${label} L${z.status === 'TESTING' ? ' ●' : ''}`, color, 0, isActive ? 2 : 1);
+        if (z.high && !isDupe(z.high)) add(z.high, `${label} H`, color, 0, 1);
+      }
     });
     geminiSR.forEach(z => {
+      if (isDupe(z.price)) return;
       add(z.price, `Gemini ${z.tf || ''} ${z.type === 'SUPPORT' ? 'SUP' : 'RES'} ${z.touches || ''}x`, z.type === 'SUPPORT' ? '#60A5FA' : '#F472B6', 2, 1);
     });
     if (!geminiZones.length && !geminiSR.length) {
