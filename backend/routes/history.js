@@ -32,16 +32,13 @@ router.get('/', (req, res) => {
   res.json({ trades, stats: calcStats(trades) });
 });
 
-// INTEGRATED: POST / — manual add, so a Telegram trade can be re-added after Render redeploy wipes history.json
+// INTEGRATED FIX: POST / — manual add, bypasses dedupe with { force: true }
+// addTrade now returns the ENTRY (not the whole list), so we return that directly.
 // Used by TradeTracker -> "+ Add Telegram Trade Manually"
-// NOTE: Must be BEFORE /:id routes? No — '/' is distinct from '/:id/close', so order here is safe.
 router.post('/', (req, res) => {
   try {
     const t = req.body;
     if (!t?.symbol || t?.entry == null) return res.status(400).json({ error: 'symbol + entry required' });
-    // Prevent duplicate restore: same symbol + entry + sl already in history
-    const existing = getHistory().find(h => h.symbol === t.symbol && String(h.entry) === String(t.entry) && String(h.sl) === String(t.sl));
-    if (existing) return res.json({ ok: true, alreadyExists: true, trade: normalizeTrade(existing) });
     const saved = addTrade({
       ...t,
       id: t.id || `${t.symbol}-${t.entry}-${Date.now()}`,
@@ -49,8 +46,8 @@ router.post('/', (req, res) => {
       validatedStatus: t.validatedStatus || 'CONFIRMED',
       timestamp: t.timestamp || new Date().toISOString(),
       source: t.source || 'manual-telegram-restore',
-    });
-    res.json({ ok: true, trade: saved ? normalizeTrade(saved) : normalizeTrade({ ...t }) });
+    }, { force: true });
+    res.json({ ok: true, trade: normalizeTrade(saved) });
   } catch (e) {
     console.error('Manual add trade:', e.message);
     res.status(500).json({ error: e.message });
