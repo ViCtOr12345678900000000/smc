@@ -29,6 +29,7 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis }) 
   const isLegitTrade = analysis?.status === 'CONFIRMED' || analysis?.status === 'TESTING';
   const labelTF = (analysis?.tf || tf || '30m').toUpperCase();
   const symbolTfKey = `${symbol}:${labelTF}`;
+  const isVision = analysis?.source === 'gemini-decider-vision' || !!analysis?.geminiMTF || !!analysis?.geminiSR;
 
   useEffect(() => {
     if (keptKeyRef.current && keptKeyRef.current !== symbolTfKey) {
@@ -98,14 +99,16 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis }) 
     } catch {}
   }, [formatted, symbolTfKey]);
 
+  // INTEGRATED VISION: Draw Gemini's zones, not engine's. Engine only as faint fallback.
   useEffect(() => {
     if (!seriesRef.current) return;
     const legit = analysis?.status === 'CONFIRMED' || analysis?.status === 'TESTING';
-    const srKey = (analysis?.srZones || []).map(z => `${z.price}-${z.touches}`).join('|');
-    const dlyKey = (analysis?.srDaily || []).map(z => `${z.price}-${z.touches}`).join('|');
-    const wklyKey = (analysis?.srWeekly || []).map(z => `${z.price}-${z.touches}`).join('|');
-    const prevKey = (analysis?.srPrevious || []).map(z => `${z.price}-${z.tf}`).join('|');
-    const levelsKey = [labelTF, legit ? analysis?.entry : null, legit ? analysis?.sl : null, legit ? analysis?.tp1 : null, legit ? analysis?.tp2 : null, legit ? analysis?.invalidation : null, analysis?.orderBlocks?.[0]?.high, analysis?.orderBlocks?.[0]?.low, analysis?.fvgs?.[0]?.top, analysis?.fvgs?.[0]?.bottom, srKey, dlyKey, wklyKey, prevKey, analysis?.htfSRBlocked, analysis?.srConfluence?.atSR, analysis?.status].join('|');
+    const geminiZones = analysis?.reactionZones || [];
+    const geminiSR = analysis?.geminiSR || [];
+    const srKey = geminiZones.map(z => `${z.id}-${z.low}-${z.high}-${z.status}`).join('|');
+    const gemSRKey = geminiSR.map(z => `${z.price}-${z.type}`).join('|');
+    const engineFallbackKey = (!geminiZones.length && !geminiSR.length) ? (analysis?.srZones || []).map(z => `${z.price}-${z.touches}`).join('|') : '';
+    const levelsKey = [labelTF, legit ? analysis?.entry : null, legit ? analysis?.sl : null, legit ? analysis?.tp1 : null, legit ? analysis?.tp2 : null, legit ? analysis?.invalidation : null, srKey, gemSRKey, engineFallbackKey, analysis?.status, analysis?.activeZone?.id].join('|');
     if (levelsKey === lastLevelsKey.current) return;
     lastLevelsKey.current = levelsKey;
     priceLinesRef.current.forEach(l => { try { seriesRef.current.removePriceLine(l); } catch {} });
@@ -116,34 +119,32 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis }) 
       priceLinesRef.current.push(line);
     };
     if (legit) {
-      if (analysis?.entry) add(analysis.entry, 'ENTRY', '#F59E0B');
-      if (analysis?.sl) add(analysis.sl, 'SL', '#F43F5E');
-      if (analysis?.tp1) add(analysis.tp1, 'TP1', '#10B981');
-      if (analysis?.tp2) add(analysis.tp2, 'TP2', '#10B981');
+      if (analysis?.entry) add(analysis.entry, 'ENTRY (Gemini)', '#F59E0B');
+      if (analysis?.sl) add(analysis.sl, 'SL (Gemini)', '#F43F5E');
+      if (analysis?.tp1) add(analysis.tp1, 'TP1 (Gemini)', '#10B981');
+      if (analysis?.tp2) add(analysis.tp2, 'TP2 (Gemini)', '#10B981');
       if (analysis?.invalidation) add(analysis.invalidation, 'INVALIDATION', '#F43F5E');
     }
-    if (analysis?.orderBlocks?.[0]) { add(analysis.orderBlocks[0].high, 'OB H', '#10B981'); add(analysis.orderBlocks[0].low, 'OB L', '#10B981'); }
-    if (analysis?.fvgs?.[0]) { add(analysis.fvgs[0].top, 'FVG T', '#F59E0B'); add(analysis.fvgs[0].bottom, 'FVG B', '#F59E0B'); }
-    (analysis?.srZones || []).forEach(z => {
-      const isSupport = z.type === 'SUPPORT';
-      const isConfluent = legit && analysis?.srConfluence?.atSR && Math.abs((analysis?.srConfluence?.zone?.price ?? 0) - z.price) < 0.000001;
-      const color = isConfluent ? '#FFFFFF' : isSupport ? '#60A5FA' : '#F472B6';
-      const zoneTF = (z.tf || labelTF).toUpperCase();
-      add(z.price, `${isSupport ? 'SUP' : 'RES'} ${zoneTF}${isConfluent ? ' ★' : ''}`, color, isConfluent ? 0 : 2, isConfluent ? 2 : 1);
+    // Gemini reaction zones
+    geminiZones.slice(0, 6).forEach(z => {
+      const isActive = z.id === analysis?.activeZone?.id;
+      const isBullish = z.direction === 'Bullish' || String(z.type || '').includes('DEMAND') || String(z.type || '').includes('BULLISH');
+      const color = isActive ? '#FFFFFF' : isBullish ? '#10B981' : '#F43F5E';
+      const label = (z.name || z.type || 'ZONE').slice(0, 18);
+      if (z.low) add(z.low, `${label} L${z.status === 'TESTING' ? ' ●' : ''}`, color, 0, isActive ? 2 : 1);
+      if (z.high) add(z.high, `${label} H`, color, 0, 1);
     });
-    (analysis?.srDaily || []).forEach(z => {
-      const isBlocking = legit && analysis?.htfSRBlockingZone?.price === z.price && analysis?.htfSRBlockingZone?.tf === '1D';
-      add(z.price, `DLY ${z.type === 'SUPPORT' ? 'SUP' : 'RES'}${isBlocking ? ' ⛔' : ''}`, isBlocking ? '#EF4444' : '#FB923C', 0, isBlocking ? 2 : 1);
+    // Gemini SR
+    geminiSR.forEach(z => {
+      add(z.price, `Gemini ${z.tf || ''} ${z.type === 'SUPPORT' ? 'SUP' : 'RES'} ${z.touches || ''}x`, z.type === 'SUPPORT' ? '#60A5FA' : '#F472B6', 2, 1);
     });
-    (analysis?.srWeekly || []).forEach(z => {
-      const isBlocking = legit && analysis?.htfSRBlockingZone?.price === z.price && analysis?.htfSRBlockingZone?.tf === '1W';
-      add(z.price, `WKLY ${z.type === 'SUPPORT' ? 'SUP' : 'RES'}${isBlocking ? ' ⛔' : ''}`, isBlocking ? '#EF4444' : '#A78BFA', 0, 2);
-    });
-    (analysis?.srPrevious || []).forEach(z => {
-      const isBlocking = legit && analysis?.htfSRBlockingZone?.price === z.price && analysis?.htfSRBlockingZone?.tf === z.tf;
-      add(z.price, `${z.tf} ${z.type === 'SUPPORT' ? 'SUP' : 'RES'}${isBlocking ? ' ⛔' : ''}`, isBlocking ? '#EF4444' : '#C6A664', 0, isBlocking ? 2 : 1);
-    });
-  }, [analysis?.entry, analysis?.sl, analysis?.tp1, analysis?.tp2, analysis?.invalidation, analysis?.orderBlocks, analysis?.fvgs, analysis?.srZones, analysis?.srDaily, analysis?.srWeekly, analysis?.srPrevious, analysis?.srConfluence, analysis?.htfSRBlocked, analysis?.status, labelTF]);
+    // Fallback: only if Gemini hasn't allocated yet
+    if (!geminiZones.length && !geminiSR.length) {
+      (analysis?.srZones || []).forEach(z => add(z.price, `SR ${z.tf} (engine)`, '#3F3F46', 2, 1));
+      if (analysis?.orderBlocks?.[0]) { add(analysis.orderBlocks[0].high, 'OB H (engine)', '#3F3F46'); add(analysis.orderBlocks[0].low, 'OB L (engine)', '#3F3F46'); }
+      if (analysis?.fvgs?.[0]) { add(analysis.fvgs[0].top, 'FVG T (engine)', '#3F3F46'); add(analysis.fvgs[0].bottom, 'FVG B (engine)', '#3F3F46'); }
+    }
+  }, [analysis?.entry, analysis?.sl, analysis?.tp1, analysis?.tp2, analysis?.invalidation, analysis?.reactionZones, analysis?.geminiSR, analysis?.activeZone, analysis?.srZones, analysis?.orderBlocks, analysis?.fvgs, analysis?.status, labelTF]);
 
   useEffect(() => {
     if (!seriesRef.current) return;
@@ -156,8 +157,6 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis }) 
   const srConfluence = analysis?.srConfluence;
   const htfBlocked = analysis?.htfSRBlocked;
 
-  // INTEGRATED FIX: Was one giant one-line return — WhatsApp dropped a </div> and ESLint saw adjacent JSX.
-  // Now: ONE outer <div>, everything nested inside, one element per line.
   return (
     <div className="bg-[#0E1114] border border-[#1E2228] rounded-[10px] overflow-hidden">
       <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 border-b border-[#1E2228]">
@@ -167,6 +166,9 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis }) 
             {analysis?.price ? fmt(symbol, analysis.price) : '—'} • {analysis?.status ?? 'Loading...'}
           </span>
           <span className="text-[11px] px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">LIVE</span>
+          {isVision && (
+            <span className="text-[11px] px-1.5 py-0.5 rounded bg-violet-500/10 text-violet-400 border border-violet-500/20">👁 Gemini Vision • Live Chart</span>
+          )}
           {isLegitTrade && srConfluence?.atSR && (
             <span className="text-[11px] px-1.5 py-0.5 rounded bg-white/10 text-white border border-white/20">
               ★ SR + OB Confluence ({srConfluence.touches}x)
@@ -184,8 +186,8 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis }) 
           )}
         </div>
         <div className="flex gap-1.5 text-[12px] text-zinc-400">
-          <span className="px-2 py-1 border border-[#23262D] rounded-md">OB</span>
-          <span className="px-2 py-1 border border-[#23262D] rounded-md">FVG</span>
+          <span className="px-2 py-1 border border-[#23262D] rounded-md">Gemini Zones</span>
+          <span className="px-2 py-1 border border-[#23262D] rounded-md">Gemini SR</span>
           <span className="px-2 py-1 border border-[#23262D] rounded-md">SR: ON</span>
         </div>
       </div>
@@ -201,15 +203,12 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis }) 
       </div>
 
       <div className="flex flex-wrap gap-4 px-4 py-2 text-[11px] text-zinc-500 border-t border-[#1E2228]">
-        <span><i className="text-emerald-400">■</i> OB / TP</span>
-        <span><i className="text-amber-400">■</i> Entry / FVG</span>
+        <span><i className="text-emerald-400">■</i> Gemini Zone / TP</span>
+        <span><i className="text-amber-400">■</i> Entry (Gemini)</span>
         <span><i className="text-rose-400">■</i> SL / Invalidation</span>
-        <span><i className="text-blue-400">■</i> {labelTF} Support</span>
-        <span><i className="text-pink-400">■</i> {labelTF} Resistance</span>
-        <span><i className="text-orange-400">■</i> Daily SR</span>
-        <span><i className="text-purple-400">■</i> Weekly SR</span>
-        <span><i className="text-yellow-400">■</i> PDH / PDL / PWH / PWL</span>
-        <span>★ = SR + OB Confluence</span>
+        <span><i className="text-blue-400">■</i> Gemini Support</span>
+        <span><i className="text-pink-400">■</i> Gemini Resistance</span>
+        <span>White = Active Zone Gemini is watching</span>
       </div>
     </div>
   );

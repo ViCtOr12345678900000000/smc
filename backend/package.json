@@ -2,7 +2,11 @@
   "name": "smc-backend",
   "version": "1.0.0",
   "type": "module",
-  "scripts": { "dev": "node --watch server.js", "start": "node server.js", "test": "node engine/test.js" },
+  "scripts": {
+    "dev": "node --watch server.js",
+    "start": "node server.js",
+    "test": "node engine/test.js"
+  },
   "dependencies": {
     "@google/generative-ai": "^0.21.0",
     "axios": "^1.7.7",

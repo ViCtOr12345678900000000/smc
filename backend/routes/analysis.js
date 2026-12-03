@@ -46,8 +46,6 @@ function maybeSendTelegram(settings, result, symbol) {
   sentSignals.add(key); if (sentSignals.size > 100) sentSignals.delete([...sentSignals][0]);
   sendTelegram(formatSignalAlert(result, symbol)).catch(e => console.log('[Telegram] Failed:', e.message));
 }
-// INTEGRATED: Broadcast Gemini alert to AlertBell via server.js WS (globalThis.__broadcastAlert).
-// If server.js hasn't set it yet, this safely no-ops. Never broadcasts engine status.
 function broadcastGeminiAlert(result, symbol) {
   if (!result.alertType || result.alertType === 'NO ALERT') return;
   try {
@@ -134,10 +132,11 @@ router.get('/:symbol', async (req, res) => {
     engineResult.status = 'CANDIDATE'; engineResult.engineStatus = 'CANDIDATE';
     let ai = null;
     if (!settings.geminiEnabled) {
-      const out = { ...engineResult, status: 'TESTING', mtf: summarizeMTF(mtf), aiExplanation: 'Gemini OFF — AI decider disabled, holding. No signal.', source: 'gemini-off-hold', reactionZones: [], activeZone: null, signalType: null, alertType: 'NO ALERT', alertReason: '' };
+      const out = { ...engineResult, status: 'TESTING', mtf: summarizeMTF(mtf), aiExplanation: 'Gemini OFF — AI decider disabled, holding. No signal.', source: 'gemini-off-hold', reactionZones: [], activeZone: null, signalType: null, alertType: 'NO ALERT', alertReason: '', geminiMTF: null, geminiSMC: null, geminiSR: null };
       stripFakeLevels(out); maybeSendTelegram(settings, out, symbol); setCached(cacheKey, entryTf, out); return res.json(out);
     }
-    ai = await interpretWithGemini(engineResult, { settings, candles: { '30m': mtf['30m'], '1H': h1Candles, '4H': h4Candles, '1D': dailyCandles, '1W': weeklyCandles } });
+    // INTEGRATED VISION: pass live price (latest candle close here) so Gemini chart is live
+    ai = await interpretWithGemini(engineResult, { settings, candles: { '30m': mtf['30m'], '1H': h1Candles, '4H': h4Candles, '1D': dailyCandles, '1W': weeklyCandles }, livePrice: engineResult.price });
     const finalStatus = ai.validatedStatus || 'TESTING';
     const finalResult = {
       ...engineResult, status: finalStatus,
@@ -146,6 +145,8 @@ router.get('/:symbol', async (req, res) => {
       invalidation: ai.sl ?? ai.invalidation ?? null, score20: ai.score20 ?? null, scoreBreakdown: ai.scoreBreakdown || null,
       reasoningFor: ai.reasoningFor || null, reasoningAgainst: ai.reasoningAgainst || null, missingConditions: ai.missingConditions || [],
       reactionZones: ai.reactionZones || [], activeZone: ai.activeZone || null, signalType: ai.signalType || null, alertType: ai.alertType || 'NO ALERT', alertReason: ai.alertReason || '',
+      // INTEGRATED: Gemini allocates MTF / SMC / SR from chart image — these drive the 3 panels + chart lines
+      geminiMTF: ai.geminiMTF || null, geminiSMC: ai.geminiSMC || null, geminiSR: ai.geminiSR || null,
     };
     if (ai.grade) finalResult.score = { ...engineResult.score, grade: ai.grade };
     if (ai.validatedScore !== undefined) finalResult.score = { ...finalResult.score, total: ai.validatedScore };
@@ -164,7 +165,10 @@ router.get('/:symbol', async (req, res) => {
     if (finalResult.status === 'CONFIRMED') addTrade({ ...finalResult, id: `${symbol}-${finalResult.entry}-${Date.now()}`, rulesSnapshot: settings.rulesFrozen ? settings.frozenRules : { minRR: settings.minRR, minScore: settings.minScore, requireSweep: settings.requireSweep, requireDisplacement: settings.requireDisplacement, requireHTFAlignment: settings.requireHTFAlignment, requireFreshZone: settings.requireFreshZone }, mode: settings.mode });
     maybeSendTelegram(settings, finalResult, symbol);
     broadcastGeminiAlert(finalResult, symbol);
-    const out = { ...finalResult, ...ai, mtf: summarizeMTF(mtf), source: ai.source || 'gemini-decider', geminiError: ai.geminiError || null };
+    const out = { ...finalResult, ...ai, source: ai.source || 'gemini-decider', geminiError: ai.geminiError || null };
+    // INTEGRATED: mtf = Gemini MTF if Gemini allocated it, else engine fallback. Never overwrite Gemini allocation with engine.
+    out.mtf = ai.geminiMTF || summarizeMTF(mtf);
+    out.geminiMTF = ai.geminiMTF || null; out.geminiSMC = ai.geminiSMC || null; out.geminiSR = ai.geminiSR || null;
     out.status = finalResult.status; out.validatedStatus = finalResult.status;
     out.entry = finalResult.entry; out.sl = finalResult.sl; out.tp1 = finalResult.tp1; out.tp2 = finalResult.tp2; out.rr = finalResult.rr;
     out.reactionZones = finalResult.reactionZones; out.activeZone = finalResult.activeZone; out.signalType = finalResult.signalType; out.alertType = finalResult.alertType; out.alertReason = finalResult.alertReason;
@@ -185,9 +189,9 @@ router.get('/', async (req, res) => {
       const engine = runSMCEngine(candles, s, 'Neutral', '1H');
       engine.tf = '1H'; engine.entryTf = '1H'; engine.setupTf = '4H'; engine.setupLabel = 'From 4H Entry on 1H';
       if (!settings.geminiEnabled) {
-        return { symbol: s, price: engine.price, status: 'TESTING', validatedStatus: 'TESTING', score20: 0, scoreBreakdown: null, score: { total: 0, grade: 'C', label: 'Hold' }, grade: 'C', direction: engine.direction, bias4H: engine.trend, rr: null, setupType: engine.structure?.type, zoneType: engine.orderBlocks?.[0]?.type, entryModel: null, hasSweep: engine.liquidity?.liquiditySwept, trend: engine.trend, structure: engine.structure, liquidity: engine.liquidity, reactionZones: [], activeZone: null, signalType: null, alertType: 'NO ALERT', alertReason: 'Gemini OFF — holding', source: 'gemini-off-hold' };
+        return { symbol: s, price: engine.price, status: 'TESTING', validatedStatus: 'TESTING', score20: 0, scoreBreakdown: null, score: { total: 0, grade: 'C', label: 'Hold' }, grade: 'C', direction: engine.direction, bias4H: engine.trend, rr: null, setupType: engine.structure?.type, zoneType: engine.orderBlocks?.[0]?.type, entryModel: null, hasSweep: engine.liquidity?.liquiditySwept, trend: engine.trend, structure: engine.structure, liquidity: engine.liquidity, reactionZones: [], activeZone: null, signalType: null, alertType: 'NO ALERT', alertReason: 'Gemini OFF — holding', source: 'gemini-off-hold', geminiMTF: null, geminiSMC: null, geminiSR: null };
       }
-      const ai = await interpretWithGemini(engine, { settings, candles: { '30m': [], '1H': h1, '4H': h4, '1D': d1, '1W': w1 } });
+      const ai = await interpretWithGemini(engine, { settings, candles: { '30m': [], '1H': h1, '4H': h4, '1D': d1, '1W': w1 }, livePrice: engine.price });
       return {
         symbol: s, price: engine.price,
         status: ai.validatedStatus, validatedStatus: ai.validatedStatus,
@@ -201,6 +205,7 @@ router.get('/', async (req, res) => {
         reactionZones: ai.reactionZones || [], activeZone: ai.activeZone || null,
         signalType: ai.signalType || null, alertType: ai.alertType || 'NO ALERT', alertReason: ai.alertReason || '',
         finalDecision: ai.finalDecision || null, aiExplanation: ai.aiExplanation || '', source: ai.source || 'gemini-decider',
+        geminiMTF: ai.geminiMTF || null, geminiSMC: ai.geminiSMC || null, geminiSR: ai.geminiSR || null, mtf: ai.geminiMTF || null,
       };
     } catch (e) {
       return { symbol: s, price: null, status: 'TESTING', validatedStatus: 'TESTING', score20: 0, scoreBreakdown: null, score: { total: 0, grade: 'C' }, grade: 'C', direction: 'Neutral', rr: null, source: 'gemini-failed-hold', geminiError: e.message };

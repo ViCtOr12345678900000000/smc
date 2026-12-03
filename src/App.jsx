@@ -24,13 +24,11 @@ function Badge({ children, tone }) {
   return <span className={`px-2.5 py-0.5 text-[11px] font-semibold border rounded-full whitespace-nowrap ${c}`}>{children}</span>;
 }
 
-// INTEGRATED: Score is now 20-point from Gemini decider. Prefer score20, fallback to old /16.
 function scoreLabel(d) {
   if (d?.score20 != null) return `${d.score20}/20`;
   if (d?.score?.total != null) return `${d.score.total}/16`;
   return '—';
 }
-// INTEGRATED: Top stats must read Gemini validatedStatus, not engine status
 function geminiStatus(r) { return r?.validatedStatus || r?.status || 'WAITING'; }
 
 export default function App() {
@@ -44,6 +42,15 @@ export default function App() {
   const signals = data && data.status === 'CONFIRMED' && data.entry ? [data] : [];
   const hasSignal = signals.length > 0;
   const showTesting = data && (data.status === 'TESTING' || (data.status === 'WAITING' && (data.score20 ?? data.score?.total ?? 0) >= 12));
+
+  // INTEGRATED VISION: Gemini allocation drives the 3 panels. Engine only as fallback.
+  const mtfData = data?.geminiMTF || data?.mtf || null;
+  const isGeminiMTF = !!data?.geminiMTF;
+  const srData = data?.geminiSR || null;
+  const isGeminiSR = !!data?.geminiSR?.length;
+  const smcData = data?.geminiSMC || null;
+  const isGeminiSMC = !!data?.geminiSMC?.length;
+  const isVision = data?.source === 'gemini-decider-vision' || isGeminiMTF || isGeminiSR || isGeminiSMC;
 
   const [scannerRows, setScannerRows] = useState([]);
   const [history, setHistory] = useState([]);
@@ -65,7 +72,6 @@ export default function App() {
   }, []);
 
   const go = (id) => { setPage(id); setMenuOpen(false); };
-  // INTEGRATED FIX: was r.status (engine) — now geminiStatus(r) (Gemini validatedStatus)
   const activeCount = scannerRows.filter(r => geminiStatus(r) === 'TESTING' || geminiStatus(r) === 'CONFIRMED').length;
   const confirmedCount = scannerRows.filter(r => geminiStatus(r) === 'CONFIRMED').length;
   const wins = historyStats.wins ?? history.filter(t => t.result === 'WIN').length;
@@ -76,8 +82,10 @@ export default function App() {
   const rrs = historyRRs.length ? historyRRs : confirmedRRs;
   const avgRR = rrs.length ? `${(rrs.reduce((a, b) => a + b, 0) / rrs.length).toFixed(2)}R` : '—';
   const avgRRSub = rrs.length ? (historyRRs.length ? 'Closed trades' : 'Confirmed signals') : 'No trades yet';
-  const bullCount = scannerRows.filter(r => r.trend === 'Bullish').length;
-  const bearCount = scannerRows.filter(r => r.trend === 'Bearish').length;
+  // INTEGRATED: Sentiment from Gemini direction first, engine trend as fallback
+  const geminiDir = (r) => r.direction || r.geminiMTF?.['1H']?.direction || r.trend;
+  const bullCount = scannerRows.filter(r => geminiDir(r) === 'Bullish').length;
+  const bearCount = scannerRows.filter(r => geminiDir(r) === 'Bearish').length;
   const sentiment = bullCount > bearCount ? 'Bullish' : bearCount > bullCount ? 'Bearish' : 'Neutral';
   const stats = [
     ['Markets Monitored', String(scannerRows.length || 6), 'Free plan'],
@@ -103,8 +111,8 @@ export default function App() {
       </nav>
       <div className="space-y-3 border-t border-[#E8E0D3] pt-4 text-[12px]">
         <div className="flex justify-between"><span className="text-[#6B655A]">API Connection</span><span className={`flex items-center gap-1.5 font-medium ${live ? 'text-[#1A1815]' : 'text-[#A98A4A]'}`}><CircleDot size={12} />{live ? 'Live' : 'Mock'}</span></div>
-        <div className="flex justify-between"><span className="text-[#6B655A]">Gemini AI</span><span className="text-[#1A1815] font-medium">3.5 Flash Lite • Decider</span></div>
-        <div className="flex justify-between"><span className="text-[#6B655A]">Decision</span><span className="text-[#1A1815] font-medium">{data?.source === 'gemini-decider' ? 'Gemini' : data?.source === 'gemini-failed-hold' ? 'Hold — Gemini down' : data?.source || '—'}</span></div>
+        <div className="flex justify-between"><span className="text-[#6B655A]">Gemini AI</span><span className="text-[#1A1815] font-medium">3.5 Flash Lite • Decider{isVision ? ' • Vision' : ''}</span></div>
+        <div className="flex justify-between"><span className="text-[#6B655A]">Decision</span><span className="text-[#1A1815] font-medium">{data?.source === 'gemini-decider-vision' ? 'Gemini Vision' : data?.source === 'gemini-decider' ? 'Gemini' : data?.source === 'gemini-failed-hold' ? 'Hold — Gemini down' : data?.source || '—'}</span></div>
         {data?.alertType && data.alertType !== 'NO ALERT' && (
           <div className="flex justify-between"><span className="text-[#6B655A]">Zone Alert</span><span className="text-[#1A1815] font-medium text-right">{data.alertType}</span></div>
         )}
@@ -158,20 +166,24 @@ export default function App() {
                 {loading ? <div className="card h-[360px] sm:h-[460px] flex items-center justify-center text-[#6B655A] text-[13px] px-4 text-center">Loading live candles from {selected.symbol}...</div> : <ChartPanel symbol={selected.symbol} tf={tf} analysis={data} />}
               </div>
               <div className="space-y-4">
-                <div className="card p-5 h-fit"><h3 className="font-serif font-semibold tracking-tight text-[15px]">Multi-Timeframe Analysis</h3>
-                  <div className="mt-4 space-y-3">{data?.mtf ? Object.entries(data.mtf).map(([tfName, r]) => (
-                    <div key={tfName} className="border border-[#E8E0D3] rounded-xl p-3.5 bg-[#FAF7F2]/60"><div className="flex justify-between items-center"><span className="font-serif font-semibold text-[13px]">{tfName}</span><Badge tone={r.direction === 'Bullish' ? 'green' : r.direction === 'Bearish' ? 'red' : 'gray'}>{r.direction || '—'}</Badge></div><p className="text-[12px] text-[#6B655A] mt-1.5">{r.trend || '—'} • {r.structure || '—'}</p><p className="text-[11px] text-[#A8A094] mt-1 tabular">Engine hint — Score: {r.score ?? 0}/16</p></div>
-                  )) : <p className="text-[12px] text-[#6B655A] mt-3">Loading MTF...</p>}</div>
+                {/* INTEGRATED: MTF = Gemini allocation from chart image, not engine hint */}
+                <div className="card p-5 h-fit"><h3 className="font-serif font-semibold tracking-tight text-[15px]">Multi-Timeframe Analysis {isGeminiMTF && <span className="text-[11px] text-violet-600 font-sans font-medium">• Gemini Vision</span>}</h3>
+                  <div className="mt-4 space-y-3">{mtfData ? Object.entries(mtfData).map(([tfName, r]) => (
+                    <div key={tfName} className="border border-[#E8E0D3] rounded-xl p-3.5 bg-[#FAF7F2]/60"><div className="flex justify-between items-center"><span className="font-serif font-semibold text-[13px]">{tfName}</span><Badge tone={r.direction === 'Bullish' ? 'green' : r.direction === 'Bearish' ? 'red' : 'gray'}>{r.direction || '—'}</Badge></div><p className="text-[12px] text-[#6B655A] mt-1.5">{r.trend || '—'} • {r.structure || '—'}</p>{r.note ? <p className="text-[11px] text-[#6B655A] mt-1 leading-relaxed">{r.note}</p> : <p className="text-[11px] text-[#A8A094] mt-1 tabular">{isGeminiMTF ? 'Gemini — from chart' : `Engine hint — Score: ${r.score ?? 0}/16`}</p>}</div>
+                  )) : <p className="text-[12px] text-[#6B655A] mt-3">Gemini is reading the chart...</p>}</div>
                 </div>
-                <div className="card p-5"><h3 className="font-serif font-semibold tracking-tight text-[15px]">Support / Resistance</h3>
+                {/* INTEGRATED: SR = Gemini allocation from chart image, not engine SR list */}
+                <div className="card p-5"><h3 className="font-serif font-semibold tracking-tight text-[15px]">Support / Resistance {isGeminiSR && <span className="text-[11px] text-violet-600 font-sans font-medium">• Gemini Vision</span>}</h3>
                   {isLegit && data?.htfSRBlocked && (<div className="mt-3 p-3 bg-red-50 border border-red-200 rounded-xl text-[12px] text-red-700">⛔ {data.srWarning || 'HTF SR blocks TP - DO NOT TAKE'}</div>)}
                   {isLegit && data?.srConfluence?.atSR && (<div className="mt-3 p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-[12px] text-emerald-700">★ SR + OB Confluence: {data.srConfluence.type} {fmt(selected.symbol, data.srConfluence.zone?.price)} ({data.srConfluence.touches}x {data.srConfluence.strength})</div>)}
                   {isLegit && data?.srRejection?.rejected && (<div className="mt-3 p-3 bg-blue-50 border border-blue-200 rounded-xl text-[12px] text-blue-700">↩ {data.srRejection.reason}</div>)}
                   <div className="mt-4 space-y-2">
-                    {(data?.srWeekly || []).map((z, i) => (<div key={`w-${i}`} className="flex justify-between text-[12px]"><span className="text-purple-600 font-medium">Weekly {z.type}</span><span className="font-mono tabular">{fmt(selected.symbol, z.price)} • {z.touches}x • {z.strength}</span></div>))}
-                    {(data?.srDaily || []).map((z, i) => (<div key={`d-${i}`} className="flex justify-between text-[12px]"><span className="text-orange-600 font-medium">Daily {z.type}</span><span className="font-mono tabular">{fmt(selected.symbol, z.price)} • {z.touches}x • {z.strength}</span></div>))}
-                    {(data?.srZones || []).map((z, i) => (<div key={`m-${i}`} className="flex justify-between text-[12px]"><span className="text-zinc-600 font-medium">30m {z.type}</span><span className="font-mono tabular">{fmt(selected.symbol, z.price)} • {z.touches}x • {z.strength}</span></div>))}
-                    {!(data?.srZones?.length || data?.srDaily?.length || data?.srWeekly?.length) && <p className="text-[12px] text-[#6B655A]">No SR zones yet — loading...</p>}
+                    {isGeminiSR ? srData.map((z, i) => (<div key={`g-${i}`} className="flex justify-between text-[12px]"><span className={z.type === 'RESISTANCE' ? 'text-[#8E3B3B] font-medium' : 'text-[#5A7A5A] font-medium'}>Gemini {z.tf || ''} {z.type}</span><span className="font-mono tabular">{fmt(selected.symbol, z.price)} • {z.touches || 0}x • {z.strength || ''}</span></div>)) : (<>
+                      {(data?.srWeekly || []).map((z, i) => (<div key={`w-${i}`} className="flex justify-between text-[12px]"><span className="text-purple-600 font-medium">Weekly {z.type} (engine)</span><span className="font-mono tabular">{fmt(selected.symbol, z.price)} • {z.touches}x • {z.strength}</span></div>))}
+                      {(data?.srDaily || []).map((z, i) => (<div key={`d-${i}`} className="flex justify-between text-[12px]"><span className="text-orange-600 font-medium">Daily {z.type} (engine)</span><span className="font-mono tabular">{fmt(selected.symbol, z.price)} • {z.touches}x • {z.strength}</span></div>))}
+                      {(data?.srZones || []).map((z, i) => (<div key={`m-${i}`} className="flex justify-between text-[12px]"><span className="text-zinc-600 font-medium">30m {z.type} (engine)</span><span className="font-mono tabular">{fmt(selected.symbol, z.price)} • {z.touches}x • {z.strength}</span></div>))}
+                    </>)}
+                    {!(isGeminiSR || data?.srZones?.length || data?.srDaily?.length || data?.srWeekly?.length) && <p className="text-[12px] text-[#6B655A]">Gemini found no SR that matters on this chart.</p>}
                   </div>
                 </div>
               </div>
@@ -210,7 +222,7 @@ export default function App() {
                     <p className="font-serif font-semibold text-[16px]">
                       {showTesting ? `Score ${scoreLabel(data)} — Waiting for Entry` : 'No valid setup currently. Monitoring the market for confirmation.'}
                     </p>
-                    <p className="text-[12px] text-[#6B655A] mt-2">{data?.reason || 'Gemini scans the candles + your prompt every cycle. Engine is hints only — it cannot CONFIRM.'}</p>
+                    <p className="text-[12px] text-[#6B655A] mt-2">{data?.reason || 'Gemini scans the chart image + candles + your prompt every cycle. Engine is hints only — it cannot CONFIRM.'}</p>
                     {data?.alertReason && <p className="text-[12px] text-[#A98A4A] mt-1">{data.alertType}: {data.alertReason}</p>}
                     {data?.reasoningAgainst && <p className="text-[12px] text-[#8E3B3B] mt-2">Against: {data.reasoningAgainst}</p>}
                     {data?.missingConditions?.length > 0 && (
@@ -247,19 +259,23 @@ export default function App() {
                 ))}
               </div>
               <div className="space-y-4">
-                {/* INTEGRATED FIX: was <QualityScore q={{...data.score.breakdown, total: data.score.total}} /> — engine /16. Now Gemini /20 */}
                 {data && <QualityScore q={data?.score} score20={data?.score20} scoreBreakdown={data?.scoreBreakdown} />}
-                <div className="card p-5"><h3 className="font-serif font-semibold tracking-tight text-[15px]">SMC Breakdown — {selected.symbol}</h3>
-                  {[['Market Structure', [{ label: `${data?.structure?.type || '—'} ${data?.structure?.direction || ''}`, ok: !!data?.structure?.valid }, { label: `Trend: ${data?.trend || '—'}`, ok: data?.trend !== 'RANGE' }]], ['Liquidity', [{ label: `Swept: ${data?.liquidity?.swept || 'None'}`, ok: !!data?.liquidity?.swept }, { label: `Equal Highs: ${data?.liquidity?.equalHighs?.length || 0}`, ok: true }]], ['Institutional Zones', [{ label: `OB: ${data?.orderBlocks?.[0]?.type || 'None'}`, ok: !!data?.orderBlocks?.length }, { label: `FVG: ${data?.fvgs?.length || 0} active`, ok: !!data?.fvgs?.length }]], ['Support / Resistance', [{ label: isLegit && data?.srConfluence?.atSR ? `★ OB at ${data.srConfluence.type} ${fmt(selected.symbol, data.srConfluence.zone?.price)} (${data.srConfluence.touches}x)` : 'OB not at SR', ok: !!(isLegit && data?.srConfluence?.atSR) }, { label: isLegit && data?.srRejection?.rejected ? `↩ Rejected from SR: ${data.srRejection.reason}` : 'No SR rejection', ok: !!(isLegit && data?.srRejection?.rejected) }, { label: isLegit && data?.htfSRBlocked ? `⛔ HTF SR blocks TP: ${data.htfSRBlockingZone?.tf} ${fmt(selected.symbol, data.htfSRBlockingZone?.price)}` : 'HTF SR clear - TP not blocked', ok: !(isLegit && data?.htfSRBlocked) }]], ['Confirmation', [{ label: `Displacement: ${data?.displacement?.isDisplacement ? 'Yes' : 'No'}`, ok: !!data?.displacement?.isDisplacement }, { label: `Engulfing: ${data?.engulfing?.type || 'None'}`, ok: !!data?.engulfing?.type }, { label: `Rejection`, ok: !!(data?.rejection?.bullish || data?.rejection?.bearish || (isLegit && data?.srRejection?.rejected)) }]],].map(([title, arr]) => (
-                    <div key={title} className="mt-5"><p className="text-[11px] uppercase tracking-wider text-[#A8A094] font-semibold">{title}</p><div className="mt-2.5 space-y-2">{arr.map(i => (<div key={i.label} className="flex items-center gap-2 text-[12px]">{i.ok ? <Check size={14} className="text-[#1A1815]" /> : <X size={14} className="text-[#D8CFC0]" />}<span className={i.ok ? 'text-[#1A1815]' : 'text-[#A8A094]'}>{i.label}</span></div>))}</div></div>
-                  ))}
-                  <div className="mt-5 flex gap-2 p-3 bg-[#FAF7F2] border border-[#E8E0D3] rounded-xl text-[11px] text-[#6B655A]"><AlertTriangle size={14} className="shrink-0" /> Gemini 3.5 Flash Lite is the decider. Engine is hints only. Not a trade recommendation. Validate with risk management.</div>
+                {/* INTEGRATED: SMC Breakdown = Gemini allocation from chart image, not engine ticks */}
+                <div className="card p-5"><h3 className="font-serif font-semibold tracking-tight text-[15px]">SMC Breakdown — {selected.symbol} {isGeminiSMC && <span className="text-[11px] text-violet-600 font-sans font-medium">• Gemini Vision</span>}</h3>
+                  {isGeminiSMC ? smcData.map((group) => (
+                    <div key={group.title} className="mt-5"><p className="text-[11px] uppercase tracking-wider text-[#A8A094] font-semibold">{group.title}</p><div className="mt-2.5 space-y-2">{(group.items || []).map(i => (<div key={i.label} className="flex items-center gap-2 text-[12px]">{i.ok ? <Check size={14} className="text-[#1A1815]" /> : <X size={14} className="text-[#D8CFC0]" />}<span className={i.ok ? 'text-[#1A1815]' : 'text-[#A8A094]'}>{i.label}</span></div>))}</div></div>
+                  )) : (<>
+                    {[['Market Structure', [{ label: `${data?.structure?.type || '—'} ${data?.structure?.direction || ''}`, ok: !!data?.structure?.valid }, { label: `Trend: ${data?.trend || '—'}`, ok: data?.trend !== 'RANGE' }]], ['Liquidity', [{ label: `Swept: ${data?.liquidity?.swept || 'None'}`, ok: !!data?.liquidity?.swept }, { label: `Equal Highs: ${data?.liquidity?.equalHighs?.length || 0}`, ok: true }]], ['Institutional Zones', [{ label: `OB: ${data?.orderBlocks?.[0]?.type || 'None'}`, ok: !!data?.orderBlocks?.length }, { label: `FVG: ${data?.fvgs?.length || 0} active`, ok: !!data?.fvgs?.length }]], ['Support / Resistance', [{ label: isLegit && data?.srConfluence?.atSR ? `★ OB at ${data.srConfluence.type} ${fmt(selected.symbol, data.srConfluence.zone?.price)} (${data.srConfluence.touches}x)` : 'OB not at SR', ok: !!(isLegit && data?.srConfluence?.atSR) }, { label: isLegit && data?.srRejection?.rejected ? `↩ Rejected from SR: ${data.srRejection.reason}` : 'No SR rejection', ok: !!(isLegit && data?.srRejection?.rejected) }, { label: isLegit && data?.htfSRBlocked ? `⛔ HTF SR blocks TP: ${data.htfSRBlockingZone?.tf} ${fmt(selected.symbol, data.htfSRBlockingZone?.price)}` : 'HTF SR clear - TP not blocked', ok: !(isLegit && data?.htfSRBlocked) }]], ['Confirmation', [{ label: `Displacement: ${data?.displacement?.isDisplacement ? 'Yes' : 'No'}`, ok: !!data?.displacement?.isDisplacement }, { label: `Engulfing: ${data?.engulfing?.type || 'None'}`, ok: !!data?.engulfing?.type }, { label: `Rejection`, ok: !!(data?.rejection?.bullish || data?.rejection?.bearish || (isLegit && data?.srRejection?.rejected)) }]],].map(([title, arr]) => (
+                      <div key={title} className="mt-5"><p className="text-[11px] uppercase tracking-wider text-[#A8A094] font-semibold">{title} (engine)</p><div className="mt-2.5 space-y-2">{arr.map(i => (<div key={i.label} className="flex items-center gap-2 text-[12px]">{i.ok ? <Check size={14} className="text-[#1A1815]" /> : <X size={14} className="text-[#D8CFC0]" />}<span className={i.ok ? 'text-[#1A1815]' : 'text-[#A8A094]'}>{i.label}</span></div>))}</div></div>
+                    ))}
+                  </>)}
+                  <div className="mt-5 flex gap-2 p-3 bg-[#FAF7F2] border border-[#E8E0D3] rounded-xl text-[11px] text-[#6B655A]"><AlertTriangle size={14} className="shrink-0" /> Gemini 3.5 Flash Lite is the decider — it sees the live chart image. Engine is hints only. Not a trade recommendation. Validate with risk management.</div>
                 </div>
               </div>
             </div>
             <Analytics />
           </>)}
-          <p className="text-center text-[11px] text-[#A8A094] pb-4">SMC Intelligence v1.0.0 • Gemini 3.5 Flash Lite (Decider) • Twelve Data WS + Binance • Gemini decides, engine is hints only</p>
+          <p className="text-center text-[11px] text-[#A8A094] pb-4">SMC Intelligence v1.0.0 • Gemini 3.5 Flash Lite (Decider + Vision) • Twelve Data WS + Binance • Gemini decides, engine is hints only</p>
         </main>
       </div>
     </div>

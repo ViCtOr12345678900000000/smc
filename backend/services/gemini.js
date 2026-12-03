@@ -1,18 +1,25 @@
-// INTEGRATED: Prompt v1 (decider, 20-pt) + Prompt v2 (dynamic reaction zones)
+// INTEGRATED: Prompt v1 (decider, 20-pt) + Prompt v2 (dynamic reaction zones) + VISION
 // Transport: REST fetch + gemini-3.5-flash-lite. No SDK.
+// Gemini now SEES the chart: every call re-renders a fresh JPEG from live candles + live price.
+// That JPEG is the chart "as it is changing" — not one stale PNG.
+
+import { renderChartImage } from './chartImage.js';
 
 const GEMINI_MODEL = 'gemini-3.5-flash-lite';
 const GEMINI_URL = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`;
 
-async function callGemini(systemPrompt, userPrompt) {
+async function callGemini(systemPrompt, userPrompt, chartB64 = null) {
   const key = process.env.GEMINI_API_KEY;
   if (!key) throw new Error('GEMINI_API_KEY missing in env — add it in Render > Environment');
+  const parts = [];
+  if (chartB64) parts.push({ inlineData: { mimeType: 'image/png', data: chartB64 } });
+  parts.push({ text: userPrompt });
   const res = await fetch(`${GEMINI_URL}?key=${key}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       system_instruction: { parts: [{ text: systemPrompt }] },
-      contents: [{ parts: [{ text: userPrompt }] }],
+      contents: [{ parts }],
       generationConfig: { temperature: 0.1, responseMimeType: 'application/json' },
     }),
   });
@@ -32,6 +39,7 @@ const SYSTEM_PROMPT = `ADVANCED INSTITUTIONAL TRADING INTELLIGENCE ENGINE
 You are an advanced AI-powered trading analysis engine. Analyse markets using institutional technical analysis, Smart Money Concepts, support/resistance, liquidity, price action, market structure, multi-timeframe analysis and quantitative risk assessment.
 Prioritise: Accuracy over signal frequency. Confluence over isolated indicators. Structural confirmation over speculation. Risk-adjusted returns over high win rates. Objective evidence over subjective interpretation.
 Never manufacture a trading opportunity simply because the user expects a signal. NO TRADE is a valid and preferred outcome.
+VISION RULE: You are shown a CHART IMAGE first. LOOK AT IT. The image wins over engine hints. If engine says OB = None but you see a clear OB on the chart, trust the chart. If engine says sweep but chart shows no sweep, trust the chart. Allocate SMC / MTF / SR from what YOU see on the chart, not from engine text.
 
 2. MULTI-TIMEFRAME
 Analyse Weekly (major direction), Daily (primary structure), 4H (intermediate trend/liquidity), 1H (trade direction), 30M (setup development).
@@ -99,7 +107,7 @@ Never issue BUY/SELL without defined entry, SL, target and invalidation.
 
 14. DYNAMIC REACTION ZONE DETECTION AND SIGNAL GENERATION — THIS OVERRIDES PASSIVE ANALYSIS
 You must proactively analyse, identify reaction zones, and monitor price behaviour around them. Do NOT wait for the user to request another analysis. Do NOT just describe what price is doing. Tell the user where price MAY react, why, what to watch for, whether it rejected or broke, and whether a trade is justified.
-REACTION ZONE IDENTIFICATION — identify from candles + hints: Major/minor support/resistance, Supply/Demand, Bullish/Bearish OB, Breaker Blocks, FVGs, PDH/PDL, PWH/PWL, PMH/PML, Equal highs/lows, Historical swing highs/lows, Liquidity pools, Previous breakout/breakdown levels, Consolidation boundaries, Strong historical rejection areas.
+REACTION ZONE IDENTIFICATION — identify from CHART IMAGE + candles + hints: Major/minor support/resistance, Supply/Demand, Bullish/Bearish OB, Breaker Blocks, FVGs, PDH/PDL, PWH/PWL, PMH/PML, Equal highs/lows, Historical swing highs/lows, Liquidity pools, Previous breakout/breakdown levels, Consolidation boundaries, Strong historical rejection areas.
 A zone can be 1 confluence — do NOT require every component. Prioritise meaningful historical reactions, strong displacement, liquidity significance, HTF relevance.
 ZONE QUALITY — for every zone evaluate: historical reaction strength, touches, freshness, HTF relevance, liquidity around zone, SMC confluence, distance from price, invalidated?, liquidity already consumed? Assign: HIGH / MEDIUM / LOW. Do NOT display weak/arbitrary levels as major zones. Return max 6 zones, best first.
 ZONE LIFECYCLE — set status per zone: APPROACHING = price near zone but not in it | TESTING = price inside zone | REACTION DETECTED = rejection inside zone but confirmation pending | CONFIRMED = confirmed directional move from zone | BROKEN / INVALIDATED = price closed beyond zone + accepted, original thesis dead | EXPIRED = no longer relevant. Do NOT generate a trade simply because price entered a zone. Zone contact = observation, not entry.
@@ -136,9 +144,25 @@ export async function interpretWithGemini(engineResult, opts = {}) {
   const minScore20 = settings.minScore20 ?? 15;
   const candles = opts.candles || {};
   try {
-    const prompt = `You are the DECIDER. The engine below is HINTS ONLY — do NOT trust its status/score/entry. You must independently analyse the CANDLES and decide.
+    // INTEGRATED VISION: Fresh live chart snapshot every call — this is how Gemini sees the chart "as it is changing".
+    // JPEG, not PNG — smaller/faster, so we can re-send every cycle. Live price drawn on chart from opts.livePrice || engine price.
+    let chartB64 = null;
+    try {
+      const chartCandles = candles[engineResult.entryTf] || candles['1H'] || candles['30m'] || [];
+      const chartBuf = renderChartImage({
+        candles: chartCandles,
+        zones: engineResult.orderBlocks || [],
+        srZones: engineResult.srZonesHTF || engineResult.srZones || [],
+        symbol: engineResult.symbol || '',
+        tf: engineResult.entryTf || engineResult.tf || '1H',
+        livePrice: opts.livePrice ?? engineResult.price ?? null,
+      });
+      chartB64 = chartBuf.toString('base64');
+    } catch (e) { console.warn('Chart render failed, falling back to text candles:', e.message); }
+
+    const prompt = `You are the DECIDER. The engine below is HINTS ONLY — do NOT trust its status/score/entry. You must independently analyse the CHART IMAGE + CANDLES and decide. IMAGE WINS over hints.
 USER SETTINGS: minRR = ${minRR} (reject CONFIRMED if RR < ${minRR}) | minScore20 = ${minScore20} (CONFIRMED requires score >= ${minScore20} AND all hard invalidations pass) | Entry TF = ${engineResult.entryTf || engineResult.tf}, Setup TF = ${engineResult.setupTf}, SetupLabel = "${engineResult.setupLabel || ''}"
-ENGINE HINTS (verify, do not copy): ${JSON.stringify(slimHints(engineResult))}
+ENGINE HINTS (verify on chart, do not copy): ${JSON.stringify(slimHints(engineResult))}
 CANDLES [time, open, high, low, close]:
 30m: ${JSON.stringify(compressCandles(candles['30m'] || candles[engineResult.entryTf] || [], 120))}
 1H: ${JSON.stringify(compressCandles(candles['1H'] || [], 120))}
@@ -157,6 +181,9 @@ Return STRICT JSON ONLY:
   "entry": number|null, "sl": number|null, "tp1": number|null, "tp2": number|null, "rr": number|null,
   "invalidation": "exact price action that kills thesis",
   "reasoningFor": "strongest evidence FOR", "reasoningAgainst": "strongest evidence AGAINST", "missingConditions": ["..."],
+  "geminiMTF": {"30m":{"direction":"Bullish | Bearish | Neutral","trend":"...","structure":"...","note":"1 sentence from chart"},"1H":{"direction":"...","trend":"...","structure":"...","note":"..."},"4H":{"direction":"...","trend":"...","structure":"...","note":"..."}},
+  "geminiSMC": [{"title":"Market Structure","items":[{"label":"...","ok":true|false}]},{"title":"Liquidity","items":[{"label":"...","ok":true|false}]},{"title":"Institutional Zones","items":[{"label":"...","ok":true|false}]},{"title":"Support / Resistance","items":[{"label":"...","ok":true|false}]},{"title":"Confirmation","items":[{"label":"...","ok":true|false}]}],
+  "geminiSR": [{"price":number,"type":"SUPPORT | RESISTANCE","touches":number,"strength":"Strong | Medium | Weak","tf":"1H | 4H | 1D | 1W","source":"what you saw on chart"}],
   "reactionZones": [{"id":"HTF-DEMAND-1","name":"HTF DEMAND ZONE","type":"DEMAND | SUPPLY | BULLISH OB | BEARISH OB | BULLISH BREAKER | BEARISH BREAKER | BULLISH FVG | BEARISH FVG | MAJOR SUPPORT | MAJOR RESISTANCE | BUY-SIDE LIQUIDITY | SELL-SIDE LIQUIDITY","direction":"Bullish | Bearish | Neutral","low":number,"high":number,"midpoint":number,"timeframe":"1H | 4H | 1D | 1W","quality":"HIGH | MEDIUM | LOW","status":"APPROACHING | TESTING | REACTION DETECTED | CONFIRMED | BROKEN | INVALIDATED | EXPIRED","touches":number,"freshness":"Fresh | Tested 1x | Mitigated","distanceToPrice":number,"whyItMatters":"1 sentence"}],
   "activeZone": {"id":"...","name":"..."} | null,
   "signalType": "Reversal | Continuation | Retest | null",
@@ -164,8 +191,9 @@ Return STRICT JSON ONLY:
   "alertReason": "1 sentence"
 }
 Rules:
+- geminiMTF / geminiSMC / geminiSR MUST come from the CHART IMAGE, not engine hints. These allocate the 3 panels in the UI.
 - CONFIRMED ONLY if: score20 >= ${minScore20} AND RR >= ${minRR} AND entry inside HTF zone AND closed-candle confirmation AND identifiable invalidation AND no HTF SR blocking TP1 AND price has NOT run far from zone.
-- Return max 6 reactionZones, HIGH/MEDIUM only, sorted by quality + distance. Zone boundaries must come from actual swing highs/lows in the candles — do NOT invent round numbers.
+- Return max 6 reactionZones, HIGH/MEDIUM only, sorted by quality + distance. Zone boundaries must come from actual swing highs/lows in the candles / chart — do NOT invent round numbers.
 - activeZone = zone price is in / nearest to. If price is nowhere near any zone, activeZone = null and validatedStatus CANNOT be CONFIRMED (reversal/retest). For Continuation/Breakout, activeZone = broken zone.
 - If NO zone is TESTING / REACTION DETECTED / CONFIRMED, validatedStatus must be WAITING / TESTING, never CONFIRMED.
 - If ANY hard rule fails -> TESTING / WAITING / INVALIDATED, NEVER CONFIRMED. Do NOT inflate score.
@@ -174,7 +202,7 @@ Rules:
 - NEVER mention 5m or 15m. NEVER ask for 5m/15m confirmation.
 - If candles insufficient / unclear -> NO_TRADE / WAITING, never force a trade.
 `;
-    const rawText = await callGemini(SYSTEM_PROMPT, prompt);
+    const rawText = await callGemini(SYSTEM_PROMPT, prompt, chartB64);
     const text = rawText.replace(/```json|```/g, '').trim();
     const parsed = JSON.parse(text);
     const rrOk = parsed.entry != null && parsed.sl != null && parsed.tp1 != null && Math.abs(parsed.entry - parsed.sl) > 0;
@@ -192,7 +220,8 @@ Rules:
       entry: parsed.entry, sl: parsed.sl, tp1: parsed.tp1, tp2: parsed.tp2, rr: parsed.rr,
       reactionZones: parsed.reactionZones || [], activeZone: parsed.activeZone || null,
       signalType: parsed.signalType || null, alertType: parsed.alertType || 'NO ALERT', alertReason: parsed.alertReason || '',
-      source: 'gemini-decider',
+      geminiMTF: parsed.geminiMTF || null, geminiSMC: parsed.geminiSMC || null, geminiSR: parsed.geminiSR || null,
+      source: 'gemini-decider-vision',
     };
   } catch (e) {
     console.error('Gemini failed, NO fallback to engine CONFIRMED:', e.message);
@@ -201,6 +230,7 @@ Rules:
       validatedScore: 0, score20: 0, grade: 'C', validatedStatus: 'TESTING', finalDecision: 'WAIT FOR CONFIRMATION',
       direction: engineResult.direction || 'Neutral', entryModel: null, entry: null, sl: null, tp1: null, tp2: null, rr: null,
       missingConditions: ['Gemini unavailable'], reactionZones: [], activeZone: null, signalType: null, alertType: 'NO ALERT', alertReason: '',
+      geminiMTF: null, geminiSMC: null, geminiSR: null,
       source: 'gemini-failed-hold', geminiError: e.message
     };
   }

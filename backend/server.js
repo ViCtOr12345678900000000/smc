@@ -17,6 +17,7 @@ import { getSettings } from './services/settings.js';
 import { generateSignal } from './services/signalEngine.js';
 import { interpretWithGemini } from './services/gemini.js';
 import { sendTelegram, formatSignalAlert } from './services/telegram.js';
+import { renderChartImage } from './services/chartImage.js';
 
 const app = express();
 app.use(cors({ origin: true, credentials: true }));
@@ -24,7 +25,7 @@ app.use(express.json());
 
 const livePrices = new Map();
 const lastTickRun = new Map();
-const TICK_THROTTLE = 120000; // 2 mins - WS ticks use cached candles, no extra API cost
+const TICK_THROTTLE = 120000;
 
 app.use('/api/optimization', optimizationRouter);
 app.use('/api/analysis', analysisRouter);
@@ -35,8 +36,6 @@ app.use('/api/settings', settingsRouter);
 app.get('/health', (req, res) => res.json({ status: 'ok', model: 'gemini-3.5-flash-lite', time: new Date().toISOString() }));
 app.get('/api/health', (req, res) => res.json({ status: 'ok', model: 'gemini-3.5-flash-lite', time: new Date().toISOString() }));
 
-// INTEGRATED: Gemini-first scanner helper — shared by /api/scanner + runEngineFor + background scan.
-// Engine = hints only. Gemini decides status / score20 / zones / alert.
 async function geminiDecide(symbol, tf = '1H') {
   const settings = getSettings();
   const [candles, h1, h4, d1, w1] = await Promise.all([
@@ -55,7 +54,8 @@ async function geminiDecide(symbol, tf = '1H') {
   if (!settings.geminiEnabled) {
     return { ...engine, symbol, status: 'TESTING', validatedStatus: 'TESTING', score20: 0, scoreBreakdown: null, alertType: 'NO ALERT', alertReason: 'Gemini OFF — holding', source: 'gemini-off-hold', live: true };
   }
-  const ai = await interpretWithGemini(engine, { settings, candles: { '30m': [], '1H': h1, '4H': h4, '1D': d1, '1W': w1 } });
+  // INTEGRATED VISION: live price so Gemini chart is live, not stale candle close
+  const ai = await interpretWithGemini(engine, { settings, candles: { '30m': [], '1H': h1, '4H': h4, '1D': d1, '1W': w1 }, livePrice: livePrices.get(symbol) ?? engine.price });
   return {
     ...engine, symbol,
     status: ai.validatedStatus, validatedStatus: ai.validatedStatus,
@@ -68,12 +68,12 @@ async function geminiDecide(symbol, tf = '1H') {
     reactionZones: ai.reactionZones || [], activeZone: ai.activeZone || null,
     signalType: ai.signalType || null, alertType: ai.alertType || 'NO ALERT', alertReason: ai.alertReason || '',
     aiExplanation: ai.aiExplanation || '', source: ai.source || 'gemini-decider',
+    geminiMTF: ai.geminiMTF || null, geminiSMC: ai.geminiSMC || null, geminiSR: ai.geminiSR || null,
+    mtf: ai.geminiMTF || null,
     live: true,
   };
 }
 
-// --- SCANNER ---
-// INTEGRATED FIX: was pure runSMCEngine — engine decided CONFIRMED/TESTING/WAITING. Now Gemini-first.
 app.get('/api/scanner', async (req, res) => {
   try {
     const settings = getSettings();
@@ -90,7 +90,6 @@ app.get('/api/scanner', async (req, res) => {
       }
       await new Promise(r => setTimeout(r, 500));
     }
-    // Same sort as analysis.js scanner
     const rank = { CONFIRMED: 0, TESTING: 1, WAITING: 2, INVALIDATED: 3, NO_TRADE: 4 };
     results.sort((a, b) => (rank[a.status] ?? 5) - (rank[b.status] ?? 5) || (b.score20 ?? 0) - (a.score20 ?? 0) || (b.rr || 0) - (a.rr || 0));
     res.json({ data: results, source: 'gemini-decider', timestamp: Date.now() });
@@ -119,7 +118,28 @@ app.get('/api/candles/:symbol', async (req, res) => {
   }
 });
 
-// --- TEST SAMPLE SETUP ---
+// INTEGRATED VISION: Live chart JPEG — exact image Gemini sees. Refresh = new snapshot.
+app.get('/api/chart/:symbol', async (req, res) => {
+  try {
+    const symbol = req.params.symbol.toUpperCase();
+    const tf = req.query.tf || '1H';
+    const candles = await getCandles(symbol, tf, 100);
+    if (!candles.length) return res.status(404).send('No candles');
+    const live = livePrices.get(symbol);
+    if (live && candles.length) candles[candles.length - 1] = { ...candles[candles.length - 1], close: live };
+    const engine = runSMCEngine(candles, symbol, 'Neutral', tf);
+    const img = renderChartImage({
+      candles,
+      zones: engine.orderBlocks || [],
+      srZones: engine.srZonesHTF || engine.srZones || [],
+      symbol, tf, livePrice: live ?? engine.price ?? null,
+    });
+    res.set('Content-Type', 'image/jpeg');
+    res.set('Cache-Control', 'no-cache, no-store, must-revalidate');
+    res.send(img);
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
 app.get('/api/test-setup', async (req, res) => {
   try {
     const sampleEngine = {
@@ -149,7 +169,6 @@ app.get('/api/test-setup', async (req, res) => {
   }
 });
 
-// --- DEBUG TELEGRAM ---
 app.get('/api/debug-telegram', (req, res) => {
   const s = getSettings();
   res.json({
@@ -178,8 +197,6 @@ wss.on('connection', (ws) => {
   ws.on('close', () => clients.delete(client));
 });
 
-// INTEGRATED: Frontend WS broadcaster for AlertBell — used by analysis.js via globalThis.__broadcastAlert
-// This is SEPARATE from Twelve Data WS (prices IN). This WS = Gemini alerts OUT.
 globalThis.__broadcastAlert = (msg) => {
   for (const c of clients) {
     if (c.ws.readyState !== 1) continue;
@@ -192,12 +209,10 @@ const sentTelegramKeys = new Set();
 function telegramKeyFor(result, symbol) {
   return `${symbol}-${result.status}-${result.alertType || ''}-${result.activeZone?.id || result.entry || result.reason || ''}`;
 }
-// INTEGRATED: Telegram + WS alert from Gemini decision only. Never from engine status.
 async function sendGeminiAlert(decided, symbol) {
   const settings = getSettings();
   if (!decided.alertType || decided.alertType === 'NO ALERT') return null;
   if (settings.alertsEnabled === false || settings.alertTelegram === false) {
-    // Still broadcast to bell even if Telegram is off — bell is local, Telegram is remote
     globalThis.__broadcastAlert({ type: 'alert', symbol, validatedStatus: decided.status, alertType: decided.alertType, alertReason: decided.alertReason, activeZone: decided.activeZone, signalType: decided.signalType, score20: decided.score20, time: Date.now() });
     return null;
   }
@@ -221,8 +236,6 @@ async function sendGeminiAlert(decided, symbol) {
 
 async function runEngineFor(symbol, tf) {
   try {
-    // INTEGRATED FIX: was runSMCEngine + checkAndAlert(engine) — engine decided CONFIRMED + saved trade.
-    // Now: Gemini decides. Engine is hints only inside geminiDecide().
     const decided = await geminiDecide(symbol, tf);
     const candles = await getCandles(symbol, tf, 100);
     if (decided.status === 'CONFIRMED' && decided.entry) {
@@ -248,8 +261,6 @@ onPriceTick(async ({ symbol, price }) => {
   await runEngineFor(symbol, tf);
 });
 
-// --- BACKGROUND SCANNER: runs even with 0 clients, 5 min, staggered ---
-// INTEGRATED: now Gemini-first via runEngineFor -> geminiDecide. Engine never decides alone.
 setInterval(async () => {
   try {
     const settings = getSettings();
