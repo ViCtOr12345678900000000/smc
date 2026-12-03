@@ -8,10 +8,11 @@ import AlertBell from './components/AlertBell';
 import BacktestPage from './pages/BacktestPage';
 import HistoryPage from './pages/HistoryPage';
 import SettingsPage from './pages/SettingsPage';
+import TradeTracker from './pages/TradeTracker';
 import { useLiveAnalysis } from './hooks/useLiveAnalysis';
 import { fetchScanner, fetchHistory } from './lib/api';
 
-const NAV = [{ id: 'overview', label: 'Overview', icon: LayoutDashboard }, { id: 'scanner', label: 'Market Scanner', icon: ScanSearch }, { id: 'live', label: 'Live Analysis', icon: CandlestickChart }, { id: 'signals', label: 'Trade Signals', icon: Zap }, { id: 'backtest', label: 'Strategy Backtesting', icon: History }, { id: 'history', label: 'Trade History', icon: History }, { id: 'analytics', label: 'Performance Analytics', icon: BarChart3 }, { id: 'settings', label: 'Settings', icon: Settings }];
+const NAV = [{ id: 'overview', label: 'Overview', icon: LayoutDashboard }, { id: 'scanner', label: 'Market Scanner', icon: ScanSearch }, { id: 'live', label: 'Live Analysis', icon: CandlestickChart }, { id: 'signals', label: 'Trade Signals', icon: Zap }, { id: 'backtest', label: 'Strategy Backtesting', icon: History }, { id: 'history', label: 'Trade History', icon: History }, { id: 'tracker', label: 'Trade Tracker', icon: History }, { id: 'analytics', label: 'Performance Analytics', icon: BarChart3 }, { id: 'settings', label: 'Settings', icon: Settings }];
 
 const DECIMALS = { XAUUSD: 2, XAGUSD: 2, BTCUSD: 0, ETHUSD: 2, EURUSD: 5, GBPUSD: 5, USDJPY: 3 };
 function fmt(symbol, price) {
@@ -24,7 +25,6 @@ function Badge({ children, tone }) {
   return <span className={`px-2.5 py-0.5 text-[11px] font-semibold border rounded-full whitespace-nowrap ${c}`}>{children}</span>;
 }
 
-// INTEGRATED: Score is /20 everywhere — was /16 fallback here
 function scoreLabel(d) {
   if (d?.score20 != null) return `${d.score20}/20`;
   if (d?.score?.total != null) return `${d.score.total}/20`;
@@ -71,8 +71,6 @@ export default function App() {
     return () => clearInterval(t);
   }, []);
 
-  // INTEGRATED: handleSelect — was inline setSelected + setPage.
-  // Never clears analysis/data. Old chart stays up while new symbol loads.
   const handleSelect = (m) => {
     setSelected(m);
     setPage('live');
@@ -90,10 +88,6 @@ export default function App() {
   const avgRR = rrs.length ? `${(rrs.reduce((a, b) => a + b, 0) / rrs.length).toFixed(2)}R` : '—';
   const avgRRSub = rrs.length ? (historyRRs.length ? 'Closed trades' : 'Confirmed signals') : 'No trades yet';
 
-  // INTEGRATED FIX: Sentiment must count BIAS, not trade direction.
-  // direction = BUY/SELL/null (null for WAITING) — never 'Bullish'.
-  // bias / 4H bias / trend = Bullish/Bearish — always set.
-  // Scanner table shows 4H bias, so sentiment must use same field or they will never match.
   const normalizeDir = (v) => {
     if (!v) return null;
     const s = String(v).toLowerCase();
@@ -174,6 +168,7 @@ export default function App() {
           <div className="w-9 h-9 shrink-0 rounded-full bg-[#1A1815] flex items-center justify-center text-white text-[13px] font-semibold">V</div>
         </header>
         <main className="p-3 sm:p-4 lg:p-6 max-w-[1500px] mx-auto space-y-4 sm:space-y-5">
+          {page === 'tracker' && <TradeTracker />}
           {page === 'backtest' && <BacktestPage />}
           {page === 'history' && <HistoryPage />}
           {page === 'settings' && <SettingsPage />}
