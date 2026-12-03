@@ -100,7 +100,9 @@ app.get('/api/scanner', async (req, res) => {
     const results = [];
     for (const symbol of settings.symbols) {
       try {
-        const decidedRaw = await generateSignal(symbol, '1H');
+        // INTEGRATED: Pass prior CONFIRMED so Gemini judges the OPEN trade first (STILL VALID / INVALIDATED / EXPIRED)
+        // instead of inventing a new zone 1800 away. signalEngine -> gemini.js -> PRIOR_CONFIRMED in prompt.
+        const decidedRaw = await generateSignal(symbol, '1H', { priorConfirmed: lastConfirmed.get(symbol)?.signal || null });
         // INTEGRATED: Never lose CONFIRMED to WAITING
         const decided = applyConfirmedMemory(symbol, decidedRaw);
         results.push(decided);
@@ -127,8 +129,10 @@ app.get('/api/scanner', async (req, res) => {
 
 app.get('/api/signal/:symbol', async (req, res) => {
   try {
-    const signalRaw = await generateSignal(req.params.symbol.toUpperCase(), '1H');
-    const signal = applyConfirmedMemory(req.params.symbol.toUpperCase(), signalRaw);
+    const sym = req.params.symbol.toUpperCase();
+    // INTEGRATED: Same prior wiring for single-symbol endpoint
+    const signalRaw = await generateSignal(sym, '1H', { priorConfirmed: lastConfirmed.get(sym)?.signal || null });
+    const signal = applyConfirmedMemory(sym, signalRaw);
     res.json(signal);
   } catch (e) {
     console.error('Signal error:', e.message);
@@ -216,7 +220,8 @@ globalThis.__broadcastAlert = (msg) => {
 
 async function runEngineFor(symbol, tf = '1H') {
   try {
-    const decidedRaw = await generateSignal(symbol, '1H');
+    // INTEGRATED: Same prior wiring for background / tick engine — this is the path that actually fires Telegram + History
+    const decidedRaw = await generateSignal(symbol, '1H', { priorConfirmed: lastConfirmed.get(symbol)?.signal || null });
     const decided = applyConfirmedMemory(symbol, decidedRaw);
     const candles = await getCandles(symbol, tf, 100);
     // INTEGRATED FIX: Was addTrade() on EVERY scan while CONFIRMED = duplicates in History.
