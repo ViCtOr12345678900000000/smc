@@ -13,8 +13,6 @@ import { fetchScanner, fetchHistory } from './lib/api';
 
 const NAV = [{ id: 'overview', label: 'Overview', icon: LayoutDashboard }, { id: 'scanner', label: 'Market Scanner', icon: ScanSearch }, { id: 'live', label: 'Live Analysis', icon: CandlestickChart }, { id: 'signals', label: 'Trade Signals', icon: Zap }, { id: 'backtest', label: 'Strategy Backtesting', icon: History }, { id: 'history', label: 'Trade History', icon: History }, { id: 'analytics', label: 'Performance Analytics', icon: BarChart3 }, { id: 'settings', label: 'Settings', icon: Settings }];
 
-// INTEGRATED FIX: Frontend fmt — was .toFixed(2) everywhere in App.jsx
-// EURUSD 1.08386 -> 1.08, USDJPY 168.785 -> 168.79. Now per-symbol.
 const DECIMALS = { XAUUSD: 2, XAGUSD: 2, BTCUSD: 0, ETHUSD: 2, EURUSD: 5, GBPUSD: 5, USDJPY: 3 };
 function fmt(symbol, price) {
   if (price === null || price === undefined || isNaN(Number(price))) return '—';
@@ -36,7 +34,6 @@ export default function App() {
   const isLegit = data?.status === 'CONFIRMED' || data?.status === 'TESTING';
   const signals = data && data.status === 'CONFIRMED' && data.entry ? [data] : [];
   const hasSignal = signals.length > 0;
-  // INTEGRATED FIX: Show TESTING / high-score WAITING instead of blank "No signal"
   const showTesting = data && (data.status === 'TESTING' || (data.status === 'WAITING' && (data.score?.total ?? 0) >= 12));
 
   const [scannerRows, setScannerRows] = useState([]);
@@ -64,8 +61,13 @@ export default function App() {
   const wins = historyStats.wins ?? history.filter(t => t.result === 'WIN').length;
   const totalTrades = historyStats.closed ?? history.filter(t => ['WIN','LOSS'].includes(t.result)).length;
   const wrLabel = totalTrades > 0 ? `${((wins / totalTrades) * 100).toFixed(1)}% WR` : 'No live trades yet';
-  const rrs = scannerRows.map(r => Number(r.rr ?? r.engine?.rr ?? 0)).filter(v => v > 0);
+  // INTEGRATED RR FIX: Was scannerRows.map(r => Number(r.rr ?? 0)).filter(v => v > 0) — averaged every row, any status, engine placeholder 2 -> 2.00R with 0 trades.
+  // Now: 1) Prefer real closed history (source of truth for AVG RR). 2) Fallback: CONFIRMED scanner rows only, rr must be a real number. 3) Else '—'.
+  const historyRRs = history.filter(t => typeof t.rr === 'number' && t.rr > 0).map(t => t.rr);
+  const confirmedRRs = scannerRows.filter(r => r.status === 'CONFIRMED').map(r => Number(r.rr)).filter(v => Number.isFinite(v) && v > 0);
+  const rrs = historyRRs.length ? historyRRs : confirmedRRs;
   const avgRR = rrs.length ? `${(rrs.reduce((a, b) => a + b, 0) / rrs.length).toFixed(2)}R` : '—';
+  const avgRRSub = rrs.length ? (historyRRs.length ? 'Closed trades' : 'Confirmed signals') : 'No trades yet';
   const bullCount = scannerRows.filter(r => r.trend === 'Bullish').length;
   const bearCount = scannerRows.filter(r => r.trend === 'Bearish').length;
   const sentiment = bullCount > bearCount ? 'Bullish' : bearCount > bullCount ? 'Bearish' : 'Neutral';
@@ -74,7 +76,7 @@ export default function App() {
     ['Active Setups', String(activeCount), activeCount ? 'Live' : 'No setup'],
     ['Confirmed Signals', String(confirmedCount), 'Live'],
     ['Winning Trades', totalTrades ? `${wins} / ${totalTrades}` : '0 / 0', wrLabel],
-    ['Avg Risk : Reward', avgRR, 'Live'],
+    ['Avg Risk : Reward', avgRR, avgRRSub],
     ['Market Sentiment', sentiment, `${bullCount} Bull / ${bearCount} Bear`],
   ];
 
@@ -106,14 +108,12 @@ export default function App() {
   return (
     <div className="min-h-screen bg-[#FAF7F2] text-[#1A1815] flex font-sans">
       <aside className="hidden lg:flex w-[264px] shrink-0 flex-col bg-white border-r border-[#E8E0D3] p-5 sticky top-0 h-screen">{sidebarContent}</aside>
-
       {menuOpen && (
         <>
           <div className="fixed inset-0 bg-black/40 z-40 lg:hidden" onClick={() => setMenuOpen(false)} />
           <aside className="fixed left-0 top-0 bottom-0 w-[280px] max-w-[85vw] bg-white z-50 p-5 flex flex-col lg:hidden shadow-2xl">{sidebarContent}</aside>
         </>
       )}
-
       <div className="flex-1 min-w-0">
         <header className="sticky top-0 z-30 bg-[#FAF7F2]/85 backdrop-blur-xl border-b border-[#E8E0D3] px-3 sm:px-4 lg:px-6 py-3 sm:py-4 flex items-center gap-2 sm:gap-3">
           <button onClick={() => setMenuOpen(true)} className="lg:hidden w-9 h-9 shrink-0 flex items-center justify-center rounded-full bg-white border border-[#E8E0D3]"><Menu size={18} /></button>
@@ -125,7 +125,6 @@ export default function App() {
           <div className="ml-auto shrink-0"><AlertBell symbol={selected.symbol} /></div>
           <div className="w-9 h-9 shrink-0 rounded-full bg-[#1A1815] flex items-center justify-center text-white text-[13px] font-semibold">V</div>
         </header>
-
         <main className="p-3 sm:p-4 lg:p-6 max-w-[1500px] mx-auto space-y-4 sm:space-y-5">
           {page === 'backtest' && <BacktestPage />}
           {page === 'history' && <HistoryPage />}
@@ -137,9 +136,7 @@ export default function App() {
                 <div key={l} className="card p-4 sm:p-5 min-w-0 overflow-hidden"><p className="text-[11px] uppercase tracking-[0.12em] text-[#A8A094] font-semibold truncate">{l}</p><p className="font-serif text-[26px] sm:text-[28px] font-semibold tracking-tight mt-2 tabular whitespace-nowrap">{v}</p><p className="text-[12px] text-[#6B655A] mt-1 truncate">{s}</p></div>
               ))}
             </div>
-
             <Scanner onSelect={(m) => { setSelected(m); setPage('live'); }} selected={selected} />
-
             <div className="grid lg:grid-cols-[1fr_320px] gap-4">
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
@@ -148,14 +145,12 @@ export default function App() {
                 </div>
                 {loading ? <div className="card h-[360px] sm:h-[460px] flex items-center justify-center text-[#6B655A] text-[13px] px-4 text-center">Loading live candles from {selected.symbol}...</div> : <ChartPanel symbol={selected.symbol} tf={tf} analysis={data} />}
               </div>
-
               <div className="space-y-4">
                 <div className="card p-5 h-fit"><h3 className="font-serif font-semibold tracking-tight text-[15px]">Multi-Timeframe Analysis</h3>
                   <div className="mt-4 space-y-3">{data?.mtf ? Object.entries(data.mtf).map(([tfName, r]) => (
                     <div key={tfName} className="border border-[#E8E0D3] rounded-xl p-3.5 bg-[#FAF7F2]/60"><div className="flex justify-between items-center"><span className="font-serif font-semibold text-[13px]">{tfName}</span><Badge tone={r.direction === 'Bullish' ? 'green' : r.direction === 'Bearish' ? 'red' : 'gray'}>{r.direction || '—'}</Badge></div><p className="text-[12px] text-[#6B655A] mt-1.5">{r.trend || '—'} • {r.structure || '—'}</p><p className="text-[11px] text-[#A8A094] mt-1 tabular">Score: {r.score ?? 0}/16</p></div>
                   )) : <p className="text-[12px] text-[#6B655A] mt-3">Loading MTF...</p>}</div>
                 </div>
-
                 <div className="card p-5"><h3 className="font-serif font-semibold tracking-tight text-[15px]">Support / Resistance</h3>
                   {isLegit && data?.htfSRBlocked && (<div className="mt-3 p-3 bg-red-50 border border-red-200 rounded-xl text-[12px] text-red-700">⛔ {data.srWarning || 'HTF SR blocks TP - DO NOT TAKE'}</div>)}
                   {isLegit && data?.srConfluence?.atSR && (<div className="mt-3 p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-[12px] text-emerald-700">★ SR + OB Confluence: {data.srConfluence.type} {fmt(selected.symbol, data.srConfluence.zone?.price)} ({data.srConfluence.touches}x {data.srConfluence.strength})</div>)}
@@ -169,7 +164,6 @@ export default function App() {
                 </div>
               </div>
             </div>
-
             <div className="grid lg:grid-cols-[1fr_380px] gap-4">
               <div className="space-y-3 min-w-0">
                 <h2 className="font-serif font-semibold tracking-tight text-[17px] sm:text-[18px]">AI Trade Signals — Gemini 2.5 Flash</h2>

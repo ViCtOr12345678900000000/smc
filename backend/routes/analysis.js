@@ -35,8 +35,6 @@ function inZone(price, zone, atr) {
 }
 const sentSignals = new Set();
 function telegramKey(symbol, entry) { return `${symbol}-${entry}`; }
-
-// INTEGRATED: One gate for all alerts. Was CONFIRMED-only + forced ON in settings.js.
 function shouldSendAlert(settings, result) {
   if (settings.alertsEnabled === false) return false;
   if (settings.alertTelegram === false) return false;
@@ -118,9 +116,13 @@ router.get('/:symbol', async (req, res) => {
             engineResult.reason = `Risk ${fmt(symbol, risk)} too small — HTF zone too tight, waiting`;
           } else {
             engineResult.entry = +entry.toFixed(dec); engineResult.sl = +sl.toFixed(dec); engineResult.invalidation = sl;
-            engineResult.tp1 = +(htfDirection === 'Bullish' ? entry + risk * 2 : entry - risk * 2).toFixed(dec);
-            engineResult.tp2 = +(htfDirection === 'Bullish' ? entry + risk * 3 : entry - risk * 3).toFixed(dec);
-            engineResult.rr = 2; engineResult.zoneSource = `${setupTf} ${htfZone.type} + ${entryTf} ${ltfZone.type}`;
+            // INTEGRATED RR FIX: Was tp1 = risk*2, tp2 = risk*3, rr = 2 — hardcoded, ignored Settings minRR 2.5, then got INVALIDATED for rr < 2.5.
+            // Now: TP1 = risk * settings.minRR, TP2 = risk * (minRR + 1), rr = minRR.
+            const targetRR = settings.minRR || 2.5;
+            engineResult.tp1 = +(htfDirection === 'Bullish' ? entry + risk * targetRR : entry - risk * targetRR).toFixed(dec);
+            engineResult.tp2 = +(htfDirection === 'Bullish' ? entry + risk * (targetRR + 1) : entry - risk * (targetRR + 1)).toFixed(dec);
+            engineResult.rr = targetRR;
+            engineResult.zoneSource = `${setupTf} ${htfZone.type} + ${entryTf} ${ltfZone.type}`;
             engineResult.htfZone = htfZone; engineResult.ltfZone = ltfZone; engineResult.setupZoneUsed = true;
           }
         }
@@ -173,10 +175,12 @@ router.get('/:symbol', async (req, res) => {
     }
     if (engineResult.status === 'CONFIRMED' && engineResult.htfSRBlockingZone) {
       const srPrice = engineResult.htfSRBlockingZone.price; const distToSR = Math.abs(srPrice - engineResult.entry); const risk = Math.abs(engineResult.entry - engineResult.sl);
-      if (risk > 0 && distToSR / risk < 2.5 && distToSR / risk >= 1.5) {
+      // INTEGRATED RR FIX: Was hardcoded 2.5 here too. Now uses settings.minRR, so adaptive TP stays consistent with TP1.
+      const minRR = settings.minRR || 2.5;
+      if (risk > 0 && distToSR / risk < minRR && distToSR / risk >= 1.5) {
         engineResult.tp1 = +(engineResult.direction === 'Bullish' ? engineResult.entry + distToSR * 0.85 : engineResult.entry - distToSR * 0.85).toFixed(dec);
         engineResult.rr = +((Math.abs(engineResult.tp1 - engineResult.entry) / risk).toFixed(2)); engineResult.adaptiveTP = true;
-        engineResult.reason = `GOD MODE: Adaptive TP — HTF SR at ${fmt(symbol, srPrice)}, taking ${engineResult.rr}R instead of forcing 2.5R`;
+        engineResult.reason = `GOD MODE: Adaptive TP — HTF SR at ${fmt(symbol, srPrice)}, taking ${engineResult.rr}R instead of forcing ${minRR}R`;
       }
     }
     if (engineResult.status === 'CONFIRMED') {
@@ -190,7 +194,6 @@ router.get('/:symbol', async (req, res) => {
     let ai = null;
     if (!settings.geminiEnabled) {
       const out = { ...engineResult, mtf: summarizeMTF(mtf), aiExplanation: engineResult.explanation, source: 'engine-only (Gemini off)' };
-      // INTEGRATED: Gemini-off path was skipping Telegram entirely. Now respects toggles too.
       if (out.status === 'CONFIRMED') addTrade({ ...out, id: `${symbol}-${out.entry}-${Date.now()}`, rulesSnapshot: settings.rulesFrozen ? settings.frozenRules : { minRR: settings.minRR, minScore: settings.minScore, requireSweep: settings.requireSweep, requireDisplacement: settings.requireDisplacement, requireHTFAlignment: settings.requireHTFAlignment, requireFreshZone: settings.requireFreshZone }, mode: settings.mode });
       maybeSendTelegram(settings, out, symbol);
       setCached(cacheKey, entryTf, out); return res.json(out);
@@ -205,7 +208,6 @@ router.get('/:symbol', async (req, res) => {
     if (finalResult.status === 'CONFIRMED') {
       addTrade({ ...finalResult, id: `${symbol}-${finalResult.entry}-${Date.now()}`, rulesSnapshot: settings.rulesFrozen ? settings.frozenRules : { minRR: settings.minRR, minScore: settings.minScore, requireSweep: settings.requireSweep, requireDisplacement: settings.requireDisplacement, requireHTFAlignment: settings.requireHTFAlignment, requireFreshZone: settings.requireFreshZone }, mode: settings.mode });
     }
-    // INTEGRATED: Was CONFIRMED-only + grade check inline. Now maybeSendTelegram handles TESTING / INVALIDATED / CONFIRMED per user toggles.
     maybeSendTelegram(settings, finalResult, symbol);
     const out = { ...finalResult, ...ai, mtf: summarizeMTF(mtf), source: ai.source || 'engine-only', geminiError: ai.geminiError || null };
     out.status = finalStatus; out.validatedStatus = finalStatus;
@@ -224,7 +226,9 @@ router.get('/', async (req, res) => {
   const results = await Promise.allSettled(symbols.map(async s => {
     const candles = await getCandles(s, '1H', 100);
     const engine = runSMCEngine(candles, s, 'Neutral', '1H');
-    return { symbol: s, price: engine.price, status: engine.status, score: clampScore(engine.score || { total: 0, grade: 'C', label: 'Avoid' }), grade: engine.score?.grade || 'C', direction: engine.direction, bias4H: engine.trend, rr: engine.rr, setupType: engine.structure?.type, zoneType: engine.orderBlocks?.[0]?.type, entryModel: engine.entryModel || null, hasSweep: engine.liquidity?.liquiditySwept, sweepReversal: engine.liquidity?.sweepReversal || null, breakoutRetest: engine.breakoutRetest || null, trend: engine.trend, structure: engine.structure, liquidity: engine.liquidity };
+    // INTEGRATED RR FIX: Was rr: engine.rr (engine placeholder 2) for every row, any status — dashboard averaged it to 2.00R with 0 trades.
+    // Now: rr only for CONFIRMED, else null. Dashboard skips nulls.
+    return { symbol: s, price: engine.price, status: engine.status, score: clampScore(engine.score || { total: 0, grade: 'C', label: 'Avoid' }), grade: engine.score?.grade || 'C', direction: engine.direction, bias4H: engine.trend, rr: engine.status === 'CONFIRMED' ? (engine.rr ?? null) : null, setupType: engine.structure?.type, zoneType: engine.orderBlocks?.[0]?.type, entryModel: engine.entryModel || null, hasSweep: engine.liquidity?.liquiditySwept, sweepReversal: engine.liquidity?.sweepReversal || null, breakoutRetest: engine.breakoutRetest || null, trend: engine.trend, structure: engine.structure, liquidity: engine.liquidity };
   }));
   const list = results.filter(r => r.status === 'fulfilled').map(r => r.value);
   list.sort((a, b) => { const rank = { CONFIRMED: 0, TESTING: 1, WAITING: 2, INVALIDATED: 3 }; if (rank[a.status] !== rank[b.status]) return rank[a.status] - rank[b.status]; if ((b.score?.total ?? 0) !== (a.score?.total ?? 0)) return (b.score?.total ?? 0) - (a.score?.total ?? 0); return (b.rr || 0) - (a.rr || 0); });

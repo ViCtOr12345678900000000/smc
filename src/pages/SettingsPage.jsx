@@ -3,9 +3,8 @@ import { fetchSettings, saveSettings } from '../lib/api';
 const ALLOWED_SYMBOLS = ['XAUUSD', 'BTCUSD', 'ETHUSD', 'EURUSD', 'GBPUSD', 'USDJPY'];
 const inputCls = "bg-[#FAF7F2] border border-[#E8E0D3] rounded-full px-3 py-2 text-[13px] outline-none focus:bg-white focus:border-[#C6A664] disabled:opacity-50 w-full";
 const LS_KEY = 'smc-settings-v1';
+const API = import.meta.env.VITE_API_URL || 'http://localhost:3001';
 
-// INTEGRATED FIX: Was alerts ALWAYS ON + forced true in useState / merge / update / save — user had no control.
-// Now: user controls each status. Defaults = CONFIRMED only (no TESTING spam).
 const DEFAULTS = { symbols: [...ALLOWED_SYMBOLS], minRR: 2.5, minScore: 15, requireDisplacement: true, requireSweep: true, requireHTFAlignment: true, requireFreshZone: true, requireHTFZone: true, blockAsiaUnlessAPlus: true, blockNewsMinutes: 30, maxTradesPerDay: 2, maxTradesPerZone: 1, mode: 'GOD', rulesFrozen: true, frozenAt: null, geminiEnabled: true, alertsEnabled: true, alertOnTesting: false, alertOnConfirmed: true, alertOnInvalidated: false, alertTelegram: true, telegramBotToken: '', telegramChatId: '', frozenRules: { minRR: 2.5, minScore: 15, requireSweep: true, requireDisplacement: true, requireHTFAlignment: true, requireFreshZone: true } };
 
 function loadLocal() { try { const raw = localStorage.getItem(LS_KEY); if (!raw) return null; return JSON.parse(raw); } catch { return null; } }
@@ -13,12 +12,12 @@ function loadLocal() { try { const raw = localStorage.getItem(LS_KEY); if (!raw)
 export default function SettingsPage() {
   const [s, setS] = useState(() => ({ ...DEFAULTS, ...(loadLocal() || {}) }));
   const [saved, setSaved] = useState(false); const [error, setError] = useState(''); const [testing, setTesting] = useState(false);
+  const [sendingSample, setSendingSample] = useState(false);
 
   useEffect(() => {
     fetchSettings().then(data => {
       if (!data || !data.minScore) return;
       const local = loadLocal() || {};
-      // INTEGRATED FIX: Was forced true here — backend/local false was overwritten. Now backend wins, local only for secrets.
       const merged = {
         ...DEFAULTS, ...local, ...data,
         telegramBotToken: local.telegramBotToken || data.telegramBotToken || '',
@@ -36,7 +35,6 @@ export default function SettingsPage() {
     }).catch(() => {});
   }, []);
 
-  // INTEGRATED FIX: Was update() forcing alert* = true on every patch. Now: plain patch, user choice sticks.
   const update = (patch) => { setS(prev => {
     const next = { ...prev, ...patch };
     try { localStorage.setItem(LS_KEY, JSON.stringify(next)); } catch {} return next;
@@ -49,7 +47,6 @@ export default function SettingsPage() {
     if (s.minRR < 1 || s.minRR > 5) return setError('Min R:R must be 1-5');
     if (s.maxTradesPerDay < 1 || s.maxTradesPerDay > 10) return setError('Max Trades/Day must be 1-10');
     if (!s.symbols?.length) return setError('Pick at least 1 symbol');
-    // INTEGRATED FIX: Was token/chat REQUIRED even if you wanted alerts off. Now: only required if alerts are actually on.
     if (s.alertsEnabled && s.alertTelegram && (!s.telegramBotToken || !s.telegramChatId)) return setError('Turn on Telegram alerts? Paste Bot Token + Chat ID first — or turn Alerts / Telegram off.');
     try {
       const payload = { ...s };
@@ -61,7 +58,25 @@ export default function SettingsPage() {
 
   const testTelegram = async () => {
     if (!s.telegramBotToken || !s.telegramChatId) return setError('Paste Bot Token + Chat ID first, then Save, then Test'); setTesting(true);
-    try { const r = await fetch(`${import.meta.env.VITE_API_URL || 'http://localhost:3001'}/api/settings/test-telegram`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ telegramBotToken: s.telegramBotToken, telegramChatId: s.telegramChatId }) }).then(x => x.json()); if (r.error) throw new Error(r.error); setError(''); alert('✅ Check Telegram — test message sent!'); } catch (e) { setError(e.message); } setTesting(false);
+    try { const r = await fetch(`${API}/api/settings/test-telegram`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ telegramBotToken: s.telegramBotToken, telegramChatId: s.telegramChatId }) }).then(x => x.json()); if (r.error) throw new Error(r.error); setError(''); alert('✅ Check Telegram — test message sent!'); } catch (e) { setError(e.message); } setTesting(false);
+  };
+
+  // INTEGRATED: Send Sample Setup — WAS missing / built a fake client-side (entry 1.08 / SL 1.58 / TP -0.42 / RR 2).
+  // NOW: No fake object here at all. Backend builds it from Settings minRR (2.5) with real EURUSD decimals.
+  const sendSampleSetup = async () => {
+    if (!s.telegramBotToken || !s.telegramChatId) return setError('Paste Bot Token + Chat ID first, then Save, then Send Sample');
+    setSendingSample(true);
+    try {
+      const r = await fetch(`${API}/api/settings/sample-setup`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ telegramBotToken: s.telegramBotToken, telegramChatId: s.telegramChatId }),
+      }).then(x => x.json());
+      if (r.error) throw new Error(r.error);
+      setError('');
+      alert(`✅ Sample sent! Entry ${r.sample.entry} • SL ${r.sample.sl} • TP1 ${r.sample.tp1} • RR ${r.sample.rr}R — check Telegram`);
+    } catch (e) { setError(e.message); }
+    setSendingSample(false);
   };
 
   const Field = ({ label, children, help }) => (<div className="card p-5"><p className="font-serif font-semibold text-[14px]">{label}</p>{help && <p className="text-[11px] text-[#6B655A] mt-1">{help}</p>}<div className="mt-3">{children}</div></div>);
@@ -101,8 +116,6 @@ export default function SettingsPage() {
         </div>
       </Field>
       <Field label="Gemini AI" help="Gemini 2.5 Flash interprets engine output. Turn off for engine-only mode."><Toggle checked={s.geminiEnabled} onChange={v => update({ geminiEnabled: v })} /></Field>
-
-      {/* INTEGRATED: Alert control — user chooses TESTING / CONFIRMED / INVALIDATED */}
       <Field label="Alerts — You Control Them" help="Master switch first. Then Telegram. Then pick which statuses ping you. TESTING can be noisy — leave it off if you only want real signals.">
         <div className="space-y-1 text-[13px]">
           <div className="flex items-center justify-between gap-3 py-2"><div><p className="font-medium">Alerts Enabled</p><p className="text-[11px] text-[#6B655A]">Master switch — off = no alerts at all</p></div><Toggle checked={!!s.alertsEnabled} onChange={v => update({ alertsEnabled: v })} /></div>
@@ -120,7 +133,11 @@ export default function SettingsPage() {
         <div className="space-y-2">
           <input placeholder="Telegram Bot Token" value={s.telegramBotToken || ''} onChange={e => update({ telegramBotToken: e.target.value })} className={inputCls} />
           <input placeholder="Telegram Chat ID" value={s.telegramChatId || ''} onChange={e => update({ telegramChatId: e.target.value })} className={inputCls} />
-          <div className="flex gap-2"><button onClick={testTelegram} className="bg-white border border-[#1A1815] px-4 py-2 rounded-full text-[12px] font-semibold">{testing ? 'Sending...' : 'Send Test Telegram'}</button><span className="text-[11px] text-[#6B655A] self-center">If test fails: did you press START on your bot?</span></div>
+          <div className="flex gap-2 flex-wrap">
+            <button onClick={testTelegram} className="bg-white border border-[#1A1815] px-4 py-2 rounded-full text-[12px] font-semibold">{testing ? 'Sending...' : 'Send Test Telegram'}</button>
+            <button onClick={sendSampleSetup} className="bg-[#1A1815] text-white px-4 py-2 rounded-full text-[12px] font-semibold">{sendingSample ? 'Sending...' : 'Send Sample Setup'}</button>
+            <span className="text-[11px] text-[#6B655A] self-center">Sample uses your Settings Min RR — no fake 2R.</span>
+          </div>
         </div>
       </Field>
       <button onClick={save} className="bg-[#1A1815] text-white px-6 py-2.5 rounded-full text-[13px] font-semibold">{saved ? 'Saved!' : 'Save Settings'}</button>

@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { getSettings, saveSettings, DEFAULT_SETTINGS } from '../services/settings.js';
+import { sendTelegram, formatSignalAlert, decimalsFor } from '../services/telegram.js';
 
 const router = Router();
 
@@ -27,5 +28,36 @@ router.post('/test-telegram', async (req, res) => {
     res.json({ ok: true });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
+
+// INTEGRATED: Real Sample Setup — was missing entirely, so the frontend built a fake
+// entry 1.08 / SL 1.58 / TP -0.42 / RR 2. Now backend builds it from Settings minRR.
+// Registered under 3 names so whatever your SettingsPage button calls will hit it.
+async function handleSampleSetup(req, res) {
+  try {
+    const settings = getSettings();
+    const symbol = 'EURUSD';
+    const dec = decimalsFor(symbol); // 5, NOT 2
+    const minRR = settings.minRR || 2.5;
+    const entry = 1.08416;
+    const risk = 0.00150; // 15 pips — realistic EURUSD risk
+    const direction = 'Bearish';
+    const sl = +(entry + risk).toFixed(dec); // Bearish: SL above entry
+    const tp1 = +(entry - risk * minRR).toFixed(dec); // 1.08041 at 2.5R
+    const tp2 = +(entry - risk * (minRR + 1)).toFixed(dec); // 1.07891 at 3.5R
+
+    const sample = {
+      symbol, status: 'CONFIRMED', direction, bias: 'Bearish',
+      currentPrice: entry, entry, sl, tp1, tp2, rr: minRR,
+      score: { total: 13, grade: 'A', label: 'High-quality setup' },
+      reason: 'All mandatory conditions met • Grade A • Buy-side Sweep Reversal',
+    };
+    const ok = await sendTelegram(formatSignalAlert(sample, symbol));
+    if (!ok) return res.status(500).json({ error: 'Telegram send failed — check TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID in backend .env' });
+    res.json({ ok: true, sample });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+}
+router.post('/sample-setup', handleSampleSetup);
+router.post('/sample-telegram', handleSampleSetup);
+router.post('/test-sample', handleSampleSetup);
 
 export default router;
