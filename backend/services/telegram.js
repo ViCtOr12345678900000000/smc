@@ -1,3 +1,4 @@
+// backend/services/telegram.js
 import axios from 'axios';
 import { getSettings } from './settings.js';
 
@@ -20,10 +21,24 @@ export const DECIMALS = {
   XAUUSD: 2, XAGUSD: 2, BTCUSD: 0, ETHUSD: 2,
   EURUSD: 5, GBPUSD: 5, USDJPY: 3,
 };
-export function decimalsFor(symbol) { return DECIMALS[symbol] ?? 2; }
+export function decimalsFor(symbol) { return DECIMALS[normalizeSymbol(symbol)] ?? 2; }
 export function fmt(symbol, price) {
   if (price === null || price === undefined || isNaN(Number(price))) return '—';
   return Number(price).toFixed(decimalsFor(symbol));
+}
+
+// ===== NORMALISE SYMBOL: XAUUSDm -> XAUUSD =====
+export function normalizeSymbol(s) {
+  const v = String(s || '').toUpperCase().replace(/[^A-Z]/g, '');
+  if (v === 'GOLD' || v === 'XAU' || v === 'XAUUSDM') return 'XAUUSD';
+  if (v.endsWith('M') && v.length > 3) return v.slice(0, -1);
+  return v || String(s || '').toUpperCase();
+}
+export function toSide(v) {
+  const s = String(v || '').toLowerCase();
+  if (s.includes('buy') || s.includes('bull') || s.includes('long')) return 'BUY';
+  if (s.includes('sell') || s.includes('bear') || s.includes('short')) return 'SELL';
+  return null;
 }
 
 export async function sendTelegram(message, overrideToken, overrideChatId) {
@@ -42,33 +57,110 @@ export async function sendTelegram(message, overrideToken, overrideChatId) {
   }
 }
 
+// ===== PROBABILITY — calculated, never invented =====
+// Same formula as alerts.js calcProbability, duplicated here so telegram.js works standalone.
+// Base from score20, adjusted by real evidence. Capped 35-82%.
+export function calcProbability(r) {
+  const score = r.score20 ?? r.score?.total ?? 0;
+  let p = 0;
+  if (score >= 19) p = 74;
+  else if (score >= 18) p = 70;
+  else if (score >= 17) p = 66;
+  else if (score >= 16) p = 62;
+  else if (score >= 15) p = 58;
+  else if (score >= 12) p = 50;
+  else if (score >= 8) p = 42;
+  else p = 35;
+  const live = r.livePrice ?? r.currentPrice ?? r.price;
+  const zone = r.entryZone || r.activeZone || null;
+  if (zone && live && zone.low && zone.high && live >= Number(zone.low) && live <= Number(zone.high)) p += 4;
+  if (r.htfAligned) p += 3;
+  if (r.displacement?.isDisplacement) p += 2;
+  if (/engulfing|displacement|rejection/i.test(JSON.stringify(r.priceActionEvidence || r.reasoningFor || ''))) p += 1;
+  if (r.entry && live) {
+    const distPct = Math.abs(Number(live) - Number(r.entry)) / Number(live);
+    const maxDist = normalizeSymbol(r.symbol) === 'XAUUSD' ? 0.003 : 0.005;
+    if (distPct > maxDist) p -= 8;
+    if (distPct > 0.01) p -= 7;
+  }
+  if (r.brokerPrice && live) {
+    const gapPct = Math.abs(Number(r.brokerPrice) - Number(live)) / Number(live);
+    if (gapPct > 0.003) p -= 8;
+    else if (gapPct > 0.0015) p -= 4;
+  }
+  if ((r.rr || 0) >= 3) p += 2;
+  else if ((r.rr || 0) < 2) p -= 5;
+  return Math.max(35, Math.min(82, Math.round(p)));
+}
+
+export function buildEntryZone(r) {
+  if (r.entryZone?.low && r.entryZone?.high) return r.entryZone;
+  const z = r.activeZone;
+  if (z?.low && z?.high) return { low: Number(z.low), high: Number(z.high), mid: Number(r.entry ?? z.midpoint ?? (Number(z.low) + Number(z.high)) / 2) };
+  if (r.entry != null) {
+    const buf = Math.abs(Number(r.entry)) * 0.002;
+    return { low: Number(r.entry) - buf, high: Number(r.entry) + buf, mid: Number(r.entry) };
+  }
+  return null;
+}
+
+// Shared lines for BOTH formats — so WS alerts and CONFIRMED signals can never diverge
+function sharedLines(a) {
+  const sym = normalizeSymbol(a.symbol);
+  const side = toSide(a.side || a.direction);
+  const live = a.livePrice ?? a.currentPrice ?? a.price;
+  const prob = a.probability ?? calcProbability({ ...a, symbol: sym, livePrice: live });
+  const zone = buildEntryZone({ ...a, symbol: sym });
+  const distPct = a.distanceFromEntryPct ?? (a.entry && live ? (Math.abs(Number(live) - Number(a.entry)) / Number(live) * 100) : null);
+  const gap = a.priceGap ?? (a.brokerPrice && live ? Math.abs(Number(a.brokerPrice) - Number(live)) : null);
+  const lines = [];
+  lines.push(`<b>Probability:</b> ${prob}%`);
+  lines.push(`<b>Dir:</b> ${side || '—'}`);
+  lines.push(`<b>Score:</b> ${a.score20 != null ? `${a.score20}/20` : `${a.score?.total ?? '—'}`}`);
+  if (a.rr != null) lines.push(`<b>RR:</b> ${Number(a.rr).toFixed(2)}R`);
+  if (zone) lines.push(`<b>Entry Zone:</b> ${fmt(sym, zone.low)} - ${fmt(sym, zone.high)} (mid ${fmt(sym, zone.mid ?? a.entry)})`);
+  if (a.entry != null) lines.push(`<b>Entry:</b> ${fmt(sym, a.entry)}${distPct != null ? ` | Dist: ${distPct.toFixed(2)}%` : ''}`);
+  if (live != null) lines.push(`<b>App Price:</b> ${fmt(sym, live)}${a.brokerPrice != null ? ` | Broker: ${fmt(sym, a.brokerPrice)} | Gap: ${fmt(sym, gap)}` : ''}`);
+  if (a.sl != null) lines.push(`<b>SL:</b> ${fmt(sym, a.sl)}`);
+  if (a.tp1 != null) lines.push(`<b>TP1:</b> ${fmt(sym, a.tp1)}`);
+  if (a.tp2 != null) lines.push(`<b>TP2:</b> ${fmt(sym, a.tp2)}`);
+  if (a.confirmedAt) {
+    const ageMin = Math.round((Date.now() - new Date(a.confirmedAt).getTime()) / 60000);
+    lines.push(`<b>Age:</b> ${ageMin}m ago`);
+  }
+  return { lines, prob, side, live, zone, distPct, gap };
+}
+
 // INTEGRATED: Every WS / bell alert → Telegram.
-// formatSignalAlert() returns null for non-CONFIRMED / non-A alerts — correct for BUY/SELL signals.
-// This one is for ZONE APPROACHING / TESTED / REJECTION / INVALIDATED — they have no entry/SL/TP yet.
+// formatWsAlert handles ZONE APPROACHING / TESTED / REJECTION / INVALIDATED / EXPIRED + STILL VALID reconfirms.
 export function formatWsAlert(a) {
   const t = a.alertType || a.validatedStatus || a.status || 'ALERT';
   if (!t || t === 'NO ALERT') return null;
-  // INTEGRATED FIX v5: Never format a contradictory INVALIDATED (16/20 + bullish) — alerts.js already blocks it,
-  // this is a second guard in case formatWsAlert is called directly.
   if ((a.validatedStatus === 'INVALIDATED' || a.status === 'INVALIDATED') && (a.score20 ?? 0) >= 12) return null;
-  const emoji = /BUY|BULLISH/.test(t) ? '🟢' : /SELL|BEARISH/.test(t) ? '🔴' : /INVALIDATED/.test(t) ? '⛔' : /APPROACHING|TESTED/.test(t) ? '👁️' : '🔔';
-  let out = `<b>${emoji} ${a.symbol} — ${t}</b>\n\n` +
+  const sym = normalizeSymbol(a.symbol);
+  const emoji = /BUY|BULLISH/.test(t) ? '🟢' : /SELL|BEARISH/.test(t) ? '🔴' : /INVALIDATED|EXPIRED/.test(t) ? '⛔' : /APPROACHING|TESTED/.test(t) ? '👁️' : '🔔';
+  // EXPIRED — never send as CONFIRMED, always as warning
+  if (a.validatedStatus === 'EXPIRED' || a.status === 'EXPIRED') {
+    const { lines, prob } = sharedLines(a);
+    return `<b>${emoji} ${sym} — PRIOR EXPIRED — ${prob}% Probability</b>\n\n` +
+      lines.join('\n') + `\n` +
+      `<b>Reason:</b> ${a.alertReason || a.reason || 'Price left entry zone — do not chase. Wait for retest.'}\n\n` +
+      `<i>SMC Intelligence • ${new Date().toLocaleString()}</i>`;
+  }
+  const { lines, prob } = sharedLines(a);
+  let out = `<b>${emoji} ${sym} — ${t} — ${prob}% Probability</b>\n\n` +
     `<b>Status:</b> ${a.validatedStatus || a.status || '—'}\n` +
-    `<b>Zone:</b> ${a.activeZone?.name || a.activeZone?.type || '—'}\n`;
-  if (a.score20 != null) out += `<b>Score:</b> ${a.score20}/20\n`;
-  if (a.entry != null) out += `<b>Entry:</b> ${fmt(a.symbol, a.entry)}\n`;
-  if (a.sl != null) out += `<b>SL:</b> ${fmt(a.symbol, a.sl)}\n`;
-  if (a.tp1 != null) out += `<b>TP1:</b> ${fmt(a.symbol, a.tp1)}\n`;
-  out += `<b>Reason:</b> ${a.alertReason || a.message || a.reason || '—'}\n\n` +
+    `<b>Zone:</b> ${a.activeZone?.name || a.activeZone?.type || '—'}\n` +
+    lines.join('\n') + `\n` +
+    `<b>Reason:</b> ${a.alertReason || a.message || a.reason || '—'}\n\n` +
     `<i>SMC Intelligence • ${new Date().toLocaleString()}</i>`;
   return out;
 }
 
 // INTEGRATED: Dedupe — same symbol + alertType + zone = same alert, send once.
-// Without this, every 60s poll re-sends the same ZONE APPROACHING 10x.
 const _sentAlerts = new Set();
 export function wsAlertKey(a) {
-  return `${a.symbol}-${a.alertType || a.validatedStatus || ''}-${a.activeZone?.id || a.activeZone?.name || ''}-${a.validatedStatus || ''}`;
+  return `${normalizeSymbol(a.symbol)}-${a.alertType || a.validatedStatus || ''}-${a.activeZone?.id || a.activeZone?.name || ''}-${a.validatedStatus || ''}`;
 }
 export async function sendWsAlert(a) {
   const key = wsAlertKey(a);
@@ -83,9 +175,11 @@ export async function sendWsAlert(a) {
   return ok;
 }
 
-// Your original CONFIRMED-only gate — UNCHANGED, for real BUY/SELL signals only.
+// CONFIRMED-only gate — for real BUY/SELL signals only.
+// Now includes: Probability + Entry Zone + App vs Broker Gap + Distance + Age + STILL VALID proof.
+// STILL VALID reconfirm: if _isReconfirm / _staleConfirmed, require price inside zone, else return null (no Telegram).
 export function formatSignalAlert(signal, symbol) {
-  const sym = symbol || signal.symbol;
+  const sym = normalizeSymbol(symbol || signal.symbol);
   const validated = signal.validatedStatus || signal.status;
   if (validated !== 'CONFIRMED') return null;
   const grade = signal.grade || signal.score?.grade || signal.score?.label;
@@ -93,31 +187,38 @@ export function formatSignalAlert(signal, symbol) {
   const alertType = signal.alertType || (signal.isSample ? 'SAMPLE SETUP' : null);
   if (!alertType || alertType === 'NO ALERT') return null;
   if (signal.entry == null || signal.sl == null || signal.tp1 == null) return null;
-  const emoji = signal.direction === 'BUY' || signal.direction === 'Bullish' ? '🟢' : '🔴';
-  const dirLabel = signal.direction === 'BUY' || signal.direction === 'Bullish' ? 'BUY' : 'SELL';
+  // STILL VALID proof — BTC passes (price inside zone), Gold fails (price outside zone)
+  if (signal._staleConfirmed || signal._isReconfirm) {
+    const live = signal.livePrice ?? signal.currentPrice ?? signal.price;
+    const zone = buildEntryZone(signal);
+    if (live && zone && (live < Number(zone.low) || live > Number(zone.high))) return null;
+    if (live && signal.entry) {
+      const distPct = Math.abs(Number(live) - Number(signal.entry)) / Number(live);
+      if (distPct > (sym === 'XAUUSD' ? 0.003 : 0.005)) return null;
+    }
+  }
+  const side = toSide(signal.side || signal.direction);
+  const emoji = side === 'BUY' ? '🟢' : '🔴';
+  const dirLabel = side || '—';
   const biasEmoji = signal.bias === 'Bullish' ? '📈' : signal.bias === 'Bearish' ? '📉' : '➡️';
   const entry = signal.entry, sl = signal.sl ?? signal.stopLoss, tp1 = signal.tp1 ?? signal.takeProfit, tp2 = signal.tp2;
-  let rr = null;
-  const risk = Math.abs(Number(entry) - Number(sl));
-  const reward = Math.abs(Number(tp1) - Number(entry));
-  if (risk > 0) rr = reward / risk;
-  // INTEGRATED FIX: Was 2.5 — minRR is now 2.0 everywhere.
+  let rr = signal.rr;
+  if (rr == null) {
+    const risk = Math.abs(Number(entry) - Number(sl));
+    const reward = Math.abs(Number(tp1) - Number(entry));
+    if (risk > 0) rr = reward / risk;
+  }
   if (!Number.isFinite(rr)) { try { rr = getSettings()?.minRR || 2.0; } catch { rr = 2.0; } }
-  const scoreText = signal.score20 != null ? `${signal.score20}/20` : `${signal.score?.total ?? signal.confidence ?? '—'}`;
-  let out = `<b>${emoji} ${sym} — ${dirLabel} SIGNAL • ${alertType}</b>\n\n` +
+  const { lines, prob } = sharedLines({ ...signal, symbol: sym, side, rr });
+  const isReconfirm = signal._staleConfirmed || signal._isReconfirm ? ' • STILL VALID — retest held' : '';
+  let out = `<b>${emoji} ${sym} — ${dirLabel} SIGNAL • ${alertType} — ${prob}% Probability${isReconfirm}</b>\n\n` +
     `<b>Status:</b> CONFIRMED • Grade ${grade}\n` +
-    `<b>Bias:</b> ${biasEmoji} ${signal.bias || signal.direction}\n` +
-    `<b>Score:</b> ${scoreText}\n` +
-    `<b>Price:</b> ${fmt(sym, signal.currentPrice ?? entry)}\n` +
-    `<b>Entry:</b> ${fmt(sym, entry)}\n` +
-    `<b>Stop Loss:</b> ${fmt(sym, sl)}\n` +
-    `<b>Take Profit 1:</b> ${fmt(sym, tp1)}\n`;
-  if (tp2 != null) out += `<b>Take Profit 2:</b> ${fmt(sym, tp2)}\n`;
-  out += `<b>RR:</b> ${Number(rr).toFixed(2)}R\n` +
+    `<b>Bias:</b> ${biasEmoji} ${signal.bias || side}\n` +
+    lines.join('\n') + `\n` +
     `<b>Reason:</b> ${signal.reason || signal.aiExplanation || '—'}\n\n` +
     `<i>SMC Intelligence • ${new Date().toLocaleString()}</i>`;
   return out;
 }
 
 export const formatAlert = formatSignalAlert;
-export default { sendTelegram, formatSignalAlert, formatAlert, formatWsAlert, sendWsAlert, wsAlertKey, fmt, decimalsFor };
+export default { sendTelegram, formatSignalAlert, formatAlert, formatWsAlert, sendWsAlert, wsAlertKey, fmt, decimalsFor, calcProbability, buildEntryZone, normalizeSymbol, toSide };
