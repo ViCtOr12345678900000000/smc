@@ -1,19 +1,25 @@
 // INTEGRATED: Prompt v1 (decider, 20-pt) + Prompt v2 (dynamic reaction zones) + VISION
 // Transport: REST fetch + multi-model fallback. No SDK.
 // Gemini SEES the chart: every call re-renders a fresh JPEG from live candles + live price.
-// Fallback: gemini-3.5-flash-lite -> gemini-3.6-flash -> gemini-3.8-flash -> gemini-2.5-flash -> gemini-2.5-flash-lite
+// Fallback: gemini-3.5-flash-lite -> gemini-3.6-flash -> gemini-3.8-flash
 // If one is 429 / 404 / quota, next lifts the weight. If all fail, return gemini-failed-hold (signalEngine uses local engine).
 
 import { renderChartImage } from './chartImage.js';
 
-// INTEGRATED FIX: 2.0-flash removed — Google returns 404 "no longer available" for it.
+// INTEGRATED FIX: 2.0-flash + 2.5-flash + 2.5-flash-lite REMOVED — Google returns 404 "no longer available to new users" for them.
+// Keeping them made every failure look like a 2.5 error, even when 3.5 failed first for quota.
+// Chain is now 3.x only.
 const GEMINI_MODELS = [
   'gemini-3.5-flash-lite',
   'gemini-3.6-flash',
   'gemini-3.8-flash',
-  'gemini-2.5-flash',
-  'gemini-2.5-flash-lite',
 ];
+
+// INTEGRATED FIX: Dead models filtered even if Render env GEMINI_MODEL / GEMINI_MODELS still has them.
+const DEAD_MODELS = ['2.5-flash-lite', '2.5-flash', '2.0-flash', '1.5-flash', '1.5-pro'];
+function isDeadModel(m) {
+  return DEAD_MODELS.some(d => String(m || '').includes(d));
+}
 
 // INTEGRATED FIX: 404 must be retryable — before, 404 did break and stopped fallback.
 function isQuotaError(msg) {
@@ -169,7 +175,6 @@ export async function interpretWithGemini(engineResult, opts = {}) {
   const minRR = settings.minRR ?? 2.5;
   const minScore20 = settings.minScore20 ?? 15;
   const candles = opts.candles || {};
-  // INTEGRATED: Prior CONFIRMED — passed from server.js lastConfirmed / signalEngine. Gemini must judge THIS trade, not invent a new zone.
   const prior = opts.priorConfirmed || null;
   try {
     let chartB64 = null;
@@ -232,31 +237,43 @@ Rules:
 - If candles insufficient / unclear -> NO_TRADE / WAITING, never force a trade.
 `;
 
-    const preferred = opts.model || process.env.GEMINI_MODEL || GEMINI_MODELS[0];
-    const tryOrder = [preferred, ...GEMINI_MODELS.filter(m => m !== preferred)];
+    // INTEGRATED FIX: Build tryOrder from env + defaults, then STRIP dead models. If env still says 2.5-flash-lite, it is ignored.
+    const envPreferred = opts.model || process.env.GEMINI_MODEL || '';
+    const envList = (process.env.GEMINI_MODELS || '').split(',').map(s => s.trim()).filter(Boolean);
+    const rawOrder = [envPreferred, ...envList, ...GEMINI_MODELS].filter(Boolean);
+    const tryOrder = [...new Set(rawOrder)].filter(m => !isDeadModel(m));
+    // If env poisoned the whole list (all dead), fall back to live 3.x list
+    if (!tryOrder.length) tryOrder.push(...GEMINI_MODELS);
+    console.log(`🤖 Gemini tryOrder (3.x only, dead filtered): ${tryOrder.join(' -> ')}`);
+
     let rawText = null;
     let usedModel = null;
     let lastError = null;
+    const allErrors = [];
     for (const model of tryOrder) {
       try {
         rawText = await callGemini(SYSTEM_PROMPT, prompt, chartB64, model);
         usedModel = model;
+        console.log(`✅ Gemini success with ${model}`);
         break;
       } catch (e) {
         lastError = e;
+        allErrors.push(`${model}: ${e.message.slice(0, 200)}`);
         console.log(`Gemini ${model} failed: ${e.message.slice(0, 150)} — trying next model...`);
         if (!isQuotaError(e.message)) break;
         await new Promise(r => setTimeout(r, 2000));
         continue;
       }
     }
-    if (!rawText) throw lastError || new Error('All Gemini models failed');
+    if (!rawText) {
+      // INTEGRATED FIX: Throw ALL errors, not just last dead-model 404 — so logs show if 3.5 failed for quota vs 404
+      throw lastError ? new Error(`All Gemini models failed [${tryOrder.join(', ')}] — ${allErrors.join(' | ')}`) : new Error('All Gemini models failed');
+    }
 
     const text = rawText.replace(/```json|```/g, '').trim();
     const parsed = JSON.parse(text);
     const rrOk = parsed.entry != null && parsed.sl != null && parsed.tp1 != null && Math.abs(parsed.entry - parsed.sl) > 0;
     if (rrOk) parsed.rr = +((Math.abs(parsed.tp1 - parsed.entry) / Math.abs(parsed.entry - parsed.sl)).toFixed(2));
-    // INTEGRATED: If Gemini says prior is STILL VALID, keep prior entry/sl/tp1 exactly — do not let it drift by $10-50 each scan.
     if (prior && parsed.validatedStatus === 'CONFIRMED' && prior.entry && parsed.entry && Math.abs(parsed.entry - prior.entry) / Math.abs(prior.entry) < 0.002 && !parsed.missingConditions?.some(m => /INVALIDATED|EXPIRED/i.test(m))) {
       parsed.entry = prior.entry; parsed.sl = prior.sl; parsed.tp1 = prior.tp1; parsed.tp2 = prior.tp2 || parsed.tp2;
       parsed.rr = +((Math.abs(parsed.tp1 - parsed.entry) / Math.abs(parsed.entry - parsed.sl)).toFixed(2));
