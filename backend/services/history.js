@@ -2,15 +2,21 @@ import fs from 'fs';
 import path from 'path';
 const FILE = path.join(process.cwd(), 'data', 'history.json');
 
-// INTEGRATED: Old rows saved score as /16 (e.g. 13). New rows save /20 (e.g. 16).
-// Migrate on read so History page never shows 13/16 again. Heuristic: if score <=16 and no score20, it was /16.
+// INTEGRATED FIX: Normalize direction everywhere — Gemini sends Bullish/Bearish, Telegram says BUY/SELL, Tracker sends SELL.
+// Without this, same trade = 3 different directions, dedupe + filters never match.
+function normalizeDirection(v) {
+  if (!v) return v;
+  const s = String(v).toLowerCase();
+  if (['bullish', 'buy', 'long', 'up', 'uptrend'].includes(s)) return 'BUY';
+  if (['bearish', 'sell', 'short', 'down', 'downtrend'].includes(s)) return 'SELL';
+  return v;
+}
+
 function normalizeRow(t) {
-  if (t.score20 != null) return { ...t, score: { ...(typeof t.score === 'object' ? t.score : {}), total: t.score20 } };
+  if (t.score20 != null) return { ...t, direction: normalizeDirection(t.direction), score: { ...(typeof t.score === 'object' ? t.score : {}), total: t.score20 } };
   const raw = typeof t.score === 'number' ? t.score : t.score?.total ?? t.validatedScore ?? 0;
-  // If raw looks like /16 (0-16) and trade was CONFIRMED, convert to /20. If it was already /20 (>16), keep it.
-  // Ambiguous 0-16 range: assume /16 for legacy rows (they were all written by old signalEngine).
   const score20 = raw > 16 ? Math.round(raw) : Math.round((raw / 16) * 20);
-  return { ...t, score20, score: { ...(typeof t.score === 'object' ? t.score : {}), total: score20 } };
+  return { ...t, direction: normalizeDirection(t.direction), score20, score: { ...(typeof t.score === 'object' ? t.score : {}), total: score20 } };
 }
 
 export function getHistory() {
@@ -27,22 +33,23 @@ export function getSession(date = new Date()) {
   if (h >= 17 && h < 22) return 'New York';
   return 'Asia';
 }
-export function addTrade(trade) {
+
+// INTEGRATED FIX: addTrade now returns the ENTRY (not the whole list), and accepts { force: true } for manual restore.
+// Manual restore must bypass dedupe — otherwise re-adding the BTC trade after a redeploy that left a stale OPEN row does nothing silently.
+export function addTrade(trade, opts = {}) {
   const list = getHistory();
-  // INTEGRATED DEDUPE: same symbol + entry + direction today = already saved, don't re-add
-  // + any OPEN trade with same symbol+entry (even if from yesterday / stale re-serve) = don't re-add.
-  // Was: entry <0.01 + same day only. Background scan every 15 min re-saved CONFIRMED duplicates.
+  const direction = normalizeDirection(trade.direction);
   const today = new Date().toISOString().slice(0, 10);
-  const exists = list.find(t =>
-    t.symbol === trade.symbol &&
-    Math.abs(Number(t.entry) - Number(trade.entry)) < 0.01 &&
-    t.direction === trade.direction &&
-    (t.createdAt?.startsWith(today) || (!t.result || t.result === 'OPEN'))
-  );
-  if (exists) return list;
-  if (list.find(t => t.id === trade.id)) return list;
-  // INTEGRATED: score20 is source of truth. trade.score.total is now /20 from signalEngine, but fall back safely.
-  const score20 = trade.score20 ?? (typeof trade.score === 'number' ? trade.score : trade.score?.total) ?? trade.validatedScore ? Math.round(((trade.score20 ?? trade.score?.total ?? trade.validatedScore ?? 0) / 20) * 20) : 0;
+  if (!opts.force) {
+    const exists = list.find(t =>
+      t.symbol === trade.symbol &&
+      Math.abs(Number(t.entry) - Number(trade.entry)) < 0.01 &&
+      normalizeDirection(t.direction) === direction &&
+      (t.createdAt?.startsWith(today) || (!t.result || t.result === 'OPEN'))
+    );
+    if (exists) return exists; // return the existing entry, not list
+    if (trade.id && list.find(t => t.id === trade.id)) return list.find(t => t.id === trade.id);
+  }
   const resolvedScore20 = trade.score20 ?? (typeof trade.score === 'number' ? trade.score : trade.score?.total) ?? 0;
   const entry = {
     id: trade.id || `${trade.symbol}-${Date.now()}`,
@@ -67,14 +74,12 @@ export function addTrade(trade) {
       engulfing: trade.engulfing?.type || 'None',
       rejection: trade.rejection?.bullish || trade.rejection?.bearish || false,
     },
-    direction: trade.direction, entry: trade.entry, sl: trade.sl, tp1: trade.tp1, tp2: trade.tp2, rr: trade.rr,
-    // INTEGRATED: Save BOTH, score.total is /20. Frontend must read score20 / score.total, never validatedScore.
+    direction, entry: trade.entry, sl: trade.sl, tp1: trade.tp1, tp2: trade.tp2, rr: trade.rr,
     score20: resolvedScore20,
     validatedScore: trade.validatedScore ?? Math.round((resolvedScore20 / 20) * 16),
     score: { total: resolvedScore20, grade: trade.grade || 'C', label: trade.finalDecision || '' },
     grade: trade.grade || 'C',
     scoreBreakdown: trade.scoreBreakdown || trade.score?.breakdown || {},
-    // INTEGRATED: Was dropping these — History / Trade Signals couldn't show them.
     entryModel: trade.entryModel || null,
     finalDecision: trade.finalDecision || null,
     reasoningFor: trade.reasoningFor || null,
@@ -94,7 +99,7 @@ export function addTrade(trade) {
   list.unshift(entry);
   fs.mkdirSync(path.dirname(FILE), { recursive: true });
   fs.writeFileSync(FILE, JSON.stringify(list.slice(0, 1000), null, 2));
-  return list;
+  return entry;
 }
 export function updateTradeResult(id, result, exitPrice, pnlR, opts = {}) {
   const list = getHistory(); const t = list.find(x => x.id === id);
@@ -122,7 +127,7 @@ export function deleteDuplicates() {
   const list = getHistory();
   const seen = new Set(); const clean = [];
   for (const t of list) {
-    const key = `${t.symbol}-${t.entry}-${t.direction}-${t.createdAt?.slice(0, 10)}`;
+    const key = `${t.symbol}-${t.entry}-${normalizeDirection(t.direction)}-${t.createdAt?.slice(0, 10)}`;
     if (seen.has(key)) continue;
     seen.add(key); clean.push(t);
   }
@@ -145,7 +150,6 @@ export function getStats() {
   const losses = closed.filter(t => t.result === 'LOSS');
   const avgWin = wins.length ? wins.reduce((a, t) => a + (t.pnlR || 0), 0) / wins.length : 0;
   const avgLoss = losses.length ? Math.abs(losses.reduce((a, t) => a + (t.pnlR || 0), 0) / losses.length) : 0;
-  // INTEGRATED: 0 closed = winRate null + label '—', not 0% — 0% implied you lost.
   const winRate = closed.length ? wins.length / closed.length : null;
   const expectancy = winRate == null ? 0 : (winRate * avgWin) - ((1 - winRate) * avgLoss);
   const totalRClosed = closed.reduce((a, t) => a + (t.pnlR || 0), 0);
