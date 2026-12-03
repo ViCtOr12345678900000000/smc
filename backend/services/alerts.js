@@ -1,5 +1,6 @@
 import { getSettings } from './settings.js';
 import { sendTelegram, formatWsAlert } from './telegram.js';
+import { saveAlert } from './persist.js';
 
 const lastStatus = new Map();
 const lastAlertAt = new Map();
@@ -18,27 +19,21 @@ export async function checkAndAlert(engineResult, force = false) {
   if (!settings.alertsEnabled && !force) return null;
 
   // INTEGRATED FIX v5 — GBPUSD BUG: Never alert on Gemini-failed holds.
-  // Score 0/20 + TESTING + gemini-failed-hold = "we don't know", not a setup.
   if (!force && (engineResult.source === 'gemini-failed-hold' || engineResult.source === 'local-engine-fallback' || engineResult.geminiError)) {
-    // Allow CONFIRMED through only if it has a real entry from priorConfirmed memory
     if (!(engineResult.validatedStatus === 'CONFIRMED' && engineResult.entry && !engineResult._staleConfirmed)) {
-      // Still allow INVALIDATED through? No — a failed Gemini cannot invalidate either.
-      // Only exception: if caller explicitly forced it (test button).
       console.log(`🔕 Alert blocked ${engineResult.symbol}: source=${engineResult.source} geminiError=${engineResult.geminiError?.slice(0, 120) || ''} — not a real setup`);
       return null;
     }
   }
 
-  // INTEGRATED FIX v5 — CONTRADICTORY INVALIDATED: GBPUSD sent INVALIDATED + 16/20 + bullish "clean rejection".
-  // An invalidated setup cannot be high-score + bullish. Block it, it is a hallucination / logic bug.
+  // INTEGRATED FIX v5 — CONTRADICTORY INVALIDATED
   const score20 = engineResult.score20 ?? engineResult.score?.total ?? 0;
   if (!force && engineResult.status === 'INVALIDATED' && score20 >= 12) {
     console.log(`🔕 Alert blocked ${engineResult.symbol}: INVALIDATED but score ${score20}/20 — contradictory, likely hallucinated`);
     return null;
   }
 
-  // INTEGRATED FIX v5 — HALLUCINATED ENTRY: GBPUSD live 1.2967, Gemini said 1.159 (1370 pips away).
-  // If entry is >2% away from live for FX / >5% for crypto, block the alert entirely.
+  // INTEGRATED FIX v5 — HALLUCINATED ENTRY
   const livePriceEarly = engineResult.livePrice ?? engineResult.currentPrice ?? engineResult.price;
   if (!force && livePriceEarly && engineResult.entry != null) {
     const distPct = Math.abs(Number(engineResult.entry) - Number(livePriceEarly)) / Number(livePriceEarly);
@@ -61,12 +56,9 @@ export async function checkAndAlert(engineResult, force = false) {
     (curr === 'INVALIDATED' && settings.alertOnInvalidated);
   if (!shouldAlert) return null;
 
-  // INTEGRATED FIX: Use LIVE price, not candle close. server.js now passes livePrice.
   const livePrice = engineResult.livePrice ?? engineResult.currentPrice ?? engineResult.price;
   const zone = engineResult.activeZone || null;
 
-  // INTEGRATED FIX: ZONE APPROACHING guard — your bug: live 3710, zone 3650-3680, dist 30 > max 15 => BLOCKED
-  // Only applies to TESTING / zone alerts, never blocks CONFIRMED BUY/SELL
   if (!force && curr === 'TESTING' && zone && livePrice) {
     const lo = Math.min(Number(zone.low ?? zone.price ?? 0), Number(zone.high ?? zone.price ?? 0));
     const hi = Math.max(Number(zone.low ?? zone.price ?? 0), Number(zone.high ?? zone.price ?? 0));
@@ -136,7 +128,12 @@ export async function checkAndAlert(engineResult, force = false) {
     `RR: ${engineResult.rr || '-'}R\n` +
     `${engineResult.aiExplanation || engineResult.reason || ''}`;
 
-  return { ...alert, message: textMsg, time: new Date().toISOString(), telegramOk, telegramError };
+  const finalAlert = { ...alert, message: textMsg, time: new Date().toISOString(), telegramOk, telegramError };
+
+  // INTEGRATED: Upstash — persist alert so refresh still shows it
+  try { await saveAlert(finalAlert); } catch {}
+
+  return finalAlert;
 }
 
 export function clearAlertHistory(symbol) {
