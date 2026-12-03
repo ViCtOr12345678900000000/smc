@@ -39,16 +39,6 @@ export default function App() {
   const [tf, setTf] = useState('30m');
   const { data, loading, live } = useLiveAnalysis(selected.symbol, tf);
 
-  const isLegit = data?.status === 'CONFIRMED' || data?.status === 'TESTING';
-
-  const mtfData = data?.geminiMTF || data?.mtf || null;
-  const isGeminiMTF = !!data?.geminiMTF;
-  const srData = data?.geminiSR || null;
-  const isGeminiSR = !!data?.geminiSR?.length;
-  const smcData = data?.geminiSMC || null;
-  const isGeminiSMC = !!data?.geminiSMC?.length;
-  const isVision = data?.source === 'gemini-decider-vision' || isGeminiMTF || isGeminiSR || isGeminiSMC;
-
   const [scannerRows, setScannerRows] = useState([]);
   const [history, setHistory] = useState([]);
   const [historyStats, setHistoryStats] = useState({});
@@ -64,8 +54,49 @@ export default function App() {
     ...printedSignals,
     ...selectedConfirmed.filter((s) => !printedSignals.find((p) => p.symbol === s.symbol)),
   ];
+
+  // ===== CACHED-GEMINI FALLBACK FOR LIVE ANALYSIS =====
+  // Live /api/analysis calls Gemini fresh -> hits 429 when reused keys are exhausted
+  // -> backend returns gemini-failed-hold / engine hints.
+  // In that case, reuse the last good Gemini MTF/SR/SMC from the printed CONFIRMED
+  // for the same symbol, so MTF/SR/SMC never show "engine" while AI Signals shows Gemini.
+  const cachedForSelected = signals.find((s) => s.symbol === selected.symbol);
+  const isEngineFallback =
+    !!data &&
+    !data.geminiMTF &&
+    !data.geminiSR?.length &&
+    !data.geminiSMC?.length;
+  const liveData = (isEngineFallback && cachedForSelected)
+    ? {
+        ...data,
+        geminiMTF: cachedForSelected.geminiMTF ?? cachedForSelected.mtf ?? data.geminiMTF,
+        geminiSR: cachedForSelected.geminiSR ?? cachedForSelected.supportResistance ?? cachedForSelected.levels ?? data.geminiSR,
+        geminiSMC: cachedForSelected.geminiSMC ?? cachedForSelected.smc ?? data.geminiSMC,
+        // Keep the printed Gemini decision fields too, so score/reason don't go engine
+        score20: cachedForSelected.score20 ?? data.score20,
+        score: cachedForSelected.score ?? data.score,
+        scoreBreakdown: cachedForSelected.scoreBreakdown ?? data.scoreBreakdown,
+        aiExplanation: cachedForSelected.aiExplanation ?? cachedForSelected.explanation ?? data.aiExplanation,
+        reasoningFor: cachedForSelected.reasoningFor ?? data.reasoningFor,
+        reasoningAgainst: cachedForSelected.reasoningAgainst ?? data.reasoningAgainst,
+        finalDecision: cachedForSelected.finalDecision ?? data.finalDecision,
+        entryModel: cachedForSelected.entryModel ?? data.entryModel,
+        source: 'cached-gemini (live at quota)',
+      }
+    : data;
+
+  const isLegit = liveData?.status === 'CONFIRMED' || liveData?.status === 'TESTING';
+
+  const mtfData = liveData?.geminiMTF || liveData?.mtf || null;
+  const isGeminiMTF = !!liveData?.geminiMTF;
+  const srData = liveData?.geminiSR || null;
+  const isGeminiSR = !!liveData?.geminiSR?.length;
+  const smcData = liveData?.geminiSMC || null;
+  const isGeminiSMC = !!liveData?.geminiSMC?.length;
+  const isVision = liveData?.source === 'gemini-decider-vision' || liveData?.source === 'cached-gemini (live at quota)' || isGeminiMTF || isGeminiSR || isGeminiSMC;
+
   const hasSignal = signals.length > 0;
-  const showTesting = data && (data.status === 'TESTING' || (data.status === 'WAITING' && (data.score20 ?? data.score?.total ?? 0) >= 12));
+  const showTesting = liveData && (liveData.status === 'TESTING' || (liveData.status === 'WAITING' && (liveData.score20 ?? liveData.score?.total ?? 0) >= 12));
 
   useEffect(() => {
     const load = async () => {
@@ -160,9 +191,9 @@ export default function App() {
       <div className="space-y-3 border-t border-[#E8E0D3] pt-4 text-[12px]">
         <div className="flex justify-between"><span className="text-[#6B655A]">API Connection</span><span className={`flex items-center gap-1.5 font-medium ${live ? 'text-[#1A1815]' : 'text-[#A98A4A]'}`}><CircleDot size={12} />{live ? 'Live' : 'Mock'}</span></div>
         <div className="flex justify-between"><span className="text-[#6B655A]">Gemini AI</span><span className="text-[#1A1815] font-medium">3.5 Flash Lite • Decider{isVision ? ' • Vision' : ''}</span></div>
-        <div className="flex justify-between"><span className="text-[#6B655A]">Decision</span><span className="text-[#1A1815] font-medium">{data?.source === 'gemini-decider-vision' ? 'Gemini Vision' : data?.source === 'gemini-decider' ? 'Gemini' : data?.source === 'gemini-failed-hold' ? 'Hold — Gemini down' : data?.source || '—'}</span></div>
-        {data?.alertType && data.alertType !== 'NO ALERT' && (
-          <div className="flex justify-between"><span className="text-[#6B655A]">Zone Alert</span><span className="text-[#1A1815] font-medium text-right">{data.alertType}</span></div>
+        <div className="flex justify-between"><span className="text-[#6B655A]">Decision</span><span className="text-[#1A1815] font-medium">{liveData?.source === 'gemini-decider-vision' ? 'Gemini Vision' : liveData?.source === 'cached-gemini (live at quota)' ? 'Gemini (cached)' : liveData?.source === 'gemini-decider' ? 'Gemini' : liveData?.source === 'gemini-failed-hold' ? 'Hold — Gemini down' : liveData?.source || '—'}</span></div>
+        {liveData?.alertType && liveData.alertType !== 'NO ALERT' && (
+          <div className="flex justify-between"><span className="text-[#6B655A]">Zone Alert</span><span className="text-[#1A1815] font-medium text-right">{liveData.alertType}</span></div>
         )}
         <div className="flex items-center gap-2 pt-1">
           <div className="w-8 h-8 rounded-full bg-[#1A1815] flex items-center justify-center text-[12px] text-white font-semibold">V</div>
@@ -212,10 +243,10 @@ export default function App() {
                   <h2 className="font-serif font-semibold tracking-tight text-[17px] sm:text-[18px]">Live Analysis — {selected.symbol}</h2>
                   <div className="flex gap-1 bg-white border border-[#E8E0D3] rounded-full p-1 overflow-x-auto max-w-full">{['30m', '1H', '4H'].map(t => <button key={t} onClick={() => setTf(t)} className={`px-2.5 sm:px-3 py-1.5 text-[12px] font-medium rounded-full whitespace-nowrap ${t === tf ? 'bg-[#1A1815] text-white' : 'text-[#6B655A] hover:text-[#1A1815]'}`}>{t}</button>)}</div>
                 </div>
-                {!data && loading ? (
+                {!liveData && loading ? (
                   <div className="card h-[360px] sm:h-[460px] flex items-center justify-center text-[#6B655A] text-[13px] px-4 text-center">Loading live candles from {selected.symbol}...</div>
                 ) : (
-                  <ChartPanel symbol={selected.symbol} tf={tf} analysis={data} />
+                  <ChartPanel symbol={selected.symbol} tf={tf} analysis={liveData} />
                 )}
               </div>
               <div className="space-y-4">
@@ -225,32 +256,32 @@ export default function App() {
                   )) : <p className="text-[12px] text-[#6B655A] mt-3">Gemini is reading the chart...</p>}</div>
                 </div>
                 <div className="card p-5"><h3 className="font-serif font-semibold tracking-tight text-[15px]">Support / Resistance {isGeminiSR && <span className="text-[11px] text-violet-600 font-sans font-medium">• Gemini Vision</span>}</h3>
-                  {isLegit && data?.htfSRBlocked && (<div className="mt-3 p-3 bg-red-50 border border-red-200 rounded-xl text-[12px] text-red-700">⛔ {data.srWarning || 'HTF SR blocks TP - DO NOT TAKE'}</div>)}
-                  {isLegit && data?.srConfluence?.atSR && (<div className="mt-3 p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-[12px] text-emerald-700">★ SR + OB Confluence: {data.srConfluence.type} {fmt(selected.symbol, data.srConfluence.zone?.price)} ({data.srConfluence.touches}x {data.srConfluence.strength})</div>)}
-                  {isLegit && data?.srRejection?.rejected && (<div className="mt-3 p-3 bg-blue-50 border border-blue-200 rounded-xl text-[12px] text-blue-700">↩ {data.srRejection.reason}</div>)}
+                  {isLegit && liveData?.htfSRBlocked && (<div className="mt-3 p-3 bg-red-50 border border-red-200 rounded-xl text-[12px] text-red-700">⛔ {liveData.srWarning || 'HTF SR blocks TP - DO NOT TAKE'}</div>)}
+                  {isLegit && liveData?.srConfluence?.atSR && (<div className="mt-3 p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-[12px] text-emerald-700">★ SR + OB Confluence: {liveData.srConfluence.type} {fmt(selected.symbol, liveData.srConfluence.zone?.price)} ({liveData.srConfluence.touches}x {liveData.srConfluence.strength})</div>)}
+                  {isLegit && liveData?.srRejection?.rejected && (<div className="mt-3 p-3 bg-blue-50 border border-blue-200 rounded-xl text-[12px] text-blue-700">↩ {liveData.srRejection.reason}</div>)}
                   <div className="mt-4 space-y-2">
                     {isGeminiSR ? srData.map((z, i) => (<div key={`g-${i}`} className="flex justify-between text-[12px]"><span className={z.type === 'RESISTANCE' ? 'text-[#8E3B3B] font-medium' : 'text-[#5A7A5A] font-medium'}>Gemini {z.tf || ''} {z.type}</span><span className="font-mono tabular">{fmt(selected.symbol, z.price)} • {z.touches || 0}x • {z.strength || ''}</span></div>)) : (<>
-                      {(data?.srWeekly || []).map((z, i) => (<div key={`w-${i}`} className="flex justify-between text-[12px]"><span className="text-purple-600 font-medium">Weekly {z.type} (engine)</span><span className="font-mono tabular">{fmt(selected.symbol, z.price)} • {z.touches}x • {z.strength}</span></div>))}
-                      {(data?.srDaily || []).map((z, i) => (<div key={`d-${i}`} className="flex justify-between text-[12px]"><span className="text-orange-600 font-medium">Daily {z.type} (engine)</span><span className="font-mono tabular">{fmt(selected.symbol, z.price)} • {z.touches}x • {z.strength}</span></div>))}
-                      {(data?.srZones || []).map((z, i) => (<div key={`m-${i}`} className="flex justify-between text-[12px]"><span className="text-zinc-600 font-medium">30m {z.type} (engine)</span><span className="font-mono tabular">{fmt(selected.symbol, z.price)} • {z.touches}x • {z.strength}</span></div>))}
+                      {(liveData?.srWeekly || []).map((z, i) => (<div key={`w-${i}`} className="flex justify-between text-[12px]"><span className="text-purple-600 font-medium">Weekly {z.type} (engine)</span><span className="font-mono tabular">{fmt(selected.symbol, z.price)} • {z.touches}x • {z.strength}</span></div>))}
+                      {(liveData?.srDaily || []).map((z, i) => (<div key={`d-${i}`} className="flex justify-between text-[12px]"><span className="text-orange-600 font-medium">Daily {z.type} (engine)</span><span className="font-mono tabular">{fmt(selected.symbol, z.price)} • {z.touches}x • {z.strength}</span></div>))}
+                      {(liveData?.srZones || []).map((z, i) => (<div key={`m-${i}`} className="flex justify-between text-[12px]"><span className="text-zinc-600 font-medium">30m {z.type} (engine)</span><span className="font-mono tabular">{fmt(selected.symbol, z.price)} • {z.touches}x • {z.strength}</span></div>))}
                     </>)}
-                    {!(isGeminiSR || data?.srZones?.length || data?.srDaily?.length || data?.srWeekly?.length) && <p className="text-[12px] text-[#6B655A]">Gemini found no SR that matters on this chart.</p>}
+                    {!(isGeminiSR || liveData?.srZones?.length || liveData?.srDaily?.length || liveData?.srWeekly?.length) && <p className="text-[12px] text-[#6B655A]">Gemini found no SR that matters on this chart.</p>}
                   </div>
                 </div>
               </div>
             </div>
             <div className="grid lg:grid-cols-[1fr_380px] gap-4">
               <div className="space-y-3 min-w-0">
-                {data?.reactionZones?.length > 0 && (
+                {liveData?.reactionZones?.length > 0 && (
                   <div className="card p-4 sm:p-5">
                     <div className="flex flex-wrap justify-between gap-2">
                       <h3 className="font-serif font-semibold tracking-tight text-[15px]">Reaction Zones — Live</h3>
-                      {data?.alertType && data.alertType !== 'NO ALERT' && <Badge tone={data.alertType.includes('BULLISH') || data.alertType === 'BUY SIGNAL' ? 'green' : data.alertType.includes('BEARISH') || data.alertType === 'SELL SIGNAL' ? 'red' : 'amber'}>{data.alertType}</Badge>}
+                      {liveData?.alertType && liveData.alertType !== 'NO ALERT' && <Badge tone={liveData.alertType.includes('BULLISH') || liveData.alertType === 'BUY SIGNAL' ? 'green' : liveData.alertType.includes('BEARISH') || liveData.alertType === 'SELL SIGNAL' ? 'red' : 'amber'}>{liveData.alertType}</Badge>}
                     </div>
-                    {data?.alertReason && <p className="text-[12px] text-[#6B655A] mt-1">{data.alertReason}</p>}
+                    {liveData?.alertReason && <p className="text-[12px] text-[#6B655A] mt-1">{liveData.alertReason}</p>}
                     <div className="mt-3 space-y-2">
-                      {data.reactionZones.map((z) => (
-                        <div key={z.id} className={`flex justify-between gap-3 border rounded-xl p-3 text-[12px] ${data.activeZone?.id === z.id ? 'border-[#1A1815] bg-[#FAF7F2]' : 'border-[#E8E0D3]'}`}>
+                      {liveData.reactionZones.map((z) => (
+                        <div key={z.id} className={`flex justify-between gap-3 border rounded-xl p-3 text-[12px] ${liveData.activeZone?.id === z.id ? 'border-[#1A1815] bg-[#FAF7F2]' : 'border-[#E8E0D3]'}`}>
                           <div className="min-w-0">
                             <p className="font-semibold truncate">{z.name} <span className="text-[#A8A094] font-normal">• {z.timeframe}</span></p>
                             <p className="text-[#6B655A] mt-0.5 truncate">{z.whyItMatters}</p>
@@ -264,33 +295,33 @@ export default function App() {
                         </div>
                       ))}
                     </div>
-                    {data?.signalType && <p className="text-[11px] text-[#A8A094] mt-2">Signal type: {data.signalType} {data.activeZone ? `• Active zone: ${data.activeZone.name}` : ''}</p>}
+                    {liveData?.signalType && <p className="text-[11px] text-[#A8A094] mt-2">Signal type: {liveData.signalType} {liveData.activeZone ? `• Active zone: ${liveData.activeZone.name}` : ''}</p>}
                   </div>
                 )}
                 <h2 className="font-serif font-semibold tracking-tight text-[17px] sm:text-[18px]">AI Trade Signals — {signals.length} Confirmed (from Scanner) • Gemini 3.5 Flash Lite (Decider)</h2>
                 {!hasSignal && (
                   <div className="card p-6 sm:p-8 text-center">
                     <p className="font-serif font-semibold text-[16px]">
-                      {showTesting ? `Score ${scoreLabel(data)} — Waiting for Entry` : 'No valid setup currently. Monitoring the market for confirmation.'}
+                      {showTesting ? `Score ${scoreLabel(liveData)} — Waiting for Entry` : 'No valid setup currently. Monitoring the market for confirmation.'}
                     </p>
-                    <p className="text-[12px] text-[#6B655A] mt-2">{data?.reason || 'Gemini scans the chart image + candles + your prompt every cycle. Engine is hints only — it cannot CONFIRM.'}</p>
-                    {data?.alertReason && <p className="text-[12px] text-[#A98A4A] mt-1">{data.alertType}: {data.alertReason}</p>}
-                    {data?.reasoningAgainst && <p className="text-[12px] text-[#8E3B3B] mt-2">Against: {data.reasoningAgainst}</p>}
-                    {data?.missingConditions?.length > 0 && (
-                      <div className="mt-3 text-left max-w-[420px] mx-auto"><p className="text-[11px] uppercase tracking-wider text-[#A8A094] font-semibold">Missing for CONFIRMED</p><ul className="mt-1.5 space-y-1 text-[12px] text-left">{data.missingConditions.map((m, i) => <li key={i}>• {m}</li>)}</ul></div>
+                    <p className="text-[12px] text-[#6B655A] mt-2">{liveData?.reason || 'Gemini scans the chart image + candles + your prompt every cycle. Engine is hints only — it cannot CONFIRM.'}</p>
+                    {liveData?.alertReason && <p className="text-[12px] text-[#A98A4A] mt-1">{liveData.alertType}: {liveData.alertReason}</p>}
+                    {liveData?.reasoningAgainst && <p className="text-[12px] text-[#8E3B3B] mt-2">Against: {liveData.reasoningAgainst}</p>}
+                    {liveData?.missingConditions?.length > 0 && (
+                      <div className="mt-3 text-left max-w-[420px] mx-auto"><p className="text-[11px] uppercase tracking-wider text-[#A8A094] font-semibold">Missing for CONFIRMED</p><ul className="mt-1.5 space-y-1 text-[12px] text-left">{liveData.missingConditions.map((m, i) => <li key={i}>• {m}</li>)}</ul></div>
                     )}
-                    {data?.gates && (
+                    {liveData?.gates && (
                       <div className="mt-4 text-left max-w-[420px] mx-auto space-y-1.5 text-[12px]">
-                        <div className="flex justify-between"><span>BOS / CHoCH (hint)</span><span>{data.gates.bos ? '✅ Pass' : '❌ Fail'}</span></div>
-                        <div className="flex justify-between"><span>Price at HTF Zone (hint)</span><span>{data.gates.atZone ? '✅ Pass' : '❌ Fail — waiting for retracement'}</span></div>
-                        <div className="flex justify-between"><span>Displacement (hint)</span><span>{data.gates.displacement ? '✅ Pass' : '❌ Fail'}</span></div>
-                        <div className="flex justify-between"><span>Sweep + Reversal (hint)</span><span>{data.gates.sweepReversal ? '✅ Pass' : '❌ Fail'}</span></div>
-                        <div className="flex justify-between"><span>HTF SR Blocks TP</span><span>{data.gates.htfSRBlocked ? '⛔ BLOCKED' : '✅ Clear'}</span></div>
-                        <div className="flex justify-between"><span>Entry Model</span><span>{data.gates.entryModel || data.entryModel || '—'}</span></div>
+                        <div className="flex justify-between"><span>BOS / CHoCH (hint)</span><span>{liveData.gates.bos ? '✅ Pass' : '❌ Fail'}</span></div>
+                        <div className="flex justify-between"><span>Price at HTF Zone (hint)</span><span>{liveData.gates.atZone ? '✅ Pass' : '❌ Fail — waiting for retracement'}</span></div>
+                        <div className="flex justify-between"><span>Displacement (hint)</span><span>{liveData.gates.displacement ? '✅ Pass' : '❌ Fail'}</span></div>
+                        <div className="flex justify-between"><span>Sweep + Reversal (hint)</span><span>{liveData.gates.sweepReversal ? '✅ Pass' : '❌ Fail'}</span></div>
+                        <div className="flex justify-between"><span>HTF SR Blocks TP</span><span>{liveData.gates.htfSRBlocked ? '⛔ BLOCKED' : '✅ Clear'}</span></div>
+                        <div className="flex justify-between"><span>Entry Model</span><span>{liveData.gates.entryModel || liveData.entryModel || '—'}</span></div>
                       </div>
                     )}
-                    <p className="text-[11px] text-[#A8A094] mt-2 tabular">Status: {data?.status} • Score: {scoreLabel(data)} • Decision: {data?.finalDecision || '—'} • Source: {data?.source || '—'}</p>
-                    {data?.geminiError && <p className="text-[11px] text-red-600 mt-1">Gemini error: {data.geminiError}</p>}
+                    <p className="text-[11px] text-[#A8A094] mt-2 tabular">Status: {liveData?.status} • Score: {scoreLabel(liveData)} • Decision: {liveData?.finalDecision || '—'} • Source: {liveData?.source || '—'}</p>
+                    {liveData?.geminiError && <p className="text-[11px] text-red-600 mt-1">Gemini error: {liveData.geminiError}</p>}
                   </div>
                 )}
                 {hasSignal && signals.map(s => (
@@ -310,12 +341,12 @@ export default function App() {
                 ))}
               </div>
               <div className="space-y-4">
-                {data && <QualityScore q={data?.score} score20={data?.score20} scoreBreakdown={data?.scoreBreakdown} />}
+                {liveData && <QualityScore q={liveData?.score} score20={liveData?.score20} scoreBreakdown={liveData?.scoreBreakdown} />}
                 <div className="card p-5"><h3 className="font-serif font-semibold tracking-tight text-[15px]">SMC Breakdown — {selected.symbol} {isGeminiSMC && <span className="text-[11px] text-violet-600 font-sans font-medium">• Gemini Vision</span>}</h3>
                   {isGeminiSMC ? smcData.map((group) => (
                     <div key={group.title} className="mt-5"><p className="text-[11px] uppercase tracking-wider text-[#A8A094] font-semibold">{group.title}</p><div className="mt-2.5 space-y-2">{(group.items || []).map(i => (<div key={i.label} className="flex items-center gap-2 text-[12px]">{i.ok ? <Check size={14} className="text-[#1A1815]" /> : <X size={14} className="text-[#D8CFC0]" />}<span className={i.ok ? 'text-[#1A1815]' : 'text-[#A8A094]'}>{i.label}</span></div>))}</div></div>
                   )) : (<>
-                    {[['Market Structure', [{ label: `${data?.structure?.type || '—'} ${data?.structure?.direction || ''}`, ok: !!data?.structure?.valid }, { label: `Trend: ${data?.trend || '—'}`, ok: data?.trend !== 'RANGE' }]], ['Liquidity', [{ label: `Swept: ${data?.liquidity?.swept || 'None'}`, ok: !!data?.liquidity?.swept }, { label: `Equal Highs: ${data?.liquidity?.equalHighs?.length || 0}`, ok: true }]], ['Institutional Zones', [{ label: `OB: ${data?.orderBlocks?.[0]?.type || 'None'}`, ok: !!data?.orderBlocks?.length }, { label: `FVG: ${data?.fvgs?.length || 0} active`, ok: !!data?.fvgs?.length }]], ['Support / Resistance', [{ label: isLegit && data?.srConfluence?.atSR ? `★ OB at ${data.srConfluence.type} ${fmt(selected.symbol, data.srConfluence.zone?.price)} (${data.srConfluence.touches}x)` : 'OB not at SR', ok: !!(isLegit && data?.srConfluence?.atSR) }, { label: isLegit && data?.srRejection?.rejected ? `↩ Rejected from SR: ${data.srRejection.reason}` : 'No SR rejection', ok: !!(isLegit && data?.srRejection?.rejected) }, { label: isLegit && data?.htfSRBlocked ? `⛔ HTF SR blocks TP: ${data.htfSRBlockingZone?.tf} ${fmt(selected.symbol, data.htfSRBlockingZone?.price)}` : 'HTF SR clear - TP not blocked', ok: !(isLegit && data?.htfSRBlocked) }]], ['Confirmation', [{ label: `Displacement: ${data?.displacement?.isDisplacement ? 'Yes' : 'No'}`, ok: !!data?.displacement?.isDisplacement }, { label: `Engulfing: ${data?.engulfing?.type || 'None'}`, ok: !!data?.engulfing?.type }, { label: `Rejection`, ok: !!(data?.rejection?.bullish || data?.rejection?.bearish || (isLegit && data?.srRejection?.rejected)) }]],].map(([title, arr]) => (
+                    {[['Market Structure', [{ label: `${liveData?.structure?.type || '—'} ${liveData?.structure?.direction || ''}`, ok: !!liveData?.structure?.valid }, { label: `Trend: ${liveData?.trend || '—'}`, ok: liveData?.trend !== 'RANGE' }]], ['Liquidity', [{ label: `Swept: ${liveData?.liquidity?.swept || 'None'}`, ok: !!liveData?.liquidity?.swept }, { label: `Equal Highs: ${liveData?.liquidity?.equalHighs?.length || 0}`, ok: true }]], ['Institutional Zones', [{ label: `OB: ${liveData?.orderBlocks?.[0]?.type || 'None'}`, ok: !!liveData?.orderBlocks?.length }, { label: `FVG: ${liveData?.fvgs?.length || 0} active`, ok: !!liveData?.fvgs?.length }]], ['Support / Resistance', [{ label: isLegit && liveData?.srConfluence?.atSR ? `★ OB at ${liveData.srConfluence.type} ${fmt(selected.symbol, liveData.srConfluence.zone?.price)} (${liveData.srConfluence.touches}x)` : 'OB not at SR', ok: !!(isLegit && liveData?.srConfluence?.atSR) }, { label: isLegit && liveData?.srRejection?.rejected ? `↩ Rejected from SR: ${liveData.srRejection.reason}` : 'No SR rejection', ok: !!(isLegit && liveData?.srRejection?.rejected) }, { label: isLegit && liveData?.htfSRBlocked ? `⛔ HTF SR blocks TP: ${liveData.htfSRBlockingZone?.tf} ${fmt(selected.symbol, liveData.htfSRBlockingZone?.price)}` : 'HTF SR clear - TP not blocked', ok: !(isLegit && liveData?.htfSRBlocked) }]], ['Confirmation', [{ label: `Displacement: ${liveData?.displacement?.isDisplacement ? 'Yes' : 'No'}`, ok: !!liveData?.displacement?.isDisplacement }, { label: `Engulfing: ${liveData?.engulfing?.type || 'None'}`, ok: !!liveData?.engulfing?.type }, { label: `Rejection`, ok: !!(liveData?.rejection?.bullish || liveData?.rejection?.bearish || (isLegit && liveData?.srRejection?.rejected)) }]],].map(([title, arr]) => (
                       <div key={title} className="mt-5"><p className="text-[11px] uppercase tracking-wider text-[#A8A094] font-semibold">{title} (engine)</p><div className="mt-2.5 space-y-2">{arr.map(i => (<div key={i.label} className="flex items-center gap-2 text-[12px]">{i.ok ? <Check size={14} className="text-[#1A1815]" /> : <X size={14} className="text-[#D8CFC0]" />}<span className={i.ok ? 'text-[#1A1815]' : 'text-[#A8A094]'}>{i.label}</span></div>))}</div></div>
                     ))}
                   </>)}
