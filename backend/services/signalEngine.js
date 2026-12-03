@@ -4,9 +4,18 @@ import { runSMCEngine } from '../engine/index.js';
 import { interpretWithGemini } from './gemini.js';
 import { getSettings } from './settings.js';
 
+// ===== SPLIT GEMINI KEYS =====
+// Decider / signals = GEMINI_API_KEY_SIGNALS
+// Chart / scanner = GEMINI_API_KEY_SCANNER
+// Fallback to old GEMINI_API_KEY
+export function keyFor(purpose) {
+  if (purpose === 'scanner') return process.env.GEMINI_API_KEY_SCANNER || process.env.GEMINI_API_KEY;
+  if (purpose === 'signals') return process.env.GEMINI_API_KEY_SIGNALS || process.env.GEMINI_API_KEY;
+  return process.env.GEMINI_API_KEY_SIGNALS || process.env.GEMINI_API_KEY_SCANNER || process.env.GEMINI_API_KEY;
+}
+
 function isQuotaError(e) {
   const msg = (e?.message || String(e)).toLowerCase();
-  // INTEGRATED FIX v5: "broken JSON" is NOT quota. Old code lumped parse errors into quota label.
   if (msg.includes('broken json') || msg.includes('expected double-quoted') || msg.includes('unexpected token')) return false;
   return msg.includes('429') || msg.includes('quota') || msg.includes('exceeded') || msg.includes('rate limit') || msg.includes('resource exhausted') || msg.includes('404') || msg.includes('not found') || msg.includes('no longer available');
 }
@@ -26,7 +35,6 @@ function localFallbackSignal(sym, engine, currentPrice, dec, reason) {
     reason,
     aiExplanation: reason,
     reasoningFor: null, reasoningAgainst: null, missingConditions: [],
-    // INTEGRATED v2 — NEW PROMPT: keep shape stable even on fallback, so frontend never breaks
     smcEvidence: [],
     priceActionEvidence: [],
     entryModel: null, finalDecision: null,
@@ -49,7 +57,6 @@ export async function generateSignal(symbol, tf = '1H', opts = {}) {
   const settings = getSettings();
   const sym = symbol.toUpperCase();
   const priorConfirmed = opts.priorConfirmed || null;
-  // INTEGRATED FIX: Live tick from server.js, not candle close. Without this Gemini is always 1 candle stale — 3710 live vs 3680 close = false ZONE APPROACHING.
   const livePriceOverride = opts.livePrice != null ? Number(opts.livePrice) : null;
 
   const [m30, h1, h4, d1, w1] = await Promise.all([
@@ -64,7 +71,6 @@ export async function generateSignal(symbol, tf = '1H', opts = {}) {
     throw new Error(`No candles for ${sym}`);
   }
 
-  // INTEGRATED FIX: Was: const currentPrice = m30[m30.length - 1].close;
   const currentPrice = livePriceOverride ?? m30[m30.length - 1].close;
   const dec = decimalsFor(sym);
 
@@ -95,10 +101,14 @@ export async function generateSignal(symbol, tf = '1H', opts = {}) {
 
   let ai = null;
   try {
+    // ===== SPLIT: decider uses SIGNALS key, passed down to gemini.js =====
+    // gemini.js must use opts.geminiKey if provided, else its own keyFor('signals')
     ai = await interpretWithGemini(engine, {
       settings,
       candles: { '30m': m30, '1H': h1, '4H': h4, '1D': d1, '1W': w1 },
       livePrice: currentPrice,
+      geminiKey: keyFor('signals'),      // <-- NEW
+      geminiKeyPurpose: 'signals',       // <-- NEW
       priorConfirmed: priorConfirmed ? {
         symbol: priorConfirmed.symbol || sym,
         direction: priorConfirmed.direction,
@@ -127,14 +137,11 @@ export async function generateSignal(symbol, tf = '1H', opts = {}) {
     if (priorConfirmed?.entry) {
       return { ...priorConfirmed, currentPrice: +currentPrice.toFixed(dec), price: +currentPrice.toFixed(dec), timestamp: new Date().toISOString(), _staleConfirmed: true, _liveStatus: 'TESTING', geminiError: ai?.geminiError || 'Gemini unavailable' };
     }
-    // INTEGRATED FIX v5: Label correctly — broken JSON is NOT quota-exceeded.
     const isBrokenJson = /broken json|expected double-quoted|unexpected token/i.test(ai?.geminiError || '');
     const label = isBrokenJson ? 'Gemini returned broken JSON' : 'All Gemini models quota-exceeded';
     return localFallbackSignal(sym, engine, currentPrice, dec, `${label}: ${ai?.geminiError || '429/404'}. Using local SMC engine.`);
   }
 
-  // INTEGRATED FIX v5 — HALLUCINATED ENTRY + CONTRADICTORY INVALIDATED (GBPUSD 1.159 bug)
-  // Do this BEFORE building the signal, so a bad Gemini reply never becomes an alert.
   if (ai.entry != null && currentPrice) {
     const distPct = Math.abs(Number(ai.entry) - Number(currentPrice)) / Number(currentPrice);
     const maxPct = ['BTCUSD', 'ETHUSD'].includes(sym) ? 0.05 : 0.02;
@@ -181,7 +188,6 @@ export async function generateSignal(symbol, tf = '1H', opts = {}) {
     aiExplanation: ai.aiExplanation || '',
     reasoningFor: ai.reasoningFor || null,
     reasoningAgainst: ai.reasoningAgainst || null,
-    // INTEGRATED v2 — NEW PROMPT: pass SMC + PA evidence through, or QualityScore shows nothing
     smcEvidence: ai.smcEvidence || [],
     priceActionEvidence: ai.priceActionEvidence || [],
     missingConditions: ai.missingConditions || [],
