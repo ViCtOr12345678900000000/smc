@@ -1,3 +1,4 @@
+// backend/server.js
 import 'dotenv/config';
 import express from 'express';
 import cors from 'cors';
@@ -54,6 +55,21 @@ function keyFor(purpose) {
   if (purpose === 'scanner') return process.env.GEMINI_API_KEY_SCANNER || process.env.GEMINI_API_KEY;
   if (purpose === 'signals') return process.env.GEMINI_API_KEY_SIGNALS || process.env.GEMINI_API_KEY;
   return process.env.GEMINI_API_KEY_SIGNALS || process.env.GEMINI_API_KEY_SCANNER || process.env.GEMINI_API_KEY;
+}
+
+// SINGLE RULE FOR DIRECTION — same rule as gemini.js / signalEngine.js / frontend
+// side: BUY/SELL is the truth. direction is set to the same BUY/SELL so no file can flip it.
+function toSide(v) {
+  const s = String(v || '').toLowerCase();
+  if (s.includes('buy') || s.includes('bull') || s.includes('long')) return 'BUY';
+  if (s.includes('sell') || s.includes('bear') || s.includes('short')) return 'SELL';
+  return null;
+}
+function normalizeSide(d) {
+  if (!d || typeof d !== 'object') return d;
+  const side = toSide(d.side || d.direction || d.finalDecision || d.bias || '');
+  if (side) { d.side = side; d.direction = side; }
+  return d;
 }
 
 const ASK_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.6-flash', 'gemini-3.8-flash'];
@@ -122,13 +138,15 @@ function isStillValidConfirmed(prev, currentPrice) {
   const lo = Math.min(s.sl, s.tp1), hi = Math.max(s.sl, s.tp1);
   if (currentPrice < lo || currentPrice > hi) return false;
   if (s.invalidation && typeof s.invalidation === 'number') {
-    if (s.direction === 'SELL' && currentPrice > s.invalidation) return false;
-    if (s.direction === 'BUY' && currentPrice < s.invalidation) return false;
+    const side = toSide(s.side || s.direction || '');
+    if (side === 'SELL' && currentPrice > s.invalidation) return false;
+    if (side === 'BUY' && currentPrice < s.invalidation) return false;
   }
   return true;
 }
 // INVARIANT: only a PRINTED signal can become CONFIRMED. No other code path creates CONFIRMED.
 async function applyConfirmedMemory(symbol, decided) {
+  normalizeSide(decided);
   if (decided?.validatedStatus === 'CONFIRMED' && decided.entry) {
     lastConfirmed.set(symbol, { signal: decided, at: Date.now() });
     try { await saveConfirmed(symbol, decided); } catch {}
@@ -142,7 +160,7 @@ async function applyConfirmedMemory(symbol, decided) {
     } catch {}
   }
   if (prev && isStillValidConfirmed(prev, decided?.currentPrice ?? decided?.price)) {
-    return { ...prev.signal, currentPrice: decided.currentPrice ?? decided.price, price: decided.price ?? decided.currentPrice, timestamp: decided.timestamp || new Date().toISOString(), _staleConfirmed: true, _liveStatus: decided.validatedStatus || decided.status };
+    return { ...normalizeSide({ ...prev.signal }), currentPrice: decided.currentPrice ?? decided.price, price: decided.price ?? decided.currentPrice, timestamp: decided.timestamp || new Date().toISOString(), _staleConfirmed: true, _liveStatus: decided.validatedStatus || decided.status };
   }
   if (prev) { lastConfirmed.delete(symbol); try { await clearConfirmed(symbol); } catch {} }
   return decided;
@@ -179,6 +197,7 @@ app.get('/api/scanner/last', async (req, res) => {
   try {
     const cached = await loadScanner();
     if (!cached) return res.json({ data: [], cached: false, empty: true });
+    if (cached.data) cached.data = cached.data.map(normalizeSide);
     res.json({ ...cached, cached: true, source: 'upstash' });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
@@ -188,10 +207,10 @@ app.get('/api/scanner/last', async (req, res) => {
 app.get('/api/signals', async (req, res) => {
   try {
     const rows = scannerCache?.data || [];
-    const printed = rows.filter(r => (r?.validatedStatus || r?.status) === 'CONFIRMED' && r?.entry);
+    const printed = rows.filter(r => (r?.validatedStatus || r?.status) === 'CONFIRMED' && r?.entry).map(normalizeSide);
     for (const [sym, entry] of lastConfirmed.entries()) {
       if (!printed.find(p => p.symbol === sym) && entry?.signal?.entry && isStillValidConfirmed(entry, livePrices.get(sym))) {
-        printed.push({ ...entry.signal, _fromPersisted: true });
+        printed.push(normalizeSide({ ...entry.signal, _fromPersisted: true }));
       }
     }
     res.json({ data: printed, count: printed.length, source: 'printed-signals', timestamp: Date.now() });
@@ -205,7 +224,7 @@ app.get('/api/scanner', async (req, res) => {
     if (!force) {
       try {
         const persisted = await loadScanner();
-        if (persisted) { scannerCache = persisted; scannerCacheTime = persisted.timestamp || Date.now(); return res.json({ ...persisted, cached: true, source: 'upstash' }); }
+        if (persisted) { persisted.data = (persisted.data || []).map(normalizeSide); scannerCache = persisted; scannerCacheTime = persisted.timestamp || Date.now(); return res.json({ ...persisted, cached: true, source: 'upstash' }); }
       } catch {}
     }
     const settings = getSettings();
@@ -213,15 +232,15 @@ app.get('/api/scanner', async (req, res) => {
     for (const symbol of settings.symbols) {
       try {
         const decidedRaw = await generateSignal(symbol, '1H', { priorConfirmed: lastConfirmed.get(symbol)?.signal || null, livePrice: livePrices.get(symbol) });
-        const decided = await applyConfirmedMemory(symbol, decidedRaw);
+        const decided = await applyConfirmedMemory(symbol, normalizeSide(decidedRaw));
         results.push(decided);
       } catch (e) {
         console.error(`Scanner ${symbol}:`, e.message);
         const prev = lastConfirmed.get(symbol);
         if (prev && isStillValidConfirmed(prev, livePrices.get(symbol))) {
-          results.push({ ...prev.signal, currentPrice: livePrices.get(symbol), price: livePrices.get(symbol), _staleConfirmed: true });
+          results.push({ ...normalizeSide({ ...prev.signal }), currentPrice: livePrices.get(symbol), price: livePrices.get(symbol), _staleConfirmed: true });
         } else {
-          results.push({ symbol, status: 'TESTING', validatedStatus: 'TESTING', price: livePrices.get(symbol) || 0, score20: 0, score: { total: 0, label: 'Hold' }, grade: 'C', reason: e.message, live: false, source: 'gemini-failed-hold', alertType: 'NO ALERT' });
+          results.push({ symbol, side: null, direction: null, bias: 'Neutral', status: 'TESTING', validatedStatus: 'TESTING', price: livePrices.get(symbol) || 0, score20: 0, score: { total: 0, label: 'Hold' }, grade: 'C', reason: e.message, live: false, source: 'gemini-failed-hold', alertType: 'NO ALERT' });
         }
       }
       await new Promise(r => setTimeout(r, 500));
@@ -239,7 +258,7 @@ app.get('/api/signal/:symbol', async (req, res) => {
   try {
     const sym = req.params.symbol.toUpperCase();
     const signalRaw = await generateSignal(sym, '1H', { priorConfirmed: lastConfirmed.get(sym)?.signal || null, livePrice: livePrices.get(sym) });
-    const signal = await applyConfirmedMemory(sym, signalRaw);
+    const signal = await applyConfirmedMemory(sym, normalizeSide(signalRaw));
     res.json(signal);
   } catch (e) { console.error('Signal error:', e.message); res.status(500).json({ error: e.message }); }
 });
@@ -268,7 +287,7 @@ app.get('/api/chart/:symbol', async (req, res) => {
 
 app.get('/api/test-setup', async (req, res) => {
   try {
-    const sampleEngine = { symbol: 'BTCUSD', timeframe: 'H1', status: 'CONFIRMED', validatedStatus: 'CONFIRMED', direction: 'Bullish', bias: 'Bullish', alertType: 'BUY SIGNAL', price: 97350, entry: 97350, sl: 96800, tp1: 98500, tp2: 99200, rr: 2.1, score20: 16, score: { total: 16, label: 'High-quality setup', grade: 'A' }, grade: 'A', reason: 'Sample: Trend + BOS + OB + Displacement + Sweep Reversal.', activeZone: { id: 'SAMPLE', name: 'Sample OB' }, id: `SAMPLE-${Date.now()}` };
+    const sampleEngine = { symbol: 'BTCUSD', timeframe: 'H1', status: 'CONFIRMED', validatedStatus: 'CONFIRMED', side: 'BUY', direction: 'BUY', bias: 'Bullish', alertType: 'BUY SIGNAL', price: 97350, entry: 97350, sl: 96800, tp1: 98500, tp2: 99200, rr: 2.1, score20: 16, score: { total: 16, label: 'High-quality setup', grade: 'A' }, grade: 'A', reason: 'Sample: Trend + BOS + OB + Displacement + Sweep Reversal.', activeZone: { id: 'SAMPLE', name: 'Sample OB' }, id: `SAMPLE-${Date.now()}` };
     const alert = await checkAndAlert(sampleEngine, true);
     res.json({ ok: !!alert?.telegramOk, message: alert?.telegramOk ? 'Sample sent to Telegram' : 'Telegram NOT sent: ' + (alert?.telegramError || 'check logs - token/chatId missing or bot not started'), alert });
   } catch (e) { console.error('Test-setup error:', e.message); res.json({ ok: false, error: e.message }); }
@@ -294,7 +313,7 @@ async function runEngineFor(symbol, tf = '1H') {
   try {
     const live = livePrices.get(symbol);
     const decidedRaw = await generateSignal(symbol, '1H', { priorConfirmed: lastConfirmed.get(symbol)?.signal || null, livePrice: live });
-    const decided = await applyConfirmedMemory(symbol, decidedRaw);
+    const decided = await applyConfirmedMemory(symbol, normalizeSide(decidedRaw));
     decided.currentPrice = live ?? decided.currentPrice ?? decided.price; decided.price = decided.currentPrice;
     const candles = await getCandles(symbol, tf, 100);
     if (decided.status === 'CONFIRMED' && decided.entry && !decided._staleConfirmed) {
@@ -330,7 +349,7 @@ server.listen(PORT, () => { console.log(`✅ SMC Backend on http://localhost:${P
     const settings = getSettings();
     for (const sym of settings.symbols || []) {
       const saved = await loadConfirmed(sym);
-      if (saved) { lastConfirmed.set(sym, saved); console.log(`♻️ Restored CONFIRMED ${sym} from Upstash @ ${saved.signal?.entry}`); }
+      if (saved) { lastConfirmed.set(sym, normalizeSide(saved)); console.log(`♻️ Restored CONFIRMED ${sym} from Upstash @ ${saved.signal?.entry}`); }
     }
   } catch (e) { console.log('Upstash preload failed:', e.message); }
 })();
