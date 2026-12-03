@@ -23,6 +23,21 @@ function isQuotaError(msg) {
   return m.includes('429') || m.includes('quota') || m.includes('exceeded') || m.includes('rate limit') || m.includes('resource exhausted') || m.includes('404') || m.includes('not found') || m.includes('no longer available') || m.includes('thinking level') || m.includes('thinkingconfig');
 }
 
+// INTEGRATED FIX v4 — BROKEN JSON (Telegram: "Expected double-quoted property name at position 3082"):
+// Gemini DOES reply, but with truncated / trailing-comma / markdown-wrapped JSON.
+// Old code did JSON.parse(text) once -> threw -> alert mislabelled it as "quota-exceeded".
+// New: safeParse extracts balanced {...}, strips trailing commas, retries once with repair prompt.
+function safeParseGeminiJSON(rawText) {
+  const clean = String(rawText || '').replace(/```json|```/g, '').trim();
+  const start = clean.indexOf('{');
+  const end = clean.lastIndexOf('}');
+  if (start === -1 || end === -1 || end <= start) throw new Error('Gemini returned no JSON object');
+  let jsonStr = clean.slice(start, end + 1);
+  // Fix most common breakage: trailing commas before } or ]
+  jsonStr = jsonStr.replace(/,(\s*[}\]])/g, '$1');
+  return JSON.parse(jsonStr);
+}
+
 // INTEGRATED FIX v3 — 3.8 THINKING BUG:
 // - DO NOT send `model` in body. Native generateContent: model goes ONLY in URL path.
 //   Sending model in body = 400 "GenerateContentRequest.model: unexpected model name format" (what 3.6 just hit)
@@ -260,6 +275,7 @@ Rules:
 - If PRIOR_CONFIRMED exists: judge it first (STILL VALID / INVALIDATED / EXPIRED). Do NOT return a new CONFIRMED with a different entry without marking prior INVALIDATED/EXPIRED in missingConditions.
 - NEVER mention 5m or 15m. NEVER ask for 5m/15m confirmation.
 - If candles insufficient / unclear -> NO_TRADE / WAITING, never force a trade.
+- CRITICAL JSON RULE: Return STRICT JSON ONLY. No markdown, no trailing commas, no text before/after the JSON. If your reply is cut off, shorten reactionZones to 2 zones rather than returning truncated JSON.
 `;
 
     // INTEGRATED FIX: Normalize to lowercase + trim + dedupe CASE-INSENSITIVELY.
@@ -296,8 +312,20 @@ Rules:
       throw lastError ? new Error(`All Gemini models failed [${tryOrder.join(', ')}] — ${allErrors.join(' | ')}`) : new Error('All Gemini models failed');
     }
 
-    const text = rawText.replace(/```json|```/g, '').trim();
-    const parsed = JSON.parse(text);
+    // INTEGRATED FIX v4: Safe parse + 1 repair retry. Do NOT let a JSON typo kill the whole scan.
+    let parsed;
+    try {
+      parsed = safeParseGeminiJSON(rawText);
+    } catch (parseErr) {
+      console.log(`⚠️ Gemini ${usedModel} returned broken JSON (${parseErr.message.slice(0, 120)}), retrying once with repair prompt...`);
+      const repairText = await callGemini(SYSTEM_PROMPT, prompt + `\n\nIMPORTANT: Your last reply was INVALID JSON and failed to parse (${parseErr.message.slice(0, 150)}). Return STRICT JSON ONLY, no markdown, no trailing commas, no text before/after. Keep reactionZones to max 2 zones to avoid truncation.`, chartB64, usedModel);
+      rawText = repairText;
+      try {
+        parsed = safeParseGeminiJSON(rawText);
+      } catch (e2) {
+        throw new Error(`Gemini returned broken JSON [${usedModel}]: ${e2.message} — NOT quota, Gemini replied but JSON was malformed`);
+      }
+    }
     const rrOk = parsed.entry != null && parsed.sl != null && parsed.tp1 != null && Math.abs(parsed.entry - parsed.sl) > 0;
     if (rrOk) parsed.rr = +((Math.abs(parsed.tp1 - parsed.entry) / Math.abs(parsed.entry - parsed.sl)).toFixed(2));
     if (prior && parsed.validatedStatus === 'CONFIRMED' && prior.entry && parsed.entry && Math.abs(parsed.entry - prior.entry) / Math.abs(prior.entry) < 0.002 && !parsed.missingConditions?.some(m => /INVALIDATED|EXPIRED/i.test(m))) {
