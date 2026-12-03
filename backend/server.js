@@ -98,7 +98,8 @@ app.get('/api/scanner', async (req, res) => {
     const results = [];
     for (const symbol of settings.symbols) {
       try {
-        const decidedRaw = await generateSignal(symbol, '1H', { priorConfirmed: lastConfirmed.get(symbol)?.signal || null });
+        // INTEGRATED FIX: Pass live tick so Gemini doesn't use candle close
+        const decidedRaw = await generateSignal(symbol, '1H', { priorConfirmed: lastConfirmed.get(symbol)?.signal || null, livePrice: livePrices.get(symbol) });
         const decided = applyConfirmedMemory(symbol, decidedRaw);
         results.push(decided);
       } catch (e) {
@@ -124,7 +125,8 @@ app.get('/api/scanner', async (req, res) => {
 app.get('/api/signal/:symbol', async (req, res) => {
   try {
     const sym = req.params.symbol.toUpperCase();
-    const signalRaw = await generateSignal(sym, '1H', { priorConfirmed: lastConfirmed.get(sym)?.signal || null });
+    // INTEGRATED FIX: Pass live tick
+    const signalRaw = await generateSignal(sym, '1H', { priorConfirmed: lastConfirmed.get(sym)?.signal || null, livePrice: livePrices.get(sym) });
     const signal = applyConfirmedMemory(sym, signalRaw);
     res.json(signal);
   } catch (e) {
@@ -213,13 +215,19 @@ globalThis.__broadcastAlert = (msg) => {
 
 async function runEngineFor(symbol, tf = '1H') {
   try {
-    const decidedRaw = await generateSignal(symbol, '1H', { priorConfirmed: lastConfirmed.get(symbol)?.signal || null });
+    // INTEGRATED FIX: Pass live tick. Was: generateSignal(symbol, '1H', { priorConfirmed }) — Gemini got candle close, not 3710.
+    const live = livePrices.get(symbol);
+    const decidedRaw = await generateSignal(symbol, '1H', { priorConfirmed: lastConfirmed.get(symbol)?.signal || null, livePrice: live });
     const decided = applyConfirmedMemory(symbol, decidedRaw);
+    // Force live price onto decided even if stale-confirmed passthrough kept old price
+    decided.currentPrice = live ?? decided.currentPrice ?? decided.price;
+    decided.price = decided.currentPrice;
     const candles = await getCandles(symbol, tf, 100);
     if (decided.status === 'CONFIRMED' && decided.entry && !decided._staleConfirmed) {
       addTrade({ ...decided, score20: decided.score20 ?? 0, score: { total: decided.score20 ?? 0, grade: decided.grade || 'C', label: decided.finalDecision || '' }, id: `${symbol}-${decided.entry}-${Date.now()}` });
     }
-    const alert = await checkAndAlert(decided);
+    // INTEGRATED FIX: Pass live price to alert so it can block stale zone alerts
+    const alert = await checkAndAlert({ ...decided, livePrice: live ?? decided.currentPrice, currentPrice: live ?? decided.currentPrice, price: live ?? decided.price });
     if (alert) globalThis.__broadcastAlert(alert);
     const payload = JSON.stringify({ type: 'update', symbol, tf, price: decided.price, status: decided.status, validatedStatus: decided.validatedStatus, score: decided.score, score20: decided.score20, candle: candles[candles.length - 1], candles, engine: decided, alert: alert || null });
     for (const c of clients) if (c.ws.readyState === 1 && c.symbol === symbol) c.ws.send(payload);
