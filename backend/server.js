@@ -42,8 +42,14 @@ const corsOptions = {
   allowedHeaders: ['Content-Type', 'Authorization'],
 };
 app.use(cors(corsOptions));
-app.options('*', cors(corsOptions));
+app.options(/.*/, cors(corsOptions));
 app.use(express.json({ limit: '10mb' }));
+
+// INTEGRATED FIX: health FIRST, before any router can swallow it.
+// Render + frontend both hit these. Must return 200 even if a router below crashes.
+app.get('/', (req, res) => res.json({ status: 'ok', service: 'smc-backend', time: new Date().toISOString() }));
+app.get('/health', (req, res) => res.json({ status: 'ok', model: 'gemini-3.5-flash-lite', time: new Date().toISOString() }));
+app.get('/api/health', (req, res) => res.json({ status: 'ok', model: 'gemini-3.5-flash-lite', time: new Date().toISOString() }));
 
 const ASK_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.6-flash', 'gemini-3.8-flash'];
 async function askGemini(systemPrompt, userPrompt) {
@@ -150,9 +156,6 @@ app.use('/api/backtest', backtestRouter);
 app.use('/api/history', historyRouter);
 app.use('/api/settings', settingsRouter);
 app.use(tradeReviewRouter);
-
-app.get('/health', (req, res) => res.json({ status: 'ok', model: 'gemini-3.5-flash-lite', time: new Date().toISOString() }));
-app.get('/api/health', (req, res) => res.json({ status: 'ok', model: 'gemini-3.5-flash-lite', time: new Date().toISOString() }));
 
 app.post('/api/ask-gemini', async (req, res) => {
   try {
