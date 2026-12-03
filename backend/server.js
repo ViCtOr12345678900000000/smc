@@ -42,6 +42,43 @@ app.use(cors(corsOptions));
 app.options('*', cors(corsOptions));
 app.use(express.json({ limit: '10mb' }));
 
+// INTEGRATED FIX: Ask-Gemini was calling gemini-2.0-flash DIRECTLY from frontend (dead model).
+// Now it goes through backend with the SAME 3.x chain as the decider.
+// NO model in body (that caused 400), NO temperature (rejected for 3.5/3.6), thinkingLevel MINIMAL (uppercase).
+const ASK_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.6-flash', 'gemini-3.8-flash'];
+async function askGemini(systemPrompt, userPrompt) {
+  const key = process.env.GEMINI_API_KEY;
+  if (!key) throw new Error('GEMINI_API_KEY missing in env');
+  const errors = [];
+  for (const model of ASK_MODELS) {
+    try {
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
+      const res = await fetch(`${url}?key=${key}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          system_instruction: { parts: [{ text: systemPrompt }] },
+          contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
+          generationConfig: {
+            responseMimeType: 'application/json',
+            thinkingConfig: { thinkingLevel: 'MINIMAL' },
+          },
+        }),
+      });
+      if (!res.ok) throw new Error(`Gemini ${res.status} [${model}]: ${(await res.text()).slice(0, 300)}`);
+      const data = await res.json();
+      const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+      if (!text) throw new Error(`No text [${model}]`);
+      return { text, model };
+    } catch (e) {
+      errors.push(e.message);
+      console.log(`Ask-Gemini ${model} failed: ${e.message.slice(0, 150)}`);
+      continue;
+    }
+  }
+  throw new Error(`All Ask-Gemini models failed: ${errors.join(' | ')}`);
+}
+
 const livePrices = new Map();
 const lastTickRun = new Map();
 const TICK_THROTTLE = 120000;
@@ -88,6 +125,23 @@ app.use(tradeReviewRouter);
 app.get('/health', (req, res) => res.json({ status: 'ok', model: 'gemini-3.5-flash-lite', time: new Date().toISOString() }));
 app.get('/api/health', (req, res) => res.json({ status: 'ok', model: 'gemini-3.5-flash-lite', time: new Date().toISOString() }));
 
+// INTEGRATED: POST /api/ask-gemini — replaces frontend direct call to dead gemini-2.0-flash
+// Body: { symbol, question, trade: { direction, entry, sl, tp1, tp2, currentPrice }, context? }
+app.post('/api/ask-gemini', async (req, res) => {
+  try {
+    const { symbol = '', question = '', trade = {}, context = '' } = req.body || {};
+    const live = livePrices.get(String(symbol).toUpperCase()) ?? trade.currentPrice ?? trade.price ?? null;
+    const systemPrompt = `You are a disciplined trade-management assistant. Answer ONLY from the trade data given. Never invent price, never invent a new entry/SL/TP unless asked. If the trade is invalid, say so. Keep it short, institutional, actionable.`;
+    const userPrompt = `Symbol: ${symbol}\nQuestion: ${question}\nTrade: ${JSON.stringify(trade)}\nLive price: ${live}\nExtra context: ${context}\n\nReturn STRICT JSON ONLY: { "answer": "2-4 sentences", "action": "HOLD | MOVE_TO_BE | TAKE_PARTIAL | CLOSE | WAIT", "reason": "1 sentence", "newSL": number|null }`;
+    const { text, model } = await askGemini(systemPrompt, userPrompt);
+    const parsed = JSON.parse(text.replace(/```json|```/g, '').trim());
+    res.json({ ...parsed, model, source: 'ask-gemini-3x' });
+  } catch (e) {
+    console.error('Ask-Gemini error:', e.message);
+    res.status(500).json({ error: e.message });
+  }
+});
+
 app.get('/api/scanner', async (req, res) => {
   try {
     const force = req.query.force === 'true';
@@ -98,7 +152,6 @@ app.get('/api/scanner', async (req, res) => {
     const results = [];
     for (const symbol of settings.symbols) {
       try {
-        // INTEGRATED FIX: Pass live tick so Gemini doesn't use candle close
         const decidedRaw = await generateSignal(symbol, '1H', { priorConfirmed: lastConfirmed.get(symbol)?.signal || null, livePrice: livePrices.get(symbol) });
         const decided = applyConfirmedMemory(symbol, decidedRaw);
         results.push(decided);
@@ -125,7 +178,6 @@ app.get('/api/scanner', async (req, res) => {
 app.get('/api/signal/:symbol', async (req, res) => {
   try {
     const sym = req.params.symbol.toUpperCase();
-    // INTEGRATED FIX: Pass live tick
     const signalRaw = await generateSignal(sym, '1H', { priorConfirmed: lastConfirmed.get(sym)?.signal || null, livePrice: livePrices.get(sym) });
     const signal = applyConfirmedMemory(sym, signalRaw);
     res.json(signal);
@@ -215,18 +267,15 @@ globalThis.__broadcastAlert = (msg) => {
 
 async function runEngineFor(symbol, tf = '1H') {
   try {
-    // INTEGRATED FIX: Pass live tick. Was: generateSignal(symbol, '1H', { priorConfirmed }) — Gemini got candle close, not 3710.
     const live = livePrices.get(symbol);
     const decidedRaw = await generateSignal(symbol, '1H', { priorConfirmed: lastConfirmed.get(symbol)?.signal || null, livePrice: live });
     const decided = applyConfirmedMemory(symbol, decidedRaw);
-    // Force live price onto decided even if stale-confirmed passthrough kept old price
     decided.currentPrice = live ?? decided.currentPrice ?? decided.price;
     decided.price = decided.currentPrice;
     const candles = await getCandles(symbol, tf, 100);
     if (decided.status === 'CONFIRMED' && decided.entry && !decided._staleConfirmed) {
       addTrade({ ...decided, score20: decided.score20 ?? 0, score: { total: decided.score20 ?? 0, grade: decided.grade || 'C', label: decided.finalDecision || '' }, id: `${symbol}-${decided.entry}-${Date.now()}` });
     }
-    // INTEGRATED FIX: Pass live price to alert so it can block stale zone alerts
     const alert = await checkAndAlert({ ...decided, livePrice: live ?? decided.currentPrice, currentPrice: live ?? decided.currentPrice, price: live ?? decided.price });
     if (alert) globalThis.__broadcastAlert(alert);
     const payload = JSON.stringify({ type: 'update', symbol, tf, price: decided.price, status: decided.status, validatedStatus: decided.validatedStatus, score: decided.score, score20: decided.score20, candle: candles[candles.length - 1], candles, engine: decided, alert: alert || null });
