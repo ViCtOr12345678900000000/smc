@@ -4,6 +4,7 @@
 // + Gemini SEES chart: every call re-renders fresh JPEG from live candles + live price.
 // Fallback: gemini-3.5-flash-lite -> gemini-3.6-flash -> gemini-3.8-flash
 // If one is 429 / 404 / quota, next lifts the weight. If all fail, return gemini-failed-hold.
+// SPLIT KEYS: decider/signals = GEMINI_API_KEY_SIGNALS, scanner/chart = GEMINI_API_KEY_SCANNER
 
 import { renderChartImage } from './chartImage.js';
 
@@ -12,6 +13,13 @@ const GEMINI_MODELS = [
   'gemini-3.6-flash',
   'gemini-3.8-flash',
 ];
+
+// ===== SPLIT GEMINI KEYS =====
+export function keyFor(purpose) {
+  if (purpose === 'scanner') return process.env.GEMINI_API_KEY_SCANNER || process.env.GEMINI_API_KEY;
+  if (purpose === 'signals') return process.env.GEMINI_API_KEY_SIGNALS || process.env.GEMINI_API_KEY;
+  return process.env.GEMINI_API_KEY_SIGNALS || process.env.GEMINI_API_KEY_SCANNER || process.env.GEMINI_API_KEY;
+}
 
 const DEAD_MODELS = ['2.5-flash-lite', '2.5-flash', '2.0-flash', '1.5-flash', '1.5-pro'];
 function isDeadModel(m) {
@@ -24,8 +32,6 @@ function isQuotaError(msg) {
   return m.includes('429') || m.includes('quota') || m.includes('exceeded') || m.includes('rate limit') || m.includes('resource exhausted') || m.includes('404') || m.includes('not found') || m.includes('no longer available') || m.includes('thinking level') || m.includes('thinkingconfig');
 }
 
-// INTEGRATED FIX v4 — BROKEN JSON: Gemini replies but with truncated / trailing-comma JSON.
-// Old code did JSON.parse(text) once -> threw -> mislabelled as "quota-exceeded".
 function safeParseGeminiJSON(rawText) {
   const clean = String(rawText || '').replace(/```json|```/g, '').trim();
   const start = clean.indexOf('{');
@@ -36,9 +42,10 @@ function safeParseGeminiJSON(rawText) {
   return JSON.parse(jsonStr);
 }
 
-async function callGemini(systemPrompt, userPrompt, chartB64 = null, model = GEMINI_MODELS[0]) {
-  const key = process.env.GEMINI_API_KEY;
-  if (!key) throw new Error('GEMINI_API_KEY missing in env — add it in Render > Environment');
+// ===== CHANGED: now takes apiKey as 5th arg, never reads GEMINI_API_KEY directly =====
+async function callGemini(systemPrompt, userPrompt, chartB64 = null, model = GEMINI_MODELS[0], apiKey = null) {
+  const key = apiKey || keyFor('signals');
+  if (!key) throw new Error('GEMINI_API_KEY missing in env — add GEMINI_API_KEY_SIGNALS / GEMINI_API_KEY_SCANNER in Render > Environment');
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
   const parts = [];
   if (chartB64) parts.push({ inlineData: { mimeType: 'image/png', data: chartB64 } });
@@ -204,6 +211,8 @@ export async function interpretWithGemini(engineResult, opts = {}) {
   const minScore20 = settings.minScore20 ?? 15;
   const candles = opts.candles || {};
   const prior = opts.priorConfirmed || null;
+  // ===== SPLIT: use key passed from signalEngine (SIGNALS bucket), else keyFor('signals') =====
+  const geminiKey = opts.geminiKey || keyFor(opts.geminiKeyPurpose || 'signals');
   try {
     let chartB64 = null;
     try {
@@ -283,7 +292,7 @@ Rules:
     const allErrors = [];
     for (const model of tryOrder) {
       try {
-        rawText = await callGemini(SYSTEM_PROMPT, prompt, chartB64, model);
+        rawText = await callGemini(SYSTEM_PROMPT, prompt, chartB64, model, geminiKey);
         usedModel = model;
         console.log(`✅ Gemini success with ${model}`);
         break;
@@ -305,7 +314,7 @@ Rules:
       parsed = safeParseGeminiJSON(rawText);
     } catch (parseErr) {
       console.log(`⚠️ Gemini ${usedModel} returned broken JSON (${parseErr.message.slice(0, 120)}), retrying once with repair prompt...`);
-      const repairText = await callGemini(SYSTEM_PROMPT, prompt + `\n\nIMPORTANT: Your last reply was INVALID JSON and failed to parse (${parseErr.message.slice(0, 150)}). Return STRICT JSON ONLY, no markdown, no trailing commas, no text before/after. Keep reactionZones to max 2 zones to avoid truncation.`, chartB64, usedModel);
+      const repairText = await callGemini(SYSTEM_PROMPT, prompt + `\n\nIMPORTANT: Your last reply was INVALID JSON and failed to parse (${parseErr.message.slice(0, 150)}). Return STRICT JSON ONLY, no markdown, no trailing commas, no text before/after. Keep reactionZones to max 2 zones to avoid truncation.`, chartB64, usedModel, geminiKey);
       rawText = repairText;
       try {
         parsed = safeParseGeminiJSON(rawText);
@@ -316,7 +325,6 @@ Rules:
     const rrOk = parsed.entry != null && parsed.sl != null && parsed.tp1 != null && Math.abs(parsed.entry - parsed.sl) > 0;
     if (rrOk) parsed.rr = +((Math.abs(parsed.tp1 - parsed.entry) / Math.abs(parsed.entry - parsed.sl)).toFixed(2));
 
-    // INTEGRATED FIX v5 — HALLUCINATED LEVELS (GBPUSD 1.159 bug): reject entry far from live.
     const live = opts.livePrice ?? engineResult.price;
     if (live && parsed.entry != null) {
       const distPct = Math.abs(Number(parsed.entry) - Number(live)) / Number(live);
@@ -338,7 +346,6 @@ Rules:
       if ((parsed.rr ?? 0) < minRR) parsed.validatedStatus = 'INVALIDATED';
       if (parsed.entry == null || parsed.sl == null || parsed.tp1 == null) parsed.validatedStatus = 'TESTING';
     }
-    // INTEGRATED FIX v5 — CONTRADICTORY INVALIDATED + high score: force score to 0
     if (parsed.validatedStatus === 'INVALIDATED' && (parsed.score20 ?? 0) >= 12) {
       console.log(`⚠️ Fixing contradictory reply: INVALIDATED but score ${parsed.score20}/20 — forcing to 0`);
       parsed.score20 = 0;
