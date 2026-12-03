@@ -46,6 +46,16 @@ function maybeSendTelegram(settings, result, symbol) {
   sentSignals.add(key); if (sentSignals.size > 100) sentSignals.delete([...sentSignals][0]);
   sendTelegram(formatSignalAlert(result, symbol)).catch(e => console.log('[Telegram] Failed:', e.message));
 }
+// INTEGRATED: Broadcast Gemini alert to AlertBell via server.js WS (globalThis.__broadcastAlert).
+// If server.js hasn't set it yet, this safely no-ops. Never broadcasts engine status.
+function broadcastGeminiAlert(result, symbol) {
+  if (!result.alertType || result.alertType === 'NO ALERT') return;
+  try {
+    if (typeof globalThis.__broadcastAlert === 'function') {
+      globalThis.__broadcastAlert({ type: 'alert', symbol, validatedStatus: result.status, alertType: result.alertType, alertReason: result.alertReason, activeZone: result.activeZone, signalType: result.signalType, score20: result.score20, time: Date.now() });
+    }
+  } catch {}
+}
 router.get('/:symbol', async (req, res) => {
   const symbol = req.params.symbol.toUpperCase();
   let entryTf = req.query.tf || '1H';
@@ -121,14 +131,12 @@ router.get('/:symbol', async (req, res) => {
         else { const inFavor = engineResult.srZonesHTF.find(z => (engineResult.direction === 'Bullish' && z.type === 'SUPPORT' && Math.abs(engineResult.entry - z.price) <= calcATR(candles, 14) * 2) || (engineResult.direction === 'Bearish' && z.type === 'RESISTANCE' && Math.abs(engineResult.entry - z.price) <= calcATR(candles, 14) * 2)); engineResult.htfSRConfluence = !!inFavor; engineResult.htfSRConfluenceZone = inFavor || null; }
       }
     } catch (e) { console.warn('HTF SR failed:', e.message); engineResult.srDaily = []; engineResult.srWeekly = []; engineResult.srPrevious = []; engineResult.srZonesHTF = []; }
-    // INTEGRATED: Engine NEVER decides status. CANDIDATE + hints only.
     engineResult.status = 'CANDIDATE'; engineResult.engineStatus = 'CANDIDATE';
     let ai = null;
     if (!settings.geminiEnabled) {
       const out = { ...engineResult, status: 'TESTING', mtf: summarizeMTF(mtf), aiExplanation: 'Gemini OFF — AI decider disabled, holding. No signal.', source: 'gemini-off-hold', reactionZones: [], activeZone: null, signalType: null, alertType: 'NO ALERT', alertReason: '' };
       stripFakeLevels(out); maybeSendTelegram(settings, out, symbol); setCached(cacheKey, entryTf, out); return res.json(out);
     }
-    // INTEGRATED: Gemini decides WAITING / TESTING / CONFIRMED / INVALIDATED / NO_TRADE from prompt + candles
     ai = await interpretWithGemini(engineResult, { settings, candles: { '30m': mtf['30m'], '1H': h1Candles, '4H': h4Candles, '1D': dailyCandles, '1W': weeklyCandles } });
     const finalStatus = ai.validatedStatus || 'TESTING';
     const finalResult = {
@@ -155,6 +163,7 @@ router.get('/:symbol', async (req, res) => {
     stripFakeLevels(finalResult);
     if (finalResult.status === 'CONFIRMED') addTrade({ ...finalResult, id: `${symbol}-${finalResult.entry}-${Date.now()}`, rulesSnapshot: settings.rulesFrozen ? settings.frozenRules : { minRR: settings.minRR, minScore: settings.minScore, requireSweep: settings.requireSweep, requireDisplacement: settings.requireDisplacement, requireHTFAlignment: settings.requireHTFAlignment, requireFreshZone: settings.requireFreshZone }, mode: settings.mode });
     maybeSendTelegram(settings, finalResult, symbol);
+    broadcastGeminiAlert(finalResult, symbol);
     const out = { ...finalResult, ...ai, mtf: summarizeMTF(mtf), source: ai.source || 'gemini-decider', geminiError: ai.geminiError || null };
     out.status = finalResult.status; out.validatedStatus = finalResult.status;
     out.entry = finalResult.entry; out.sl = finalResult.sl; out.tp1 = finalResult.tp1; out.tp2 = finalResult.tp2; out.rr = finalResult.rr;
@@ -168,7 +177,6 @@ router.get('/:symbol', async (req, res) => {
     setCached(cacheKey, entryTf, out); res.json(out);
   } catch (e) { console.error(e); res.status(500).json({ error: e.message }); }
 });
-// INTEGRATED FIX: Was engine-only — status: engine.status, score: engine.score. Now Gemini-first per symbol.
 router.get('/', async (req, res) => {
   const settings = getSettings(); const symbols = settings.symbols || SYMBOLS;
   const results = await Promise.allSettled(symbols.map(async s => {
