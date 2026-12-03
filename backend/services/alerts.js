@@ -2,6 +2,16 @@ import { getSettings } from './settings.js';
 import { sendTelegram, formatWsAlert } from './telegram.js';
 
 const lastStatus = new Map();
+const lastAlertAt = new Map();
+
+function maxDistance(symbol) {
+  if (symbol === 'XAUUSD') return 15;
+  if (symbol === 'XAGUSD') return 0.5;
+  if (symbol === 'BTCUSD') return 800;
+  if (symbol === 'ETHUSD') return 80;
+  if (symbol === 'USDJPY') return 0.5;
+  return 0.002;
+}
 
 export async function checkAndAlert(engineResult, force = false) {
   const settings = getSettings();
@@ -9,9 +19,6 @@ export async function checkAndAlert(engineResult, force = false) {
 
   const prev = lastStatus.get(engineResult.symbol);
   const curr = engineResult.status;
-
-  // Only alert when status CHANGES - prevents spam every 60s
-  // force=true bypasses this for the Sample button
   if (!force && prev === curr) return null;
   lastStatus.set(engineResult.symbol, curr);
 
@@ -20,11 +27,26 @@ export async function checkAndAlert(engineResult, force = false) {
     (curr === 'TESTING' && settings.alertOnTesting) ||
     (curr === 'CONFIRMED' && settings.alertOnConfirmed) ||
     (curr === 'INVALIDATED' && settings.alertOnInvalidated);
-
   if (!shouldAlert) return null;
 
-  // INTEGRATED: Build the shape AlertBell + Telegram both expect.
-  // Was: { status, message } only — bell couldn't read alertType / zone / score.
+  // INTEGRATED FIX: Use LIVE price, not candle close. server.js now passes livePrice.
+  const livePrice = engineResult.livePrice ?? engineResult.currentPrice ?? engineResult.price;
+  const zone = engineResult.activeZone || null;
+
+  // INTEGRATED FIX: ZONE APPROACHING guard — your bug: live 3710, zone 3650-3680, dist 30 > max 15 => BLOCKED
+  // Only applies to TESTING / zone alerts, never blocks CONFIRMED BUY/SELL
+  if (!force && curr === 'TESTING' && zone && livePrice) {
+    const lo = Math.min(Number(zone.low ?? zone.price ?? 0), Number(zone.high ?? zone.price ?? 0));
+    const hi = Math.max(Number(zone.low ?? zone.price ?? 0), Number(zone.high ?? zone.price ?? 0));
+    if (lo > 0 && hi > 0) {
+      const dist = livePrice < lo ? lo - livePrice : livePrice > hi ? livePrice - hi : 0;
+      if (dist > maxDistance(engineResult.symbol)) {
+        console.log(`🚫 Alert blocked ${engineResult.symbol}: live ${livePrice} is ${dist.toFixed(2)} away from zone ${lo}-${hi} — stale candle close`);
+        return null;
+      }
+    }
+  }
+
   const alertType = curr === 'CONFIRMED'
     ? (engineResult.direction === 'Bullish' ? 'BUY SIGNAL' : engineResult.direction === 'Bearish' ? 'SELL SIGNAL' : 'CONFIRMED')
     : curr === 'TESTING' ? 'ZONE TESTED'
@@ -41,27 +63,24 @@ export async function checkAndAlert(engineResult, force = false) {
     activeZone: engineResult.activeZone || null,
     signalType: engineResult.entryModel || engineResult.signalType || '',
     score20: engineResult.score20 ?? engineResult.score?.total ?? 0,
-    // INTEGRATED: Score is /20 everywhere — was /14 here, wrong label
     entry: engineResult.entry ?? null,
     sl: engineResult.sl ?? null,
     tp1: engineResult.tp1 ?? engineResult.tp ?? null,
     tp2: engineResult.tp2 ?? null,
-    price: engineResult.price,
+    price: livePrice,
+    livePrice,
+    currentPrice: livePrice,
     direction: engineResult.direction,
     time: Date.now(),
   };
 
-  // INTEGRATED: Use telegram.js — live Settings token, HTML format, deduped.
-  // Was: own axios.post with plain text, bypassed telegram.js.
-  // alertTelegram is ALWAYS ON (settings.js forces true) — no check needed, but keep log if disabled.
   const msg = formatWsAlert(alert);
   let telegramOk = false;
   let telegramError = null;
-
   if (msg) {
     try {
       telegramOk = await sendTelegram(msg);
-      if (telegramOk) console.log(`📩 Telegram sent: ${engineResult.symbol} ${curr} • ${alertType}`);
+      if (telegramOk) console.log(`📩 Telegram sent: ${engineResult.symbol} ${curr} • ${alertType} @ ${livePrice}`);
       else telegramError = 'Telegram send returned false — check Bot Token / Chat ID in Settings';
     } catch (e) {
       telegramError = e.message;
@@ -71,12 +90,12 @@ export async function checkAndAlert(engineResult, force = false) {
     telegramError = 'formatWsAlert returned null (NO ALERT)';
   }
 
-  // INTEGRATED: Keep plain-text message for WS / bell fallback + logs
   const emoji = curr === 'CONFIRMED' ? '🚨' : curr === 'TESTING' ? '👀' : '❌';
   const textMsg = `${emoji} SMC Intelligence\n` +
     `${engineResult.symbol} → ${curr}\n` +
     `Dir: ${engineResult.direction || '-'}\n` +
-    `Price: ${engineResult.price}\n` +
+    `Live Price: ${livePrice}\n` +
+    `Zone: ${zone ? `${zone.low ?? zone.price}-${zone.high ?? zone.price} ${zone.name || ''}` : '-'}\n` +
     `Score: ${alert.score20}/20\n` +
     `Entry: ${engineResult.entry || '-'}\n` +
     `SL: ${engineResult.sl || '-'}\n` +
@@ -88,8 +107,7 @@ export async function checkAndAlert(engineResult, force = false) {
   return { ...alert, message: textMsg, time: new Date().toISOString(), telegramOk, telegramError };
 }
 
-// INTEGRATED: For tests / Sample button — clears last-status so next real alert fires again
 export function clearAlertHistory(symbol) {
-  if (symbol) lastStatus.delete(symbol);
-  else lastStatus.clear();
+  if (symbol) { lastStatus.delete(symbol); lastAlertAt.delete(symbol); }
+  else { lastStatus.clear(); lastAlertAt.clear(); }
 }
