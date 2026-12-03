@@ -7,30 +7,27 @@
 import { renderChartImage } from './chartImage.js';
 
 // INTEGRATED FIX: 2.0-flash + 2.5-flash + 2.5-flash-lite REMOVED — Google returns 404 "no longer available to new users" for them.
-// Keeping them made every failure look like a 2.5 error, even when 3.5 failed first for quota.
-// Chain is now 3.x only.
 const GEMINI_MODELS = [
   'gemini-3.5-flash-lite',
   'gemini-3.6-flash',
   'gemini-3.8-flash',
 ];
 
-// INTEGRATED FIX: Dead models filtered even if Render env GEMINI_MODEL / GEMINI_MODELS still has them.
 const DEAD_MODELS = ['2.5-flash-lite', '2.5-flash', '2.0-flash', '1.5-flash', '1.5-pro'];
 function isDeadModel(m) {
-  return DEAD_MODELS.some(d => String(m || '').includes(d));
+  return DEAD_MODELS.some(d => String(m || '').toLowerCase().includes(d));
 }
 
-// INTEGRATED FIX: 404 must be retryable — before, 404 did break and stopped fallback.
 function isQuotaError(msg) {
   const m = String(msg || '').toLowerCase();
   return m.includes('429') || m.includes('quota') || m.includes('exceeded') || m.includes('rate limit') || m.includes('resource exhausted') || m.includes('404') || m.includes('not found') || m.includes('no longer available');
 }
 
-// INTEGRATED FIX for 3.5+ 400: "GenerateContentRequest.model: unexpected model name format"
-// 1. Send full model path in body: models/gemini-3.5-flash-lite
-// 2. REMOVE temperature — deprecated/rejected for 3.5 / 3.6, causes 400
-// 3. Use thinkingConfig minimal for Flash-Lite (its default thinking level)
+// INTEGRATED FIX v2 — CORRECTED:
+// - DO NOT send `model` in body. Native generateContent: model goes ONLY in URL path.
+//   Sending model in body = 400 "GenerateContentRequest.model: unexpected model name format" (what 3.6 just hit)
+// - REMOVE temperature — deprecated/rejected for 3.5 / 3.6
+// - thinkingLevel must be UPPERCASE: "MINIMAL", not "minimal"
 async function callGemini(systemPrompt, userPrompt, chartB64 = null, model = GEMINI_MODELS[0]) {
   const key = process.env.GEMINI_API_KEY;
   if (!key) throw new Error('GEMINI_API_KEY missing in env — add it in Render > Environment');
@@ -42,12 +39,11 @@ async function callGemini(systemPrompt, userPrompt, chartB64 = null, model = GEM
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      model: `models/${model}`,
       system_instruction: { parts: [{ text: systemPrompt }] },
-      contents: [{ parts }],
+      contents: [{ role: 'user', parts }],
       generationConfig: {
         responseMimeType: 'application/json',
-        thinkingConfig: { thinkingLevel: 'minimal' },
+        thinkingConfig: { thinkingLevel: 'MINIMAL' },
       },
     }),
   });
@@ -245,13 +241,16 @@ Rules:
 - If candles insufficient / unclear -> NO_TRADE / WAITING, never force a trade.
 `;
 
-    // INTEGRATED FIX: Build tryOrder from env + defaults, then STRIP dead models + DEDUPE. If env still says 2.5-flash-lite, it is ignored.
+    // INTEGRATED FIX: Normalize to lowercase + trim + dedupe CASE-INSENSITIVELY.
+    // Was: Set dedupe was case-sensitive, so "Gemini-3.5-flash-lite" (capital G from Render) + "gemini-3.5-flash-lite" = 2 calls to same model = double quota burn.
+    const norm = (s) => String(s || '').trim().toLowerCase();
     const envPreferred = opts.model || process.env.GEMINI_MODEL || '';
-    const envList = (process.env.GEMINI_MODELS || '').split(',').map(s => s.trim()).filter(Boolean);
-    const rawOrder = [envPreferred, ...envList, ...GEMINI_MODELS].filter(Boolean);
-    const tryOrder = [...new Set(rawOrder)].filter(m => !isDeadModel(m));
+    const envList = (process.env.GEMINI_MODELS || '').split(',').map(norm).filter(Boolean);
+    const rawOrder = [norm(envPreferred), ...envList, ...GEMINI_MODELS.map(norm)].filter(Boolean);
+    const seen = new Set();
+    const tryOrder = rawOrder.filter(m => { if (seen.has(m)) return false; seen.add(m); return !isDeadModel(m); });
     if (!tryOrder.length) tryOrder.push(...GEMINI_MODELS);
-    console.log(`🤖 Gemini tryOrder (3.x only, dead filtered, deduped): ${tryOrder.join(' -> ')}`);
+    console.log(`🤖 Gemini tryOrder (3.x only, dead filtered, deduped, lowercased): ${tryOrder.join(' -> ')}`);
 
     let rawText = null;
     let usedModel = null;
