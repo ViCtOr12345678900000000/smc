@@ -13,7 +13,8 @@ import { getCandles } from './services/marketData.js';
 import { runSMCEngine } from './engine/index.js';
 import { checkAndAlert } from './services/alerts.js';
 import { addTrade } from './services/history.js';
-import { startTwelveDataWS, onPriceTick } from './services/twelvedataWS.js';
+// INTEGRATED v6: TwelveData WS deleted -> Binance WS + Yahoo polling
+import { startPriceWS, onPriceTick } from './services/priceWS.js';
 import { getSettings } from './services/settings.js';
 import { generateSignal } from './services/signalEngine.js';
 import { renderChartImage } from './services/chartImage.js';
@@ -329,5 +330,5 @@ setInterval(async () => {
 const PORT = process.env.PORT || 3001;
 server.listen(PORT, () => {
   console.log(`✅ SMC Backend on http://localhost:${PORT} | Gemini 3.5 Flash Lite`);
-  startTwelveDataWS();
+  startPriceWS();
 });

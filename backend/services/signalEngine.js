@@ -26,6 +26,9 @@ function localFallbackSignal(sym, engine, currentPrice, dec, reason) {
     reason,
     aiExplanation: reason,
     reasoningFor: null, reasoningAgainst: null, missingConditions: [],
+    // INTEGRATED v2 — NEW PROMPT: keep shape stable even on fallback, so frontend never breaks
+    smcEvidence: [],
+    priceActionEvidence: [],
     entryModel: null, finalDecision: null,
     invalidation: null,
     reactionZones: engine.orderBlocks || [],
@@ -83,6 +86,8 @@ export async function generateSignal(symbol, tf = '1H', opts = {}) {
       timestamp: new Date().toISOString(), source: 'gemini-off-hold',
       alertType: 'NO ALERT', alertReason: '', reactionZones: [], activeZone: null,
       geminiMTF: null, geminiSMC: null, geminiSR: null,
+      smcEvidence: [],
+      priceActionEvidence: [],
       score20: 0, grade: 'C', score: { total: 0, grade: 'C', label: 'Hold' },
       live: true,
     };
@@ -176,6 +181,9 @@ export async function generateSignal(symbol, tf = '1H', opts = {}) {
     aiExplanation: ai.aiExplanation || '',
     reasoningFor: ai.reasoningFor || null,
     reasoningAgainst: ai.reasoningAgainst || null,
+    // INTEGRATED v2 — NEW PROMPT: pass SMC + PA evidence through, or QualityScore shows nothing
+    smcEvidence: ai.smcEvidence || [],
+    priceActionEvidence: ai.priceActionEvidence || [],
     missingConditions: ai.missingConditions || [],
     entryModel: ai.entryModel || null,
     finalDecision: ai.finalDecision || null,

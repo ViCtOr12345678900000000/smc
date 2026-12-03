@@ -1,4 +1,4 @@
-export default function QualityScore({ q, score20, scoreBreakdown }) {
+export default function QualityScore({ q, score20, scoreBreakdown, smcEvidence, priceActionEvidence }) {
   // INTEGRATED: Gemini-first. score20 + scoreBreakdown are the decider.
   // q = old engine breakdown, fallback only for very old cached data.
   const breakdown = scoreBreakdown || null;
@@ -39,6 +39,28 @@ export default function QualityScore({ q, score20, scoreBreakdown }) {
           {items.map(([l, v]) => (
             <div key={l} className="flex items-center gap-3"><span className="w-[160px] text-[12px] text-zinc-500">{l}</span><div className="flex-1 h-1.5 bg-zinc-100 rounded-full overflow-hidden"><div className="h-full bg-black" style={{ width: `${(v || 0) / 2 * 100}%` }} /></div><span className="text-[12px] text-zinc-900 font-medium w-6 text-right tabular">{v || 0}/2</span></div>
           ))}
+        </div>
+      )}
+
+      {/* INTEGRATED v2 — NEW PROMPT: SMC (WHERE) + Price Action (WHAT) evidence */}
+      {(smcEvidence?.length > 0 || priceActionEvidence?.length > 0) && (
+        <div className="grid md:grid-cols-2 gap-3 mt-5">
+          {smcEvidence?.length > 0 && (
+            <div className="bg-zinc-50 border border-zinc-200 rounded-lg p-3">
+              <div className="text-[12px] font-semibold text-violet-700 mb-2">🏛 SMC Evidence — WHERE</div>
+              <ul className="text-[12px] text-zinc-700 space-y-1">
+                {smcEvidence.map((e, i) => <li key={i}>• {e}</li>)}
+              </ul>
+            </div>
+          )}
+          {priceActionEvidence?.length > 0 && (
+            <div className="bg-zinc-50 border border-zinc-200 rounded-lg p-3">
+              <div className="text-[12px] font-semibold text-emerald-700 mb-2">🕯 Price Action — WHAT</div>
+              <ul className="text-[12px] text-zinc-700 space-y-1">
+                {priceActionEvidence.map((e, i) => <li key={i}>• {e}</li>)}
+              </ul>
+            </div>
+          )}
         </div>
       )}
     </div>

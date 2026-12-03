@@ -5,6 +5,33 @@ import { createChart, ColorType } from 'lightweight-charts';
 const API = import.meta.env.VITE_API_URL || '';
 const DECIMALS = { XAUUSD: 2, XAGUSD: 2, BTCUSD: 0, ETHUSD: 2, EURUSD: 5, GBPUSD: 5, USDJPY: 3 };
 
+// INTEGRATED: New chart TFs — 15m + H2 + H3 added as VIEW ONLY.
+// AI decision still uses MIN 30m (see gemini.js §15). These buttons only change what YOU see,
+// they do NOT change what Gemini scores on. Do NOT pass 15m to /api/signal.
+const TF_OPTIONS = [
+  { label: '15m', value: '15m' },
+  { label: '30m', value: '30m' },
+  { label: '1H', value: '1H' },
+  { label: '2H', value: '2H' },
+  { label: '3H', value: '3H' },
+  { label: '4H', value: '4H' },
+  { label: '1D', value: '1D' },
+];
+// Backend / TwelveData expects lowercase h for hours in some routes, uppercase in others.
+// Normalise: keep what the parent passed for API, but accept both '2h' / '2H'.
+function normalizeTf(tf) {
+  const t = String(tf || '30m').toLowerCase();
+  if (t === '15m') return '15m';
+  if (t === '30m') return '30m';
+  if (t === '1h') return '1H';
+  if (t === '2h') return '2H';
+  if (t === '3h') return '3H';
+  if (t === '4h') return '4H';
+  if (t === '1d') return '1D';
+  if (t === '1w') return '1W';
+  return tf;
+}
+
 function fmt(symbol, price) {
   if (price === null || price === undefined || isNaN(Number(price))) return '—';
   return Number(price).toFixed(DECIMALS[symbol] ?? 2);
@@ -15,7 +42,7 @@ function toSeconds(t) {
   return n > 1e11 ? Math.floor(n / 1000) : Math.floor(n);
 }
 
-export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis }) {
+export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis, onTfChange }) {
   const containerRef = useRef(null);
   const chartRef = useRef(null);
   const seriesRef = useRef(null);
@@ -28,10 +55,26 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis }) 
   const [polledCandles, setPolledCandles] = useState([]);
   const [liveTick, setLiveTick] = useState(null);
 
+  // INTEGRATED: Local TF override so the buttons work even if parent doesn't control tf yet.
+  // If parent passes onTfChange, we call it too so parent stays in sync.
+  const [localTf, setLocalTf] = useState(null);
+  const effectiveTfRaw = localTf || tf || '30m';
+  const effectiveTf = normalizeTf(effectiveTfRaw);
+  const setTf = (next) => {
+    const n = normalizeTf(next);
+    setLocalTf(n);
+    setPolledCandles([]);
+    setKeptCandles([]);
+    lastCandleKey.current = '';
+    lastLevelsKey.current = '';
+    fittedRef.current = false;
+    if (onTfChange) onTfChange(n);
+  };
+
   const isLegitTrade = analysis?.status === 'CONFIRMED' || analysis?.status === 'TESTING';
-  const labelTF = (analysis?.tf || tf || '30m').toUpperCase();
+  const labelTF = (analysis?.tf || effectiveTf || '30m').toUpperCase();
   const symbolTfKey = `${symbol}:${labelTF}`;
-  const isVision = analysis?.source === 'gemini-decider-vision' || !!analysis?.geminiMTF || !!analysis?.geminiSR;
+  const isVision = analysis?.source === 'gemini-decider-vision' || analysis?.source === 'gemini-decider-vision-v2-smc-pa' || !!analysis?.geminiMTF || !!analysis?.geminiSR;
 
   // --- ENTRY HUD values — always from CONFIRMED / TESTING, never from WAITING ---
   const entry = isLegitTrade ? Number(analysis?.entry) || null : null;
@@ -45,14 +88,11 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis }) 
 
   const goToEntry = () => {
     if (!chartRef.current || !entry) return;
-    // Scroll price scale so entry is centred — works even if entry is far off-screen
     try {
       chartRef.current.priceScale('right').applyOptions({ autoScale: false });
       chartRef.current.timeScale().scrollToPosition(5, false);
-      // Force visible range around entry by setting price scale via chart options trick: fit + scroll
       const s = seriesRef.current;
       if (s) {
-        // lightweight-charts has no direct setVisiblePriceRange, so we use applyOptions on scale margins + fit
         chartRef.current.timeScale().fitContent();
       }
     } catch {}
@@ -102,7 +142,7 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis }) 
     let dead = false;
     const load = async () => {
       try {
-        const res = await fetch(`${API}/api/candles/${symbol}?tf=${tf}`);
+        const res = await fetch(`${API}/api/candles/${symbol}?tf=${effectiveTf}`);
         const data = await res.json();
         if (dead || !Array.isArray(data) || !data.length) return;
         const mapped = data.map(c => ({
@@ -118,7 +158,7 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis }) 
     load();
     const t = setInterval(load, 15000);
     return () => { dead = true; clearInterval(t); };
-  }, [symbol, tf]);
+  }, [symbol, effectiveTf]);
 
   useEffect(() => {
     const t = setInterval(async () => {
@@ -179,7 +219,6 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis }) 
       const line = seriesRef.current.createPriceLine({ price, color, lineWidth, lineStyle, axisLabelVisible: true, title });
       priceLinesRef.current.push(line);
     };
-    // INTEGRATED: ENTRY is now the loudest line — solid, width 2, yellow. Was thin dashed, easy to miss.
     if (legit) {
       if (analysis?.entry) add(analysis.entry, `★ ENTRY ${direction || ''} @ ${fmt(symbol, analysis.entry)}`, '#F59E0B', 0, 2);
       if (analysis?.sl) add(analysis.sl, `SL @ ${fmt(symbol, analysis.sl)}`, '#F43F5E', 2, 1);
@@ -259,6 +298,21 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis }) 
             </span>
           )}
         </div>
+        {/* INTEGRATED: TF switcher — 15m / 30m / 1H / 2H / 3H / 4H / 1D */}
+        <div className="flex gap-1 text-[12px]">
+          {TF_OPTIONS.map(opt => {
+            const active = normalizeTf(opt.value) === effectiveTf;
+            return (
+              <button
+                key={opt.value}
+                onClick={() => setTf(opt.value)}
+                className={`px-2.5 py-1 rounded-md border ${active ? 'bg-white text-black border-white font-semibold' : 'border-[#23262D] text-zinc-400 hover:text-white'}`}
+              >
+                {opt.label}
+              </button>
+            );
+          })}
+        </div>
         <div className="flex gap-1.5 text-[12px] text-zinc-400">
           <span className="px-2 py-1 border border-[#23262D] rounded-md">Gemini Zones</span>
           <span className="px-2 py-1 border border-[#23262D] rounded-md">Gemini SR</span>
@@ -291,10 +345,9 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis }) 
         {isLoading && (
           <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-[#0B0D10]/80 pointer-events-none">
             <div className="w-6 h-6 border-2 border-zinc-700 border-t-emerald-400 rounded-full animate-spin" />
-            <span className="text-[12px] text-zinc-500">Loading {symbol} {tf} chart...</span>
+            <span className="text-[12px] text-zinc-500">Loading {symbol} {effectiveTf} chart...</span>
           </div>
         )}
-        {/* Floating entry badge — stays visible even when you scroll the chart */}
         {entry && (
           <div className="absolute top-3 left-3 pointer-events-none bg-[#F59E0B] text-black text-[12px] font-bold px-2.5 py-1.5 rounded shadow-lg">
             ★ ENTRY {direction} @ {fmt(symbol, entry)}
@@ -309,6 +362,7 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis }) 
         <span><i className="text-blue-400">■</i> Gemini Support</span>
         <span><i className="text-pink-400">■</i> Gemini Resistance</span>
         <span>White = Active Zone Gemini is watching</span>
+        <span className="ml-auto text-zinc-600">Chart TF is view-only — AI decides on 30m+</span>
       </div>
     </div>
   );

@@ -1,17 +1,22 @@
-import 'dotenv/config';
 import axios from 'axios';
 
-const API_KEY = process.env.TWELVE_DATA_KEY;
+// INTEGRATED v6: Binance + Yahoo ONLY. TwelveData REMOVED.
+// - TwelveData fallback deleted — no more TWELVE_DATA_KEY, no more credit burn.
+// - Binance: BTC/ETH/EUR/GBP/XAU (PAXG proxy for gold)
+// - Yahoo: USDJPY (Binance has no JPY) + XAGUSD (Binance has no silver) + fallback for all
+// - Added: 15m, 2H, 3H for Binance + Yahoo + chart TF switcher
+
 const cache = new Map();
 const lastGood = new Map();
 const inflight = new Map();
-const CACHE_TTL = 900000; // 15 min — stops hammering any API
+const CACHE_TTL = 90000; // 90s — Binance/Yahoo are free, no need for 15-min stale cache
 let lastCallTime = 0;
 let queue = Promise.resolve();
 
 function queuedCall(fn) {
   const run = queue.then(async () => {
-    const wait = Math.max(0, 2000 - (Date.now() - lastCallTime));
+    // Binance/Yahoo are free — only 250ms throttle to avoid bursts, was 2000ms for TwelveData paid API
+    const wait = Math.max(0, 250 - (Date.now() - lastCallTime));
     if (wait > 0) await new Promise(r => setTimeout(r, wait));
     lastCallTime = Date.now();
     return fn();
@@ -20,32 +25,33 @@ function queuedCall(fn) {
   return run;
 }
 
-const PAID_ONLY = ['XAG/USD', 'XAGUSD'];
-function toTDSymbol(symbol) {
-  const s = symbol.toUpperCase();
-  if (s.includes('/')) return s;
-  if (s === 'XAUUSD') return 'XAU/USD';
-  if (s === 'XAGUSD') return 'XAG/USD';
-  if (s.length === 6) return `${s.slice(0, 3)}/${s.slice(3)}`;
-  return s;
-}
-function toTDInterval(tf) {
-  const t = String(tf).toLowerCase().trim();
-  const map = { '15m': '15min', '15min': '15min', '5m': '5min', '5min': '5min', '1m': '1min', '1min': '1min', '30m': '30min', '30min': '30min', '1h': '1h', '60m': '1h', '1hour': '1h', '4h': '4h', '4hour': '4h', '1d': '1day', '1day': '1day', 'daily': '1day', '1w': '1week', '1week': '1week', 'weekly': '1week' };
-  return map[t] || t;
+function normalizeTf(tf) {
+  return String(tf || '30m').toLowerCase().trim();
 }
 
-// BINANCE FIRST — free, unlimited, 0 Twelve Data credits
+// BINANCE
 const BINANCE_MAP = {
   BTCUSD: 'BTCUSDT',
   ETHUSD: 'ETHUSDT',
   EURUSD: 'EURUSDT',
   GBPUSD: 'GBPUSDT',
   XAUUSD: 'PAXGUSDT', // gold proxy — will differ slightly from spot XAUUSD, expected
+  // XAGUSD + USDJPY have no Binance pair — Yahoo handles them below
 };
 function toBinanceInterval(tf) {
-  const t = String(tf).toLowerCase().trim();
-  const map = { '15m': '15m', '15min': '15m', '5m': '5m', '5min': '5m', '1m': '1m', '1min': '1m', '30m': '30m', '30min': '30m', '1h': '1h', '60m': '1h', '1hour': '1h', '4h': '4h', '4hour': '4h', '1d': '1d', '1day': '1d', 'daily': '1d', '1w': '1w', '1week': '1w', 'weekly': '1w' };
+  const t = normalizeTf(tf);
+  const map = {
+    '1m': '1m', '1min': '1m',
+    '5m': '5m', '5min': '5m',
+    '15m': '15m', '15min': '15m',
+    '30m': '30m', '30min': '30m',
+    '1h': '1h', '60m': '1h', '1hour': '1h',
+    '2h': '2h', '2hour': '2h',
+    '3h': '3h', '3hour': '3h',
+    '4h': '4h', '4hour': '4h',
+    '1d': '1d', '1day': '1d', 'daily': '1d',
+    '1w': '1w', '1week': '1w', 'weekly': '1w',
+  };
   return map[t] || '1h';
 }
 async function getBinanceCandles(symbol, tf, outputsize) {
@@ -64,17 +70,62 @@ async function getBinanceCandles(symbol, tf, outputsize) {
   }));
 }
 
-// YAHOO FOR USDJPY — Binance has NO JPY pair, so Yahoo fills it. Free, no key, 0 Twelve Data credits.
+// YAHOO — USDJPY + XAGUSD + fallback for everything
+function toYahooSymbol(symbol) {
+  const s = symbol.toUpperCase();
+  const map = {
+    USDJPY: 'USDJPY=X',
+    XAGUSD: 'SI=F', // Silver futures — closest Yahoo proxy for XAGUSD
+    XAUUSD: 'GC=F', // Gold futures — fallback if Binance PAXG fails
+    EURUSD: 'EURUSD=X',
+    GBPUSD: 'GBPUSD=X',
+    BTCUSD: 'BTC-USD',
+    ETHUSD: 'ETH-USD',
+  };
+  return map[s] || `${s}=X`;
+}
 function toYahooInterval(tf) {
-  const t = String(tf).toLowerCase().trim();
-  const map = { '30m': '30m', '30min': '30m', '1h': '60m', '60m': '60m', '1hour': '60m', '4h': '240m', '4hour': '240m', '1d': '1d', '1day': '1d', 'daily': '1d', '1w': '1wk', '1week': '1wk', 'weekly': '1wk' };
+  const t = normalizeTf(tf);
+  // Yahoo supports: 1m, 2m, 5m, 15m, 30m, 60m, 90m, 1h, 1d, 5d, 1wk, 1mo
+  // No native 2h/3h/4h — use 60m/90m and aggregate? Yahoo 90m is closest, but 60m is cleaner.
+  // We fetch 60m and aggregate to 2h/3h/4h in code below.
+  const map = {
+    '1m': '1m', '1min': '1m',
+    '5m': '5m', '5min': '5m',
+    '15m': '15m', '15min': '15m',
+    '30m': '30m', '30min': '30m',
+    '1h': '60m', '60m': '60m', '1hour': '60m',
+    '2h': '60m', '2hour': '60m',
+    '3h': '60m', '3hour': '60m',
+    '4h': '60m', '4hour': '60m',
+    '1d': '1d', '1day': '1d', 'daily': '1d',
+    '1w': '1wk', '1week': '1wk', 'weekly': '1wk',
+  };
   return map[t] || '60m';
 }
+function aggregateCandles(candles, per) {
+  if (per <= 1 || !candles?.length) return candles;
+  const out = [];
+  for (let i = 0; i < candles.length; i += per) {
+    const chunk = candles.slice(i, i + per);
+    if (!chunk.length) continue;
+    out.push({
+      time: chunk[0].time,
+      open: chunk[0].open,
+      high: Math.max(...chunk.map(c => c.high)),
+      low: Math.min(...chunk.map(c => c.low)),
+      close: chunk[chunk.length - 1].close,
+      volume: chunk.reduce((a, c) => a + (c.volume || 0), 0),
+    });
+  }
+  return out;
+}
 async function getYahooCandles(symbol, tf, outputsize) {
-  if (symbol.toUpperCase() !== 'USDJPY') return null;
   const interval = toYahooInterval(tf);
-  const range = interval === '1d' ? '6mo' : interval === '1wk' ? '2y' : '5d';
-  const res = await axios.get('https://query1.finance.yahoo.com/v8/finance/chart/USDJPY=X', {
+  const t = normalizeTf(tf);
+  // Yahoo range limits: intraday (<=60m) max 60d, daily max 5y
+  const range = t === '1d' ? '6mo' : t === '1w' || t === '1week' ? '2y' : '60d';
+  const res = await axios.get(`https://query1.finance.yahoo.com/v8/finance/chart/${toYahooSymbol(symbol)}`, {
     params: { interval, range },
     timeout: 10000,
     headers: { 'User-Agent': 'Mozilla/5.0' },
@@ -88,63 +139,43 @@ async function getYahooCandles(symbol, tf, outputsize) {
     if (q.close[i] == null) continue;
     out.push({ time: ts[i] * 1000, open: q.open[i], high: q.high[i], low: q.low[i], close: q.close[i], volume: q.volume[i] || 0 });
   }
-  return out.slice(-outputsize);
-}
-
-async function getTwelveDataCandles(tdSymbol, interval, size) {
-  if (!API_KEY) throw new Error('TWELVE_DATA_KEY missing');
-  const res = await axios.get('https://api.twelvedata.com/time_series', {
-    params: { symbol: tdSymbol, interval, outputsize: size, apikey: API_KEY, format: 'JSON' },
-    timeout: 15000,
-  });
-  if (res.data.status === 'error' || res.data.code) throw new Error(res.data.message || `TwelveData ${res.data.code}`);
-  const values = res.data.values || [];
-  return values.reverse().map(v => ({
-    time: new Date(v.datetime).getTime(),
-    open: parseFloat(v.open), high: parseFloat(v.high), low: parseFloat(v.low),
-    close: parseFloat(v.close), volume: parseFloat(v.volume || 0),
-  }));
+  // Aggregate 60m -> 2h / 3h / 4h for Yahoo (it has no native 2h/3h)
+  let aggregated = out;
+  if (t === '2h' || t === '2hour') aggregated = aggregateCandles(out, 2);
+  if (t === '3h' || t === '3hour') aggregated = aggregateCandles(out, 3);
+  if (t === '4h' || t === '4hour') aggregated = aggregateCandles(out, 4);
+  return aggregated.slice(-outputsize);
 }
 
 export async function getCandles(symbol, tf = '30m', outputsize = 100) {
-  const tdSymbol = toTDSymbol(symbol);
-  const interval = toTDInterval(tf);
-  const size = interval === '1h' || interval === '4h' ? Math.min(outputsize, 100) : outputsize;
-  const key = `${tdSymbol}-${interval}-${size}`;
+  const key = `${symbol.toUpperCase()}-${normalizeTf(tf)}-${outputsize}`;
   const cached = cache.get(key);
   if (cached && Date.now() - cached.time < CACHE_TTL) return cached.data;
   if (inflight.has(key)) return inflight.get(key);
   const promise = queuedCall(async () => {
     try {
       // 1. BINANCE — BTC/ETH/EUR/GBP/XAU
-      const binance = await getBinanceCandles(symbol, tf, size).catch(() => null);
+      const binance = await getBinanceCandles(symbol, tf, outputsize).catch(() => null);
       if (binance?.length) {
         cache.set(key, { time: Date.now(), data: binance });
         lastGood.set(key, binance);
         return binance;
       }
-      // 2. YAHOO — USDJPY only
-      const yahoo = await getYahooCandles(symbol, tf, size).catch(() => null);
+      // 2. YAHOO — USDJPY, XAGUSD, + fallback for all
+      const yahoo = await getYahooCandles(symbol, tf, outputsize).catch((e) => { console.log(`Yahoo ${symbol} ${tf} failed:`, e.message); return null; });
       if (yahoo?.length) {
         cache.set(key, { time: Date.now(), data: yahoo });
         lastGood.set(key, yahoo);
         return yahoo;
       }
-      // 3. XAGUSD paid-only — don't burn a call
-      if (PAID_ONLY.includes(tdSymbol)) {
-        if (lastGood.has(key)) return lastGood.get(key);
-        if (cached) return cached.data;
-        return [];
-      }
-      // 4. TWELVE DATA — LAST RESORT ONLY, if Binance + Yahoo both fail
-      const candles = await getTwelveDataCandles(tdSymbol, interval, size);
-      cache.set(key, { time: Date.now(), data: candles });
-      lastGood.set(key, candles);
-      return candles;
+      // 3. Last good cache — never return empty if we have history
+      if (lastGood.has(key)) return lastGood.get(key);
+      if (cached) return cached.data;
+      return [];
     } catch (e) {
       if (lastGood.has(key)) return lastGood.get(key);
       if (cached) return cached.data;
-      console.error(`getCandles ${symbol} (${tdSymbol}):`, e.message);
+      console.error(`getCandles ${symbol}:`, e.message);
       return [];
     } finally {
       inflight.delete(key);
