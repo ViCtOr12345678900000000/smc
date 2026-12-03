@@ -21,13 +21,27 @@ function shortLiquidity(d) {
   return '—';
 }
 
+// SINGLE RULE FOR DIRECTION — same rule as App.jsx / Tracker / History / backend
+// Backend now sends side: BUY/SELL, but old / Gemini data may still send Bullish/Bearish/BUY/SELL.
+// Normalise ALL of them to LONG/SHORT here, so Scanner never passes a wrong direction to App.jsx.
+function signalSideFrom(d) {
+  const v = String(d?.side || d?.direction || d?.finalDecision || d?.bias || d?.htfBias || '').toLowerCase();
+  if (v.includes('buy') || v.includes('bull') || v.includes('long')) return 'LONG';
+  if (v.includes('sell') || v.includes('bear') || v.includes('short')) return 'SHORT';
+  return null;
+}
+
 function mapRow(d) {
   const mtf = d.geminiMTF || d.mtf || {};
   const smc = d.geminiSMC || {};
   const biasRaw = d.bias || d.htfBias || mtf['4H']?.direction || mtf['4H']?.trend || mtf['1H']?.direction || mtf.trend || d.direction || 'Neutral';
+  const side = signalSideFrom(d);
+  const direction = side === 'LONG' ? 'BUY' : side === 'SHORT' ? 'SELL' : d.direction;
   return {
     symbol: d.symbol,
     price: d.price ?? d.currentPrice,
+    side,
+    direction,
     bias4H: /bull/i.test(biasRaw) ? 'UPTREND' : /bear/i.test(biasRaw) ? 'DOWNTREND' : 'NEUTRAL',
     structure1H: smc.structure || smc.marketStructure || smc.trend || d.structure?.type || '—',
     liquidity: shortLiquidity(d),
@@ -44,7 +58,7 @@ function mapRow(d) {
     alertReason: d.alertReason || '',
     signalType: d.signalType || '',
     source: d.source || '',
-    engine: d,
+    engine: { ...d, side, direction },
   };
 }
 
