@@ -8,6 +8,7 @@ import backtestRouter from './routes/backtest.js';
 import historyRouter from './routes/history.js';
 import settingsRouter from './routes/settings.js';
 import optimizationRouter from './routes/optimization.js';
+import tradeReviewRouter from './routes/tradeReview.js';
 import { getCandles } from './services/marketData.js';
 import { runSMCEngine } from './engine/index.js';
 import { checkAndAlert } from './services/alerts.js';
@@ -39,7 +40,7 @@ const corsOptions = {
 };
 app.use(cors(corsOptions));
 app.options('*', cors(corsOptions));
-app.use(express.json());
+app.use(express.json({ limit: '10mb' }));
 
 const livePrices = new Map();
 const lastTickRun = new Map();
@@ -49,8 +50,6 @@ let scannerCache = null;
 let scannerCacheTime = 0;
 const SCANNER_TTL = 300000;
 
-// INTEGRATED FIX #2 + #1: Last CONFIRMED memory — scanner must not overwrite CONFIRMED with WAITING next cycle.
-// Key: symbol -> { signal, at }. TTL 4H, cleared when SL/TP hit or invalidated.
 const lastConfirmed = new Map();
 const CONFIRMED_TTL_MS = 4 * 60 * 60 * 1000;
 function isStillValidConfirmed(prev, currentPrice) {
@@ -58,7 +57,6 @@ function isStillValidConfirmed(prev, currentPrice) {
   if (Date.now() - prev.at > CONFIRMED_TTL_MS) return false;
   const s = prev.signal;
   if (!s?.entry || !s?.sl || !s?.tp1) return false;
-  // Invalidated if price hit SL or TP1
   const lo = Math.min(s.sl, s.tp1), hi = Math.max(s.sl, s.tp1);
   if (currentPrice < lo || currentPrice > hi) return false;
   if (s.invalidation && typeof s.invalidation === 'number') {
@@ -74,7 +72,6 @@ function applyConfirmedMemory(symbol, decided) {
   }
   const prev = lastConfirmed.get(symbol);
   if (prev && isStillValidConfirmed(prev, decided?.currentPrice ?? decided?.price)) {
-    // Return PREV confirmed, but with FRESH price so chart / stats don't look stale
     return { ...prev.signal, currentPrice: decided.currentPrice ?? decided.price, price: decided.price ?? decided.currentPrice, timestamp: decided.timestamp || new Date().toISOString(), _staleConfirmed: true, _liveStatus: decided.validatedStatus || decided.status };
   }
   if (prev) lastConfirmed.delete(symbol);
@@ -86,6 +83,7 @@ app.use('/api/analysis', analysisRouter);
 app.use('/api/backtest', backtestRouter);
 app.use('/api/history', historyRouter);
 app.use('/api/settings', settingsRouter);
+app.use(tradeReviewRouter);
 
 app.get('/health', (req, res) => res.json({ status: 'ok', model: 'gemini-3.5-flash-lite', time: new Date().toISOString() }));
 app.get('/api/health', (req, res) => res.json({ status: 'ok', model: 'gemini-3.5-flash-lite', time: new Date().toISOString() }));
@@ -100,15 +98,11 @@ app.get('/api/scanner', async (req, res) => {
     const results = [];
     for (const symbol of settings.symbols) {
       try {
-        // INTEGRATED: Pass prior CONFIRMED so Gemini judges the OPEN trade first (STILL VALID / INVALIDATED / EXPIRED)
-        // instead of inventing a new zone 1800 away. signalEngine -> gemini.js -> PRIOR_CONFIRMED in prompt.
         const decidedRaw = await generateSignal(symbol, '1H', { priorConfirmed: lastConfirmed.get(symbol)?.signal || null });
-        // INTEGRATED: Never lose CONFIRMED to WAITING
         const decided = applyConfirmedMemory(symbol, decidedRaw);
         results.push(decided);
       } catch (e) {
         console.error(`Scanner ${symbol}:`, e.message);
-        // INTEGRATED: On error, fall back to last CONFIRMED if still valid, else TESTING hold
         const prev = lastConfirmed.get(symbol);
         if (prev && isStillValidConfirmed(prev, livePrices.get(symbol))) {
           results.push({ ...prev.signal, currentPrice: livePrices.get(symbol), price: livePrices.get(symbol), _staleConfirmed: true });
@@ -130,7 +124,6 @@ app.get('/api/scanner', async (req, res) => {
 app.get('/api/signal/:symbol', async (req, res) => {
   try {
     const sym = req.params.symbol.toUpperCase();
-    // INTEGRATED: Same prior wiring for single-symbol endpoint
     const signalRaw = await generateSignal(sym, '1H', { priorConfirmed: lastConfirmed.get(sym)?.signal || null });
     const signal = applyConfirmedMemory(sym, signalRaw);
     res.json(signal);
@@ -220,14 +213,10 @@ globalThis.__broadcastAlert = (msg) => {
 
 async function runEngineFor(symbol, tf = '1H') {
   try {
-    // INTEGRATED: Same prior wiring for background / tick engine — this is the path that actually fires Telegram + History
     const decidedRaw = await generateSignal(symbol, '1H', { priorConfirmed: lastConfirmed.get(symbol)?.signal || null });
     const decided = applyConfirmedMemory(symbol, decidedRaw);
     const candles = await getCandles(symbol, tf, 100);
-    // INTEGRATED FIX: Was addTrade() on EVERY scan while CONFIRMED = duplicates in History.
-    // Now: only save if it's a NEW confirmed (not the stale one we are re-serving) and no open trade with same symbol+entry.
     if (decided.status === 'CONFIRMED' && decided.entry && !decided._staleConfirmed) {
-      // INTEGRATED: score20 must be saved, not validatedScore (/16). addTrade in history.js must also map it — see history route fix below.
       addTrade({ ...decided, score20: decided.score20 ?? 0, score: { total: decided.score20 ?? 0, grade: decided.grade || 'C', label: decided.finalDecision || '' }, id: `${symbol}-${decided.entry}-${Date.now()}` });
     }
     const alert = await checkAndAlert(decided);
