@@ -27,6 +27,10 @@ function isQuotaError(msg) {
   return m.includes('429') || m.includes('quota') || m.includes('exceeded') || m.includes('rate limit') || m.includes('resource exhausted') || m.includes('404') || m.includes('not found') || m.includes('no longer available');
 }
 
+// INTEGRATED FIX for 3.5+ 400: "GenerateContentRequest.model: unexpected model name format"
+// 1. Send full model path in body: models/gemini-3.5-flash-lite
+// 2. REMOVE temperature — deprecated/rejected for 3.5 / 3.6, causes 400
+// 3. Use thinkingConfig minimal for Flash-Lite (its default thinking level)
 async function callGemini(systemPrompt, userPrompt, chartB64 = null, model = GEMINI_MODELS[0]) {
   const key = process.env.GEMINI_API_KEY;
   if (!key) throw new Error('GEMINI_API_KEY missing in env — add it in Render > Environment');
@@ -38,9 +42,13 @@ async function callGemini(systemPrompt, userPrompt, chartB64 = null, model = GEM
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
+      model: `models/${model}`,
       system_instruction: { parts: [{ text: systemPrompt }] },
       contents: [{ parts }],
-      generationConfig: { temperature: 0.1, responseMimeType: 'application/json' },
+      generationConfig: {
+        responseMimeType: 'application/json',
+        thinkingConfig: { thinkingLevel: 'minimal' },
+      },
     }),
   });
   if (!res.ok) {
@@ -237,14 +245,13 @@ Rules:
 - If candles insufficient / unclear -> NO_TRADE / WAITING, never force a trade.
 `;
 
-    // INTEGRATED FIX: Build tryOrder from env + defaults, then STRIP dead models. If env still says 2.5-flash-lite, it is ignored.
+    // INTEGRATED FIX: Build tryOrder from env + defaults, then STRIP dead models + DEDUPE. If env still says 2.5-flash-lite, it is ignored.
     const envPreferred = opts.model || process.env.GEMINI_MODEL || '';
     const envList = (process.env.GEMINI_MODELS || '').split(',').map(s => s.trim()).filter(Boolean);
     const rawOrder = [envPreferred, ...envList, ...GEMINI_MODELS].filter(Boolean);
     const tryOrder = [...new Set(rawOrder)].filter(m => !isDeadModel(m));
-    // If env poisoned the whole list (all dead), fall back to live 3.x list
     if (!tryOrder.length) tryOrder.push(...GEMINI_MODELS);
-    console.log(`🤖 Gemini tryOrder (3.x only, dead filtered): ${tryOrder.join(' -> ')}`);
+    console.log(`🤖 Gemini tryOrder (3.x only, dead filtered, deduped): ${tryOrder.join(' -> ')}`);
 
     let rawText = null;
     let usedModel = null;
@@ -266,7 +273,6 @@ Rules:
       }
     }
     if (!rawText) {
-      // INTEGRATED FIX: Throw ALL errors, not just last dead-model 404 — so logs show if 3.5 failed for quota vs 404
       throw lastError ? new Error(`All Gemini models failed [${tryOrder.join(', ')}] — ${allErrors.join(' | ')}`) : new Error('All Gemini models failed');
     }
 
