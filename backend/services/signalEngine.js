@@ -4,10 +4,6 @@ import { runSMCEngine } from '../engine/index.js';
 import { interpretWithGemini } from './gemini.js';
 import { getSettings } from './settings.js';
 
-// ===== SPLIT GEMINI KEYS =====
-// Decider / signals = GEMINI_API_KEY_SIGNALS
-// Chart / scanner = GEMINI_API_KEY_SCANNER
-// Fallback to old GEMINI_API_KEY
 export function keyFor(purpose) {
   if (purpose === 'scanner') return process.env.GEMINI_API_KEY_SCANNER || process.env.GEMINI_API_KEY;
   if (purpose === 'signals') return process.env.GEMINI_API_KEY_SIGNALS || process.env.GEMINI_API_KEY;
@@ -20,10 +16,20 @@ function isQuotaError(e) {
   return msg.includes('429') || msg.includes('quota') || msg.includes('exceeded') || msg.includes('rate limit') || msg.includes('resource exhausted') || msg.includes('404') || msg.includes('not found') || msg.includes('no longer available');
 }
 
+// SINGLE RULE: Bullish/BUY/LONG -> BUY, Bearish/SELL/SHORT -> SELL, else null
+function toSide(v) {
+  const s = String(v || '').toLowerCase();
+  if (s.includes('buy') || s.includes('bull') || s.includes('long')) return 'BUY';
+  if (s.includes('sell') || s.includes('bear') || s.includes('short')) return 'SELL';
+  return null;
+}
+
 function localFallbackSignal(sym, engine, currentPrice, dec, reason) {
+  const side = toSide(engine.direction);
   return {
     symbol: sym,
-    direction: engine.direction === 'Bullish' ? 'BUY' : engine.direction === 'Bearish' ? 'SELL' : null,
+    side, // NEW
+    direction: side, // NEW: BUY/SELL only, never Bullish
     bias: engine.direction || 'Neutral',
     confidence: 0,
     status: 'TESTING',
@@ -84,7 +90,7 @@ export async function generateSignal(symbol, tf = '1H', opts = {}) {
 
   if (!settings.geminiEnabled) {
     return {
-      symbol: sym, direction: null, bias: engine.direction || 'Neutral',
+      symbol: sym, side: null, direction: null, bias: engine.direction || 'Neutral',
       confidence: 0, status: 'TESTING', validatedStatus: 'TESTING',
       entry: null, sl: null, tp1: null, tp2: null, rr: 0,
       reason: 'Gemini OFF — holding. No signal.',
@@ -101,17 +107,16 @@ export async function generateSignal(symbol, tf = '1H', opts = {}) {
 
   let ai = null;
   try {
-    // ===== SPLIT: decider uses SIGNALS key, passed down to gemini.js =====
-    // gemini.js must use opts.geminiKey if provided, else its own keyFor('signals')
     ai = await interpretWithGemini(engine, {
       settings,
       candles: { '30m': m30, '1H': h1, '4H': h4, '1D': d1, '1W': w1 },
       livePrice: currentPrice,
-      geminiKey: keyFor('signals'),      // <-- NEW
-      geminiKeyPurpose: 'signals',       // <-- NEW
+      geminiKey: keyFor('signals'),
+      geminiKeyPurpose: 'signals',
       priorConfirmed: priorConfirmed ? {
         symbol: priorConfirmed.symbol || sym,
-        direction: priorConfirmed.direction,
+        side: priorConfirmed.side || priorConfirmed.direction, // NEW
+        direction: priorConfirmed.side || priorConfirmed.direction,
         entry: priorConfirmed.entry,
         sl: priorConfirmed.sl,
         tp1: priorConfirmed.tp1,
@@ -127,7 +132,7 @@ export async function generateSignal(symbol, tf = '1H', opts = {}) {
   } catch (e) {
     console.log(`Gemini call failed for ${sym}: ${e.message} — using local fallback`);
     if (priorConfirmed?.entry) {
-      return { ...priorConfirmed, currentPrice: +currentPrice.toFixed(dec), price: +currentPrice.toFixed(dec), timestamp: new Date().toISOString(), _staleConfirmed: true, _liveStatus: 'TESTING', geminiError: e.message };
+      return { ...priorConfirmed, side: toSide(priorConfirmed.side || priorConfirmed.direction), direction: toSide(priorConfirmed.side || priorConfirmed.direction), currentPrice: +currentPrice.toFixed(dec), price: +currentPrice.toFixed(dec), timestamp: new Date().toISOString(), _staleConfirmed: true, _liveStatus: 'TESTING', geminiError: e.message };
     }
     return localFallbackSignal(sym, engine, currentPrice, dec, `Gemini failed: ${e.message}. Using local SMC engine.`);
   }
@@ -135,7 +140,7 @@ export async function generateSignal(symbol, tf = '1H', opts = {}) {
   if (!ai || ai.source === 'gemini-failed-hold' || (ai.geminiError && isQuotaError(ai.geminiError))) {
     console.log(`All Gemini models exhausted for ${sym} — using local engine fallback: ${ai?.geminiError || ''}`);
     if (priorConfirmed?.entry) {
-      return { ...priorConfirmed, currentPrice: +currentPrice.toFixed(dec), price: +currentPrice.toFixed(dec), timestamp: new Date().toISOString(), _staleConfirmed: true, _liveStatus: 'TESTING', geminiError: ai?.geminiError || 'Gemini unavailable' };
+      return { ...priorConfirmed, side: toSide(priorConfirmed.side || priorConfirmed.direction), direction: toSide(priorConfirmed.side || priorConfirmed.direction), currentPrice: +currentPrice.toFixed(dec), price: +currentPrice.toFixed(dec), timestamp: new Date().toISOString(), _staleConfirmed: true, _liveStatus: 'TESTING', geminiError: ai?.geminiError || 'Gemini unavailable' };
     }
     const isBrokenJson = /broken json|expected double-quoted|unexpected token/i.test(ai?.geminiError || '');
     const label = isBrokenJson ? 'Gemini returned broken JSON' : 'All Gemini models quota-exceeded';
@@ -161,14 +166,17 @@ export async function generateSignal(symbol, tf = '1H', opts = {}) {
   }
 
   const validatedStatus = ai.validatedStatus || 'TESTING';
-  const direction = ai.direction === 'Bullish' ? 'BUY' : ai.direction === 'Bearish' ? 'SELL' : null;
+  // NEW: side is truth, from ai.side first, then ai.direction, then ai.finalDecision
+  const side = toSide(ai.side || ai.direction || ai.finalDecision);
+  const direction = side; // BUY/SELL only
   const confidence = Math.round(((ai.score20 ?? 0) / 20) * 100);
   const isConfirmed = validatedStatus === 'CONFIRMED' && ai.entry != null && ai.sl != null && ai.tp1 != null;
 
   const signal = {
     symbol: sym,
-    direction: isConfirmed || validatedStatus === 'TESTING' ? direction : null,
-    bias: ai.direction || engine.direction || 'Neutral',
+    side, // NEW
+    direction, // NEW: BUY/SELL
+    bias: ai.direction || engine.direction || 'Neutral', // keep Bullish/Bearish here for bias display only
     confidence,
     status: validatedStatus,
     validatedStatus,
