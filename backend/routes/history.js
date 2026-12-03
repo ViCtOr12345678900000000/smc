@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { getHistory, updateTradeResult, getStats, deleteTrade, deleteDuplicates } from '../services/history.js';
+import { getHistory, addTrade, updateTradeResult, getStats, deleteTrade, deleteDuplicates } from '../services/history.js';
 const router = Router();
 
 // INTEGRATED: Normalize every trade to score20 + fix stats.
@@ -26,10 +26,37 @@ function calcStats(trades) {
     avgRR: closed.length ? totalRClosed / closed.length : 0,
   };
 }
+
 router.get('/', (req, res) => {
   const trades = getHistory().map(normalizeTrade);
   res.json({ trades, stats: calcStats(trades) });
 });
+
+// INTEGRATED: POST / — manual add, so a Telegram trade can be re-added after Render redeploy wipes history.json
+// Used by TradeTracker -> "+ Add Telegram Trade Manually"
+// NOTE: Must be BEFORE /:id routes? No — '/' is distinct from '/:id/close', so order here is safe.
+router.post('/', (req, res) => {
+  try {
+    const t = req.body;
+    if (!t?.symbol || t?.entry == null) return res.status(400).json({ error: 'symbol + entry required' });
+    // Prevent duplicate restore: same symbol + entry + sl already in history
+    const existing = getHistory().find(h => h.symbol === t.symbol && String(h.entry) === String(t.entry) && String(h.sl) === String(t.sl));
+    if (existing) return res.json({ ok: true, alreadyExists: true, trade: normalizeTrade(existing) });
+    const saved = addTrade({
+      ...t,
+      id: t.id || `${t.symbol}-${t.entry}-${Date.now()}`,
+      status: t.status || 'CONFIRMED',
+      validatedStatus: t.validatedStatus || 'CONFIRMED',
+      timestamp: t.timestamp || new Date().toISOString(),
+      source: t.source || 'manual-telegram-restore',
+    });
+    res.json({ ok: true, trade: saved ? normalizeTrade(saved) : normalizeTrade({ ...t }) });
+  } catch (e) {
+    console.error('Manual add trade:', e.message);
+    res.status(500).json({ error: e.message });
+  }
+});
+
 router.post('/:id/close', (req, res) => {
   const { result, exitPrice, pnlR } = req.body;
   res.json(updateTradeResult(req.params.id, result, exitPrice, pnlR) || { error: 'not found' });
