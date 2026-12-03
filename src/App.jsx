@@ -32,11 +32,22 @@ function scoreLabel(d) {
 }
 function geminiStatus(r) { return r?.validatedStatus || r?.status || 'WAITING'; }
 
+// SINGLE RULE FOR DIRECTION — fixes "everything shows SHORT"
+// Backend now sends side: BUY/SELL, but old trades / Gemini may still send Bullish/Bearish/BUY/SELL.
+// This normalises ALL of them to LONG/SHORT. Never checks direction === 'Bullish' alone.
+function signalSide(s) {
+  const v = String(s?.side || s?.direction || s?.finalDecision || s?.bias || '').toLowerCase();
+  if (v.includes('buy') || v.includes('bull') || v.includes('long') || v.includes('up')) return 'LONG';
+  if (v.includes('sell') || v.includes('bear') || v.includes('short') || v.includes('down')) return 'SHORT';
+  return 'SHORT';
+}
+
 export default function App() {
   const [page, setPage] = useState('overview');
   const [menuOpen, setMenuOpen] = useState(false);
   const [selected, setSelected] = useState({ symbol: 'XAUUSD', price: 2648 });
   const [tf, setTf] = useState('30m');
+  const [openSignal, setOpenSignal] = useState(null);
   const { data, loading, live } = useLiveAnalysis(selected.symbol, tf);
 
   const [scannerRows, setScannerRows] = useState([]);
@@ -325,20 +336,45 @@ export default function App() {
                   </div>
                 )}
                 {hasSignal && signals.map(s => (
-                  <div key={s.symbol} className="card p-4 sm:p-5 !border-[#1A1815] border-2">
-                    <div className="flex flex-wrap gap-2 justify-between"><div className="flex items-center gap-2 flex-wrap"><span className="font-serif font-semibold">{s.symbol}</span><Badge tone={s.direction === 'Bullish' ? 'green' : 'red'}>{s.direction === 'Bullish' ? 'LONG' : 'SHORT'}</Badge><Badge tone="green">{s.validatedStatus || s.status}</Badge>{s.srConfluence?.atSR && <Badge tone="amber">★ SR Confluence</Badge>}</div><span className="text-[11px] text-[#A8A094]">{s.source}</span></div>
+                  <button key={s.symbol} onClick={() => setOpenSignal(s)} className="card p-4 sm:p-5 !border-[#1A1815] border-2 text-left w-full block hover:shadow-md transition cursor-pointer">
+                    <div className="flex flex-wrap gap-2 justify-between"><div className="flex items-center gap-2 flex-wrap"><span className="font-serif font-semibold">{s.symbol}</span><Badge tone={signalSide(s) === 'LONG' ? 'green' : 'red'}>{signalSide(s)}</Badge><Badge tone="green">{s.validatedStatus || s.status}</Badge>{s.srConfluence?.atSR && <Badge tone="amber">★ SR Confluence</Badge>}</div><span className="text-[11px] text-[#A8A094]">{s.source}</span></div>
                     <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-4 text-[12px]"><div><p className="text-[#A8A094]">Entry</p><p className="font-mono font-semibold tabular mt-0.5">{fmt(s.symbol, s.entry)}</p></div><div><p className="text-[#A8A094]">SL</p><p className="font-mono font-semibold tabular mt-0.5">{fmt(s.symbol, s.sl)}</p></div><div><p className="text-[#A8A094]">TP1 / TP2</p><p className="font-mono font-semibold tabular mt-0.5">{fmt(s.symbol, s.tp1)} / {fmt(s.symbol, s.tp2)}</p></div><div><p className="text-[#A8A094]">R:R • Score</p><p className="font-mono font-semibold tabular mt-0.5">{s.rr}R • {scoreLabel(s)}</p></div></div>
-                    <p className="text-[13px] text-[#3A352E] mt-4 leading-relaxed">{s.aiExplanation || s.explanation}</p>
-                    {s.reasoningFor && <p className="text-[12px] text-[#5A7A5A] mt-2"><b>For:</b> {s.reasoningFor}</p>}
-                    {s.reasoningAgainst && <p className="text-[12px] text-[#8E3B3B] mt-1"><b>Against:</b> {s.reasoningAgainst}</p>}
-                    {s.invalidation && <p className="text-[12px] text-[#6B655A] mt-1"><b>Invalidation:</b> {s.invalidation}</p>}
-                    {s.finalDecision && <p className="text-[12px] font-semibold mt-1">Final Decision: {s.finalDecision} • Model: {s.entryModel || '—'}</p>}
-                    {s.activeZone && <p className="text-[12px] mt-1"><b>Zone:</b> {s.activeZone.name} ({s.activeZone.id}) • {s.signalType || ''}</p>}
-                    {s.scoreBreakdown && <p className="text-[11px] text-[#A8A094] mt-1 tabular">Breakdown: {Object.entries(s.scoreBreakdown).map(([k, v]) => `${k}:${v}`).join(' • ')}</p>}
-                    <p className="text-[11px] text-[#A98A4A] mt-2">{s.riskNote}</p>
-                    <p className="text-[11px] text-[#A8A094] mt-1">Analysis only, not a recommendation.</p>
-                  </div>
+                    <p className="text-[13px] text-[#3A352E] mt-4 leading-relaxed line-clamp-2 break-words">{s.aiExplanation || s.explanation}</p>
+                    <p className="text-[12px] text-[#A98A4A] mt-2">Tap for full analysis →</p>
+                  </button>
                 ))}
+                {openSignal && (
+                  <>
+                    <div className="fixed inset-0 bg-black/40 z-50" onClick={() => setOpenSignal(null)} />
+                    <div className="fixed inset-x-3 top-[5vh] bottom-[5vh] sm:left-1/2 sm:-translate-x-1/2 sm:w-[640px] bg-white z-50 rounded-2xl flex flex-col overflow-hidden shadow-2xl">
+                      <div className="flex justify-between items-center p-4 border-b border-[#E8E0D3]">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-serif font-semibold text-[16px]">{openSignal.symbol}</span>
+                          <Badge tone={signalSide(openSignal) === 'LONG' ? 'green' : 'red'}>{signalSide(openSignal)}</Badge>
+                          <Badge tone="green">{openSignal.validatedStatus || openSignal.status}</Badge>
+                        </div>
+                        <button onClick={() => setOpenSignal(null)} className="p-2 rounded-full hover:bg-[#FAF7F2]"><X size={18} /></button>
+                      </div>
+                      <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-3 break-words">
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-[12px]">
+                          <div><p className="text-[#A8A094]">Entry</p><p className="font-mono font-semibold tabular">{fmt(openSignal.symbol, openSignal.entry)}</p></div>
+                          <div><p className="text-[#A8A094]">SL</p><p className="font-mono font-semibold tabular">{fmt(openSignal.symbol, openSignal.sl)}</p></div>
+                          <div><p className="text-[#A8A094]">TP1 / TP2</p><p className="font-mono font-semibold tabular">{fmt(openSignal.symbol, openSignal.tp1)} / {fmt(openSignal.symbol, openSignal.tp2)}</p></div>
+                          <div><p className="text-[#A8A094]">R:R • Score</p><p className="font-mono font-semibold tabular">{openSignal.rr}R • {scoreLabel(openSignal)}</p></div>
+                        </div>
+                        <p className="text-[13px] text-[#3A352E] leading-relaxed whitespace-pre-wrap break-words">{openSignal.aiExplanation || openSignal.explanation}</p>
+                        {openSignal.reasoningFor && <p className="text-[12px] text-[#5A7A5A]"><b>For:</b> {openSignal.reasoningFor}</p>}
+                        {openSignal.reasoningAgainst && <p className="text-[12px] text-[#8E3B3B]"><b>Against:</b> {openSignal.reasoningAgainst}</p>}
+                        {openSignal.invalidation && <p className="text-[12px] text-[#6B655A]"><b>Invalidation:</b> {openSignal.invalidation}</p>}
+                        {openSignal.finalDecision && <p className="text-[12px] font-semibold">Final Decision: {openSignal.finalDecision} • Model: {openSignal.entryModel || '—'}</p>}
+                        {openSignal.activeZone && <p className="text-[12px]"><b>Zone:</b> {openSignal.activeZone.name} ({openSignal.activeZone.id}) • {openSignal.signalType || ''}</p>}
+                        {openSignal.scoreBreakdown && <p className="text-[11px] text-[#A8A094] tabular">Breakdown: {Object.entries(openSignal.scoreBreakdown).map(([k, v]) => `${k}:${v}`).join(' • ')}</p>}
+                        <p className="text-[11px] text-[#A98A4A]">{openSignal.riskNote}</p>
+                        <p className="text-[11px] text-[#A8A094]">Analysis only, not a recommendation.</p>
+                      </div>
+                    </div>
+                  </>
+                )}
               </div>
               <div className="space-y-4">
                 {liveData && <QualityScore q={liveData?.score} score20={liveData?.score20} scoreBreakdown={liveData?.scoreBreakdown} />}
