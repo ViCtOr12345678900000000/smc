@@ -13,12 +13,10 @@ import { getCandles } from './services/marketData.js';
 import { runSMCEngine } from './engine/index.js';
 import { checkAndAlert } from './services/alerts.js';
 import { addTrade } from './services/history.js';
-// INTEGRATED v6: TwelveData WS deleted -> Binance WS + Yahoo polling
 import { startPriceWS, onPriceTick } from './services/priceWS.js';
 import { getSettings } from './services/settings.js';
 import { generateSignal } from './services/signalEngine.js';
 import { renderChartImage } from './services/chartImage.js';
-// INTEGRATED: Upstash persistence
 import { saveConfirmed, loadConfirmed, clearConfirmed, loadAlerts, saveScanner, loadScanner } from './services/persist.js';
 
 const app = express();
@@ -45,19 +43,26 @@ app.use(cors(corsOptions));
 app.options(/.*/, cors(corsOptions));
 app.use(express.json({ limit: '10mb' }));
 
-// INTEGRATED FIX: health FIRST, before any router can swallow it.
-// Render + frontend both hit these. Must return 200 even if a router below crashes.
 app.get('/', (req, res) => res.json({ status: 'ok', service: 'smc-backend', time: new Date().toISOString() }));
 app.get('/health', (req, res) => res.json({ status: 'ok', model: 'gemini-3.5-flash-lite', time: new Date().toISOString() }));
 app.get('/api/health', (req, res) => res.json({ status: 'ok', model: 'gemini-3.5-flash-lite', time: new Date().toISOString() }));
 
+// ===== SPLIT GEMINI KEYS =====
+// scanner/chart = GEMINI_API_KEY_SCANNER, signals/decider = GEMINI_API_KEY_SIGNALS
+// Falls back to old GEMINI_API_KEY so nothing breaks if only one is set.
+function keyFor(purpose) {
+  if (purpose === 'scanner') return process.env.GEMINI_API_KEY_SCANNER || process.env.GEMINI_API_KEY;
+  if (purpose === 'signals') return process.env.GEMINI_API_KEY_SIGNALS || process.env.GEMINI_API_KEY;
+  return process.env.GEMINI_API_KEY_SIGNALS || process.env.GEMINI_API_KEY_SCANNER || process.env.GEMINI_API_KEY;
+}
+
 const ASK_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.6-flash', 'gemini-3.8-flash'];
-async function askGemini(systemPrompt, userPrompt) {
-  const key = process.env.GEMINI_API_KEY;
-  if (!key) throw new Error('GEMINI_API_KEY missing in env');
+async function askGemini(systemPrompt, userPrompt, purpose = 'signals') {
+  const key = keyFor(purpose);
+  if (!key) throw new Error(`GEMINI key missing for ${purpose}`);
   const errors = [];
   for (const model of ASK_MODELS) {
-    try { 
+    try {
       const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
       const supportsThinking = !String(model).toLowerCase().includes('3.8');
       const buildBody = (withThinking) => ({
@@ -92,11 +97,11 @@ async function askGemini(systemPrompt, userPrompt) {
       return { text, model };
     } catch (e) {
       errors.push(e.message);
-      console.log(`Ask-Gemini ${model} failed: ${e.message.slice(0, 150)}`);
+      console.log(`Ask-Gemini [${purpose}] ${model} failed: ${e.message.slice(0, 150)}`);
       continue;
     }
   }
-  throw new Error(`All Ask-Gemini models failed: ${errors.join(' | ')}`);
+  throw new Error(`All Ask-Gemini models failed [${purpose}]: ${errors.join(' | ')}`);
 }
 
 const livePrices = new Map();
@@ -122,7 +127,7 @@ function isStillValidConfirmed(prev, currentPrice) {
   }
   return true;
 }
-// INTEGRATED: Now async + Upstash. Restores CONFIRMED after restart.
+// INVARIANT: only a PRINTED signal can become CONFIRMED. No other code path creates CONFIRMED.
 async function applyConfirmedMemory(symbol, decided) {
   if (decided?.validatedStatus === 'CONFIRMED' && decided.entry) {
     lastConfirmed.set(symbol, { signal: decided, at: Date.now() });
@@ -133,20 +138,13 @@ async function applyConfirmedMemory(symbol, decided) {
   if (!prev) {
     try {
       const saved = await loadConfirmed(symbol);
-      if (saved) {
-        prev = saved;
-        lastConfirmed.set(symbol, prev);
-        console.log(`♻️ Restored CONFIRMED ${symbol} from Upstash`);
-      }
+      if (saved) { prev = saved; lastConfirmed.set(symbol, prev); console.log(`♻️ Restored CONFIRMED ${symbol} from Upstash`); }
     } catch {}
   }
   if (prev && isStillValidConfirmed(prev, decided?.currentPrice ?? decided?.price)) {
     return { ...prev.signal, currentPrice: decided.currentPrice ?? decided.price, price: decided.price ?? decided.currentPrice, timestamp: decided.timestamp || new Date().toISOString(), _staleConfirmed: true, _liveStatus: decided.validatedStatus || decided.status };
   }
-  if (prev) {
-    lastConfirmed.delete(symbol);
-    try { await clearConfirmed(symbol); } catch {}
-  }
+  if (prev) { lastConfirmed.delete(symbol); try { await clearConfirmed(symbol); } catch {} }
   return decided;
 }
 
@@ -163,25 +161,19 @@ app.post('/api/ask-gemini', async (req, res) => {
     const live = livePrices.get(String(symbol).toUpperCase()) ?? trade.currentPrice ?? trade.price ?? null;
     const systemPrompt = `You are a disciplined trade-management assistant. Answer ONLY from the trade data given. Never invent price, never invent a new entry/SL/TP unless asked. If the trade is invalid, say so. Keep it short, institutional, actionable.`;
     const userPrompt = `Symbol: ${symbol}\nQuestion: ${question}\nTrade: ${JSON.stringify(trade)}\nLive price: ${live}\nExtra context: ${context}\n\nReturn STRICT JSON ONLY: { "answer": "2-4 sentences", "action": "HOLD | MOVE_TO_BE | TAKE_PARTIAL | CLOSE | WAIT", "reason": "1 sentence", "newSL": number|null }`;
-    const { text, model } = await askGemini(systemPrompt, userPrompt);
+    const { text, model } = await askGemini(systemPrompt, userPrompt, 'signals');
     const clean = String(text).replace(/```json|```/g, '').trim();
     const start = clean.indexOf('{');
     const end = clean.lastIndexOf('}');
     if (start === -1 || end === -1) throw new Error('Ask-Gemini returned no JSON');
     const parsed = JSON.parse(clean.slice(start, end + 1).replace(/,(\s*[}\]])/g, '$1'));
     res.json({ ...parsed, model, source: 'ask-gemini-3x' });
-  } catch (e) {
-    console.error('Ask-Gemini error:', e.message);
-    res.status(500).json({ error: e.message });
-  }
+  } catch (e) { console.error('Ask-Gemini error:', e.message); res.status(500).json({ error: e.message }); }
 });
 
-// INTEGRATED: Persisted endpoints — frontend uses these on refresh, no debug route needed
 app.get('/api/alerts/history', async (req, res) => {
-  try {
-    const alerts = await loadAlerts(50);
-    res.json({ data: alerts, count: alerts.length, source: 'upstash' });
-  } catch (e) { res.status(500).json({ error: e.message }); }
+  try { const alerts = await loadAlerts(50); res.json({ data: alerts, count: alerts.length, source: 'upstash' }); }
+  catch (e) { res.status(500).json({ error: e.message }); }
 });
 app.get('/api/scanner/last', async (req, res) => {
   try {
@@ -191,21 +183,29 @@ app.get('/api/scanner/last', async (req, res) => {
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
+// ===== SINGLE SOURCE OF TRUTH FOR AI SIGNALS =====
+// Frontend AI Signals panel reads ONLY this. Scanner + AI Signals can never diverge.
+app.get('/api/signals', async (req, res) => {
+  try {
+    const rows = scannerCache?.data || [];
+    const printed = rows.filter(r => (r?.validatedStatus || r?.status) === 'CONFIRMED' && r?.entry);
+    for (const [sym, entry] of lastConfirmed.entries()) {
+      if (!printed.find(p => p.symbol === sym) && entry?.signal?.entry && isStillValidConfirmed(entry, livePrices.get(sym))) {
+        printed.push({ ...entry.signal, _fromPersisted: true });
+      }
+    }
+    res.json({ data: printed, count: printed.length, source: 'printed-signals', timestamp: Date.now() });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
 app.get('/api/scanner', async (req, res) => {
   try {
     const force = req.query.force === 'true';
-    if (!force && scannerCache && Date.now() - scannerCacheTime < SCANNER_TTL) {
-      return res.json({ ...scannerCache, cached: true });
-    }
-    // INTEGRATED: If in-memory cache expired, try Upstash before expensive Gemini re-scan
+    if (!force && scannerCache && Date.now() - scannerCacheTime < SCANNER_TTL) return res.json({ ...scannerCache, cached: true });
     if (!force) {
       try {
         const persisted = await loadScanner();
-        if (persisted) {
-          scannerCache = persisted;
-          scannerCacheTime = persisted.timestamp || Date.now();
-          return res.json({ ...persisted, cached: true, source: 'upstash' });
-        }
+        if (persisted) { scannerCache = persisted; scannerCacheTime = persisted.timestamp || Date.now(); return res.json({ ...persisted, cached: true, source: 'upstash' }); }
       } catch {}
     }
     const settings = getSettings();
@@ -229,8 +229,7 @@ app.get('/api/scanner', async (req, res) => {
     const rank = { CONFIRMED: 0, TESTING: 1, WAITING: 2, INVALIDATED: 3, NO_TRADE: 4 };
     results.sort((a, b) => (rank[a.status] ?? 5) - (rank[b.status] ?? 5) || (b.score20 ?? 0) - (a.score20 ?? 0) || (b.rr || 0) - (a.rr || 0));
     const payload = { data: results, source: 'gemini-decider', timestamp: Date.now(), cached: false };
-    scannerCache = payload;
-    scannerCacheTime = Date.now();
+    scannerCache = payload; scannerCacheTime = Date.now();
     try { await saveScanner(payload); } catch {}
     res.json(payload);
   } catch (e) { res.status(500).json({ error: e.message }); }
@@ -242,10 +241,7 @@ app.get('/api/signal/:symbol', async (req, res) => {
     const signalRaw = await generateSignal(sym, '1H', { priorConfirmed: lastConfirmed.get(sym)?.signal || null, livePrice: livePrices.get(sym) });
     const signal = await applyConfirmedMemory(sym, signalRaw);
     res.json(signal);
-  } catch (e) {
-    console.error('Signal error:', e.message);
-    res.status(500).json({ error: e.message });
-  }
+  } catch (e) { console.error('Signal error:', e.message); res.status(500).json({ error: e.message }); }
 });
 
 app.get('/api/candles/:symbol', async (req, res) => {
@@ -265,29 +261,14 @@ app.get('/api/chart/:symbol', async (req, res) => {
     const live = livePrices.get(symbol);
     if (live && candles.length) candles[candles.length - 1] = { ...candles[candles.length - 1], close: live };
     const engine = runSMCEngine(candles, symbol, 'Neutral', tf);
-    const img = renderChartImage({
-      candles,
-      zones: engine.orderBlocks || [],
-      srZones: engine.srZonesHTF || engine.srZones || [],
-      symbol, tf, livePrice: live ?? engine.price ?? null,
-    });
-    res.set('Content-Type', 'image/jpeg');
-    res.set('Cache-Control', 'no-cache, no-store, must-revalidate');
-    res.send(img);
+    const img = renderChartImage({ candles, zones: engine.orderBlocks || [], srZones: engine.srZonesHTF || engine.srZones || [], symbol, tf, livePrice: live ?? engine.price ?? null });
+    res.set('Content-Type', 'image/jpeg'); res.set('Cache-Control', 'no-cache, no-store, must-revalidate'); res.send(img);
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
 app.get('/api/test-setup', async (req, res) => {
   try {
-    const sampleEngine = {
-      symbol: 'BTCUSD', timeframe: 'H1', status: 'CONFIRMED', validatedStatus: 'CONFIRMED',
-      direction: 'Bullish', bias: 'Bullish', alertType: 'BUY SIGNAL',
-      price: 97350, entry: 97350, sl: 96800, tp1: 98500, tp2: 99200, rr: 2.1,
-      score20: 16, score: { total: 16, label: 'High-quality setup', grade: 'A' }, grade: 'A',
-      reason: 'Sample: Trend + BOS + OB + Displacement + Sweep Reversal.',
-      activeZone: { id: 'SAMPLE', name: 'Sample OB' },
-      id: `SAMPLE-${Date.now()}`,
-    };
+    const sampleEngine = { symbol: 'BTCUSD', timeframe: 'H1', status: 'CONFIRMED', validatedStatus: 'CONFIRMED', direction: 'Bullish', bias: 'Bullish', alertType: 'BUY SIGNAL', price: 97350, entry: 97350, sl: 96800, tp1: 98500, tp2: 99200, rr: 2.1, score20: 16, score: { total: 16, label: 'High-quality setup', grade: 'A' }, grade: 'A', reason: 'Sample: Trend + BOS + OB + Displacement + Sweep Reversal.', activeZone: { id: 'SAMPLE', name: 'Sample OB' }, id: `SAMPLE-${Date.now()}` };
     const alert = await checkAndAlert(sampleEngine, true);
     res.json({ ok: !!alert?.telegramOk, message: alert?.telegramOk ? 'Sample sent to Telegram' : 'Telegram NOT sent: ' + (alert?.telegramError || 'check logs - token/chatId missing or bot not started'), alert });
   } catch (e) { console.error('Test-setup error:', e.message); res.json({ ok: false, error: e.message }); }
@@ -299,12 +280,9 @@ const clients = new Set();
 wss.on('connection', (ws) => {
   const client = { ws, symbol: 'XAUUSD', tf: '15m' };
   clients.add(client);
-  ws.on('message', (msg) => {
-    try { const d = JSON.parse(msg.toString()); if (d.type === 'subscribe') { client.symbol = d.symbol; client.tf = d.tf || '15m'; } } catch {}
-  });
+  ws.on('message', (msg) => { try { const d = JSON.parse(msg.toString()); if (d.type === 'subscribe') { client.symbol = d.symbol; client.tf = d.tf || '15m'; } } catch {} });
   ws.on('close', () => clients.delete(client));
 });
-
 globalThis.__broadcastAlert = (msg) => {
   for (const c of clients) {
     if (c.ws.readyState !== 1) continue;
@@ -312,14 +290,12 @@ globalThis.__broadcastAlert = (msg) => {
     try { c.ws.send(JSON.stringify(msg)); } catch {}
   }
 };
-
 async function runEngineFor(symbol, tf = '1H') {
   try {
     const live = livePrices.get(symbol);
     const decidedRaw = await generateSignal(symbol, '1H', { priorConfirmed: lastConfirmed.get(symbol)?.signal || null, livePrice: live });
     const decided = await applyConfirmedMemory(symbol, decidedRaw);
-    decided.currentPrice = live ?? decided.currentPrice ?? decided.price;
-    decided.price = decided.currentPrice;
+    decided.currentPrice = live ?? decided.currentPrice ?? decided.price; decided.price = decided.currentPrice;
     const candles = await getCandles(symbol, tf, 100);
     if (decided.status === 'CONFIRMED' && decided.entry && !decided._staleConfirmed) {
       addTrade({ ...decided, score20: decided.score20 ?? 0, score: { total: decided.score20 ?? 0, grade: decided.grade || 'C', label: decided.finalDecision || '' }, id: `${symbol}-${decided.entry}-${Date.now()}` });
@@ -330,46 +306,31 @@ async function runEngineFor(symbol, tf = '1H') {
     for (const c of clients) if (c.ws.readyState === 1 && c.symbol === symbol) c.ws.send(payload);
   } catch (e) { console.error('Tick engine:', e.message); }
 }
-
 onPriceTick(async ({ symbol, price }) => {
   livePrices.set(symbol, price);
   const settings = getSettings();
   if (!settings.symbols.includes(symbol)) return;
-  const now = Date.now();
-  const last = lastTickRun.get(symbol) || 0;
+  const now = Date.now(); const last = lastTickRun.get(symbol) || 0;
   if (now - last < TICK_THROTTLE) return;
   lastTickRun.set(symbol, now);
   await runEngineFor(symbol, '1H');
 });
-
 setInterval(async () => {
   try {
     const settings = getSettings();
     console.log('🔄 Background scan (Gemini-first):', settings.symbols.join(', '));
-    for (const symbol of settings.symbols) {
-      await runEngineFor(symbol, '1H');
-      await new Promise(r => setTimeout(r, 2000));
-    }
+    for (const symbol of settings.symbols) { await runEngineFor(symbol, '1H'); await new Promise(r => setTimeout(r, 2000)); }
     scannerCacheTime = 0;
   } catch (e) { console.error('Background scan error:', e.message); }
 }, 900000);
-
 const PORT = process.env.PORT || 3001;
-server.listen(PORT, () => {
-  console.log(`✅ SMC Backend on http://localhost:${PORT} | Gemini 3.5 Flash Lite`);
-  startPriceWS();
-});
-
-// INTEGRATED: On boot, restore CONFIRMED setups from Upstash before first scan
+server.listen(PORT, () => { console.log(`✅ SMC Backend on http://localhost:${PORT} | Gemini split keys`); startPriceWS(); });
 (async () => {
   try {
     const settings = getSettings();
     for (const sym of settings.symbols || []) {
       const saved = await loadConfirmed(sym);
-      if (saved) {
-        lastConfirmed.set(sym, saved);
-        console.log(`♻️ Restored CONFIRMED ${sym} from Upstash @ ${saved.signal?.entry}`);
-      }
+      if (saved) { lastConfirmed.set(sym, saved); console.log(`♻️ Restored CONFIRMED ${sym} from Upstash @ ${saved.signal?.entry}`); }
     }
   } catch (e) { console.log('Upstash preload failed:', e.message); }
 })();
