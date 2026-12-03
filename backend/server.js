@@ -12,7 +12,7 @@ import optimizationRouter from './routes/optimization.js';
 import tradeReviewRouter from './routes/tradeReview.js';
 import { getCandles } from './services/marketData.js';
 import { runSMCEngine } from './engine/index.js';
-import { checkAndAlert } from './services/alerts.js';
+import { checkAndAlert, calcProbability, buildEntryZone, stillValidCheck, normalizeSymbol } from './services/alerts.js';
 import { addTrade } from './services/history.js';
 import { startPriceWS, onPriceTick } from './services/priceWS.js';
 import { getSettings } from './services/settings.js';
@@ -49,16 +49,14 @@ app.get('/health', (req, res) => res.json({ status: 'ok', model: 'gemini-3.5-fla
 app.get('/api/health', (req, res) => res.json({ status: 'ok', model: 'gemini-3.5-flash-lite', time: new Date().toISOString() }));
 
 // ===== SPLIT GEMINI KEYS =====
-// scanner/chart = GEMINI_API_KEY_SCANNER, signals/decider = GEMINI_API_KEY_SIGNALS
-// Falls back to old GEMINI_API_KEY so nothing breaks if only one is set.
 function keyFor(purpose) {
   if (purpose === 'scanner') return process.env.GEMINI_API_KEY_SCANNER || process.env.GEMINI_API_KEY;
   if (purpose === 'signals') return process.env.GEMINI_API_KEY_SIGNALS || process.env.GEMINI_API_KEY;
   return process.env.GEMINI_API_KEY_SIGNALS || process.env.GEMINI_API_KEY_SCANNER || process.env.GEMINI_API_KEY;
 }
 
-// SINGLE RULE FOR DIRECTION — same rule as gemini.js / signalEngine.js / frontend
-// side: BUY/SELL is the truth. direction is set to the same BUY/SELL so no file can flip it.
+// SINGLE RULE FOR DIRECTION + SYMBOL — same as alerts.js / telegram.js / gemini.js / frontend
+// side: BUY/SELL is truth. symbol: XAUUSDm -> XAUUSD.
 function toSide(v) {
   const s = String(v || '').toLowerCase();
   if (s.includes('buy') || s.includes('bull') || s.includes('long')) return 'BUY';
@@ -67,10 +65,23 @@ function toSide(v) {
 }
 function normalizeSide(d) {
   if (!d || typeof d !== 'object') return d;
+  if (d.symbol) d.symbol = normalizeSymbol(d.symbol);
   const side = toSide(d.side || d.direction || d.finalDecision || d.bias || '');
   if (side) { d.side = side; d.direction = side; }
+  // Enrich every signal with Entry Zone + Probability + Gap + Distance — so Scanner / Signals / Telegram agree
+  const live = d.livePrice ?? d.currentPrice ?? d.price;
+  if (d.entry != null) {
+    d.entryZone = buildEntryZone(d);
+    d.probability = d.probability ?? calcProbability({ ...d, livePrice: live });
+    d.distanceFromEntryPct = live ? (Math.abs(Number(live) - Number(d.entry)) / Number(live) * 100) : null;
+    if (d.brokerPrice && live) d.priceGap = Math.abs(Number(d.brokerPrice) - Number(live));
+  }
   return d;
 }
+
+// Broker prices (from MT5 bridge / ?brokerPrice=) — NEVER overwrite App price, only Gap.
+// Stored separately: brokerPrices Map. App price = livePrices Map (Binance PAXG / Yahoo GC=F).
+const brokerPrices = new Map();
 
 const ASK_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.6-flash', 'gemini-3.8-flash'];
 async function askGemini(systemPrompt, userPrompt, purpose = 'signals') {
@@ -130,11 +141,17 @@ const SCANNER_TTL = 300000;
 
 const lastConfirmed = new Map();
 const CONFIRMED_TTL_MS = 4 * 60 * 60 * 1000;
+
+// STRICT STILL VALID — fixes Gold fake reassurance.
+// Old: price between SL and TP = valid. New: must be INSIDE entry zone + within 0.3% Gold / 0.5% others.
+// BTC retest (51810 held, price inside zone) PASSES. Gold (3725 vs entry 3744, below zone) FAILS.
 function isStillValidConfirmed(prev, currentPrice) {
   if (!prev || !currentPrice) return false;
   if (Date.now() - prev.at > CONFIRMED_TTL_MS) return false;
   const s = prev.signal;
   if (!s?.entry || !s?.sl || !s?.tp1) return false;
+  const chk = stillValidCheck(s, currentPrice);
+  if (!chk.valid) return false;
   const lo = Math.min(s.sl, s.tp1), hi = Math.max(s.sl, s.tp1);
   if (currentPrice < lo || currentPrice > hi) return false;
   if (s.invalidation && typeof s.invalidation === 'number') {
@@ -146,8 +163,12 @@ function isStillValidConfirmed(prev, currentPrice) {
 }
 // INVARIANT: only a PRINTED signal can become CONFIRMED. No other code path creates CONFIRMED.
 async function applyConfirmedMemory(symbol, decided) {
+  symbol = normalizeSymbol(symbol);
   normalizeSide(decided);
+  if (decided?.symbol) decided.symbol = symbol;
+  if (decided?.brokerPrice == null && brokerPrices.get(symbol)) decided.brokerPrice = brokerPrices.get(symbol);
   if (decided?.validatedStatus === 'CONFIRMED' && decided.entry) {
+    decided.confirmedAt = decided.confirmedAt || new Date().toISOString();
     lastConfirmed.set(symbol, { signal: decided, at: Date.now() });
     try { await saveConfirmed(symbol, decided); } catch {}
     return decided;
@@ -160,9 +181,16 @@ async function applyConfirmedMemory(symbol, decided) {
     } catch {}
   }
   if (prev && isStillValidConfirmed(prev, decided?.currentPrice ?? decided?.price)) {
-    return { ...normalizeSide({ ...prev.signal }), currentPrice: decided.currentPrice ?? decided.price, price: decided.price ?? decided.currentPrice, timestamp: decided.timestamp || new Date().toISOString(), _staleConfirmed: true, _liveStatus: decided.validatedStatus || decided.status };
+    const merged = { ...normalizeSide({ ...prev.signal }), currentPrice: decided.currentPrice ?? decided.price, price: decided.price ?? decided.currentPrice, timestamp: decided.timestamp || new Date().toISOString(), _staleConfirmed: true, _isReconfirm: true, _liveStatus: decided.validatedStatus || decided.status };
+    if (brokerPrices.get(symbol)) merged.brokerPrice = brokerPrices.get(symbol);
+    return normalizeSide(merged);
   }
-  if (prev) { lastConfirmed.delete(symbol); try { await clearConfirmed(symbol); } catch {} }
+  if (prev) {
+    // Expired — log reason so you know WHY Telegram stopped saying STILL VALID
+    const chk = stillValidCheck(prev.signal, decided?.currentPrice ?? decided?.price);
+    console.log(`⏰ CONFIRMED expired ${symbol}: ${chk.reason}`);
+    lastConfirmed.delete(symbol); try { await clearConfirmed(symbol); } catch {}
+  }
   return decided;
 }
 
@@ -173,12 +201,32 @@ app.use('/api/history', historyRouter);
 app.use('/api/settings', settingsRouter);
 app.use(tradeReviewRouter);
 
+// Accept broker price from MT5 bridge / frontend — ?brokerPrice or body.brokerPrice
+// Example: POST /api/broker-price { symbol: 'XAUUSDm', price: 3738.79 }
+app.post('/api/broker-price', (req, res) => {
+  const sym = normalizeSymbol(req.body?.symbol || req.query.symbol || '');
+  const price = Number(req.body?.price ?? req.query.brokerPrice ?? req.query.price);
+  if (!sym || !Number.isFinite(price)) return res.status(400).json({ error: 'symbol + price required' });
+  brokerPrices.set(sym, price);
+  const appPrice = livePrices.get(sym);
+  const gap = appPrice ? Math.abs(price - appPrice) : null;
+  res.json({ symbol: sym, brokerPrice: price, appPrice: appPrice ?? null, gap, gapPct: appPrice ? (gap / appPrice * 100) : null });
+});
+app.get('/api/broker-price/:symbol', (req, res) => {
+  const sym = normalizeSymbol(req.params.symbol);
+  const broker = brokerPrices.get(sym) ?? null;
+  const appPrice = livePrices.get(sym) ?? null;
+  res.json({ symbol: sym, brokerPrice: broker, appPrice, gap: broker && appPrice ? Math.abs(broker - appPrice) : null });
+});
+
 app.post('/api/ask-gemini', async (req, res) => {
   try {
     const { symbol = '', question = '', trade = {}, context = '' } = req.body || {};
-    const live = livePrices.get(String(symbol).toUpperCase()) ?? trade.currentPrice ?? trade.price ?? null;
+    const sym = normalizeSymbol(symbol);
+    const live = livePrices.get(sym) ?? trade.currentPrice ?? trade.price ?? null;
+    const broker = brokerPrices.get(sym) ?? trade.brokerPrice ?? null;
     const systemPrompt = `You are a disciplined trade-management assistant. Answer ONLY from the trade data given. Never invent price, never invent a new entry/SL/TP unless asked. If the trade is invalid, say so. Keep it short, institutional, actionable.`;
-    const userPrompt = `Symbol: ${symbol}\nQuestion: ${question}\nTrade: ${JSON.stringify(trade)}\nLive price: ${live}\nExtra context: ${context}\n\nReturn STRICT JSON ONLY: { "answer": "2-4 sentences", "action": "HOLD | MOVE_TO_BE | TAKE_PARTIAL | CLOSE | WAIT", "reason": "1 sentence", "newSL": number|null }`;
+    const userPrompt = `Symbol: ${sym}\nQuestion: ${question}\nTrade: ${JSON.stringify(trade)}\nLive price (App): ${live}\nBroker price (MT5): ${broker}\nGap: ${broker && live ? Math.abs(broker - live).toFixed(2) : 'unknown'}\nExtra context: ${context}\n\nReturn STRICT JSON ONLY: { "answer": "2-4 sentences", "action": "HOLD | MOVE_TO_BE | TAKE_PARTIAL | CLOSE | WAIT", "reason": "1 sentence", "newSL": number|null }`;
     const { text, model } = await askGemini(systemPrompt, userPrompt, 'signals');
     const clean = String(text).replace(/```json|```/g, '').trim();
     const start = clean.indexOf('{');
@@ -190,8 +238,10 @@ app.post('/api/ask-gemini', async (req, res) => {
 });
 
 app.get('/api/alerts/history', async (req, res) => {
-  try { const alerts = await loadAlerts(50); res.json({ data: alerts, count: alerts.length, source: 'upstash' }); }
-  catch (e) { res.status(500).json({ error: e.message }); }
+  try {
+    const alerts = await loadAlerts(50);
+    res.json({ data: alerts.map(normalizeSide), count: alerts.length, source: 'upstash' });
+  } catch (e) { res.status(500).json({ error: e.message }); }
 });
 app.get('/api/scanner/last', async (req, res) => {
   try {
@@ -203,13 +253,13 @@ app.get('/api/scanner/last', async (req, res) => {
 });
 
 // ===== SINGLE SOURCE OF TRUTH FOR AI SIGNALS =====
-// Frontend AI Signals panel reads ONLY this. Scanner + AI Signals can never diverge.
 app.get('/api/signals', async (req, res) => {
   try {
     const rows = scannerCache?.data || [];
     const printed = rows.filter(r => (r?.validatedStatus || r?.status) === 'CONFIRMED' && r?.entry).map(normalizeSide);
     for (const [sym, entry] of lastConfirmed.entries()) {
-      if (!printed.find(p => p.symbol === sym) && entry?.signal?.entry && isStillValidConfirmed(entry, livePrices.get(sym))) {
+      const s = normalizeSymbol(sym);
+      if (!printed.find(p => normalizeSymbol(p.symbol) === s) && entry?.signal?.entry && isStillValidConfirmed(entry, livePrices.get(s))) {
         printed.push(normalizeSide({ ...entry.signal, _fromPersisted: true }));
       }
     }
@@ -229,18 +279,19 @@ app.get('/api/scanner', async (req, res) => {
     }
     const settings = getSettings();
     const results = [];
-    for (const symbol of settings.symbols) {
+    for (const rawSymbol of settings.symbols) {
+      const symbol = normalizeSymbol(rawSymbol);
       try {
-        const decidedRaw = await generateSignal(symbol, '1H', { priorConfirmed: lastConfirmed.get(symbol)?.signal || null, livePrice: livePrices.get(symbol) });
+        const decidedRaw = await generateSignal(symbol, '1H', { priorConfirmed: lastConfirmed.get(symbol)?.signal || null, livePrice: livePrices.get(symbol), brokerPrice: brokerPrices.get(symbol) || null });
         const decided = await applyConfirmedMemory(symbol, normalizeSide(decidedRaw));
         results.push(decided);
       } catch (e) {
         console.error(`Scanner ${symbol}:`, e.message);
         const prev = lastConfirmed.get(symbol);
         if (prev && isStillValidConfirmed(prev, livePrices.get(symbol))) {
-          results.push({ ...normalizeSide({ ...prev.signal }), currentPrice: livePrices.get(symbol), price: livePrices.get(symbol), _staleConfirmed: true });
+          results.push({ ...normalizeSide({ ...prev.signal }), currentPrice: livePrices.get(symbol), price: livePrices.get(symbol), _staleConfirmed: true, _isReconfirm: true });
         } else {
-          results.push({ symbol, side: null, direction: null, bias: 'Neutral', status: 'TESTING', validatedStatus: 'TESTING', price: livePrices.get(symbol) || 0, score20: 0, score: { total: 0, label: 'Hold' }, grade: 'C', reason: e.message, live: false, source: 'gemini-failed-hold', alertType: 'NO ALERT' });
+          results.push({ symbol, side: null, direction: null, bias: 'Neutral', status: 'TESTING', validatedStatus: 'TESTING', price: livePrices.get(symbol) || 0, score20: 0, score: { total: 0, label: 'Hold' }, grade: 'C', reason: e.message, live: false, source: 'gemini-failed-hold', alertType: 'NO ALERT', probability: 35 });
         }
       }
       await new Promise(r => setTimeout(r, 500));
@@ -256,9 +307,11 @@ app.get('/api/scanner', async (req, res) => {
 
 app.get('/api/signal/:symbol', async (req, res) => {
   try {
-    const sym = req.params.symbol.toUpperCase();
-    const signalRaw = await generateSignal(sym, '1H', { priorConfirmed: lastConfirmed.get(sym)?.signal || null, livePrice: livePrices.get(sym) });
-    const signal = await applyConfirmedMemory(sym, normalizeSide(signalRaw));
+    const sym = normalizeSymbol(req.params.symbol);
+    const brokerPrice = req.query.brokerPrice ? Number(req.query.brokerPrice) : (brokerPrices.get(sym) || null);
+    if (brokerPrice) brokerPrices.set(sym, brokerPrice);
+    const signalRaw = await generateSignal(sym, '1H', { priorConfirmed: lastConfirmed.get(sym)?.signal || null, livePrice: livePrices.get(sym), brokerPrice });
+    const signal = await applyConfirmedMemory(sym, normalizeSide({ ...signalRaw, brokerPrice: brokerPrice || signalRaw.brokerPrice || null }));
     res.json(signal);
   } catch (e) { console.error('Signal error:', e.message); res.status(500).json({ error: e.message }); }
 });
@@ -266,14 +319,14 @@ app.get('/api/signal/:symbol', async (req, res) => {
 app.get('/api/candles/:symbol', async (req, res) => {
   try {
     const { tf = '15m' } = req.query;
-    const candles = await getCandles(req.params.symbol.toUpperCase(), tf, 100);
+    const candles = await getCandles(normalizeSymbol(req.params.symbol), tf, 100);
     res.json(candles);
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
 app.get('/api/chart/:symbol', async (req, res) => {
   try {
-    const symbol = req.params.symbol.toUpperCase();
+    const symbol = normalizeSymbol(req.params.symbol);
     const tf = req.query.tf || '1H';
     const candles = await getCandles(symbol, tf, 100);
     if (!candles.length) return res.status(404).send('No candles');
@@ -287,7 +340,7 @@ app.get('/api/chart/:symbol', async (req, res) => {
 
 app.get('/api/test-setup', async (req, res) => {
   try {
-    const sampleEngine = { symbol: 'BTCUSD', timeframe: 'H1', status: 'CONFIRMED', validatedStatus: 'CONFIRMED', side: 'BUY', direction: 'BUY', bias: 'Bullish', alertType: 'BUY SIGNAL', price: 97350, entry: 97350, sl: 96800, tp1: 98500, tp2: 99200, rr: 2.1, score20: 16, score: { total: 16, label: 'High-quality setup', grade: 'A' }, grade: 'A', reason: 'Sample: Trend + BOS + OB + Displacement + Sweep Reversal.', activeZone: { id: 'SAMPLE', name: 'Sample OB' }, id: `SAMPLE-${Date.now()}` };
+    const sampleEngine = { symbol: 'BTCUSD', timeframe: 'H1', status: 'CONFIRMED', validatedStatus: 'CONFIRMED', side: 'BUY', direction: 'BUY', bias: 'Bullish', alertType: 'BUY SIGNAL', price: 97350, entry: 97350, sl: 96800, tp1: 98500, tp2: 99200, rr: 2.1, score20: 16, score: { total: 16, label: 'High-quality setup', grade: 'A' }, grade: 'A', reason: 'Sample: Trend + BOS + OB + Displacement + Sweep Reversal.', activeZone: { id: 'SAMPLE', name: 'Sample OB', low: 97200, high: 97500 }, entryZone: { low: 97200, high: 97500, mid: 97350 }, probability: 62, id: `SAMPLE-${Date.now()}` };
     const alert = await checkAndAlert(sampleEngine, true);
     res.json({ ok: !!alert?.telegramOk, message: alert?.telegramOk ? 'Sample sent to Telegram' : 'Telegram NOT sent: ' + (alert?.telegramError || 'check logs - token/chatId missing or bot not started'), alert });
   } catch (e) { console.error('Test-setup error:', e.message); res.json({ ok: false, error: e.message }); }
@@ -299,36 +352,39 @@ const clients = new Set();
 wss.on('connection', (ws) => {
   const client = { ws, symbol: 'XAUUSD', tf: '15m' };
   clients.add(client);
-  ws.on('message', (msg) => { try { const d = JSON.parse(msg.toString()); if (d.type === 'subscribe') { client.symbol = d.symbol; client.tf = d.tf || '15m'; } } catch {} });
+  ws.on('message', (msg) => { try { const d = JSON.parse(msg.toString()); if (d.type === 'subscribe') { client.symbol = normalizeSymbol(d.symbol); client.tf = d.tf || '15m'; if (d.brokerPrice) brokerPrices.set(client.symbol, Number(d.brokerPrice)); } } catch {} });
   ws.on('close', () => clients.delete(client));
 });
 globalThis.__broadcastAlert = (msg) => {
   for (const c of clients) {
     if (c.ws.readyState !== 1) continue;
-    if (msg.symbol && c.symbol && msg.symbol !== c.symbol) continue;
+    if (msg.symbol && normalizeSymbol(c.symbol) !== normalizeSymbol(msg.symbol)) continue;
     try { c.ws.send(JSON.stringify(msg)); } catch {}
   }
 };
 async function runEngineFor(symbol, tf = '1H') {
   try {
+    symbol = normalizeSymbol(symbol);
     const live = livePrices.get(symbol);
-    const decidedRaw = await generateSignal(symbol, '1H', { priorConfirmed: lastConfirmed.get(symbol)?.signal || null, livePrice: live });
-    const decided = await applyConfirmedMemory(symbol, normalizeSide(decidedRaw));
+    const brokerPrice = brokerPrices.get(symbol) || null;
+    const decidedRaw = await generateSignal(symbol, '1H', { priorConfirmed: lastConfirmed.get(symbol)?.signal || null, livePrice: live, brokerPrice });
+    const decided = await applyConfirmedMemory(symbol, normalizeSide({ ...decidedRaw, brokerPrice: brokerPrice || decidedRaw.brokerPrice || null }));
     decided.currentPrice = live ?? decided.currentPrice ?? decided.price; decided.price = decided.currentPrice;
     const candles = await getCandles(symbol, tf, 100);
     if (decided.status === 'CONFIRMED' && decided.entry && !decided._staleConfirmed) {
       addTrade({ ...decided, score20: decided.score20 ?? 0, score: { total: decided.score20 ?? 0, grade: decided.grade || 'C', label: decided.finalDecision || '' }, id: `${symbol}-${decided.entry}-${Date.now()}` });
     }
-    const alert = await checkAndAlert({ ...decided, livePrice: live ?? decided.currentPrice, currentPrice: live ?? decided.currentPrice, price: live ?? decided.price });
+    const alert = await checkAndAlert({ ...decided, livePrice: live ?? decided.currentPrice, currentPrice: live ?? decided.currentPrice, price: live ?? decided.price, brokerPrice });
     if (alert) globalThis.__broadcastAlert(alert);
-    const payload = JSON.stringify({ type: 'update', symbol, tf, price: decided.price, status: decided.status, validatedStatus: decided.validatedStatus, score: decided.score, score20: decided.score20, candle: candles[candles.length - 1], candles, engine: decided, alert: alert || null });
-    for (const c of clients) if (c.ws.readyState === 1 && c.symbol === symbol) c.ws.send(payload);
+    const payload = JSON.stringify({ type: 'update', symbol, tf, price: decided.price, status: decided.status, validatedStatus: decided.validatedStatus, score: decided.score, score20: decided.score20, probability: decided.probability, entryZone: decided.entryZone, candle: candles[candles.length - 1], candles, engine: decided, alert: alert || null });
+    for (const c of clients) if (c.ws.readyState === 1 && normalizeSymbol(c.symbol) === symbol) c.ws.send(payload);
   } catch (e) { console.error('Tick engine:', e.message); }
 }
 onPriceTick(async ({ symbol, price }) => {
+  symbol = normalizeSymbol(symbol);
   livePrices.set(symbol, price);
   const settings = getSettings();
-  if (!settings.symbols.includes(symbol)) return;
+  if (!settings.symbols.map(normalizeSymbol).includes(symbol)) return;
   const now = Date.now(); const last = lastTickRun.get(symbol) || 0;
   if (now - last < TICK_THROTTLE) return;
   lastTickRun.set(symbol, now);
@@ -338,16 +394,17 @@ setInterval(async () => {
   try {
     const settings = getSettings();
     console.log('🔄 Background scan (Gemini-first):', settings.symbols.join(', '));
-    for (const symbol of settings.symbols) { await runEngineFor(symbol, '1H'); await new Promise(r => setTimeout(r, 2000)); }
+    for (const raw of settings.symbols) { await runEngineFor(normalizeSymbol(raw), '1H'); await new Promise(r => setTimeout(r, 2000)); }
     scannerCacheTime = 0;
   } catch (e) { console.error('Background scan error:', e.message); }
 }, 900000);
 const PORT = process.env.PORT || 3001;
-server.listen(PORT, () => { console.log(`✅ SMC Backend on http://localhost:${PORT} | Gemini split keys`); startPriceWS(); });
+server.listen(PORT, () => { console.log(`✅ SMC Backend on http://localhost:${PORT} | Gemini split keys | Probability + EntryZone + Broker Gap`); startPriceWS(); });
 (async () => {
   try {
     const settings = getSettings();
-    for (const sym of settings.symbols || []) {
+    for (const raw of settings.symbols || []) {
+      const sym = normalizeSymbol(raw);
       const saved = await loadConfirmed(sym);
       if (saved) { lastConfirmed.set(sym, normalizeSide(saved)); console.log(`♻️ Restored CONFIRMED ${sym} from Upstash @ ${saved.signal?.entry}`); }
     }
