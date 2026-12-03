@@ -1,8 +1,22 @@
 import axios from 'axios';
 import { getSettings } from './settings.js';
 
-const TOKEN = process.env.TELEGRAM_BOT_TOKEN;
-const CHAT_ID = process.env.TELEGRAM_CHAT_ID;
+// INTEGRATED: Do NOT cache token at import — read live from Settings every send.
+// Settings UI is source of truth, .env is fallback.
+function getCreds(overrideToken, overrideChatId) {
+  let token = overrideToken, chatId = overrideChatId;
+  if (!token || !chatId) {
+    try {
+      const s = getSettings();
+      token = token || s.telegramBotToken || process.env.TELEGRAM_BOT_TOKEN;
+      chatId = chatId || s.telegramChatId || process.env.TELEGRAM_CHAT_ID;
+    } catch {
+      token = token || process.env.TELEGRAM_BOT_TOKEN;
+      chatId = chatId || process.env.TELEGRAM_CHAT_ID;
+    }
+  }
+  return { token, chatId };
+}
 
 export const DECIMALS = {
   XAUUSD: 2, XAGUSD: 2, BTCUSD: 0, ETHUSD: 2,
@@ -14,12 +28,14 @@ export function fmt(symbol, price) {
   return Number(price).toFixed(decimalsFor(symbol));
 }
 
-export async function sendTelegram(message) {
-  if (!message) return false; // INTEGRATED: null = do not send, never send empty
-  if (!TOKEN || !CHAT_ID) { console.log('[Telegram] Skipped - no token/chat_id'); return false; }
+// INTEGRATED: sendTelegram(message, token?, chatId?) — routes can pass Settings token directly
+export async function sendTelegram(message, overrideToken, overrideChatId) {
+  if (!message) return false; // null = do not send, never send empty
+  const { token, chatId } = getCreds(overrideToken, overrideChatId);
+  if (!token || !chatId) { console.log('[Telegram] Skipped - no token/chat_id in Settings or .env'); return false; }
   try {
-    await axios.post(`https://api.telegram.org/bot${TOKEN}/sendMessage`, {
-      chat_id: CHAT_ID, text: message, parse_mode: 'HTML',
+    await axios.post(`https://api.telegram.org/bot${token}/sendMessage`, {
+      chat_id: chatId, text: message, parse_mode: 'HTML',
     });
     console.log('[Telegram] Sent ✅');
     return true;
@@ -29,18 +45,24 @@ export async function sendTelegram(message) {
   }
 }
 
-// INTEGRATED FIX: This function is now the SINGLE gate for Telegram.
+// INTEGRATED: SINGLE gate for Telegram.
 // Returns null = DO NOT SEND. Caller must check: if (msg) sendTelegram(msg)
-// Old bug: always returned "BUY/SELL SIGNAL" + Entry=currentPrice even for WAITING/TESTING/Grade B.
-// New rule: ONLY Gemini CONFIRMED + Grade A/A+ + real alertType + real entry/SL/TP1 sends.
-// Everything else = null, no fake signal.
+// Rule: ONLY CONFIRMED + Grade A/A+ + real entry/SL/TP1 sends.
+// TESTING / INVALIDATED / Grade B / missing levels = null, no fake signal.
 export function formatSignalAlert(signal, symbol) {
   const sym = symbol || signal.symbol;
   const validated = signal.validatedStatus || signal.status;
-
   if (validated !== 'CONFIRMED') return null;
-  if (signal.grade !== 'A' && signal.grade !== 'A+') return null;
-  if (!signal.alertType || signal.alertType === 'NO ALERT') return null;
+
+  // INTEGRATED: Grade can be top-level (signal.grade) OR nested (signal.score.grade) — Sample uses nested
+  const grade = signal.grade || signal.score?.grade || signal.score?.label;
+  if (grade !== 'A' && grade !== 'A+') return null;
+
+  // INTEGRATED: Sample Setup has no alertType — default it, don't kill it.
+  // Real signals must still have a real alertType, sample is explicitly marked isSample.
+  const alertType = signal.alertType || (signal.isSample ? 'SAMPLE SETUP' : null);
+  if (!alertType || alertType === 'NO ALERT') return null;
+
   if (signal.entry == null || signal.sl == null || signal.tp1 == null) return null;
 
   const emoji = signal.direction === 'BUY' || signal.direction === 'Bullish' ? '🟢' : '🔴';
@@ -49,18 +71,16 @@ export function formatSignalAlert(signal, symbol) {
 
   const entry = signal.entry, sl = signal.sl ?? signal.stopLoss, tp1 = signal.tp1 ?? signal.takeProfit, tp2 = signal.tp2;
 
-  // RR recomputed from levels — source of truth
   let rr = null;
   const risk = Math.abs(Number(entry) - Number(sl));
   const reward = Math.abs(Number(tp1) - Number(entry));
   if (risk > 0) rr = reward / risk;
   if (!Number.isFinite(rr)) { try { rr = getSettings()?.minRR || 2.5; } catch { rr = 2.5; } }
 
-  // Score is /20 everywhere now. Old code printed /16.
   const scoreText = signal.score20 != null ? `${signal.score20}/20` : `${signal.score?.total ?? signal.confidence ?? '—'}`;
 
-  let out = `<b>${emoji} ${sym} — ${dirLabel} SIGNAL • ${signal.alertType}</b>\n\n` +
-    `<b>Status:</b> CONFIRMED • Grade ${signal.grade}\n` +
+  let out = `<b>${emoji} ${sym} — ${dirLabel} SIGNAL • ${alertType}</b>\n\n` +
+    `<b>Status:</b> CONFIRMED • Grade ${grade}\n` +
     `<b>Bias:</b> ${biasEmoji} ${signal.bias || signal.direction}\n` +
     `<b>Score:</b> ${scoreText}\n` +
     `<b>Price:</b> ${fmt(sym, signal.currentPrice ?? entry)}\n` +

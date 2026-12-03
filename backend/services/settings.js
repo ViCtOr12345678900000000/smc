@@ -19,10 +19,9 @@ export const DEFAULT_SETTINGS = {
   blockNewsMinutes: 30,
   geminiEnabled: true,
   alertsEnabled: true,
-  alertTelegram: true,
+  alertTelegram: true, // ALWAYS ON
   telegramChatId: '',
   telegramBotToken: '',
-  // INTEGRATED: User controls these. Was all forced true in cleanSettings + saveSettings.
   alertOnTesting: false,
   alertOnConfirmed: true,
   alertOnInvalidated: false,
@@ -43,8 +42,10 @@ function cleanSettings(s) {
     out.requireHTFAlignment = true;
     out.requireFreshZone = true;
   }
-  // INTEGRATED FIX: Was out.alertsEnabled = true; out.alertTelegram = true; out.alertOn* = true; (twice). Removed.
-  for (const k of ['alertsEnabled','alertTelegram','alertOnTesting','alertOnConfirmed','alertOnInvalidated']) {
+  // INTEGRATED: Telegram ALWAYS ON — ignore any saved false / patch false
+  out.alertTelegram = true;
+  // User controls these 4 — do NOT force them true
+  for (const k of ['alertsEnabled','alertOnTesting','alertOnConfirmed','alertOnInvalidated']) {
     if (typeof out[k] !== 'boolean') out[k] = DEFAULT_SETTINGS[k];
   }
   if (Array.isArray(out.symbols)) {
@@ -66,20 +67,21 @@ export function getSettings() {
   try {
     if (!fs.existsSync(FILE)) {
       fs.mkdirSync(path.dirname(FILE), { recursive: true });
-      fs.writeFileSync(FILE, JSON.stringify(DEFAULT_SETTINGS, null, 2));
-      return { ...DEFAULT_SETTINGS };
+      fs.writeFileSync(FILE, JSON.stringify({ ...DEFAULT_SETTINGS, alertTelegram: true }, null, 2));
+      return { ...DEFAULT_SETTINGS, alertTelegram: true };
     }
     const fileData = JSON.parse(fs.readFileSync(FILE, 'utf8'));
-    return cleanSettings({ ...DEFAULT_SETTINGS, ...fileData });
+    return cleanSettings({ ...DEFAULT_SETTINGS, ...fileData, alertTelegram: true });
   } catch {
-    return { ...DEFAULT_SETTINGS };
+    return { ...DEFAULT_SETTINGS, alertTelegram: true };
   }
 }
 
 export function saveSettings(patch) {
   const cur = getSettings();
-  // INTEGRATED FIX: Was { ...patch, alertsEnabled: true, alertTelegram: true, alertOnTesting: true, alertOnConfirmed: true, alertOnInvalidated: true }. Removed — patch wins.
-  const next = cleanSettings({ ...cur, ...patch });
+  // INTEGRATED: Block turning Telegram off via API / frontend
+  const safePatch = { ...patch, alertTelegram: true };
+  const next = cleanSettings({ ...cur, ...safePatch });
   fs.mkdirSync(path.dirname(FILE), { recursive: true });
   fs.writeFileSync(FILE, JSON.stringify(next, null, 2));
   return next;
