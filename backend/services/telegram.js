@@ -48,6 +48,9 @@ export async function sendTelegram(message, overrideToken, overrideChatId) {
 export function formatWsAlert(a) {
   const t = a.alertType || a.validatedStatus || a.status || 'ALERT';
   if (!t || t === 'NO ALERT') return null;
+  // INTEGRATED FIX v5: Never format a contradictory INVALIDATED (16/20 + bullish) — alerts.js already blocks it,
+  // this is a second guard in case formatWsAlert is called directly.
+  if ((a.validatedStatus === 'INVALIDATED' || a.status === 'INVALIDATED') && (a.score20 ?? 0) >= 12) return null;
   const emoji = /BUY|BULLISH/.test(t) ? '🟢' : /SELL|BEARISH/.test(t) ? '🔴' : /INVALIDATED/.test(t) ? '⛔' : /APPROACHING|TESTED/.test(t) ? '👁️' : '🔔';
   let out = `<b>${emoji} ${a.symbol} — ${t}</b>\n\n` +
     `<b>Status:</b> ${a.validatedStatus || a.status || '—'}\n` +
@@ -98,7 +101,8 @@ export function formatSignalAlert(signal, symbol) {
   const risk = Math.abs(Number(entry) - Number(sl));
   const reward = Math.abs(Number(tp1) - Number(entry));
   if (risk > 0) rr = reward / risk;
-  if (!Number.isFinite(rr)) { try { rr = getSettings()?.minRR || 2.5; } catch { rr = 2.5; } }
+  // INTEGRATED FIX: Was 2.5 — minRR is now 2.0 everywhere.
+  if (!Number.isFinite(rr)) { try { rr = getSettings()?.minRR || 2.0; } catch { rr = 2.0; } }
   const scoreText = signal.score20 != null ? `${signal.score20}/20` : `${signal.score?.total ?? signal.confidence ?? '—'}`;
   let out = `<b>${emoji} ${sym} — ${dirLabel} SIGNAL • ${alertType}</b>\n\n` +
     `<b>Status:</b> CONFIRMED • Grade ${grade}\n` +

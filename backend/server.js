@@ -42,9 +42,10 @@ app.use(cors(corsOptions));
 app.options('*', cors(corsOptions));
 app.use(express.json({ limit: '10mb' }));
 
-// INTEGRATED FIX: Ask-Gemini was calling gemini-2.0-flash DIRECTLY from frontend (dead model).
+// INTEGRATED: Ask-Gemini was calling gemini-2.0-flash DIRECTLY from frontend (dead model).
 // Now it goes through backend with the SAME 3.x chain as the decider.
 // NO model in body (that caused 400), NO temperature (rejected for 3.5/3.6), thinkingLevel MINIMAL (uppercase).
+// INTEGRATED FIX v5: gemini-3.8-flash REJECTS thinkingLevel MINIMAL — skip thinking for 3.8, retry without it.
 const ASK_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.6-flash', 'gemini-3.8-flash'];
 async function askGemini(systemPrompt, userPrompt) {
   const key = process.env.GEMINI_API_KEY;
@@ -53,19 +54,33 @@ async function askGemini(systemPrompt, userPrompt) {
   for (const model of ASK_MODELS) {
     try {
       const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
-      const res = await fetch(`${url}?key=${key}`, {
+      const supportsThinking = !String(model).toLowerCase().includes('3.8');
+      const buildBody = (withThinking) => ({
+        system_instruction: { parts: [{ text: systemPrompt }] },
+        contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
+        generationConfig: withThinking
+          ? { responseMimeType: 'application/json', thinkingConfig: { thinkingLevel: 'MINIMAL' } }
+          : { responseMimeType: 'application/json' },
+      });
+      let res = await fetch(`${url}?key=${key}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          system_instruction: { parts: [{ text: systemPrompt }] },
-          contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
-          generationConfig: {
-            responseMimeType: 'application/json',
-            thinkingConfig: { thinkingLevel: 'MINIMAL' },
-          },
-        }),
+        body: JSON.stringify(buildBody(supportsThinking)),
       });
-      if (!res.ok) throw new Error(`Gemini ${res.status} [${model}]: ${(await res.text()).slice(0, 300)}`);
+      if (!res.ok) {
+        const errText = (await res.text()).slice(0, 300);
+        const isThinkingErr = errText.toLowerCase().includes('thinking level') || errText.toLowerCase().includes('thinkingconfig');
+        if (isThinkingErr && supportsThinking) {
+          res = await fetch(`${url}?key=${key}`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(buildBody(false)),
+          });
+          if (!res.ok) throw new Error(`Gemini ${res.status} [${model}]: ${(await res.text()).slice(0, 300)}`);
+        } else {
+          throw new Error(`Gemini ${res.status} [${model}]: ${errText}`);
+        }
+      }
       const data = await res.json();
       const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
       if (!text) throw new Error(`No text [${model}]`);
@@ -134,7 +149,12 @@ app.post('/api/ask-gemini', async (req, res) => {
     const systemPrompt = `You are a disciplined trade-management assistant. Answer ONLY from the trade data given. Never invent price, never invent a new entry/SL/TP unless asked. If the trade is invalid, say so. Keep it short, institutional, actionable.`;
     const userPrompt = `Symbol: ${symbol}\nQuestion: ${question}\nTrade: ${JSON.stringify(trade)}\nLive price: ${live}\nExtra context: ${context}\n\nReturn STRICT JSON ONLY: { "answer": "2-4 sentences", "action": "HOLD | MOVE_TO_BE | TAKE_PARTIAL | CLOSE | WAIT", "reason": "1 sentence", "newSL": number|null }`;
     const { text, model } = await askGemini(systemPrompt, userPrompt);
-    const parsed = JSON.parse(text.replace(/```json|```/g, '').trim());
+    // INTEGRATED FIX v5: Safe JSON parse — don't crash on trailing commas / markdown.
+    const clean = String(text).replace(/```json|```/g, '').trim();
+    const start = clean.indexOf('{');
+    const end = clean.lastIndexOf('}');
+    if (start === -1 || end === -1) throw new Error('Ask-Gemini returned no JSON');
+    const parsed = JSON.parse(clean.slice(start, end + 1).replace(/,(\s*[}\]])/g, '$1'));
     res.json({ ...parsed, model, source: 'ask-gemini-3x' });
   } catch (e) {
     console.error('Ask-Gemini error:', e.message);

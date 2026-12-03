@@ -6,6 +6,8 @@ import { getSettings } from './settings.js';
 
 function isQuotaError(e) {
   const msg = (e?.message || String(e)).toLowerCase();
+  // INTEGRATED FIX v5: "broken JSON" is NOT quota. Old code lumped parse errors into quota label.
+  if (msg.includes('broken json') || msg.includes('expected double-quoted') || msg.includes('unexpected token')) return false;
   return msg.includes('429') || msg.includes('quota') || msg.includes('exceeded') || msg.includes('rate limit') || msg.includes('resource exhausted') || msg.includes('404') || msg.includes('not found') || msg.includes('no longer available');
 }
 
@@ -120,7 +122,30 @@ export async function generateSignal(symbol, tf = '1H', opts = {}) {
     if (priorConfirmed?.entry) {
       return { ...priorConfirmed, currentPrice: +currentPrice.toFixed(dec), price: +currentPrice.toFixed(dec), timestamp: new Date().toISOString(), _staleConfirmed: true, _liveStatus: 'TESTING', geminiError: ai?.geminiError || 'Gemini unavailable' };
     }
-    return localFallbackSignal(sym, engine, currentPrice, dec, `All Gemini models quota-exceeded: ${ai?.geminiError || '429/404'}. Using local SMC engine.`);
+    // INTEGRATED FIX v5: Label correctly — broken JSON is NOT quota-exceeded.
+    const isBrokenJson = /broken json|expected double-quoted|unexpected token/i.test(ai?.geminiError || '');
+    const label = isBrokenJson ? 'Gemini returned broken JSON' : 'All Gemini models quota-exceeded';
+    return localFallbackSignal(sym, engine, currentPrice, dec, `${label}: ${ai?.geminiError || '429/404'}. Using local SMC engine.`);
+  }
+
+  // INTEGRATED FIX v5 — HALLUCINATED ENTRY + CONTRADICTORY INVALIDATED (GBPUSD 1.159 bug)
+  // Do this BEFORE building the signal, so a bad Gemini reply never becomes an alert.
+  if (ai.entry != null && currentPrice) {
+    const distPct = Math.abs(Number(ai.entry) - Number(currentPrice)) / Number(currentPrice);
+    const maxPct = ['BTCUSD', 'ETHUSD'].includes(sym) ? 0.05 : 0.02;
+    if (distPct > maxPct) {
+      console.log(`🚫 Rejecting hallucinated Gemini entry for ${sym}: live ${currentPrice}, entry ${ai.entry} (${(distPct * 100).toFixed(2)}% away)`);
+      ai.validatedStatus = 'INVALIDATED';
+      ai.entry = null; ai.sl = null; ai.tp1 = null; ai.tp2 = null; ai.rr = 0;
+      ai.score20 = 0;
+      ai.missingConditions = [...(ai.missingConditions || []), `Hallucinated entry ${ai.entry} rejected — ${(distPct * 100).toFixed(2)}% away from live ${currentPrice}`];
+      ai.aiExplanation = `Gemini entry rejected — hallucinated level far from live price ${currentPrice}. Holding.`;
+    }
+  }
+  if (ai.validatedStatus === 'INVALIDATED' && (ai.score20 ?? 0) >= 12) {
+    console.log(`⚠️ Fixing contradictory Gemini reply for ${sym}: INVALIDATED but score ${ai.score20}/20 — forcing score to 0`);
+    ai.score20 = 0;
+    ai.aiExplanation = `Invalidated — zone broken / thesis dead. Previous score was contradictory, reset to 0. Live: ${currentPrice}.`;
   }
 
   const validatedStatus = ai.validatedStatus || 'TESTING';

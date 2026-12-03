@@ -17,6 +17,38 @@ export async function checkAndAlert(engineResult, force = false) {
   const settings = getSettings();
   if (!settings.alertsEnabled && !force) return null;
 
+  // INTEGRATED FIX v5 — GBPUSD BUG: Never alert on Gemini-failed holds.
+  // Score 0/20 + TESTING + gemini-failed-hold = "we don't know", not a setup.
+  if (!force && (engineResult.source === 'gemini-failed-hold' || engineResult.source === 'local-engine-fallback' || engineResult.geminiError)) {
+    // Allow CONFIRMED through only if it has a real entry from priorConfirmed memory
+    if (!(engineResult.validatedStatus === 'CONFIRMED' && engineResult.entry && !engineResult._staleConfirmed)) {
+      // Still allow INVALIDATED through? No — a failed Gemini cannot invalidate either.
+      // Only exception: if caller explicitly forced it (test button).
+      console.log(`🔕 Alert blocked ${engineResult.symbol}: source=${engineResult.source} geminiError=${engineResult.geminiError?.slice(0, 120) || ''} — not a real setup`);
+      return null;
+    }
+  }
+
+  // INTEGRATED FIX v5 — CONTRADICTORY INVALIDATED: GBPUSD sent INVALIDATED + 16/20 + bullish "clean rejection".
+  // An invalidated setup cannot be high-score + bullish. Block it, it is a hallucination / logic bug.
+  const score20 = engineResult.score20 ?? engineResult.score?.total ?? 0;
+  if (!force && engineResult.status === 'INVALIDATED' && score20 >= 12) {
+    console.log(`🔕 Alert blocked ${engineResult.symbol}: INVALIDATED but score ${score20}/20 — contradictory, likely hallucinated`);
+    return null;
+  }
+
+  // INTEGRATED FIX v5 — HALLUCINATED ENTRY: GBPUSD live 1.2967, Gemini said 1.159 (1370 pips away).
+  // If entry is >2% away from live for FX / >5% for crypto, block the alert entirely.
+  const livePriceEarly = engineResult.livePrice ?? engineResult.currentPrice ?? engineResult.price;
+  if (!force && livePriceEarly && engineResult.entry != null) {
+    const distPct = Math.abs(Number(engineResult.entry) - Number(livePriceEarly)) / Number(livePriceEarly);
+    const maxPct = ['BTCUSD', 'ETHUSD'].includes(engineResult.symbol) ? 0.05 : 0.02;
+    if (distPct > maxPct) {
+      console.log(`🚫 Alert blocked ${engineResult.symbol}: hallucinated entry ${engineResult.entry} is ${(distPct * 100).toFixed(2)}% away from live ${livePriceEarly}`);
+      return null;
+    }
+  }
+
   const prev = lastStatus.get(engineResult.symbol);
   const curr = engineResult.status;
   if (!force && prev === curr) return null;
@@ -62,7 +94,7 @@ export async function checkAndAlert(engineResult, force = false) {
     alertReason: engineResult.aiExplanation || engineResult.reason || '',
     activeZone: engineResult.activeZone || null,
     signalType: engineResult.entryModel || engineResult.signalType || '',
-    score20: engineResult.score20 ?? engineResult.score?.total ?? 0,
+    score20,
     entry: engineResult.entry ?? null,
     sl: engineResult.sl ?? null,
     tp1: engineResult.tp1 ?? engineResult.tp ?? null,
