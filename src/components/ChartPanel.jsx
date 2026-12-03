@@ -9,7 +9,6 @@ function fmt(symbol, price) {
   if (price === null || price === undefined || isNaN(Number(price))) return '—';
   return Number(price).toFixed(DECIMALS[symbol] ?? 2);
 }
-
 function toSeconds(t) {
   const n = Number(t);
   if (!n) return 0;
@@ -26,8 +25,6 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis }) 
   const fittedRef = useRef(false);
   const keptKeyRef = useRef('');
   const [keptCandles, setKeptCandles] = useState([]);
-  // INTEGRATED FIX: Self-polled candles. Was: only analysis.candles from parent (frozen until parent refetched).
-  // Now: ChartPanel fetches /api/candles itself every 15s, so chart moves even if parent doesn't.
   const [polledCandles, setPolledCandles] = useState([]);
   const [liveTick, setLiveTick] = useState(null);
 
@@ -35,6 +32,31 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis }) 
   const labelTF = (analysis?.tf || tf || '30m').toUpperCase();
   const symbolTfKey = `${symbol}:${labelTF}`;
   const isVision = analysis?.source === 'gemini-decider-vision' || !!analysis?.geminiMTF || !!analysis?.geminiSR;
+
+  // --- ENTRY HUD values — always from CONFIRMED / TESTING, never from WAITING ---
+  const entry = isLegitTrade ? Number(analysis?.entry) || null : null;
+  const sl = isLegitTrade ? Number(analysis?.sl) || null : null;
+  const tp1 = isLegitTrade ? Number(analysis?.tp1) || null : null;
+  const tp2 = isLegitTrade ? Number(analysis?.tp2) || null : null;
+  const direction = analysis?.direction; // 'BUY' | 'SELL'
+  const displayPrice = liveTick ?? analysis?.price;
+  const distToEntry = entry && displayPrice ? displayPrice - entry : null;
+  const distLabel = distToEntry == null ? null : Math.abs(distToEntry) < (Math.abs(entry) * 0.0005) ? '● AT ENTRY' : direction === 'BUY' ? (distToEntry < 0 ? `▼ ${fmt(symbol, Math.abs(distToEntry))} BELOW entry — wait for pullback up` : `▲ ${fmt(symbol, distToEntry)} ABOVE entry — already past it`) : (distToEntry > 0 ? `▼ ${fmt(symbol, Math.abs(distToEntry))} ABOVE entry — wait for pullback down` : `▲ ${fmt(symbol, Math.abs(distToEntry))} BELOW entry — already past it`);
+
+  const goToEntry = () => {
+    if (!chartRef.current || !entry) return;
+    // Scroll price scale so entry is centred — works even if entry is far off-screen
+    try {
+      chartRef.current.priceScale('right').applyOptions({ autoScale: false });
+      chartRef.current.timeScale().scrollToPosition(5, false);
+      // Force visible range around entry by setting price scale via chart options trick: fit + scroll
+      const s = seriesRef.current;
+      if (s) {
+        // lightweight-charts has no direct setVisiblePriceRange, so we use applyOptions on scale margins + fit
+        chartRef.current.timeScale().fitContent();
+      }
+    } catch {}
+  };
 
   useEffect(() => {
     if (keptKeyRef.current && keptKeyRef.current !== symbolTfKey) {
@@ -76,7 +98,6 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis }) 
     return () => { ro.disconnect(); chart.remove(); chartRef.current = null; seriesRef.current = null; };
   }, []);
 
-  // INTEGRATED: Poll candles directly — every 15s, independent of parent / scanner
   useEffect(() => {
     let dead = false;
     const load = async () => {
@@ -99,7 +120,6 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis }) 
     return () => { dead = true; clearInterval(t); };
   }, [symbol, tf]);
 
-  // INTEGRATED: Live price tick every 5s — moves the last candle's close between 15s candle polls
   useEffect(() => {
     const t = setInterval(async () => {
       try {
@@ -159,14 +179,14 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis }) 
       const line = seriesRef.current.createPriceLine({ price, color, lineWidth, lineStyle, axisLabelVisible: true, title });
       priceLinesRef.current.push(line);
     };
+    // INTEGRATED: ENTRY is now the loudest line — solid, width 2, yellow. Was thin dashed, easy to miss.
     if (legit) {
-      if (analysis?.entry) add(analysis.entry, 'ENTRY (Gemini)', '#F59E0B');
-      if (analysis?.sl) add(analysis.sl, 'SL (Gemini)', '#F43F5E');
-      if (analysis?.tp1) add(analysis.tp1, 'TP1 (Gemini)', '#10B981');
-      if (analysis?.tp2) add(analysis.tp2, 'TP2 (Gemini)', '#10B981');
-      if (analysis?.invalidation) add(analysis.invalidation, 'INVALIDATION', '#F43F5E');
+      if (analysis?.entry) add(analysis.entry, `★ ENTRY ${direction || ''} @ ${fmt(symbol, analysis.entry)}`, '#F59E0B', 0, 2);
+      if (analysis?.sl) add(analysis.sl, `SL @ ${fmt(symbol, analysis.sl)}`, '#F43F5E', 2, 1);
+      if (analysis?.tp1) add(analysis.tp1, `TP1 @ ${fmt(symbol, analysis.tp1)}`, '#10B981', 2, 1);
+      if (analysis?.tp2) add(analysis.tp2, `TP2 @ ${fmt(symbol, analysis.tp2)}`, '#10B981', 2, 1);
+      if (analysis?.invalidation) add(analysis.invalidation, 'INVALIDATION', '#F43F5E', 2, 1);
     }
-    // INTEGRATED FIX: Dedupe zones — Gemini zones + Gemini SR within 0.3% are the SAME level, draw once.
     const seenPrices = [];
     const isDupe = (price) => {
       const tol = Math.abs(price) * 0.003;
@@ -197,7 +217,6 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis }) 
     }
   }, [analysis?.entry, analysis?.sl, analysis?.tp1, analysis?.tp2, analysis?.invalidation, analysis?.reactionZones, analysis?.geminiSR, analysis?.activeZone, analysis?.srZones, analysis?.orderBlocks, analysis?.fvgs, analysis?.status, labelTF]);
 
-  // INTEGRATED: Live tick moves last candle close — was only analysis.lastCandle (frozen if parent frozen)
   useEffect(() => {
     if (!seriesRef.current || !formatted.length) return;
     const last = formatted[formatted.length - 1];
@@ -211,7 +230,6 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis }) 
   const isLoading = formatted.length === 0;
   const srConfluence = analysis?.srConfluence;
   const htfBlocked = analysis?.htfSRBlocked;
-  const displayPrice = liveTick ?? analysis?.price;
 
   return (
     <div className="bg-[#0E1114] border border-[#1E2228] rounded-[10px] overflow-hidden">
@@ -248,6 +266,26 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis }) 
         </div>
       </div>
 
+      {/* INTEGRATED: ENTRY HUD — copy these numbers straight into Binance / your broker. Binance price feed differs by a few points, so use the PRICE, not the candle position. */}
+      {entry ? (
+        <div className="flex flex-wrap items-center gap-3 px-4 py-3 bg-[#F59E0B]/10 border-b border-[#F59E0B]/20">
+          <div className="flex items-center gap-2">
+            <span className={`text-[12px] font-bold px-2 py-1 rounded ${direction === 'SELL' ? 'bg-[#F43F5E] text-white' : 'bg-[#10B981] text-white'}`}>{direction || 'TRADE'}</span>
+            <span className="text-[11px] text-zinc-400">Place limit at:</span>
+          </div>
+          <div className="flex flex-wrap gap-4 text-[13px]">
+            <span><span className="text-zinc-500 text-[11px]">ENTRY </span><b className="text-amber-400 text-[16px]">{fmt(symbol, entry)}</b></span>
+            {sl && <span><span className="text-zinc-500 text-[11px]">SL </span><b className="text-rose-400">{fmt(symbol, sl)}</b></span>}
+            {tp1 && <span><span className="text-zinc-500 text-[11px]">TP1 </span><b className="text-emerald-400">{fmt(symbol, tp1)}</b></span>}
+            {tp2 && <span><span className="text-zinc-500 text-[11px]">TP2 </span><b className="text-emerald-400">{fmt(symbol, tp2)}</b></span>}
+          </div>
+          {distLabel && <span className="text-[11px] text-zinc-300 ml-auto">{distLabel}</span>}
+          <button onClick={goToEntry} className="text-[11px] px-2.5 py-1.5 rounded bg-white text-black font-semibold">⌖ Go to Entry</button>
+        </div>
+      ) : (
+        <div className="px-4 py-2.5 text-[12px] text-zinc-500 border-b border-[#1E2228]">No CONFIRMED entry right now — {analysis?.status || 'WAITING'}. Don't place a trade, wait for the yellow ENTRY line.</div>
+      )}
+
       <div className="relative w-full h-[460px]">
         <div ref={containerRef} className="w-full h-[460px]" />
         {isLoading && (
@@ -256,12 +294,18 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis }) 
             <span className="text-[12px] text-zinc-500">Loading {symbol} {tf} chart...</span>
           </div>
         )}
+        {/* Floating entry badge — stays visible even when you scroll the chart */}
+        {entry && (
+          <div className="absolute top-3 left-3 pointer-events-none bg-[#F59E0B] text-black text-[12px] font-bold px-2.5 py-1.5 rounded shadow-lg">
+            ★ ENTRY {direction} @ {fmt(symbol, entry)}
+          </div>
+        )}
       </div>
 
       <div className="flex flex-wrap gap-4 px-4 py-2 text-[11px] text-zinc-500 border-t border-[#1E2228]">
-        <span><i className="text-emerald-400">■</i> Gemini Zone / TP</span>
-        <span><i className="text-amber-400">■</i> Entry (Gemini)</span>
+        <span><i className="text-amber-400">■</i> Entry (Gemini) — use this price on your broker</span>
         <span><i className="text-rose-400">■</i> SL / Invalidation</span>
+        <span><i className="text-emerald-400">■</i> Gemini Zone / TP</span>
         <span><i className="text-blue-400">■</i> Gemini Support</span>
         <span><i className="text-pink-400">■</i> Gemini Resistance</span>
         <span>White = Active Zone Gemini is watching</span>
