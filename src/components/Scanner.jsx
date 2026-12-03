@@ -32,11 +32,8 @@ export default function Scanner({ onSelect, selected }) {
   const rowsRef = useRef(rows);
   rowsRef.current = rows;
   const mountedRef = useRef(true);
-  const loadRef = useRef(false); // INTEGRATED: blocks overlapping scans — poll + Refresh at once was 2x slow
+  const loadRef = useRef(false);
 
-  // INTEGRATED: load(force)
-  // force=false → Refresh / mount / poll → fetchScanner(false) → backend cache, INSTANT
-  // force=true  → Force Rescan only → fetchScanner(true) → full Gemini rescan, SLOW ~60s
   const load = useCallback(async (force = false) => {
     if (loadRef.current) return;
     loadRef.current = true;
@@ -53,7 +50,9 @@ export default function Scanner({ onSelect, selected }) {
         const mapped = filteredData.map(d => {
           const mtf = d.geminiMTF || d.mtf || {};
           const smc = d.geminiSMC || {};
-          const biasRaw = mtf.trend || mtf.bias4H || d.bias || d.direction || 'Neutral';
+          // INTEGRATED FIX: Was mtf.trend first — that's 1H trend, NOT 4H bias. Caused table vs top stats desync.
+          // Order now: backend bias -> htfBias -> Gemini 4H -> Gemini 1H -> engine trend -> direction
+          const biasRaw = d.bias || d.htfBias || mtf['4H']?.direction || mtf['4H']?.trend || mtf['1H']?.direction || mtf.trend || d.direction || 'Neutral';
           return {
             symbol: d.symbol,
             price: d.price ?? d.currentPrice,
@@ -109,7 +108,6 @@ export default function Scanner({ onSelect, selected }) {
         <h2 className="font-serif font-semibold tracking-tight text-[16px]">Market Scanner</h2>
         <span className={`text-[11px] px-3 py-1 rounded-full border font-semibold ${status === 'live' ? 'bg-[#5A7A5A]/10 text-[#5A7A5A] border-[#5A7A5A]/20' : 'bg-[#8E3B3B]/10 text-[#8E3B3B] border-[#8E3B3B]/20'}`}>{status === 'live' ? `● LIVE • Gemini Decider${busy ? ' • Updating…' : ''}` : '○ OFFLINE • Backend not reachable'}</span>
 
-        {/* INTEGRATED: Refresh = FAST, reads backend cache. Force Rescan = SLOW, real Gemini rescan. */}
         <button onClick={() => load(false)} disabled={busy} className="px-3 py-1.5 rounded-full bg-[#1A1815] text-white text-[12px] font-semibold disabled:opacity-50 flex items-center gap-1.5">
           <span className={refreshing ? 'animate-spin inline-block' : 'inline-block'}>↻</span>
           {refreshing ? 'Refreshing...' : 'Refresh'}
@@ -133,7 +131,7 @@ export default function Scanner({ onSelect, selected }) {
       )}
 
       <div className="overflow-x-auto"><table className="w-full text-[12px] min-w-[1180px]"><thead><tr className="text-left text-[#A8A094] border-b border-[#E8E0D3] bg-[#FAF7F2]">{['Instrument', 'Price', '4H Bias', '1H Structure', 'Liquidity', 'Active Zone (Gemini)', 'Entry Model', 'Alert (Gemini)', 'Status (Gemini)', 'Grade', 'Score /20'].map(h => <th key={h} className="px-5 py-3 font-semibold uppercase tracking-wider text-[11px] whitespace-nowrap">{h}</th>)}</tr></thead><tbody>{filtered.map(m => (<tr key={m.symbol} onClick={() => onSelect(m)} className={`border-b border-[#E8E0D3] hover:bg-[#FAF7F2] cursor-pointer ${selected?.symbol === m.symbol ? 'bg-[#FAF7F2]' : ''}`}><td className="px-5 py-4 font-serif font-semibold tracking-tight whitespace-nowrap">{m.symbol}</td><td className="px-5 py-4 font-mono tabular font-semibold whitespace-nowrap">{fmt(m.symbol, m.price)}</td><td className="px-5 py-4"><Badge tone={m.bias4H === 'UPTREND' ? 'green' : m.bias4H === 'DOWNTREND' ? 'red' : 'gray'}>{m.bias4H}</Badge></td><td className="px-5 py-4 text-[#6B655A] whitespace-nowrap">{m.structure1H}</td><td className="px-5 py-4 text-[#6B655A] whitespace-nowrap" title={m.liquidityFull}>{m.liquidity}</td><td className="px-5 py-4 text-[#6B655A] whitespace-nowrap">{m.zone}</td><td className="px-5 py-4 text-[#6B655A] max-w-[160px] truncate" title={m.entryModel}>{m.entryModel}</td><td className="px-5 py-4 whitespace-nowrap" title={m.alertReason}><Badge tone={m.alertType === 'BUY SIGNAL' || m.alertType?.includes('BULLISH') ? 'green' : m.alertType === 'SELL SIGNAL' || m.alertType?.includes('BEARISH') ? 'red' : m.alertType === 'NO ALERT' ? 'gray' : 'amber'}>{m.alertType}</Badge></td><td className="px-5 py-4"><Badge tone={m.status === 'CONFIRMED' ? 'green' : m.status === 'TESTING' ? 'amber' : m.status === 'INVALIDATED' ? 'red' : 'gray'}>{m.status}</Badge></td><td className="px-5 py-4"><Badge tone={m.grade === 'A+' ? 'green' : m.grade === 'A' ? 'green' : m.grade === 'B' ? 'amber' : 'gray'}>{m.grade}</Badge></td><td className="px-5 py-4 font-mono font-semibold tabular whitespace-nowrap">{m.score}/20</td></tr>))}</tbody></table></div>
-      {filtered.length === 0 && <div className="p-8 text-center text-[#6B655A] text-[13px]">{live ? 'No valid setup currently. Monitoring the market for confirmation.' : 'Backend not reachable. Start backend: cd backend → npm run dev'}</div>}
+      {filtered.length === 0 && <div className="p-8 text-center text-[#6B655A] text-[13px]">{live ? (filter === 'CONFIRMED' ? 'No CONFIRMED signals live right now. Check Trade History — CONFIRMED signals stay there for 4H even if the next scan goes WAITING.' : 'No valid setup currently. Monitoring the market for confirmation.') : 'Backend not reachable. Start backend: cd backend → npm run dev'}</div>}
     </section>
   );
 }
