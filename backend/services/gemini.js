@@ -1,3 +1,4 @@
+// backend/services/gemini.js
 // INTEGRATED: NEW PROMPT v2 — ADVANCED INTEGRATED SMC + PRICE ACTION ENGINE
 // + App constraints: MIN TF 30m (NEVER 5m/15m), minRR 2.0, minScore20 15, LOCKED ZONE 4H
 // + Transport: REST fetch + multi-model fallback. No SDK.
@@ -40,6 +41,15 @@ function safeParseGeminiJSON(rawText) {
   let jsonStr = clean.slice(start, end + 1);
   jsonStr = jsonStr.replace(/,(\s*[}\]])/g, '$1');
   return JSON.parse(jsonStr);
+}
+
+// SINGLE RULE FOR DIRECTION — same rule as signalEngine.js / server.js / App.jsx / Scanner.jsx / Tracker / History
+// side: BUY/SELL is the truth. direction: Bullish/Bearish is only bias for display.
+function toSide(v) {
+  const s = String(v || '').toLowerCase();
+  if (s.includes('buy') || s.includes('bull') || s.includes('long')) return 'BUY';
+  if (s.includes('sell') || s.includes('bear') || s.includes('short')) return 'SELL';
+  return null;
 }
 
 // ===== CHANGED: now takes apiKey as 5th arg, never reads GEMINI_API_KEY directly =====
@@ -230,7 +240,7 @@ export async function interpretWithGemini(engineResult, opts = {}) {
 
     const prompt = `You are the DECIDER. The engine below is HINTS ONLY — do NOT trust its status/score/entry. You must independently analyse the CHART IMAGE + CANDLES and decide. IMAGE WINS over hints. Combine SMC + PRICE ACTION into ONE decision — do NOT score them separately and add them.
 USER SETTINGS: minRR = ${minRR} (reject CONFIRMED if RR < ${minRR}) | minScore20 = ${minScore20} (CONFIRMED requires score >= ${minScore20} AND all hard invalidations pass) | Entry TF = ${engineResult.entryTf || engineResult.tf}, Setup TF = ${engineResult.setupTf}, SetupLabel = "${engineResult.setupLabel || ''}" | LIVE PRICE = ${opts.livePrice ?? engineResult.price} — ALL entry/SL/TP/zones MUST be within 2% of this (5% for BTC/ETH). Never invent a level far away.
-${prior ? `PRIOR_CONFIRMED (LOCKED — see SYSTEM_PROMPT §15): ${JSON.stringify({ symbol: prior.symbol, direction: prior.direction, entry: prior.entry, sl: prior.sl, tp1: prior.tp1, tp2: prior.tp2, rr: prior.rr, score20: prior.score20, entryModel: prior.entryModel, activeZone: prior.activeZone, invalidation: prior.invalidation, confirmedAt: prior.confirmedAt })} — Current price is ${opts.livePrice ?? engineResult.price}. Judge THIS trade first: STILL VALID / INVALIDATED / EXPIRED. Do NOT invent a new zone/entry unless you mark this one INVALIDATED/EXPIRED in missingConditions.` : `PRIOR_CONFIRMED: none — fresh analysis.`}
+${prior ? `PRIOR_CONFIRMED (LOCKED — see SYSTEM_PROMPT §15): ${JSON.stringify({ symbol: prior.symbol, side: prior.side || prior.direction, direction: prior.direction, entry: prior.entry, sl: prior.sl, tp1: prior.tp1, tp2: prior.tp2, rr: prior.rr, score20: prior.score20, entryModel: prior.entryModel, activeZone: prior.activeZone, invalidation: prior.invalidation, confirmedAt: prior.confirmedAt })} — Current price is ${opts.livePrice ?? engineResult.price}. Judge THIS trade first: STILL VALID / INVALIDATED / EXPIRED. Do NOT invent a new zone/entry unless you mark this one INVALIDATED/EXPIRED in missingConditions.` : `PRIOR_CONFIRMED: none — fresh analysis.`}
 ENGINE HINTS (verify on chart, do not copy): ${JSON.stringify(slimHints(engineResult))}
 CANDLES [time, open, high, low, close]:
 30m: ${JSON.stringify(compressCandles(candles['30m'] || candles[engineResult.entryTf] || [], 120))}
@@ -245,6 +255,7 @@ Return STRICT JSON ONLY:
   "scoreBreakdown": {"htfContext":0-2,"srLocation":0-2,"structure":0-2,"liquidity":0-2,"obFvg":0-2,"displacement":0-2,"candleConfirmation":0-2,"ltfConfirmation":0-2,"targetSpace":0-2,"rrQuality":0-2},
   "validatedStatus": "WAITING | TESTING | CONFIRMED | INVALIDATED | NO_TRADE",
   "finalDecision": "STRONG BUY | BUY | WAIT FOR CONFIRMATION | NO TRADE | SELL | STRONG SELL",
+  "side": "BUY | SELL | null",
   "direction": "Bullish | Bearish | Neutral",
   "entryModel": "SR Rejection | OB Mitigation | Breaker Retest | FVG Retracement | Liquidity Sweep Reversal | Breakout Retest | Trend Pullback Continuation | Failed Breakout Reversal | null",
   "entry": number|null, "sl": number|null, "tp1": number|null, "tp2": number|null, "rr": number|null,
@@ -262,6 +273,7 @@ Return STRICT JSON ONLY:
   "alertReason": "1 sentence"
 }
 Rules:
+- side MUST match direction: Bullish -> BUY, Bearish -> SELL, Neutral -> null. side MUST also match finalDecision: BUY/STRONG BUY -> BUY, SELL/STRONG SELL -> SELL, else null. If they conflict, side wins.
 - geminiMTF / geminiSMC / geminiSR MUST come from the CHART IMAGE, not engine hints. These allocate the 3 panels in the UI.
 - CONFIRMED ONLY if: score20 >= ${minScore20} AND RR >= ${minRR} AND entry inside HTF zone AND closed-candle confirmation AND identifiable invalidation AND no HTF SR blocking TP1 AND price has NOT run far from zone AND SMC + PA BOTH support it (location + behaviour).
 - Return max 6 reactionZones, HIGH/MEDIUM only, sorted by quality + distance. Zone boundaries must come from actual swing highs/lows in the candles / chart — do NOT invent round numbers. Zones must be within 2% of live price (5% BTC/ETH).
@@ -322,6 +334,12 @@ Rules:
         throw new Error(`Gemini returned broken JSON [${usedModel}]: ${e2.message} — NOT quota, Gemini replied but JSON was malformed`);
       }
     }
+    // NORMALISE SIDE AT SOURCE — side wins over direction/finalDecision
+    parsed.side = toSide(parsed.side || parsed.direction || parsed.finalDecision);
+    if (parsed.side === 'BUY') parsed.direction = 'Bullish';
+    else if (parsed.side === 'SELL') parsed.direction = 'Bearish';
+    else if (!parsed.direction) parsed.direction = 'Neutral';
+
     const rrOk = parsed.entry != null && parsed.sl != null && parsed.tp1 != null && Math.abs(parsed.entry - parsed.sl) > 0;
     if (rrOk) parsed.rr = +((Math.abs(parsed.tp1 - parsed.entry) / Math.abs(parsed.entry - parsed.sl)).toFixed(2));
 
@@ -354,6 +372,7 @@ Rules:
     const grade = (parsed.score20 ?? 0) >= 18 ? 'A+' : (parsed.score20 ?? 0) >= 15 ? 'A+' : (parsed.score20 ?? 0) >= 12 ? 'A' : (parsed.score20 ?? 0) >= 8 ? 'B' : 'C';
     return {
       ...parsed,
+      side: parsed.side || null,
       validatedScore: validatedScore16, score20: parsed.score20 ?? 0, grade,
       entry: parsed.entry, sl: parsed.sl, tp1: parsed.tp1, tp2: parsed.tp2, rr: parsed.rr,
       reactionZones: parsed.reactionZones || [], activeZone: parsed.activeZone || null,
@@ -367,7 +386,7 @@ Rules:
     return {
       aiExplanation: 'Gemini unavailable — no AI decision, holding. Engine hints only, not a signal.',
       validatedScore: 0, score20: 0, grade: 'C', validatedStatus: 'TESTING', finalDecision: 'WAIT FOR CONFIRMATION',
-      direction: engineResult.direction || 'Neutral', entryModel: null, entry: null, sl: null, tp1: null, tp2: null, rr: null,
+      side: null, direction: engineResult.direction || 'Neutral', entryModel: null, entry: null, sl: null, tp1: null, tp2: null, rr: null,
       missingConditions: ['Gemini unavailable'], reactionZones: [], activeZone: null, signalType: null, alertType: 'NO ALERT', alertReason: '',
       geminiMTF: null, geminiSMC: null, geminiSR: null,
       source: 'gemini-failed-hold', geminiError: e.message
