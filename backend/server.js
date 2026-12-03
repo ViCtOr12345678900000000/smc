@@ -14,8 +14,7 @@ import { checkAndAlert } from './services/alerts.js';
 import { addTrade } from './services/history.js';
 import { startTwelveDataWS, onPriceTick } from './services/twelvedataWS.js';
 import { getSettings } from './services/settings.js';
-import { generateSignal } from './services/signalEngine.js';
-import { interpretWithGemini } from './services/gemini.js';
+import { generateSignal } from './services/signalEngine.js'; // INTEGRATED: single decider
 import { sendTelegram, formatSignalAlert } from './services/telegram.js';
 import { renderChartImage } from './services/chartImage.js';
 
@@ -36,71 +35,34 @@ app.use('/api/settings', settingsRouter);
 app.get('/health', (req, res) => res.json({ status: 'ok', model: 'gemini-3.5-flash-lite', time: new Date().toISOString() }));
 app.get('/api/health', (req, res) => res.json({ status: 'ok', model: 'gemini-3.5-flash-lite', time: new Date().toISOString() }));
 
-async function geminiDecide(symbol, tf = '1H') {
-  const settings = getSettings();
-  const [candles, h1, h4, d1, w1] = await Promise.all([
-    getCandles(symbol, tf, 120),
-    getCandles(symbol, '1H', 120),
-    getCandles(symbol, '4H', 120),
-    getCandles(symbol, '1D', 80),
-    getCandles(symbol, '1W', 60),
-  ]);
-  if (!candles.length) throw new Error('No candles returned');
-  if (livePrices.has(symbol) && candles.length > 0) {
-    candles[candles.length - 1] = { ...candles[candles.length - 1], close: livePrices.get(symbol) };
-  }
-  const engine = runSMCEngine(candles, symbol, 'Neutral', tf);
-  engine.tf = tf; engine.entryTf = tf; engine.setupTf = '4H'; engine.status = 'CANDIDATE'; engine.engineStatus = 'CANDIDATE';
-  if (!settings.geminiEnabled) {
-    return { ...engine, symbol, status: 'TESTING', validatedStatus: 'TESTING', score20: 0, scoreBreakdown: null, alertType: 'NO ALERT', alertReason: 'Gemini OFF — holding', source: 'gemini-off-hold', live: true };
-  }
-  // INTEGRATED VISION: live price so Gemini chart is live, not stale candle close
-  const ai = await interpretWithGemini(engine, { settings, candles: { '30m': [], '1H': h1, '4H': h4, '1D': d1, '1W': w1 }, livePrice: livePrices.get(symbol) ?? engine.price });
-  return {
-    ...engine, symbol,
-    status: ai.validatedStatus, validatedStatus: ai.validatedStatus,
-    direction: ai.direction || engine.direction,
-    entry: ai.entry ?? null, sl: ai.sl ?? null, tp1: ai.tp1 ?? null, tp2: ai.tp2 ?? null, rr: ai.rr ?? null,
-    score20: ai.score20 ?? 0, scoreBreakdown: ai.scoreBreakdown || null,
-    score: { total: ai.validatedScore ?? 0, grade: ai.grade || 'C', label: ai.finalDecision || '' },
-    grade: ai.grade || 'C', entryModel: ai.entryModel || null, finalDecision: ai.finalDecision || null,
-    reasoningFor: ai.reasoningFor || null, reasoningAgainst: ai.reasoningAgainst || null, missingConditions: ai.missingConditions || [],
-    reactionZones: ai.reactionZones || [], activeZone: ai.activeZone || null,
-    signalType: ai.signalType || null, alertType: ai.alertType || 'NO ALERT', alertReason: ai.alertReason || '',
-    aiExplanation: ai.aiExplanation || '', source: ai.source || 'gemini-decider',
-    geminiMTF: ai.geminiMTF || null, geminiSMC: ai.geminiSMC || null, geminiSR: ai.geminiSR || null,
-    mtf: ai.geminiMTF || null,
-    live: true,
-  };
-}
+// INTEGRATED: Deleted old geminiDecide() — it duplicated generateSignal on a different TF (15m).
+// Everything now calls generateSignal(symbol, '1H') — one path, one TF, one result.
 
+// Scanner — used by frontend Alerts / Dashboard
 app.get('/api/scanner', async (req, res) => {
   try {
     const settings = getSettings();
-    console.log('📡 /api/scanner called (Gemini-first), symbols:', settings.symbols);
     const results = [];
     for (const symbol of settings.symbols) {
       try {
-        const decided = await geminiDecide(symbol, '1H');
+        const decided = await generateSignal(symbol, '1H');
         results.push(decided);
       } catch (e) {
         console.error(`Scanner ${symbol}:`, e.message);
-        const fallbackPrice = livePrices.get(symbol) || 0;
-        results.push({ symbol, status: 'TESTING', validatedStatus: 'TESTING', price: fallbackPrice, score20: 0, score: { total: 0, label: 'Hold' }, grade: 'C', reason: e.message, live: false, source: 'gemini-failed-hold', alertType: 'NO ALERT' });
+        results.push({ symbol, status: 'TESTING', validatedStatus: 'TESTING', price: livePrices.get(symbol) || 0, score20: 0, score: { total: 0, label: 'Hold' }, grade: 'C', reason: e.message, live: false, source: 'gemini-failed-hold', alertType: 'NO ALERT' });
       }
       await new Promise(r => setTimeout(r, 500));
     }
     const rank = { CONFIRMED: 0, TESTING: 1, WAITING: 2, INVALIDATED: 3, NO_TRADE: 4 };
     results.sort((a, b) => (rank[a.status] ?? 5) - (rank[b.status] ?? 5) || (b.score20 ?? 0) - (a.score20 ?? 0) || (b.rr || 0) - (a.rr || 0));
     res.json({ data: results, source: 'gemini-decider', timestamp: Date.now() });
-  } catch (e) {
-    res.status(500).json({ error: e.message });
-  }
+  } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
+// Single signal — PURE READ, never sends Telegram (old bug: opening page sent Telegram)
 app.get('/api/signal/:symbol', async (req, res) => {
   try {
-    const signal = await generateSignal(req.params.symbol.toUpperCase());
+    const signal = await generateSignal(req.params.symbol.toUpperCase(), '1H');
     res.json(signal);
   } catch (e) {
     console.error('Signal error:', e.message);
@@ -113,12 +75,9 @@ app.get('/api/candles/:symbol', async (req, res) => {
     const { tf = '15m' } = req.query;
     const candles = await getCandles(req.params.symbol.toUpperCase(), tf, 100);
     res.json(candles);
-  } catch (e) {
-    res.status(500).json({ error: e.message });
-  }
+  } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
-// INTEGRATED VISION: Live chart JPEG — exact image Gemini sees. Refresh = new snapshot.
 app.get('/api/chart/:symbol', async (req, res) => {
   try {
     const symbol = req.params.symbol.toUpperCase();
@@ -143,30 +102,15 @@ app.get('/api/chart/:symbol', async (req, res) => {
 app.get('/api/test-setup', async (req, res) => {
   try {
     const sampleEngine = {
-      symbol: 'BTCUSD',
-      timeframe: 'H1',
-      status: 'TESTING',
-      direction: 'LONG',
-      price: 97350,
-      entry: 97350,
-      sl: 96800,
-      tp1: 98500,
-      tp2: 99200,
-      rr: 2.1,
+      symbol: 'BTCUSD', timeframe: 'H1', status: 'TESTING', direction: 'LONG',
+      price: 97350, entry: 97350, sl: 96800, tp1: 98500, tp2: 99200, rr: 2.1,
       score: { total: 9, max: 14, label: 'Watch' },
       reason: 'Sample: Trend + BOS + OB + Displacement. Missing sweep + FVG.',
       id: `SAMPLE-${Date.now()}`,
     };
     const alert = await checkAndAlert(sampleEngine, true);
-    res.json({
-      ok: !!alert?.telegramOk,
-      message: alert?.telegramOk ? 'Sample sent to Telegram' : 'Telegram NOT sent: ' + (alert?.telegramError || 'check Render logs - token/chatId missing or bot not started'),
-      alert
-    });
-  } catch (e) {
-    console.error('Test-setup error:', e.message);
-    res.json({ ok: false, error: e.message });
-  }
+    res.json({ ok: !!alert?.telegramOk, message: alert?.telegramOk ? 'Sample sent to Telegram' : 'Telegram NOT sent: ' + (alert?.telegramError || 'check Render logs - token/chatId missing or bot not started'), alert });
+  } catch (e) { console.error('Test-setup error:', e.message); res.json({ ok: false, error: e.message }); }
 });
 
 app.get('/api/debug-telegram', (req, res) => {
@@ -189,10 +133,7 @@ wss.on('connection', (ws) => {
   const client = { ws, symbol: 'XAUUSD', tf: '15m' };
   clients.add(client);
   ws.on('message', (msg) => {
-    try {
-      const d = JSON.parse(msg.toString());
-      if (d.type === 'subscribe') { client.symbol = d.symbol; client.tf = d.tf || '15m'; }
-    } catch {}
+    try { const d = JSON.parse(msg.toString()); if (d.type === 'subscribe') { client.symbol = d.symbol; client.tf = d.tf || '15m'; } } catch {}
   });
   ws.on('close', () => clients.delete(client));
 });
@@ -209,34 +150,30 @@ const sentTelegramKeys = new Set();
 function telegramKeyFor(result, symbol) {
   return `${symbol}-${result.status}-${result.alertType || ''}-${result.activeZone?.id || result.entry || result.reason || ''}`;
 }
+
+// INTEGRATED: ONLY place that sends Telegram in the whole app.
+// formatSignalAlert() already returns null unless CONFIRMED + A/A+ + alertType + levels.
+// So TESTING / WAITING / INVALIDATED can never reach Telegram, even if a setting is ON.
 async function sendGeminiAlert(decided, symbol) {
   const settings = getSettings();
-  if (!decided.alertType || decided.alertType === 'NO ALERT') return null;
-  if (settings.alertsEnabled === false || settings.alertTelegram === false) {
-    globalThis.__broadcastAlert({ type: 'alert', symbol, validatedStatus: decided.status, alertType: decided.alertType, alertReason: decided.alertReason, activeZone: decided.activeZone, signalType: decided.signalType, score20: decided.score20, time: Date.now() });
-    return null;
-  }
-  if (decided.status === 'CONFIRMED' && settings.alertOnConfirmed === false) return null;
-  if (decided.status === 'TESTING' && settings.alertOnTesting !== true) return null;
-  if (decided.status === 'INVALIDATED' && settings.alertOnInvalidated !== true) return null;
-  if (decided.status === 'CONFIRMED' && decided.grade !== 'A' && decided.grade !== 'A+') return null;
+  const msg = formatSignalAlert(decided, symbol);
+  if (!msg) return null;
+  if (settings.alertsEnabled === false || settings.alertTelegram === false) return null;
+  if (settings.alertOnConfirmed === false) return null;
   const key = telegramKeyFor(decided, symbol);
   if (sentTelegramKeys.has(key)) return null;
   sentTelegramKeys.add(key);
   if (sentTelegramKeys.size > 100) sentTelegramKeys.delete([...sentTelegramKeys][0]);
   try {
-    await sendTelegram(formatSignalAlert(decided, symbol));
+    await sendTelegram(msg);
     globalThis.__broadcastAlert({ type: 'alert', symbol, validatedStatus: decided.status, alertType: decided.alertType, alertReason: decided.alertReason, activeZone: decided.activeZone, signalType: decided.signalType, score20: decided.score20, time: Date.now() });
     return { telegramOk: true };
-  } catch (e) {
-    console.log('[Telegram] Failed:', e.message);
-    return { telegramOk: false, telegramError: e.message };
-  }
+  } catch (e) { console.log('[Telegram] Failed:', e.message); return { telegramOk: false, telegramError: e.message }; }
 }
 
-async function runEngineFor(symbol, tf) {
+async function runEngineFor(symbol, tf = '1H') {
   try {
-    const decided = await geminiDecide(symbol, tf);
+    const decided = await generateSignal(symbol, '1H'); // INTEGRATED: always 1H, same as website
     const candles = await getCandles(symbol, tf, 100);
     if (decided.status === 'CONFIRMED' && decided.entry) {
       addTrade({ ...decided, id: `${symbol}-${decided.entry}-${Date.now()}` });
@@ -256,9 +193,7 @@ onPriceTick(async ({ symbol, price }) => {
   const last = lastTickRun.get(symbol) || 0;
   if (now - last < TICK_THROTTLE) return;
   lastTickRun.set(symbol, now);
-  let tf = '15m';
-  for (const c of clients) if (c.symbol === symbol) { tf = c.tf; break; }
-  await runEngineFor(symbol, tf);
+  await runEngineFor(symbol, '1H');
 });
 
 setInterval(async () => {
@@ -266,12 +201,10 @@ setInterval(async () => {
     const settings = getSettings();
     console.log('🔄 Background scan (Gemini-first):', settings.symbols.join(', '));
     for (const symbol of settings.symbols) {
-      await runEngineFor(symbol, '15m');
+      await runEngineFor(symbol, '1H');
       await new Promise(r => setTimeout(r, 2000));
     }
-  } catch (e) {
-    console.error('Background scan error:', e.message);
-  }
+  } catch (e) { console.error('Background scan error:', e.message); }
 }, 300000);
 
 const PORT = process.env.PORT || 3001;
