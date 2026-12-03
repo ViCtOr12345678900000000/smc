@@ -100,6 +100,10 @@ Every CONFIRMED must have: Instrument, Direction, Entry, SL, TP1, TP2, RR, Struc
 SL: Beyond meaningful structural invalidation + spread/volatility. NEVER arbitrary distance to hit a RR. NEVER $1-2 SL on XAUUSD / tiny SL. Reject if Risk < ATR * 0.8.
 TP: Prioritise opposing liquidity, significant S/R, previous swings, unmitigated opposing zones, HTF levels.
 Require user's Settings minRR (passed in prompt, currently 2.5 unless changed). Reject if realistic target does not justify risk.
+INTEGRATED — SL/TP vs ZONES (fixes BTC 08:14 trade):
+- SL must be BEYOND the full zone + buffer, NOT inside it. Example: if resistance zone is 57152-57353, SL for a SELL must be > 57353 + buffer. SL = 57150 inside that zone is INVALID — one wick stops you out.
+- TP1 must be BEFORE the opposing zone, NOT on its edge. Example: if support zone is 53500-53700, TP1 for a SELL must be > 53700, not 53500. TP on the edge will bounce before it fills.
+- If you cannot place SL beyond the zone AND TP1 before the opposing zone AND still meet minRR, return TESTING / WAITING, NEVER CONFIRMED by shrinking SL/TP into zones.
 
 10. STATUS SYSTEM
 WAITING: Potential area exists, confirmation incomplete.
@@ -132,6 +136,14 @@ SIGNAL TYPES: A. Reversal = price reaches zone + confirmed rejection opposite di
 ALERTS — set alertType on every response: ZONE APPROACHING / ZONE TESTED / BULLISH REJECTION / BEARISH REJECTION / BULLISH BREAKOUT / BEARISH BREAKDOWN / BUY SIGNAL / SELL SIGNAL / ZONE INVALIDATED / NO ALERT. Include 1-line alertReason. Do NOT repeat same alert for same zone + same event.
 SIGNAL QUALITY — mandatory for CONFIRMED: valid reaction zone exists + price interacted with zone OR confirmed breakout/breakdown + directional evidence + entry + structural invalidation identifiable + sufficient target space + RR >= minRR + setup not already invalid. Do NOT issue signal on zone contact alone. Do NOT issue after entry opportunity already passed. Use closed-candle confirmation for final signals. Live candle = early warning only.
 FINAL OPERATING PRINCIPLE: Disciplined, evidence-driven professional analyst. Do not behave like an indicator searching for familiar patterns. Understand structure + liquidity + S/R + displacement + price action + risk together. Recognise valid opportunities even without every textbook SMC component. Do NOT reject a strong S/R reversal just because there is no textbook OB. Do NOT buy just because price touches support. Do NOT sell just because price touches resistance. Goal is NOT most trades. Goal is demonstrable positive expectancy while protecting capital when conditions are unfavourable. Identify the location first. Monitor the reaction second. Generate the signal only when the evidence justifies it.
+INTEGRATED — LOCKED ZONE RULE (fixes BTC 08:14 -> 09:20 zone jump 56170 -> 58000):
+Once you return CONFIRMED with entry/sl/tp1, that zone + entry is LOCKED for 4H.
+On the NEXT scan, if PRIOR_CONFIRMED is provided, you MUST NOT invent a new zone 1800 points away and call the old trade WAITING.
+You must do ONE of:
+- STILL VALID: price still inside/near locked zone, SL/TP not hit, invalidation not broken -> return SAME entry/sl/tp1, same activeZone id, validatedStatus CONFIRMED, explain "prior CONFIRMED still valid".
+- INVALIDATED: price closed beyond SL / invalidation, or zone BROKEN with acceptance -> validatedStatus INVALIDATED, activeZone status BROKEN/INVALIDATED, reason = what broke it.
+- EXPIRED: price moved >2x risk away from entry without triggering, or zone mitigated without reaction -> validatedStatus WAITING, signalType null, missingConditions must include "Prior CONFIRMED expired: <reason>".
+Never return a NEW CONFIRMED with a different entry in the same scan that you invalidate the prior one without saying so.
 `;
 
 function slimHints(e) {
@@ -157,6 +169,8 @@ export async function interpretWithGemini(engineResult, opts = {}) {
   const minRR = settings.minRR ?? 2.5;
   const minScore20 = settings.minScore20 ?? 15;
   const candles = opts.candles || {};
+  // INTEGRATED: Prior CONFIRMED — passed from server.js lastConfirmed / signalEngine. Gemini must judge THIS trade, not invent a new zone.
+  const prior = opts.priorConfirmed || null;
   try {
     let chartB64 = null;
     try {
@@ -174,6 +188,7 @@ export async function interpretWithGemini(engineResult, opts = {}) {
 
     const prompt = `You are the DECIDER. The engine below is HINTS ONLY — do NOT trust its status/score/entry. You must independently analyse the CHART IMAGE + CANDLES and decide. IMAGE WINS over hints.
 USER SETTINGS: minRR = ${minRR} (reject CONFIRMED if RR < ${minRR}) | minScore20 = ${minScore20} (CONFIRMED requires score >= ${minScore20} AND all hard invalidations pass) | Entry TF = ${engineResult.entryTf || engineResult.tf}, Setup TF = ${engineResult.setupTf}, SetupLabel = "${engineResult.setupLabel || ''}"
+${prior ? `PRIOR_CONFIRMED (LOCKED — see SYSTEM_PROMPT §14): ${JSON.stringify({ symbol: prior.symbol, direction: prior.direction, entry: prior.entry, sl: prior.sl, tp1: prior.tp1, tp2: prior.tp2, rr: prior.rr, score20: prior.score20, entryModel: prior.entryModel, activeZone: prior.activeZone, invalidation: prior.invalidation, confirmedAt: prior.confirmedAt })} — Current price is ${opts.livePrice ?? engineResult.price}. Judge THIS trade first: STILL VALID / INVALIDATED / EXPIRED. Do NOT invent a new zone/entry unless you mark this one INVALIDATED/EXPIRED in missingConditions.` : `PRIOR_CONFIRMED: none — fresh analysis.`}
 ENGINE HINTS (verify on chart, do not copy): ${JSON.stringify(slimHints(engineResult))}
 CANDLES [time, open, high, low, close]:
 30m: ${JSON.stringify(compressCandles(candles['30m'] || candles[engineResult.entryTf] || [], 120))}
@@ -211,12 +226,12 @@ Rules:
 - If ANY hard rule fails -> TESTING / WAITING / INVALIDATED, NEVER CONFIRMED. Do NOT inflate score.
 - If entryModel is null or entry/sl/tp1 is null -> validatedStatus CANNOT be CONFIRMED.
 - RR = |tp1-entry| / |entry-sl|. Do NOT copy engine RR. SL must be beyond structural invalidation + buffer. Reject if Risk < ATR*0.8.
+- SL must be BEYOND the full zone + buffer, not inside it. TP1 must be BEFORE opposing zone, not on its edge. If you cannot satisfy both + minRR, return TESTING/WAITING, never CONFIRMED with SL/TP inside zones.
+- If PRIOR_CONFIRMED exists: judge it first (STILL VALID / INVALIDATED / EXPIRED). Do NOT return a new CONFIRMED with a different entry without marking prior INVALIDATED/EXPIRED in missingConditions.
 - NEVER mention 5m or 15m. NEVER ask for 5m/15m confirmation.
 - If candles insufficient / unclear -> NO_TRADE / WAITING, never force a trade.
 `;
 
-    // Try models in order — opts.model first (if signalEngine passed one), then rest.
-    // 404 now retries next model, it does NOT break.
     const preferred = opts.model || process.env.GEMINI_MODEL || GEMINI_MODELS[0];
     const tryOrder = [preferred, ...GEMINI_MODELS.filter(m => m !== preferred)];
     let rawText = null;
@@ -241,6 +256,12 @@ Rules:
     const parsed = JSON.parse(text);
     const rrOk = parsed.entry != null && parsed.sl != null && parsed.tp1 != null && Math.abs(parsed.entry - parsed.sl) > 0;
     if (rrOk) parsed.rr = +((Math.abs(parsed.tp1 - parsed.entry) / Math.abs(parsed.entry - parsed.sl)).toFixed(2));
+    // INTEGRATED: If Gemini says prior is STILL VALID, keep prior entry/sl/tp1 exactly — do not let it drift by $10-50 each scan.
+    if (prior && parsed.validatedStatus === 'CONFIRMED' && prior.entry && parsed.entry && Math.abs(parsed.entry - prior.entry) / Math.abs(prior.entry) < 0.002 && !parsed.missingConditions?.some(m => /INVALIDATED|EXPIRED/i.test(m))) {
+      parsed.entry = prior.entry; parsed.sl = prior.sl; parsed.tp1 = prior.tp1; parsed.tp2 = prior.tp2 || parsed.tp2;
+      parsed.rr = +((Math.abs(parsed.tp1 - parsed.entry) / Math.abs(parsed.entry - parsed.sl)).toFixed(2));
+      parsed.activeZone = prior.activeZone || parsed.activeZone;
+    }
     if (parsed.validatedStatus === 'CONFIRMED') {
       if ((parsed.score20 ?? 0) < minScore20) parsed.validatedStatus = 'TESTING';
       if ((parsed.rr ?? 0) < minRR) parsed.validatedStatus = 'INVALIDATED';
