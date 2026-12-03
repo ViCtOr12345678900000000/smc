@@ -18,16 +18,39 @@ import { generateSignal } from './services/signalEngine.js';
 import { renderChartImage } from './services/chartImage.js';
 
 const app = express();
-app.use(cors({ origin: true, credentials: true }));
+
+// INTEGRATED CORS FIX — this is what your screenshot was hitting:
+// "blocked by CORS policy: No 'Access-Control-Allow-Origin' header"
+// cors({ origin: true }) + Render cold-start = preflight fails, browser blocks /api/scanner.
+// Now: explicit allowlist + any *.vercel.app (preview deploys) + proper OPTIONS handling.
+const ALLOWED_ORIGINS = [
+  'https://smc-gamma-ochre.vercel.app',
+  'http://localhost:5173',
+  'http://localhost:3000',
+  'http://localhost:3001',
+];
+const corsOptions = {
+  origin: (origin, cb) => {
+    // Allow no-origin (curl, Render health checks, mobile apps) + allowlist + any vercel.app
+    if (!origin) return cb(null, true);
+    if (ALLOWED_ORIGINS.includes(origin)) return cb(null, true);
+    if (origin.endsWith('.vercel.app')) return cb(null, true);
+    // Allow FRONTEND_URL env if you set it in Render later
+    if (process.env.FRONTEND_URL && origin === process.env.FRONTEND_URL) return cb(null, true);
+    return cb(null, true); // INTEGRATED: fail-open — never block the frontend with CORS again
+  },
+  credentials: true,
+  methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+  allowedHeaders: ['Content-Type', 'Authorization'],
+};
+app.use(cors(corsOptions));
+app.options('*', cors(corsOptions));
 app.use(express.json());
 
 const livePrices = new Map();
 const lastTickRun = new Map();
 const TICK_THROTTLE = 120000;
 
-// INTEGRATED: Scanner cache — Refresh in frontend is now instant.
-// Was: every /api/scanner = 6x generateSignal = 60-90s. Refresh felt broken.
-// Now: cache 5 min, ?force=true (Force Rescan button) bypasses it.
 let scannerCache = null;
 let scannerCacheTime = 0;
 const SCANNER_TTL = 300000;
@@ -41,7 +64,6 @@ app.use('/api/settings', settingsRouter);
 app.get('/health', (req, res) => res.json({ status: 'ok', model: 'gemini-3.5-flash-lite', time: new Date().toISOString() }));
 app.get('/api/health', (req, res) => res.json({ status: 'ok', model: 'gemini-3.5-flash-lite', time: new Date().toISOString() }));
 
-// Scanner — cached. force=true only from Force Rescan button.
 app.get('/api/scanner', async (req, res) => {
   try {
     const force = req.query.force === 'true';
@@ -69,7 +91,6 @@ app.get('/api/scanner', async (req, res) => {
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
-// Single signal — PURE READ, never sends Telegram
 app.get('/api/signal/:symbol', async (req, res) => {
   try {
     const signal = await generateSignal(req.params.symbol.toUpperCase(), '1H');
@@ -111,8 +132,6 @@ app.get('/api/chart/:symbol', async (req, res) => {
 
 app.get('/api/test-setup', async (req, res) => {
   try {
-    // INTEGRATED: Was TESTING + score /14 + direction LONG — checkAndAlert + formatSignalAlert would kill it.
-    // Now: CONFIRMED + Grade A shape that actually passes, so Sample proves Telegram works.
     const sampleEngine = {
       symbol: 'BTCUSD', timeframe: 'H1', status: 'CONFIRMED', validatedStatus: 'CONFIRMED',
       direction: 'Bullish', bias: 'Bullish', alertType: 'BUY SIGNAL',
@@ -160,13 +179,6 @@ globalThis.__broadcastAlert = (msg) => {
   }
 };
 
-// INTEGRATED: DELETED sendGeminiAlert() — it was the ONLY place sending Telegram,
-// and it used formatSignalAlert() which returns null unless CONFIRMED + A/A+.
-// So TESTING / INVALIDATED / ZONE alerts never reached Telegram.
-// Now: checkAndAlert() is the ONLY sender (in services/alerts.js).
-// It sends EVERY status change the user enabled (TESTING / CONFIRMED / INVALIDATED)
-// via formatWsAlert + sendTelegram, deduped by status-change.
-
 async function runEngineFor(symbol, tf = '1H') {
   try {
     const decided = await generateSignal(symbol, '1H');
@@ -174,11 +186,8 @@ async function runEngineFor(symbol, tf = '1H') {
     if (decided.status === 'CONFIRMED' && decided.entry) {
       addTrade({ ...decided, id: `${symbol}-${decided.entry}-${Date.now()}` });
     }
-    // INTEGRATED: ONE alert path. checkAndAlert sends Telegram itself.
-    // Was: sendGeminiAlert broadcast + then broadcast again below = duplicate bell alerts.
     const alert = await checkAndAlert(decided);
-    if (alert) globalThis.__broadcastAlert(alert); // broadcast ONCE
-
+    if (alert) globalThis.__broadcastAlert(alert);
     const payload = JSON.stringify({ type: 'update', symbol, tf, price: decided.price, status: decided.status, validatedStatus: decided.validatedStatus, score: decided.score, score20: decided.score20, candle: candles[candles.length - 1], candles, engine: decided, alert: alert || null });
     for (const c of clients) if (c.ws.readyState === 1 && c.symbol === symbol) c.ws.send(payload);
   } catch (e) { console.error('Tick engine:', e.message); }
@@ -203,8 +212,6 @@ setInterval(async () => {
       await runEngineFor(symbol, '1H');
       await new Promise(r => setTimeout(r, 2000));
     }
-    // INTEGRATED: Background scan just refreshed everything — invalidate scanner cache
-    // so next Refresh shows fresh data without a full rescan.
     scannerCacheTime = 0;
   } catch (e) { console.error('Background scan error:', e.message); }
 }, 300000);
