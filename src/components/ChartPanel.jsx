@@ -2,6 +2,7 @@
 import { useEffect, useRef, useMemo, useState } from 'react';
 import { createChart, ColorType } from 'lightweight-charts';
 
+const API = import.meta.env.VITE_API_URL || '';
 const DECIMALS = { XAUUSD: 2, XAGUSD: 2, BTCUSD: 0, ETHUSD: 2, EURUSD: 5, GBPUSD: 5, USDJPY: 3 };
 
 function fmt(symbol, price) {
@@ -25,6 +26,10 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis }) 
   const fittedRef = useRef(false);
   const keptKeyRef = useRef('');
   const [keptCandles, setKeptCandles] = useState([]);
+  // INTEGRATED FIX: Self-polled candles. Was: only analysis.candles from parent (frozen until parent refetched).
+  // Now: ChartPanel fetches /api/candles itself every 15s, so chart moves even if parent doesn't.
+  const [polledCandles, setPolledCandles] = useState([]);
+  const [liveTick, setLiveTick] = useState(null);
 
   const isLegitTrade = analysis?.status === 'CONFIRMED' || analysis?.status === 'TESTING';
   const labelTF = (analysis?.tf || tf || '30m').toUpperCase();
@@ -36,6 +41,8 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis }) 
       lastCandleKey.current = '';
       lastLevelsKey.current = '';
       fittedRef.current = false;
+      setPolledCandles([]);
+      setKeptCandles([]);
       try { seriesRef.current?.setData([]); } catch {}
       priceLinesRef.current.forEach(l => { try { seriesRef.current?.removePriceLine(l); } catch {} });
       priceLinesRef.current = [];
@@ -69,14 +76,50 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis }) 
     return () => { ro.disconnect(); chart.remove(); chartRef.current = null; seriesRef.current = null; };
   }, []);
 
+  // INTEGRATED: Poll candles directly — every 15s, independent of parent / scanner
+  useEffect(() => {
+    let dead = false;
+    const load = async () => {
+      try {
+        const res = await fetch(`${API}/api/candles/${symbol}?tf=${tf}`);
+        const data = await res.json();
+        if (dead || !Array.isArray(data) || !data.length) return;
+        const mapped = data.map(c => ({
+          time: toSeconds(c.time ?? c.timestamp ?? c.openTime),
+          open: Number(c.open), high: Number(c.high), low: Number(c.low), close: Number(c.close),
+        })).filter(c => c.time > 0);
+        const deduped = [...new Map(mapped.map(c => [c.time, c])).values()].sort((a, b) => a.time - b.time);
+        setPolledCandles(deduped);
+        setKeptCandles(deduped);
+        setLiveTick(deduped[deduped.length - 1]?.close ?? null);
+      } catch {}
+    };
+    load();
+    const t = setInterval(load, 15000);
+    return () => { dead = true; clearInterval(t); };
+  }, [symbol, tf]);
+
+  // INTEGRATED: Live price tick every 5s — moves the last candle's close between 15s candle polls
+  useEffect(() => {
+    const t = setInterval(async () => {
+      try {
+        const res = await fetch(`${API}/api/signal/${symbol}`);
+        const s = await res.json();
+        const p = Number(s.price ?? s.currentPrice);
+        if (p) setLiveTick(p);
+      } catch {}
+    }, 5000);
+    return () => clearInterval(t);
+  }, [symbol]);
+
   const formatted = useMemo(() => {
-    const source = analysis?.candles?.length ? analysis.candles : keptCandles;
+    const source = polledCandles.length ? polledCandles : (analysis?.candles?.length ? analysis.candles : keptCandles);
     if (!source?.length) return [];
     const mapped = source
       .map(c => ({ time: toSeconds(c.time), open: c.open, high: c.high, low: c.low, close: c.close }))
       .filter(c => c.time > 0);
     return [...new Map(mapped.map(c => [c.time, c])).values()].sort((a, b) => a.time - b.time);
-  }, [analysis?.candles, keptCandles]);
+  }, [analysis?.candles, keptCandles, polledCandles]);
 
   useEffect(() => {
     if (!analysis?.candles?.length) return;
@@ -84,7 +127,7 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis }) 
       .map(c => ({ time: toSeconds(c.time), open: c.open, high: c.high, low: c.low, close: c.close }))
       .filter(c => c.time > 0);
     const deduped = [...new Map(mapped.map(c => [c.time, c])).values()].sort((a, b) => a.time - b.time);
-    setKeptCandles(deduped);
+    if (!polledCandles.length) setKeptCandles(deduped);
   }, [analysis?.candles]);
 
   useEffect(() => {
@@ -124,7 +167,6 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis }) 
       if (analysis?.invalidation) add(analysis.invalidation, 'INVALIDATION', '#F43F5E');
     }
     // INTEGRATED FIX: Dedupe zones — Gemini zones + Gemini SR within 0.3% are the SAME level, draw once.
-    // Was: 58400 (OB H) + 58300 (Gemini RES) + 58000 (OB L) = 3 lines for 1 zone.
     const seenPrices = [];
     const isDupe = (price) => {
       const tol = Math.abs(price) * 0.003;
@@ -155,16 +197,21 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis }) 
     }
   }, [analysis?.entry, analysis?.sl, analysis?.tp1, analysis?.tp2, analysis?.invalidation, analysis?.reactionZones, analysis?.geminiSR, analysis?.activeZone, analysis?.srZones, analysis?.orderBlocks, analysis?.fvgs, analysis?.status, labelTF]);
 
+  // INTEGRATED: Live tick moves last candle close — was only analysis.lastCandle (frozen if parent frozen)
   useEffect(() => {
-    if (!seriesRef.current) return;
-    const c = analysis?.lastCandle || analysis?.candles?.[analysis.candles.length - 1];
-    if (!c) return;
-    try { seriesRef.current.update({ time: toSeconds(c.time), open: c.open, high: c.high, low: c.low, close: c.close }); } catch {}
-  }, [analysis?.lastCandle, analysis?.candles]);
+    if (!seriesRef.current || !formatted.length) return;
+    const last = formatted[formatted.length - 1];
+    const close = liveTick ?? analysis?.lastCandle?.close ?? analysis?.candles?.[analysis.candles.length - 1]?.close ?? last.close;
+    if (close == null || close === last.close) return;
+    try {
+      seriesRef.current.update({ time: last.time, open: last.open, high: Math.max(last.high, close), low: Math.min(last.low, close), close });
+    } catch {}
+  }, [liveTick, formatted]);
 
   const isLoading = formatted.length === 0;
   const srConfluence = analysis?.srConfluence;
   const htfBlocked = analysis?.htfSRBlocked;
+  const displayPrice = liveTick ?? analysis?.price;
 
   return (
     <div className="bg-[#0E1114] border border-[#1E2228] rounded-[10px] overflow-hidden">
@@ -172,7 +219,7 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis }) 
         <div className="flex items-center gap-2">
           <span className="font-semibold text-[14px]">{symbol}</span>
           <span className="text-[12px] text-zinc-500">
-            {analysis?.price ? fmt(symbol, analysis.price) : '—'} • {analysis?.status ?? 'Loading...'}
+            {displayPrice ? fmt(symbol, displayPrice) : '—'} • {analysis?.status ?? 'Loading...'}
           </span>
           <span className="text-[11px] px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">LIVE</span>
           {isVision && (
