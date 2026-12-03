@@ -3,6 +3,16 @@ import { fetchHistory } from '../lib/api';
 const API = import.meta.env.VITE_API_URL || '';
 const LS_KEY = 'smc-tracker-manual-trades';
 
+// SINGLE RULE FOR DIRECTION — same rule as App.jsx / Scanner.jsx / HistoryPage.jsx / backend
+// Backend now sends side: BUY/SELL, but old trades / Gemini may still send Bullish/Bearish/BUY/SELL.
+// Normalise ALL of them to LONG/SHORT. Never checks direction === 'Bearish' alone.
+function signalSide(t) {
+  const v = String(t?.side || t?.direction || t?.finalDecision || t?.bias || '').toLowerCase();
+  if (v.includes('buy') || v.includes('bull') || v.includes('long')) return 'LONG';
+  if (v.includes('sell') || v.includes('bear') || v.includes('short')) return 'SHORT';
+  return 'SHORT';
+}
+
 export default function TradeTracker() {
   const [history, setHistory] = useState([]);
   const [selected, setSelected] = useState(null);
@@ -11,7 +21,7 @@ export default function TradeTracker() {
   const [review, setReview] = useState(null);
   const [loading, setLoading] = useState(false);
   const [showManual, setShowManual] = useState(false);
-  const [manual, setManual] = useState({ symbol: 'BTCUSD', direction: 'SELL', entry: '56170', sl: '57150', tp1: '53500', tp2: '', status: 'CONFIRMED' });
+  const [manual, setManual] = useState({ symbol: 'BTCUSD', side: 'SELL', direction: 'SELL', entry: '56170', sl: '57150', tp1: '53500', tp2: '', status: 'CONFIRMED' });
   const pasteRef = useRef(null);
 
   const loadHistory = async () => {
@@ -35,7 +45,8 @@ export default function TradeTracker() {
   useEffect(() => { loadHistory(); }, []);
 
   const saveManual = async () => {
-    const trade = { ...manual, entry: Number(manual.entry), sl: Number(manual.sl), tp1: Number(manual.tp1), tp2: manual.tp2 ? Number(manual.tp2) : null, id: `${manual.symbol}-${manual.entry}-${Date.now()}`, timestamp: new Date().toISOString(), source: 'manual-telegram-restore' };
+    const side = signalSide(manual) === 'LONG' ? 'BUY' : 'SELL';
+    const trade = { ...manual, side, direction: side, entry: Number(manual.entry), sl: Number(manual.sl), tp1: Number(manual.tp1), tp2: manual.tp2 ? Number(manual.tp2) : null, id: `${manual.symbol}-${manual.entry}-${Date.now()}`, timestamp: new Date().toISOString(), source: 'manual-telegram-restore' };
     // 1. Save to phone browser — survives Render redeploy
     const local = JSON.parse(localStorage.getItem(LS_KEY) || '[]');
     localStorage.setItem(LS_KEY, JSON.stringify([trade, ...local]));
@@ -88,7 +99,7 @@ export default function TradeTracker() {
           <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
             {['symbol', 'direction', 'entry', 'sl', 'tp1', 'tp2'].map(k => (
               <label key={k} className="text-[12px] text-[#6B655A]">{k.toUpperCase()}
-                <input value={manual[k]} onChange={e => setManual({ ...manual, [k]: e.target.value })} className="w-full mt-1 bg-white border border-[#E8E0D3] rounded-lg px-3 py-2 text-[13px] text-black outline-none" />
+                <input value={manual[k]} onChange={e => setManual({ ...manual, [k]: e.target.value, side: e.target.value })} className="w-full mt-1 bg-white border border-[#E8E0D3] rounded-lg px-3 py-2 text-[13px] text-black outline-none" />
               </label>
             ))}
           </div>
@@ -105,7 +116,7 @@ export default function TradeTracker() {
           return (
             <button key={key} onClick={() => { setSelected(t); setReview(null); setImage(null); }} className={`text-left p-3 rounded-xl border flex flex-wrap gap-3 items-center ${active ? 'border-[#1A1815] bg-white border-2' : 'border-[#E8E0D3] bg-white'}`}>
               <span className="font-bold">{t.symbol}</span>
-              <span className={`text-[12px] px-2 py-0.5 rounded-full ${String(t.direction).toLowerCase().includes('sell') || t.direction === 'Bearish' ? 'bg-[#8E3B3B]/10 text-[#8E3B3B]' : 'bg-[#5A7A5A]/10 text-[#5A7A5A]'}`}>{t.direction}</span>
+              <span className={`text-[12px] px-2 py-0.5 rounded-full ${signalSide(t) === 'SHORT' ? 'bg-[#8E3B3B]/10 text-[#8E3B3B]' : 'bg-[#5A7A5A]/10 text-[#5A7A5A]'}`}>{signalSide(t)}</span>
               <span className="text-[12px] text-[#6B655A]">Entry {t.entry}</span>
               <span className="text-[12px] text-[#6B655A]">SL {t.sl}</span>
               <span className="text-[12px] text-[#6B655A]">TP1 {t.tp1}</span>
@@ -118,7 +129,7 @@ export default function TradeTracker() {
 
       {selected && (
         <div className="card p-4 sm:p-5 space-y-3">
-          <h2 className="font-bold">{selected.symbol} {selected.direction} @ {selected.entry} <span className="text-[#6B655A] text-[13px] font-normal">— SL {selected.sl} • TP1 {selected.tp1} • TP2 {selected.tp2}</span></h2>
+          <h2 className="font-bold">{selected.symbol} {signalSide(selected)} @ {selected.entry} <span className="text-[#6B655A] text-[13px] font-normal">— SL {selected.sl} • TP1 {selected.tp1} • TP2 {selected.tp2}</span></h2>
           <div ref={pasteRef} onPaste={handlePaste} tabIndex={0} onClick={() => pasteRef.current?.focus()} className="border-2 border-dashed border-[#E8E0D3] rounded-xl p-6 text-center cursor-pointer outline-none focus:border-[#1A1815]">
             {image ? <img src={image} alt="trade screenshot" className="max-h-[320px] mx-auto rounded" /> : <div><p className="text-[14px]">📸 Click here then press <b>Ctrl+V</b> to paste your broker screenshot</p><p className="text-[12px] text-[#6B655A] mt-1">Screenshot from Binance — showing price + floating P/L</p></div>}
           </div>
