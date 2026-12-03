@@ -9,6 +9,16 @@ function fmt(symbol, price) {
 // INTEGRATED: Gemini status wins over engine status
 function geminiStatus(t) { return t?.validatedStatus || t?.status || '—'; }
 
+// SINGLE RULE FOR DIRECTION — same rule as App.jsx / Scanner.jsx / TradeTracker.jsx / backend
+// Backend now sends side: BUY/SELL, but old trades / Gemini may still send Bullish/Bearish/BUY/SELL.
+// Normalise ALL of them to LONG/SHORT.
+function signalSide(t) {
+  const v = String(t?.side || t?.direction || t?.finalDecision || t?.bias || '').toLowerCase();
+  if (v.includes('buy') || v.includes('bull') || v.includes('long')) return 'LONG';
+  if (v.includes('sell') || v.includes('bear') || v.includes('short')) return 'SHORT';
+  return '—';
+}
+
 export default function HistoryPage(){
   const [data,setData]=useState({trades:[],stats:{}});
   const [loading,setLoading]=useState(true);
@@ -72,14 +82,15 @@ export default function HistoryPage(){
     const rawResult = (t.result || '').toUpperCase();
     const isOpen = !rawResult || rawResult === 'OPEN';
     const resultLabel = isOpen ? 'OPEN' : rawResult;
-    const direction = t.direction || t.side || t.bias || '—';
+    const side = signalSide(t);
+    const direction = side;
     // INTEGRATED: keep Gemini zone / signal / alert so history shows WHY Gemini confirmed it
     const activeZone = t.activeZone || null;
     const signalType = t.signalType || '';
     const alertType = t.alertType || '';
     const alertReason = t.alertReason || '';
     const status = geminiStatus(t);
-    return { ...t, scoreTotal, scoreMax, grade, isOpen, resultLabel, direction, activeZone, signalType, alertType, alertReason, status };
+    return { ...t, scoreTotal, scoreMax, grade, isOpen, resultLabel, direction, side, activeZone, signalType, alertType, alertReason, status };
   };
   const trades = (data.trades || []).map(norm);
   const openCount = trades.filter(t=>t.isOpen).length;
@@ -102,7 +113,7 @@ export default function HistoryPage(){
         <tbody>{trades.map(t=>(
           <tr key={t.id} className="border-b border-[#E8E0D3] hover:bg-[#FAF7F2]">
             <td className="px-5 py-3 font-serif font-semibold whitespace-nowrap">{t.symbol}</td>
-            <td className="px-5 py-3 whitespace-nowrap">{t.direction}</td>
+            <td className="px-5 py-3 whitespace-nowrap"><span className={`text-[11px] px-2 py-0.5 rounded-full font-semibold ${t.side === 'SHORT' ? 'bg-[#8E3B3B]/10 text-[#8E3B3B]' : 'bg-[#5A7A5A]/10 text-[#5A7A5A]'}`}>{t.side}</span></td>
             <td className="px-5 py-3 font-mono tabular whitespace-nowrap" title={`Entry: ${t.entry}`}>{fmt(t.symbol, t.entry)}</td>
             <td className="px-5 py-3 font-mono tabular whitespace-nowrap" title={`SL: ${t.sl}`}>{fmt(t.symbol, t.sl)}{t.beAt ? <span className="ml-1 text-[10px] px-1.5 py-0.5 bg-[#FEF3C7] text-[#92400E] rounded-full font-semibold">BE</span> : null}</td>
             <td className="px-5 py-3 font-mono tabular whitespace-nowrap" title={`TP1: ${t.tp1}`}>{fmt(t.symbol, t.tp1)}</td>
