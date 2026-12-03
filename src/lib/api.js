@@ -1,16 +1,16 @@
-// INTEGRATED: Trim trailing slash, fix default TF, use shared helpers everywhere
+// INTEGRATED api.js — single source for all frontend <-> backend calls
+// - Scanner: cached + deduped, never 2 parallel scans
+// - Backtest: matches services/backtest.js { symbol, tf, limit, minScore, minRR }, 120s timeout for 2000 bars
+// - All calls: shared timeout helper, no raw fetch in pages
+
 export const API_URL = (import.meta.env.VITE_API_URL || 'http://localhost:3001').replace(/\/$/, '');
 export const WS_URL = API_URL.replace('https://', 'wss://').replace('http://', 'ws://');
 const BASE = `${API_URL}/api`;
 
-// Frontend cache - Scanner was refetching on every render = 429
+// --- Scanner cache + in-flight dedup ---
 let scannerCache = null;
 let scannerCacheTime = 0;
-const SCANNER_CACHE_TTL = 300000; // 5 min, was 60000
-
-// FIXED: Share one in-flight request
-// App.jsx + Scanner.jsx both call fetchScanner() at the same time.
-// Without this, 2 parallel /api/scanner = 2 x 54s = 108s > 90s timeout = abort
+const SCANNER_CACHE_TTL = 300000; // 5 min — matches backend scannerCache
 let scannerInflight = null;
 
 async function fetchWithTimeout(url, opts = {}, ms = 15000) {
@@ -24,24 +24,25 @@ async function fetchWithTimeout(url, opts = {}, ms = 15000) {
 
 export function clearScannerCache() { scannerCache = null; scannerCacheTime = 0; }
 
-export async function fetchScanner(force = false) {
-  if (!force && scannerCache && Date.now() - scannerCacheTime < SCANNER_CACHE_TTL) {
+// INTEGRATED: fetchScanner() takes NO force arg anymore.
+// Old bug: App.jsx + Scanner.jsx both called fetchScanner(true) at same time = 2x 60s scans = abort.
+// New: every caller joins the same in-flight request, cache is shared.
+// Backend now returns cached scanner instantly, so this is fast after first scan.
+export async function fetchScanner() {
+  if (scannerCache && Date.now() - scannerCacheTime < SCANNER_CACHE_TTL) {
     return scannerCache;
   }
-  // If a scan is already running, join it instead of starting a second one
   if (scannerInflight) return scannerInflight;
 
   scannerInflight = (async () => {
     try {
-      // Cold scan = 6 symbols x 9s Twelve Data queue = ~60s
-      // Was 15000 (default) -> aborted every time -> OFFLINE
-      // Now 90000 -> waits for backend to finish
       const r = await fetchWithTimeout(`${BASE}/scanner`, {}, 90000);
       if (!r.ok) {
         const txt = await r.text().catch(() => '');
         throw new Error(`Scanner ${r.status}: ${txt.slice(0, 120)}`);
       }
       const data = await r.json();
+      // Backend returns { data, cached, timestamp } — cache the whole payload, Scanner.jsx reads .data
       scannerCache = data;
       scannerCacheTime = Date.now();
       return data;
@@ -49,16 +50,25 @@ export async function fetchScanner(force = false) {
       scannerInflight = null;
     }
   })();
-
   return scannerInflight;
 }
 
 export async function fetchAnalysis(symbol, tf = '1H') {
-  // INTEGRATED FIX: was '15m' (invalid, backend only allows 30m/1H/4H) -> now '1H'
-  const safeTf = ['30m','1H','4H'].includes(tf) ? tf : '1H';
-  // Analysis can also hit the 9s queue + MTF (3 timeframes)
+  const safeTf = ['5m','15m','30m','1H','4H'].includes(tf) ? tf : '1H';
   const r = await fetchWithTimeout(`${BASE}/analysis/${symbol}?tf=${safeTf}`, {}, 90000);
   if (!r.ok) throw new Error(`Analysis ${r.status}`);
+  return r.json();
+}
+
+export async function fetchSignal(symbol) {
+  const r = await fetchWithTimeout(`${BASE}/signal/${symbol}`, {}, 90000);
+  if (!r.ok) throw new Error(`Signal ${r.status}`);
+  return r.json();
+}
+
+export async function fetchCandles(symbol, tf = '1H') {
+  const r = await fetchWithTimeout(`${BASE}/candles/${symbol}?tf=${tf}`, {}, 30000);
+  if (!r.ok) throw new Error(`Candles ${r.status}`);
   return r.json();
 }
 
@@ -68,26 +78,25 @@ export async function fetchHistory() {
   return r.json();
 }
 
-// INTEGRATED: History actions — so HistoryPage doesn't do raw fetch
 export async function closeHistoryTrade(id, body) {
   const r = await fetchWithTimeout(`${BASE}/history/${id}/close`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }, 30000);
   if (!r.ok) throw new Error(`Close ${r.status}`);
-  return r.json().catch(()=>({}));
+  return r.json().catch(() => ({}));
 }
 export async function beHistoryTrade(id) {
   const r = await fetchWithTimeout(`${BASE}/history/${id}/be`, { method: 'POST' }, 30000);
   if (!r.ok) throw new Error(`BE ${r.status}`);
-  return r.json().catch(()=>({}));
+  return r.json().catch(() => ({}));
 }
 export async function cancelHistoryTrade(id) {
   const r = await fetchWithTimeout(`${BASE}/history/${id}/cancel`, { method: 'POST' }, 30000);
   if (!r.ok) throw new Error(`Cancel ${r.status}`);
-  return r.json().catch(()=>({}));
+  return r.json().catch(() => ({}));
 }
 export async function deleteHistoryTrade(id) {
   const r = await fetchWithTimeout(`${BASE}/history/${id}`, { method: 'DELETE' }, 30000);
   if (!r.ok) throw new Error(`Delete ${r.status}`);
-  return r.json().catch(()=>({}));
+  return r.json().catch(() => ({}));
 }
 export async function cleanHistoryDuplicates() {
   const r = await fetchWithTimeout(`${BASE}/history/duplicates`, { method: 'DELETE' }, 30000);
@@ -103,22 +112,38 @@ export async function fetchSettings() {
 
 export async function saveSettings(s) {
   const r = await fetchWithTimeout(`${BASE}/settings`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(s),
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(s),
   }, 30000);
   if (!r.ok) throw new Error(`Save settings ${r.status}`);
   return r.json();
 }
 
-export async function runBacktest(body) {
-  // Backtest replays 500 candles, can take >30s on cold cache
+// INTEGRATED: Backtest — matches backend/routes/backtest.js + services/backtest.js
+// Payload: { symbol, tf, limit, minScore, minRR } — defaults here = frozen live rules
+// Timeout 120s: 2000 bars replay can take >90s on cold Twelve Data cache
+export async function runBacktest(body = {}) {
+  const payload = {
+    symbol: body.symbol || 'XAUUSD',
+    tf: body.tf || '1H',
+    limit: body.limit || 2000,
+    minScore: body.minScore ?? 15,
+    minRR: body.minRR ?? 2.5,
+  };
   const r = await fetchWithTimeout(`${BASE}/backtest`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-  }, 90000);
-  if (!r.ok) throw new Error(`Backtest ${r.status}`);
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+  }, 120000);
+  if (!r.ok) {
+    const txt = await r.text().catch(() => '');
+    throw new Error(`Backtest ${r.status}: ${txt.slice(0, 120)}`);
+  }
+  return r.json();
+}
+
+export async function fetchOptimization(body) {
+  const r = await fetchWithTimeout(`${BASE}/optimization`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}),
+  }, 120000);
+  if (!r.ok) throw new Error(`Optimization ${r.status}`);
   return r.json();
 }
 

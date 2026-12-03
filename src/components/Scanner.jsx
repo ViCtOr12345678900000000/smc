@@ -1,22 +1,106 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { fetchScanner } from '../lib/api';
+
 function Badge({ children, tone }) { const c = { green: 'bg-[#5A7A5A]/10 text-[#5A7A5A] border-[#5A7A5A]/20', red: 'bg-[#8E3B3B]/10 text-[#8E3B3B] border-[#8E3B3B]/20', amber: 'bg-[#C6A664]/15 text-[#A98A4A] border-[#C6A664]/30', gray: 'bg-[#FAF7F2] text-[#6B655A] border-[#E8E0D3]' }[tone || 'gray']; return <span className={`px-2.5 py-0.5 text-[11px] font-semibold border rounded-full whitespace-nowrap ${c}`}>{children}</span>; }
+
 const ALLOWED = ['XAUUSD', 'BTCUSD', 'ETHUSD', 'EURUSD', 'GBPUSD', 'USDJPY'];
 const DECIMALS = { XAUUSD: 2, XAGUSD: 2, BTCUSD: 0, ETHUSD: 2, EURUSD: 5, GBPUSD: 5, USDJPY: 3 };
+const CACHE_KEY = 'smc-scanner-cache-v1';
+
 function fmt(symbol, price) { if (price === null || price === undefined || isNaN(Number(price))) return '—'; return Number(price).toFixed(DECIMALS[symbol] ?? 2); }
-function shortLiquidity(d) { const swept = d.liquidity?.swept || ''; if (/buy/i.test(swept)) return 'Buy Sweep'; if (/sell/i.test(swept)) return 'Sell Sweep'; if (d.liquidity?.sweepReversal?.isReversal) return d.liquidity.sweepReversal.type; if (swept) return swept; return '—'; }
+
+function shortLiquidity(d) {
+  const smc = d.geminiSMC || {};
+  const swept = smc.liquiditySweep || smc.sweep || d.liquidity?.swept || '';
+  if (/buy/i.test(swept)) return 'Buy Sweep';
+  if (/sell/i.test(swept)) return 'Sell Sweep';
+  if (smc.sweepReversal?.isReversal) return smc.sweepReversal.type;
+  if (swept) return swept;
+  return '—';
+}
+
+// INTEGRATED with lib/api.js:
+// - Calls fetchScanner() with NO args — api.js handles cache (5 min) + in-flight dedup.
+// - This file only handles localStorage cache (instant first paint) + mapping Gemini fields.
+// - No 'connecting' state, no rows wipe on error.
 export default function Scanner({ onSelect, selected }) {
-  const [rows, setRows] = useState([]); const [status, setStatus] = useState('loading'); const [error, setError] = useState(''); const [query, setQuery] = useState(''); const [filter, setFilter] = useState('All');
-  useEffect(() => { let mounted = true; const load = async (force = false) => { try { const res = await fetchScanner(force); const data = Array.isArray(res) ? res : res?.data; if (!mounted) return; if (data && data.length) { const seen = new Set(); const filteredData = data.filter(d => { if (!ALLOWED.includes(d.symbol)) return false; if (seen.has(d.symbol)) return false; seen.add(d.symbol); return true; });
-      // INTEGRATED: Gemini-first — status/score/zone/alert all from Gemini validatedStatus/score20/activeZone/alertType. Engine fields are hints only.
-      setRows(filteredData.map(d => ({ symbol: d.symbol, price: d.price, bias4H: d.trend === 'Bullish' ? 'UPTREND' : d.trend === 'Bearish' ? 'DOWNTREND' : 'NEUTRAL', structure1H: d.structure?.type || 'NONE', liquidity: shortLiquidity(d), liquidityFull: d.liquidity?.swept ? `${d.liquidity.swept} Sweep` : '—', zone: d.activeZone ? `${d.activeZone.name} (${d.activeZone.id})` : d.reactionZones?.[0] ? d.reactionZones[0].name : '—', confirm: d.validatedStatus || d.status, status: d.validatedStatus || d.status, score: d.score20 ?? d.score?.total ?? 0, scoreLabel: d.finalDecision || d.score?.label || 'Avoid', grade: d.grade || d.score?.grade || 'C', entryModel: d.entryModel || d.entry_model || '—', entryTf: d.entryTf || d.tf || '1H', alertType: d.alertType || 'NO ALERT', alertReason: d.alertReason || '', signalType: d.signalType || '', source: d.source || '', engine: d }))); setStatus('live'); setError(''); } else { setStatus('offline'); setError('Backend returned empty data'); } } catch (e) { if (!mounted) return; console.error('Scanner fetch failed:', e.message); setStatus('offline'); setError(e.message); setRows([]); } }; load(false); const t = setInterval(() => load(true), 60000); return () => { mounted = false; clearInterval(t); }; }, []);
-  const filtered = rows.filter(r => r.symbol.includes(query.toUpperCase()) && (filter === 'All' || r.status === filter)); const live = status === 'live';
+  const [rows, setRows] = useState(() => { try { return JSON.parse(localStorage.getItem(CACHE_KEY) || '[]'); } catch { return []; } });
+  const [status, setStatus] = useState('live');
+  const [updating, setUpdating] = useState(false);
+  const [error, setError] = useState('');
+  const [query, setQuery] = useState('');
+  const [filter, setFilter] = useState('All');
+  // FIX: ref avoids stale closure — old code read rows inside useEffect([]) and always saw []
+  const rowsRef = useRef(rows);
+  rowsRef.current = rows;
+
+  useEffect(() => {
+    let mounted = true;
+    const load = async () => {
+      // Only show Updating… if we have nothing yet — otherwise api.js cache is instant, no flicker
+      if (!rowsRef.current.length) setUpdating(true);
+      try {
+        const res = await fetchScanner(); // INTEGRATED: no force arg, api.js dedups
+        const data = Array.isArray(res) ? res : res?.data;
+        if (!mounted) return;
+        if (data && data.length) {
+          const seen = new Set();
+          const filteredData = data.filter(d => { if (!ALLOWED.includes(d.symbol)) return false; if (seen.has(d.symbol)) return false; seen.add(d.symbol); return true; });
+          const mapped = filteredData.map(d => {
+            const mtf = d.geminiMTF || d.mtf || {};
+            const smc = d.geminiSMC || {};
+            const biasRaw = mtf.trend || mtf.bias4H || d.bias || d.direction || 'Neutral';
+            return {
+              symbol: d.symbol,
+              price: d.price ?? d.currentPrice,
+              bias4H: /bull/i.test(biasRaw) ? 'UPTREND' : /bear/i.test(biasRaw) ? 'DOWNTREND' : 'NEUTRAL',
+              structure1H: smc.structure || smc.marketStructure || smc.trend || d.structure?.type || '—',
+              liquidity: shortLiquidity(d),
+              liquidityFull: smc.liquiditySweep || smc.sweep || d.liquidity?.swept || '—',
+              zone: d.activeZone ? `${d.activeZone.name || d.activeZone.type || 'Zone'}${d.activeZone.id ? ` (${d.activeZone.id})` : ''}` : d.reactionZones?.[0] ? (d.reactionZones[0].name || d.reactionZones[0].type || '—') : '—',
+              confirm: d.validatedStatus || d.status,
+              status: d.validatedStatus || d.status,
+              score: d.score20 ?? d.score?.total ?? 0,
+              scoreLabel: d.finalDecision || d.score?.label || 'Avoid',
+              grade: d.grade || d.score?.grade || 'C',
+              entryModel: d.entryModel || d.entry_model || '—',
+              entryTf: d.entryTf || d.tf || '1H',
+              alertType: d.alertType || 'NO ALERT',
+              alertReason: d.alertReason || '',
+              signalType: d.signalType || '',
+              source: d.source || '',
+              engine: d,
+            };
+          });
+          setRows(mapped);
+          try { localStorage.setItem(CACHE_KEY, JSON.stringify(mapped)); } catch {}
+          setStatus('live'); setError('');
+        }
+        // Empty data = keep last good cache, don't go offline
+      } catch (e) {
+        if (!mounted) return;
+        console.error('Scanner fetch failed:', e.message);
+        // FIX: use ref, not stale rows. Only go offline if we truly have nothing.
+        if (!rowsRef.current.length) { setStatus('offline'); setError(e.message); }
+      } finally { if (mounted) setUpdating(false); }
+    };
+    load();
+    // INTEGRATED: 60s poll is safe now — api.js returns 5-min cache instantly, backend only re-scans every 5 min.
+    const t = setInterval(load, 60000);
+    return () => { mounted = false; clearInterval(t); };
+  }, []);
+
+  const filtered = rows.filter(r => r.symbol.includes(query.toUpperCase()) && (filter === 'All' || r.status === filter));
+  const live = status === 'live';
+
   return (
     <section className="card overflow-hidden !p-0">
-      <div className="flex flex-wrap items-center gap-3 px-5 py-4 border-b border-[#E8E0D3]"><h2 className="font-serif font-semibold tracking-tight text-[16px]">Market Scanner</h2><span className={`text-[11px] px-3 py-1 rounded-full border font-semibold ${status === 'live' ? 'bg-[#5A7A5A]/10 text-[#5A7A5A] border-[#5A7A5A]/20' : status === 'loading' ? 'bg-[#C6A664]/10 text-[#A98A4A] border-[#C6A664]/30' : 'bg-[#8E3B3B]/10 text-[#8E3B3B] border-[#8E3B3B]/20'}`}>{status === 'live' ? '● LIVE • Gemini Decider' : status === 'loading' ? '○ CONNECTING • Waiting for first scan (~60s)...' : '○ OFFLINE • Backend not reachable'}</span>{status === 'offline' && error && <span className="text-[11px] text-[#8E3B3B] font-medium">{error} — check backend terminal</span>}<input value={query} onChange={e => setQuery(e.target.value)} placeholder="Search..." className="ml-auto bg-[#FAF7F2] border border-[#E8E0D3] rounded-full px-4 py-2 text-[12px] outline-none w-[160px] placeholder:text-[#A8A094]" /><div className="flex gap-1 bg-[#FAF7F2] border border-[#E8E0D3] rounded-full p-1">{['All', 'CONFIRMED', 'TESTING', 'WAITING', 'INVALIDATED', 'NO_TRADE'].map(f => <button key={f} onClick={() => setFilter(f)} className={`px-3 py-1.5 text-[12px] font-medium rounded-full whitespace-nowrap ${filter === f ? 'bg-[#1A1815] text-white' : 'text-[#6B655A] hover:text-[#1A1815]'}`}>{f}</button>)}</div></div>
+      <div className="flex flex-wrap items-center gap-3 px-5 py-4 border-b border-[#E8E0D3]"><h2 className="font-serif font-semibold tracking-tight text-[16px]">Market Scanner</h2>
+        <span className={`text-[11px] px-3 py-1 rounded-full border font-semibold ${status === 'live' ? 'bg-[#5A7A5A]/10 text-[#5A7A5A] border-[#5A7A5A]/20' : 'bg-[#8E3B3B]/10 text-[#8E3B3B] border-[#8E3B3B]/20'}`}>{status === 'live' ? `● LIVE • Gemini Decider${updating ? ' • Updating…' : ''}` : '○ OFFLINE • Backend not reachable'}</span>
+        {status === 'offline' && error && <span className="text-[11px] text-[#8E3B3B] font-medium">{error} — check backend terminal</span>}
+        <input value={query} onChange={e => setQuery(e.target.value)} placeholder="Search..." className="ml-auto bg-[#FAF7F2] border border-[#E8E0D3] rounded-full px-4 py-2 text-[12px] outline-none w-[160px] placeholder:text-[#A8A094]" /><div className="flex gap-1 bg-[#FAF7F2] border border-[#E8E0D3] rounded-full p-1">{['All', 'CONFIRMED', 'TESTING', 'WAITING', 'INVALIDATED', 'NO_TRADE'].map(f => <button key={f} onClick={() => setFilter(f)} className={`px-3 py-1.5 text-[12px] font-medium rounded-full whitespace-nowrap ${filter === f ? 'bg-[#1A1815] text-white' : 'text-[#6B655A] hover:text-[#1A1815]'}`}>{f}</button>)}</div></div>
       <div className="overflow-x-auto"><table className="w-full text-[12px] min-w-[1180px]"><thead><tr className="text-left text-[#A8A094] border-b border-[#E8E0D3] bg-[#FAF7F2]">{['Instrument', 'Price', '4H Bias', '1H Structure', 'Liquidity', 'Active Zone (Gemini)', 'Entry Model', 'Alert (Gemini)', 'Status (Gemini)', 'Grade', 'Score /20'].map(h => <th key={h} className="px-5 py-3 font-semibold uppercase tracking-wider text-[11px] whitespace-nowrap">{h}</th>)}</tr></thead><tbody>{filtered.map(m => (<tr key={m.symbol} onClick={() => onSelect(m)} className={`border-b border-[#E8E0D3] hover:bg-[#FAF7F2] cursor-pointer ${selected?.symbol === m.symbol ? 'bg-[#FAF7F2]' : ''}`}><td className="px-5 py-4 font-serif font-semibold tracking-tight whitespace-nowrap">{m.symbol}</td><td className="px-5 py-4 font-mono tabular font-semibold whitespace-nowrap">{fmt(m.symbol, m.price)}</td><td className="px-5 py-4"><Badge tone={m.bias4H === 'UPTREND' ? 'green' : m.bias4H === 'DOWNTREND' ? 'red' : 'gray'}>{m.bias4H}</Badge></td><td className="px-5 py-4 text-[#6B655A] whitespace-nowrap">{m.structure1H}</td><td className="px-5 py-4 text-[#6B655A] whitespace-nowrap" title={m.liquidityFull}>{m.liquidity}</td><td className="px-5 py-4 text-[#6B655A] whitespace-nowrap">{m.zone}</td><td className="px-5 py-4 text-[#6B655A] max-w-[160px] truncate" title={m.entryModel}>{m.entryModel}</td><td className="px-5 py-4 whitespace-nowrap" title={m.alertReason}><Badge tone={m.alertType === 'BUY SIGNAL' || m.alertType?.includes('BULLISH') ? 'green' : m.alertType === 'SELL SIGNAL' || m.alertType?.includes('BEARISH') ? 'red' : m.alertType === 'NO ALERT' ? 'gray' : 'amber'}>{m.alertType}</Badge></td><td className="px-5 py-4"><Badge tone={m.status === 'CONFIRMED' ? 'green' : m.status === 'TESTING' ? 'amber' : m.status === 'INVALIDATED' ? 'red' : 'gray'}>{m.status}</Badge></td><td className="px-5 py-4"><Badge tone={m.grade === 'A+' ? 'green' : m.grade === 'A' ? 'green' : m.grade === 'B' ? 'amber' : 'gray'}>{m.grade}</Badge></td><td className="px-5 py-4 font-mono font-semibold tabular whitespace-nowrap">{m.score}/20</td></tr>))}</tbody></table></div>
-      {status === 'loading' && <div className="p-8 text-center text-[#6B655A] text-[13px]">Loading live scanner from backend... First scan takes ~50-60s (Gemini decides each symbol). Please wait, don't refresh.</div>}
-      {status !== 'loading' && filtered.length === 0 && <div className="p-8 text-center text-[#6B655A] text-[13px]">{live ? 'No valid setup currently. Monitoring the market for confirmation.' : 'Backend not reachable. Start backend: cd backend → npm run dev'}</div>}
+      {filtered.length === 0 && <div className="p-8 text-center text-[#6B655A] text-[13px]">{live ? 'No valid setup currently. Monitoring the market for confirmation.' : 'Backend not reachable. Start backend: cd backend → npm run dev'}</div>}
     </section>
   );
 }
