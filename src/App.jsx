@@ -32,6 +32,9 @@ function scoreLabel(d) {
 }
 function geminiStatus(r) { return r?.validatedStatus || r?.status || 'WAITING'; }
 
+// Backend base — same as your lib/api uses. Change only if your api.js uses a different env name.
+const API_BASE = (import.meta.env.VITE_API_URL || import.meta.env.VITE_BACKEND_URL || '').replace(/\/$/, '');
+
 export default function App() {
   const [page, setPage] = useState('overview');
   const [menuOpen, setMenuOpen] = useState(false);
@@ -40,9 +43,15 @@ export default function App() {
   const { data, loading, live } = useLiveAnalysis(selected.symbol, tf);
 
   const isLegit = data?.status === 'CONFIRMED' || data?.status === 'TESTING';
-  const signals = data && data.status === 'CONFIRMED' && data.entry ? [data] : [];
-  const hasSignal = signals.length > 0;
-  const showTesting = data && (data.status === 'TESTING' || (data.status === 'WAITING' && (data.score20 ?? data.score?.total ?? 0) >= 12));
+
+  // ===== INTEGRATED FIX: SINGLE SOURCE OF TRUTH =====
+  // BEFORE (bug): signals = only clicked symbol's live data. If clicked symbol wasn't
+  // CONFIRMED, AI Signals showed 0 even when Scanner showed CONFIRMED for Gold etc.
+  // AFTER: signals = PRINTED CONFIRMED rows from Scanner. A signal must first be
+  // printed in Scanner, then it appears here. Same object, same entry/SL/TP/score.
+  // The clicked symbol is only added if Scanner hasn't refreshed yet.
+  // NOTE: scannerRows is declared below, but this derivation runs after it in render —
+  // see printedSignals below after scannerRows state.
 
   const mtfData = data?.geminiMTF || data?.mtf || null;
   const isGeminiMTF = !!data?.geminiMTF;
@@ -56,9 +65,40 @@ export default function App() {
   const [history, setHistory] = useState([]);
   const [historyStats, setHistoryStats] = useState({});
 
+  // ===== INTEGRATED: signals derived from scannerRows (printed list) =====
+  const printedSignals = scannerRows.filter(
+    (r) => (r?.validatedStatus || r?.status) === 'CONFIRMED' && r?.entry
+  );
+  const selectedConfirmed = data && data.status === 'CONFIRMED' && data.entry ? [data] : [];
+  const signals = [
+    ...printedSignals,
+    ...selectedConfirmed.filter((s) => !printedSignals.find((p) => p.symbol === s.symbol)),
+  ];
+  const hasSignal = signals.length > 0;
+  // For the selected-symbol empty state, still use `data` (below) — not `signals`
+  const showTesting = data && (data.status === 'TESTING' || (data.status === 'WAITING' && (data.score20 ?? data.score?.total ?? 0) >= 12));
+
   useEffect(() => {
     const load = async () => {
       try { const res = await fetchScanner(); setScannerRows(Array.isArray(res) ? res : res?.data || []); } catch {}
+      // Merge /api/signals (printed CONFIRMED) into scannerRows so Scanner + AI Signals
+      // can never diverge, even if scanner cache is stale on refresh.
+      try {
+        const url = API_BASE ? `${API_BASE}/api/signals` : '/api/signals';
+        const s = await fetch(url).then((r) => r.json()).catch(() => null);
+        const printed = Array.isArray(s) ? s : (s?.data || []);
+        if (printed.length) {
+          setScannerRows((prev) => {
+            const merged = [...prev];
+            for (const p of printed) {
+              const i = merged.findIndex((r) => r.symbol === p.symbol);
+              if (i >= 0) merged[i] = { ...merged[i], ...p };
+              else merged.push(p);
+            }
+            return merged;
+          });
+        }
+      } catch {}
       try {
         const h = await fetchHistory();
         const trades = Array.isArray(h) ? h : (h?.trades || h?.data || []);
@@ -241,7 +281,8 @@ export default function App() {
                     {data?.signalType && <p className="text-[11px] text-[#A8A094] mt-2">Signal type: {data.signalType} {data.activeZone ? `• Active zone: ${data.activeZone.name}` : ''}</p>}
                   </div>
                 )}
-                <h2 className="font-serif font-semibold tracking-tight text-[17px] sm:text-[18px]">AI Trade Signals — Gemini 3.5 Flash Lite (Decider)</h2>
+                {/* ===== AI SIGNALS — now from printed Scanner list, not clicked symbol alone ===== */}
+                <h2 className="font-serif font-semibold tracking-tight text-[17px] sm:text-[18px]">AI Trade Signals — {signals.length} Confirmed (from Scanner) • Gemini 3.5 Flash Lite (Decider)</h2>
                 {!hasSignal && (
                   <div className="card p-6 sm:p-8 text-center">
                     <p className="font-serif font-semibold text-[16px]">
