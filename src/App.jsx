@@ -89,7 +89,29 @@ export default function App() {
   const rrs = historyRRs.length ? historyRRs : confirmedRRs;
   const avgRR = rrs.length ? `${(rrs.reduce((a, b) => a + b, 0) / rrs.length).toFixed(2)}R` : '—';
   const avgRRSub = rrs.length ? (historyRRs.length ? 'Closed trades' : 'Confirmed signals') : 'No trades yet';
-  const geminiDir = (r) => r.direction || r.geminiMTF?.['1H']?.direction || r.trend;
+
+  // INTEGRATED FIX: Sentiment must count BIAS, not trade direction.
+  // direction = BUY/SELL/null (null for WAITING) — never 'Bullish'.
+  // bias / 4H bias / trend = Bullish/Bearish — always set.
+  // Scanner table shows 4H bias, so sentiment must use same field or they will never match.
+  const normalizeDir = (v) => {
+    if (!v) return null;
+    const s = String(v).toLowerCase();
+    if (s === 'bullish' || s === 'buy' || s === 'long' || s === 'uptrend' || s === 'up') return 'Bullish';
+    if (s === 'bearish' || s === 'sell' || s === 'short' || s === 'downtrend' || s === 'down') return 'Bearish';
+    return null;
+  };
+  const geminiDir = (r) => normalizeDir(
+    r.bias ||
+    r.htfBias ||
+    r.geminiMTF?.['4H']?.direction ||
+    r.geminiMTF?.['1H']?.direction ||
+    r['4hBias'] ||
+    r.bias4h ||
+    r.trend ||
+    r.direction ||
+    r.structure
+  );
   const bullCount = scannerRows.filter(r => geminiDir(r) === 'Bullish').length;
   const bearCount = scannerRows.filter(r => geminiDir(r) === 'Bearish').length;
   const sentiment = bullCount > bearCount ? 'Bullish' : bearCount > bullCount ? 'Bearish' : 'Neutral';
@@ -146,7 +168,7 @@ export default function App() {
           <div className="flex items-center gap-2 bg-white border border-[#E8E0D3] rounded-full px-3 sm:px-4 py-2 sm:py-2.5 flex-1 max-w-[420px] min-w-0"><Search size={16} className="text-[#A8A094] shrink-0" /><input placeholder="Search markets..." className="bg-transparent outline-none text-[13px] w-full placeholder:text-[#A8A094]" /></div>
           <div className="hidden md:flex items-center gap-2 text-[12px]">
             <span className="px-3 py-1.5 bg-[#1A1815] text-white rounded-full font-semibold whitespace-nowrap">Session: London</span>
-            <span className={`flex items-center gap-2 px-3 py-1.5 rounded-full border font-medium whitespace-nowrap ${live ? 'bg-white border-[#E8E0D3] text-[#1A1815]' : 'bg-[#C6A664]/10 border-[#C6A664]/30 text-[#A98A4A]'}`}><span className="w-2 h-2 bg-[#5A7A5A] rounded-full animate-pulse" />{live ? 'Live • Twelve Data' : 'Mock Feed'}</span>
+            <span className={`flex items-center gap-2 px-3 py-1.5 rounded-full border font-medium whitespace-nowrap ${live ? 'bg-white border-[#E8E0D3] text-[#1A1815]' : 'bg-[#C6A664]/10 border-[#C6A664]/30 text-[#A98A4A]'}`}><span className="w-2 h-2 bg-[#5A7A5A] rounded-full animate-pulse" />{live ? 'Live • Binance + Yahoo' : 'Mock Feed'}</span>
           </div>
           <div className="ml-auto shrink-0"><AlertBell symbol={selected.symbol} /></div>
           <div className="w-9 h-9 shrink-0 rounded-full bg-[#1A1815] flex items-center justify-center text-white text-[13px] font-semibold">V</div>
@@ -169,8 +191,6 @@ export default function App() {
                   <h2 className="font-serif font-semibold tracking-tight text-[17px] sm:text-[18px]">Live Analysis — {selected.symbol}</h2>
                   <div className="flex gap-1 bg-white border border-[#E8E0D3] rounded-full p-1 overflow-x-auto max-w-full">{['30m', '1H', '4H'].map(t => <button key={t} onClick={() => setTf(t)} className={`px-2.5 sm:px-3 py-1.5 text-[12px] font-medium rounded-full whitespace-nowrap ${t === tf ? 'bg-[#1A1815] text-white' : 'text-[#6B655A] hover:text-[#1A1815]'}`}>{t}</button>)}</div>
                 </div>
-                {/* INTEGRATED: Was loading ? spinner-div : ChartPanel — blanked chart on every select.
-                    Now: ChartPanel always mounted. Spinner only if NO data yet at all (first load). */}
                 {!data && loading ? (
                   <div className="card h-[360px] sm:h-[460px] flex items-center justify-center text-[#6B655A] text-[13px] px-4 text-center">Loading live candles from {selected.symbol}...</div>
                 ) : (
@@ -284,7 +304,7 @@ export default function App() {
             </div>
             <Analytics />
           </>)}
-          <p className="text-center text-[11px] text-[#A8A094] pb-4">SMC Intelligence v1.0.0 • Gemini 3.5 Flash Lite (Decider + Vision) • Twelve Data WS + Binance • Gemini decides, engine is hints only</p>
+          <p className="text-center text-[11px] text-[#A8A094] pb-4">SMC Intelligence v1.0.0 • Gemini 3.5 Flash Lite (Decider + Vision) • Binance + Yahoo • Twelve Data fallback only</p>
         </main>
       </div>
     </div>
