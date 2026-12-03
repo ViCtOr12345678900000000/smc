@@ -109,7 +109,7 @@ HARD INVALIDATIONS (score irrelevant): No identifiable invalidation. Entry not i
 Every CONFIRMED must have: Instrument, Direction, Entry, SL, TP1, TP2, RR, Structural Invalidation, Evidence.
 SL: Beyond meaningful structural invalidation + spread/volatility. NEVER arbitrary distance to hit a RR. NEVER $1-2 SL on XAUUSD / tiny SL. Reject if Risk < ATR * 0.8.
 TP: Prioritise opposing liquidity, significant S/R, previous swings, unmitigated opposing zones, HTF levels.
-Require user's Settings minRR (passed in prompt, currently 2.5 unless changed). Reject if realistic target does not justify risk.
+Require user's Settings minRR (passed in prompt, currently 2.0 unless changed). Reject if realistic target does not justify risk.
 INTEGRATED — SL/TP vs ZONES (fixes BTC 08:14 trade):
 - SL must be BEYOND the full zone + buffer, NOT inside it. Example: if resistance zone is 57152-57353, SL for a SELL must be > 57353 + buffer. SL = 57150 inside that zone is INVALID — one wick stops you out.
 - TP1 must be BEFORE the opposing zone, NOT on its edge. Example: if support zone is 53500-53700, TP1 for a SELL must be > 53700, not 53500. TP on the edge will bounce before it fills.
@@ -176,7 +176,7 @@ function compressCandles(candles, n = 120) {
 
 export async function interpretWithGemini(engineResult, opts = {}) {
   const settings = opts.settings || {};
-  const minRR = settings.minRR ?? 2.5;
+  const minRR = settings.minRR ?? 2.0;
   const minScore20 = settings.minScore20 ?? 15;
   const candles = opts.candles || {};
   const prior = opts.priorConfirmed || null;
