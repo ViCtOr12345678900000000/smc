@@ -41,8 +41,6 @@ function atrSLTP(candles, entry, direction, atrMultSL = 1.5, atrMultTP1 = 1.5, a
 // UTC hours: Asia 0-8, London 8-16, NY 13-21
 function getSession(timestamp) {
   if (!timestamp) return { name: 'UNKNOWN', weight: 0.5, isHighQuality: false };
-  const d = new Date(timestamp * 1000 > 4102444800000 ? timestamp : timestamp * 1000);
-  // Handle both seconds and ms
   const date = new Date(typeof timestamp === 'number' && timestamp < 1e12 ? timestamp * 1000 : timestamp);
   const h = date.getUTCHours();
   if (h >= 8 && h < 13) return { name: 'LONDON', weight: 1.0, isHighQuality: true };
@@ -225,9 +223,8 @@ function analyzePriceAction(candles, opts = {}) {
   const session = sessionFilter(candles);
   const atr = getATR(candles, 14);
 
-  // Sweep + Reversal = Sweep + Opposite Engulfing / Rejection
   const sweepReversal = {
-    isReversal: sweep.isSweep && (engulfing.type || rejection.type),
+    isReversal: sweep.isSweep && !!(engulfing.type || rejection.type),
     type: sweep.isSweep ? sweep.side : null,
     reason: !sweep.isSweep
       ? 'No sweep'
@@ -236,7 +233,6 @@ function analyzePriceAction(candles, opts = {}) {
         : 'Sweep but no reversal candle yet — wait',
   };
 
-  // Gates for Gemini — now includes volume + session + ATR
   const gates = {
     bos: structure.bos || structure.choch,
     displacement: displacement.isDisplacement,
@@ -259,7 +255,6 @@ function analyzePriceAction(candles, opts = {}) {
     session,
     atr,
     gates,
-    // For Gemini slimHints — short, quota-friendly
     slimHints: {
       structure: `${structure.type} ${structure.direction}`,
       bos: structure.bos,
@@ -276,7 +271,10 @@ function analyzePriceAction(candles, opts = {}) {
   };
 }
 
-module.exports = {
+// ===== ESM EXPORT — THIS WAS THE FIX =====
+// Old code was: module.exports = { ... }  -> Render ESM import fails
+// New code is: export { ... } -> matches `import { analyzePriceAction }` in analysis.js
+export {
   getATR,
   atrSLTP,
   getSession,
@@ -290,3 +288,4 @@ module.exports = {
   detectSweep,
   analyzePriceAction,
 };
+export default analyzePriceAction;
