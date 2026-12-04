@@ -81,7 +81,8 @@ function normalizeSide(d) {
 const brokerPrices = new Map();
 // ✅ INTEGRATED: YOUR ORIGINALS FIRST — NEVER REMOVED
 // 3.5-lite / 3.6 / 3.8 tried first. 2.5 / 2.0 / 1.5 are ONLY fallback if all 3 originals are 503.
-// BEFORE in this file: 2.5 was first, 3.8 was missing entirely.
+// ✅ FIX: NO thinkingConfig for ANY model — 3.5/3.6 reject MINIMAL with 400, that killed the kings.
+// ✅ FIX: 1 attempt per model — 3 attempts x 8 models = 24 calls per Ask, that alone 503s the key.
 const ASK_MODELS = [
   'gemini-3.5-flash-lite',
   'gemini-3.6-flash',
@@ -97,47 +98,26 @@ async function askGemini(systemPrompt, userPrompt, purpose = 'signals') {
   if (!key) throw new Error(`GEMINI key missing for ${purpose}`);
   const errors = [];
   for (const model of ASK_MODELS) {
-    for (let attempt = 0; attempt < 3; attempt++) {
-      try {
-        const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
-        const supportsThinking = !String(model).toLowerCase().includes('3.8') && !String(model).toLowerCase().includes('1.5') && !String(model).toLowerCase().includes('2.0');
-        const buildBody = (withThinking) => ({
+    try {
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
+      const res = await fetch(`${url}?key=${key}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
           system_instruction: { parts: [{ text: systemPrompt }] },
           contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
-          generationConfig: withThinking
-            ? { responseMimeType: 'application/json', thinkingConfig: { thinkingLevel: 'MINIMAL' } }
-            : { responseMimeType: 'application/json' },
-        });
-        let res = await fetch(`${url}?key=${key}`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(buildBody(supportsThinking)),
-        });
-        if (!res.ok) {
-          const errText = (await res.text()).slice(0, 300);
-          const isThinkingErr = errText.toLowerCase().includes('thinking level') || errText.toLowerCase().includes('thinkingconfig');
-          if (isThinkingErr && supportsThinking) {
-            res = await fetch(`${url}?key=${key}`, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify(buildBody(false)),
-            });
-            if (!res.ok) throw new Error(`Gemini ${res.status} [${model}]: ${(await res.text()).slice(0, 300)}`);
-          } else {
-            throw new Error(`Gemini ${res.status} [${model}]: ${errText}`);
-          }
-        }
-        const data = await res.json();
-        const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
-        if (!text) throw new Error(`No text [${model}]`);
-        return { text, model };
-      } catch (e) {
-        errors.push(e.message);
-        console.log(`Ask-Gemini [${purpose}] ${model} attempt ${attempt + 1} failed: ${e.message.slice(0, 150)}`);
-        const isRetryable = e.message.includes('503') || e.message.includes('429') || e.message.includes('500');
-        if (!isRetryable) break;
-        if (attempt < 2) await new Promise(r => setTimeout(r, 2000 * (attempt + 1)));
-      }
+          generationConfig: { responseMimeType: 'application/json' },
+        }),
+      });
+      if (!res.ok) throw new Error(`Gemini ${res.status} [${model}]: ${(await res.text()).slice(0, 300)}`);
+      const data = await res.json();
+      const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+      if (!text) throw new Error(`No text [${model}]`);
+      return { text, model };
+    } catch (e) {
+      errors.push(e.message);
+      console.log(`Ask-Gemini [${purpose}] ${model} failed: ${e.message.slice(0, 150)}`);
+      if (e.message.includes('429') || e.message.includes('503')) await new Promise(r => setTimeout(r, 1000));
     }
   }
   throw new Error(`All Ask-Gemini models failed [${purpose}]: ${errors.join(' | ')}`);
@@ -149,6 +129,8 @@ const TICK_THROTTLE = 120000;
 let scannerCache = null;
 let scannerCacheTime = 0;
 const SCANNER_TTL = 300000;
+// ✅ SCAN LOCK — scanner + background + tick cannot run at once and eat the key
+let scanning = false;
 const lastConfirmed = new Map();
 const CONFIRMED_TTL_MS = 4 * 60 * 60 * 1000;
 function isStillValidConfirmed(prev, currentPrice) {
@@ -272,32 +254,36 @@ app.get('/api/scanner', async (req, res) => {
         if (persisted) { persisted.data = (persisted.data || []).map(normalizeSide); scannerCache = persisted; scannerCacheTime = persisted.timestamp || Date.now(); return res.json({ ...persisted, cached: true, source: 'upstash' }); }
       } catch {}
     }
-    const settings = await getSettings();
-    const results = [];
-    for (const rawSymbol of settings.symbols) {
-      const symbol = normalizeSymbol(rawSymbol);
-      try {
-        const decidedRaw = await generateSignal(symbol, '1H', { priorConfirmed: lastConfirmed.get(symbol)?.signal || null, livePrice: livePrices.get(symbol), brokerPrice: brokerPrices.get(symbol) || null });
-        const decided = await applyConfirmedMemory(symbol, normalizeSide(decidedRaw));
-        results.push(decided);
-        try { await sendTradeAlert({ ...decided, livePrice: livePrices.get(symbol) ?? decided.currentPrice, currentPrice: livePrices.get(symbol) ?? decided.currentPrice, price: livePrices.get(symbol) ?? decided.price, brokerPrice: brokerPrices.get(symbol) || null }); } catch (e) { console.error('[Telegram] scanner trade alert failed:', e.message); }
-      } catch (e) {
-        console.error(`Scanner ${symbol}:`, e.message);
-        const prev = lastConfirmed.get(symbol);
-        if (prev && isStillValidConfirmed(prev, livePrices.get(symbol))) {
-          results.push({ ...normalizeSide({ ...prev.signal }), currentPrice: livePrices.get(symbol), price: livePrices.get(symbol), _staleConfirmed: true, _isReconfirm: true });
-        } else {
-          results.push({ symbol, side: null, direction: null, bias: 'Neutral', status: 'TESTING', validatedStatus: 'TESTING', price: livePrices.get(symbol) || 0, score20: 0, score: { total: 0, label: 'Hold' }, grade: 'C', reason: e.message, live: false, source: 'gemini-failed-hold', alertType: 'NO ALERT', probability: 35 });
+    if (scanning) return res.json({ ...scannerCache, cached: true, scanning: true });
+    scanning = true;
+    try {
+      const settings = await getSettings();
+      const results = [];
+      for (const rawSymbol of settings.symbols) {
+        const symbol = normalizeSymbol(rawSymbol);
+        try {
+          const decidedRaw = await generateSignal(symbol, '1H', { priorConfirmed: lastConfirmed.get(symbol)?.signal || null, livePrice: livePrices.get(symbol), brokerPrice: brokerPrices.get(symbol) || null, geminiPurpose: 'scanner' });
+          const decided = await applyConfirmedMemory(symbol, normalizeSide(decidedRaw));
+          results.push(decided);
+          try { await sendTradeAlert({ ...decided, livePrice: livePrices.get(symbol) ?? decided.currentPrice, currentPrice: livePrices.get(symbol) ?? decided.currentPrice, price: livePrices.get(symbol) ?? decided.price, brokerPrice: brokerPrices.get(symbol) || null }); } catch (e) { console.error('[Telegram] scanner trade alert failed:', e.message); }
+        } catch (e) {
+          console.error(`Scanner ${symbol}:`, e.message);
+          const prev = lastConfirmed.get(symbol);
+          if (prev && isStillValidConfirmed(prev, livePrices.get(symbol))) {
+            results.push({ ...normalizeSide({ ...prev.signal }), currentPrice: livePrices.get(symbol), price: livePrices.get(symbol), _staleConfirmed: true, _isReconfirm: true });
+          } else {
+            results.push({ symbol, side: null, direction: null, bias: 'Neutral', status: 'TESTING', validatedStatus: 'TESTING', price: livePrices.get(symbol) || 0, score20: 0, score: { total: 0, label: 'Hold' }, grade: 'C', reason: e.message, live: false, source: 'gemini-failed-hold', alertType: 'NO ALERT', probability: 35 });
+          }
         }
+        await new Promise(r => setTimeout(r, 800));
       }
-      await new Promise(r => setTimeout(r, 500));
-    }
-    const rank = { CONFIRMED: 0, TESTING: 1, WAITING: 2, INVALIDATED: 3, NO_TRADE: 4 };
-    results.sort((a, b) => (rank[a.status] ?? 5) - (rank[b.status] ?? 5) || (b.score20 ?? 0) - (a.score20 ?? 0) || (b.rr || 0) - (a.rr || 0));
-    const payload = { data: results, source: 'gemini-decider', timestamp: Date.now(), cached: false };
-    scannerCache = payload; scannerCacheTime = Date.now();
-    try { await saveScanner(payload); } catch {}
-    res.json(payload);
+      const rank = { CONFIRMED: 0, TESTING: 1, WAITING: 2, INVALIDATED: 3, NO_TRADE: 4 };
+      results.sort((a, b) => (rank[a.status] ?? 5) - (rank[b.status] ?? 5) || (b.score20 ?? 0) - (a.score20 ?? 0) || (b.rr || 0) - (a.rr || 0));
+      const payload = { data: results, source: 'gemini-decider', timestamp: Date.now(), cached: false };
+      scannerCache = payload; scannerCacheTime = Date.now();
+      try { await saveScanner(payload); } catch {}
+      res.json(payload);
+    } finally { scanning = false; }
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 app.get('/api/signal/:symbol', async (req, res) => {
@@ -305,7 +291,7 @@ app.get('/api/signal/:symbol', async (req, res) => {
     const sym = normalizeSymbol(req.params.symbol);
     const brokerPrice = req.query.brokerPrice ? Number(req.query.brokerPrice) : (brokerPrices.get(sym) || null);
     if (brokerPrice) brokerPrices.set(sym, brokerPrice);
-    const signalRaw = await generateSignal(sym, '1H', { priorConfirmed: lastConfirmed.get(sym)?.signal || null, livePrice: livePrices.get(sym), brokerPrice });
+    const signalRaw = await generateSignal(sym, '1H', { priorConfirmed: lastConfirmed.get(sym)?.signal || null, livePrice: livePrices.get(sym), brokerPrice, geminiPurpose: 'signals' });
     const signal = await applyConfirmedMemory(sym, normalizeSide({ ...signalRaw, brokerPrice: brokerPrice || signalRaw.brokerPrice || null }));
     try { await sendTradeAlert({ ...signal, livePrice: livePrices.get(sym) ?? signal.currentPrice, currentPrice: livePrices.get(sym) ?? signal.currentPrice, price: livePrices.get(sym) ?? signal.price, brokerPrice: brokerPrice || null }); } catch (e) { console.error('[Telegram] single-signal trade alert failed:', e.message); }
     res.json(signal);
@@ -354,19 +340,13 @@ app.get('/api/test-setup', async (req, res) => {
       price: 97350, livePrice: 97350, currentPrice: 97350,
       entry: 97350, sl: 96800, tp1: 98500, tp2: 99200, rr: 2.1,
       score20: 16, score: { total: 16, label: 'High-quality setup', grade: 'A' }, grade: 'A',
-      // ✅ FIX: aiExplanation + reasoningFor set — telegram.js pickReason() now finds Gemini-style reason, not empty
       reason: sampleReason, aiExplanation: sampleReason, reasoningFor: sampleReason,
       alertReason: sampleReason,
       activeZone: { id: 'SAMPLE', name: 'Sample OB', low: 97200, high: 97500 },
       entryZone: { low: 97200, high: 97500, mid: 97350 },
       probability: 62, id: `SAMPLE-${Date.now()}`, isSample: true, confirmedAt: new Date().toISOString(),
     };
-    // checkAndAlert(force=true) already sends Telegram AND saveAlert()s internally.
-    // Do NOT call sendTradeAlert() after it — that was the duplicate Telegram.
     const alert = await checkAndAlert(sampleEngine, true);
-    // ✅ FIX: Explicit save as backup — if persist.js dedupes / drops the internal save,
-    // this guarantees the sample appears in /api/alerts/history.
-    // isSample: true so frontend can show 🧪 SAMPLE tag and you never confuse it with live.
     try {
       await saveAlert({
         ...alert,
@@ -384,7 +364,6 @@ app.get('/api/test-setup', async (req, res) => {
         isSample: true,
       });
     } catch (e) { console.error('Sample saveAlert backup failed:', e.message); }
-    // ✅ FIX: Broadcast so Alert History UI updates without refresh
     try { if (alert) globalThis.__broadcastAlert?.(alert); } catch {}
     res.json({ ok: !!(alert?.telegramOk), message: (alert?.telegramOk) ? 'Sample sent to Telegram + saved to Alert History' : 'Telegram NOT sent: ' + (alert?.telegramError || 'check logs - token/chatId missing or bot not started'), alert, tradeAlertSent: !!(alert?.telegramOk), isSample: true });
   } catch (e) { console.error('Test-setup error:', e.message); res.json({ ok: false, error: e.message }); }
@@ -422,11 +401,12 @@ globalThis.__broadcastAlert = (msg) => {
   }
 };
 async function runEngineFor(symbol, tf = '1H') {
+  if (scanning) return;
   try {
     symbol = normalizeSymbol(symbol);
     const live = livePrices.get(symbol);
     const brokerPrice = brokerPrices.get(symbol) || null;
-    const decidedRaw = await generateSignal(symbol, '1H', { priorConfirmed: lastConfirmed.get(symbol)?.signal || null, livePrice: live, brokerPrice });
+    const decidedRaw = await generateSignal(symbol, '1H', { priorConfirmed: lastConfirmed.get(symbol)?.signal || null, livePrice: live, brokerPrice, geminiPurpose: 'scanner' });
     const decided = await applyConfirmedMemory(symbol, normalizeSide({ ...decidedRaw, brokerPrice: brokerPrice || decidedRaw.brokerPrice || null }));
     decided.currentPrice = live ?? decided.currentPrice ?? decided.price;
     decided.price = decided.currentPrice;
@@ -463,6 +443,7 @@ onPriceTick(({ symbol, price, source }) => {
   })().catch(e => console.error('Tick engine:', e.message));
 });
 setInterval(async () => {
+  if (scanning) { console.log('⏭️ Background scan skipped — already scanning'); return; }
   try {
     const settings = await getSettings();
     console.log('🔄 Background scan (Gemini-first):', settings.symbols.join(', '));
