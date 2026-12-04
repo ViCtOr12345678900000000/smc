@@ -1,47 +1,54 @@
 // backend/services/persist.js
-// Upstash persistence — CONFIRMED + alerts + scanner survive restart + refresh.
-// Render env: UPSTASH_REDIS_REST_URL + UPSTASH_REDIS_REST_TOKEN
+// Supabase persistence — CONFIRMED + alerts + scanner survive restart + refresh.
+// Render env: SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY
+// Table: smc_kv (key text pk, value jsonb, updated_at timestamptz)
 // If missing, falls back to in-memory (works, won't survive restart).
 
-const URL = process.env.UPSTASH_REDIS_REST_URL;
-const TOKEN = process.env.UPSTASH_REDIS_REST_TOKEN;
-const ENABLED = !!(URL && TOKEN);
-if (!ENABLED) console.log('⚠️ Upstash not configured — in-memory only');
+const URL = process.env.SUPABASE_URL;
+const KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_ANON_KEY;
+const ENABLED = !!(URL && KEY);
+if (!ENABLED) console.log('⚠️ Supabase not configured — in-memory only');
 
 const mem = new Map();
 
-async function upstash(cmd, ...args) {
+async function supa(method, path, body) {
   if (!ENABLED) return null;
   try {
-    const res = await fetch(`${URL}/${cmd}/${args.map(a => encodeURIComponent(a)).join('/')}`, {
-      headers: { Authorization: `Bearer ${TOKEN}` },
+    const res = await fetch(`${URL}/rest/v1/${path}`, {
+      method,
+      headers: {
+        'apikey': KEY,
+        'Authorization': `Bearer ${KEY}`,
+        'Content-Type': 'application/json',
+        'Prefer': 'return=representation,resolution=merge-duplicates',
+      },
+      body: body ? JSON.stringify(body) : undefined,
     });
-    const data = await res.json();
-    return data?.result ?? null;
-  } catch (e) { console.log(`Upstash ${cmd} failed:`, e.message); return null; }
+    if (!res.ok) { console.log(`Supabase ${method} ${path} failed:`, res.status, (await res.text()).slice(0,200)); return null; }
+    const txt = await res.text();
+    if (!txt) return null;
+    return JSON.parse(txt);
+  } catch (e) { console.log(`Supabase ${method} failed:`, e.message); return null; }
 }
 
 export async function persistGet(key) {
   if (ENABLED) {
-    const raw = await upstash('get', key);
-    if (!raw) return null;
-    try { return JSON.parse(raw); } catch { return raw; }
+    const rows = await supa('GET', `smc_kv?key=eq.${encodeURIComponent(key)}&select=value`);
+    if (rows?.length) return rows[0].value ?? null;
+    return null;
   }
   return mem.has(key) ? mem.get(key) : null;
 }
 
 export async function persistSet(key, value, ttlSeconds = 0) {
-  const str = typeof value === 'string' ? value : JSON.stringify(value);
-  if (ENABLED) {
-    if (ttlSeconds > 0) await upstash('setex', key, ttlSeconds, str);
-    else await upstash('set', key, str);
-  }
+  // TTL handled by callers checking timestamps (same as before) — Supabase stores value as-is
+  if (ENABLED) await supa('POST', 'smc_kv', { key, value, updated_at: new Date().toISOString() });
   mem.set(key, value);
   return true;
 }
 
 export async function persistDel(key) {
-  if (ENABLED) await upstash('del', key);
+  if (ENABLED) await supa('DELETE', `smc_kv?key=eq.${encodeURIComponent(key)}`);
   mem.delete(key);
 }
 
@@ -83,7 +90,7 @@ function isDuplicateAlert(list, alert) {
 export async function saveAlert(alert) {
   if (!alert || !alert.symbol) return false;
   let list = (await persistGet('smc:alerts')) || [];
-  // ✅ FIX: Upstash can return a string if corrupted — reset instead of crashing .unshift
+  // ✅ FIX: Supabase can return a string if corrupted — reset instead of crashing .unshift
   if (typeof list === 'string') {
     try { list = JSON.parse(list); } catch { list = []; }
   }
