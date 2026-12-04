@@ -1,4 +1,5 @@
-import { supabase } from '../lib/supabase.js';
+// services/history.js - NO SUPABASE, in-memory. Same fields as before, Gemini Boss compatible.
+let _trades = [];
 
 function normalizeDirection(v) {
   if (!v) return v;
@@ -26,14 +27,10 @@ export function getSession(date = new Date()) {
 }
 
 export async function getHistory() {
-  if (!supabase) { console.log('⚠️ Supabase null - check Render env'); return []; }
-  const { data, error } = await supabase.from('trades').select('*').order('created_at', { ascending: false }).limit(1000);
-  if (error) { console.error('getHistory:', error.message); return []; }
-  return data.map(normalizeRow);
+  return _trades.map(normalizeRow);
 }
 
 export async function addTrade(trade, opts = {}) {
-  if (!supabase) { console.log('⚠️ Supabase null - cannot save trade'); return trade; }
   const list = await getHistory();
   const direction = normalizeDirection(trade.direction);
   const today = new Date().toISOString().slice(0, 10);
@@ -85,6 +82,8 @@ export async function addTrade(trade, opts = {}) {
     reasoningAgainst: trade.reasoningAgainst || null,
     invalidation: trade.invalidation || null,
     activeZone: trade.activeZone || null,
+    reactionZones: trade.reactionZones || [],
+    zoneSource: trade.zoneSource || 'GEMINI',
     signalType: trade.signalType || null,
     alertType: trade.alertType || 'NO ALERT',
     alertReason: trade.alertReason || '',
@@ -96,26 +95,13 @@ export async function addTrade(trade, opts = {}) {
     result: 'OPEN', exitPrice: null, pnlR: null, rrAchieved: null, beAt: null
   };
 
-  // FIX: Do NOT send entry.id to Supabase. Let Supabase generate uuid.
-  const { data: inserted, error } = await supabase.from('trades').insert([{
-    symbol: entry.symbol,
-    entry: entry.entry, sl: entry.sl, tp1: entry.tp1, tp2: entry.tp2,
-    zone_low: entry.activeZone?.low, zone_high: entry.activeZone?.high,
-    score: entry.score20,
-    status: entry.status || 'OPEN',
-    direction: entry.direction,
-    result: 'OPEN',
-    details: entry
-  }]).select().single();
-
-  if (error) { console.error('Supabase insert failed:', error.message); return entry; }
-  return { ...entry, id: inserted.id };
+  _trades.unshift(entry);
+  _trades = _trades.slice(0, 500);
+  return entry;
 }
 
 export async function updateTradeResult(id, result, exitPrice, pnlR, opts = {}) {
-  if (!supabase) return null;
-  const list = await getHistory();
-  const t = list.find(x => x.id === id);
+  const t = _trades.find(x => x.id === id);
   if (!t) return null;
   if (result === 'BE' && opts.moveSLToBE) {
     t.sl = t.entry; t.status = 'BE'; t.beAt = new Date().toISOString();
@@ -126,16 +112,11 @@ export async function updateTradeResult(id, result, exitPrice, pnlR, opts = {}) 
     t.result = result; t.exitPrice = exitPrice; t.pnlR = pnlR;
     t.rrAchieved = pnlR; t.closedAt = new Date().toISOString();
   }
-  const { error } = await supabase.from('trades').update({
-    details: t, result: t.result, status: t.status, pnl_r: t.pnlR, sl: t.sl
-  }).eq('id', id);
-  if (error) console.error('Supabase update failed:', error.message);
   return t;
 }
 
 export async function deleteTrade(id) {
-  if (!supabase) return await getHistory();
-  await supabase.from('trades').delete().eq('id', id);
+  _trades = _trades.filter(t => t.id !== id);
   return await getHistory();
 }
 
@@ -147,11 +128,9 @@ export async function deleteDuplicates() {
     if (seen.has(key)) continue;
     seen.add(key); clean.push(t);
   }
-  const keepIds = new Set(clean.map(t => t.id));
-  for (const t of list) {
-    if (!keepIds.has(t.id)) await supabase.from('trades').delete().eq('id', t.id);
-  }
-  return { removed: list.length - clean.length, trades: clean };
+  const removed = list.length - clean.length;
+  _trades = clean;
+  return { removed, trades: clean };
 }
 
 export async function getTradesToday(symbol) {
