@@ -36,6 +36,34 @@ function toSeconds(t) {
   return n > 1e11 ? Math.floor(n / 1000) : Math.floor(n);
 }
 
+// ✅ ZONE STRENGTH TIERS — NO CAP, matches gemini.js
+// 1x WEAK | 2x MEDIUM | 3-4x STRONG | 5x+ VERY STRONG (FORTRESS)
+function strengthFromTouches(touches) {
+  if (touches >= 5) return 'VERY STRONG';
+  if (touches >= 3) return 'STRONG';
+  if (touches === 2) return 'MEDIUM';
+  return 'WEAK';
+}
+function zoneColor(isBullish, strength, isActive) {
+  if (isActive) return '#FFFFFF';
+  if (isBullish) {
+    if (strength === 'VERY STRONG') return '#00FF88';
+    if (strength === 'STRONG') return '#10B981';
+    if (strength === 'MEDIUM') return '#34D399';
+    return '#6EE7B7';
+  }
+  if (strength === 'VERY STRONG') return '#FF0033';
+  if (strength === 'STRONG') return '#F43F5E';
+  if (strength === 'MEDIUM') return '#FB7185';
+  return '#FDA4AF';
+}
+function zoneWidth(strength, isActive) {
+  if (isActive) return 3;
+  if (strength === 'VERY STRONG') return 3;
+  if (strength === 'STRONG') return 2;
+  return 1;
+}
+
 export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis, onTfChange }) {
   const containerRef = useRef(null);
   const chartRef = useRef(null);
@@ -49,7 +77,6 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis, on
   const [polledCandles, setPolledCandles] = useState([]);
   const [liveTick, setLiveTick] = useState(null);
 
-  // ✅ REAL TOGGLES - Zones (boxes) vs Gemini SR (lines) vs Engine SR (lines)
   const [showGeminiZones, setShowGeminiZones] = useState(true);
   const [showGeminiSR, setShowGeminiSR] = useState(true);
   const [showEngineSR, setShowEngineSR] = useState(true);
@@ -59,12 +86,8 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis, on
   const effectiveTf = normalizeTf(effectiveTfRaw);
   const setTf = (next) => {
     const n = normalizeTf(next);
-    setLocalTf(n);
-    setPolledCandles([]);
-    setKeptCandles([]);
-    lastCandleKey.current = '';
-    lastLevelsKey.current = '';
-    fittedRef.current = false;
+    setLocalTf(n); setPolledCandles([]); setKeptCandles([]);
+    lastCandleKey.current = ''; lastLevelsKey.current = ''; fittedRef.current = false;
     if (onTfChange) onTfChange(n);
   };
 
@@ -84,11 +107,7 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis, on
 
   const goToEntry = () => {
     if (!chartRef.current || !entry) return;
-    try {
-      chartRef.current.priceScale('right').applyOptions({ autoScale: false });
-      chartRef.current.timeScale().scrollToPosition(5, false);
-      if (seriesRef.current) chartRef.current.timeScale().fitContent();
-    } catch {}
+    try { chartRef.current.priceScale('right').applyOptions({ autoScale: false }); chartRef.current.timeScale().scrollToPosition(5, false); if (seriesRef.current) chartRef.current.timeScale().fitContent(); } catch {}
   };
 
   useEffect(() => {
@@ -130,15 +149,12 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis, on
         setPolledCandles(deduped); setKeptCandles(deduped); setLiveTick(deduped[deduped.length - 1]?.close ?? null);
       } catch {}
     };
-    load();
-    const t = setInterval(load, 15000);
+    load(); const t = setInterval(load, 15000);
     return () => { dead = true; clearInterval(t); };
   }, [symbol, effectiveTf]);
 
   useEffect(() => {
-    const t = setInterval(async () => {
-      try { const res = await fetch(`${API}/api/signal/${symbol}`); const s = await res.json(); const p = Number(s.price ?? s.currentPrice); if (p) setLiveTick(p); } catch {}
-    }, 5000);
+    const t = setInterval(async () => { try { const res = await fetch(`${API}/api/signal/${symbol}`); const s = await res.json(); const p = Number(s.price ?? s.currentPrice); if (p) setLiveTick(p); } catch {} }, 5000);
     return () => clearInterval(t);
   }, [symbol]);
 
@@ -164,14 +180,13 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis, on
     try { seriesRef.current.setData(formatted); if (!fittedRef.current) { fittedRef.current = true; chartRef.current?.timeScale().fitContent(); } } catch {}
   }, [formatted, symbolTfKey]);
 
-  // ✅ Zones vs SR are SEPARATE layers. Separate dedupe so zones never hide SR.
   useEffect(() => {
     if (!seriesRef.current) return;
     const legit = analysis?.status === 'CONFIRMED' || analysis?.status === 'TESTING';
     const geminiZones = analysis?.reactionZones || [];
     const geminiSR = analysis?.geminiSR || [];
-    const srKey = geminiZones.map(z => `${z.id}-${z.low}-${z.high}-${z.status}`).join('|');
-    const gemSRKey = geminiSR.map(z => `${z.price}-${z.type}`).join('|');
+    const srKey = geminiZones.map(z => `${z.id}-${z.low}-${z.high}-${z.status}-${z.touches}-${z.strength}`).join('|');
+    const gemSRKey = geminiSR.map(z => `${z.price}-${z.type}-${z.touches}-${z.strength}`).join('|');
     const engineFallbackKey = (!geminiZones.length && !geminiSR.length) ? (analysis?.srZones || []).map(z => `${z.price}-${z.touches}`).join('|') : '';
     const levelsKey = [labelTF, legit ? analysis?.entry : null, legit ? analysis?.sl : null, legit ? analysis?.tp1 : null, legit ? analysis?.tp2 : null, legit ? analysis?.invalidation : null, srKey, gemSRKey, engineFallbackKey, analysis?.status, analysis?.activeZone?.id, showGeminiZones, showGeminiSR, showEngineSR].join('|');
     if (levelsKey === lastLevelsKey.current) return;
@@ -191,37 +206,48 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis, on
       if (analysis?.invalidation) add(analysis.invalidation, 'INVALIDATION', '#F43F5E', 2, 1);
     }
 
-    // 1) GEMINI REACTION ZONES = BOXES (low-high) — Potential Reaction, NOT S/R
+    // ✅ 1) GEMINI REACTION ZONES = BOXES with STRENGTH — NO CAP
+    // 1x WEAK (faded) | 2x MEDIUM | 3-4x STRONG (bright) | 5x+ VERY STRONG (brightest + thickest + ⭐)
     if (showGeminiZones) {
       const seenZone = [];
       const isZoneDupe = (price) => { const tol = Math.abs(price) * 0.003; if (seenZone.some(p => Math.abs(p - price) <= tol)) return true; seenZone.push(price); return false; };
-      geminiZones.slice(0, 6).forEach(z => {
+      // Sort strongest first so strongest zones draw on top
+      const sortedZones = [...geminiZones].sort((a, b) => (Number(b.touches || 1) - Number(a.touches || 1)));
+      sortedZones.slice(0, 8).forEach(z => {
         const isActive = z.id === analysis?.activeZone?.id;
         const isBullish = z.direction === 'Bullish' || String(z.type || '').includes('DEMAND') || String(z.type || '').includes('BULLISH');
-        const color = isActive ? '#FFFFFF' : isBullish ? '#10B981' : '#F43F5E';
-        const label = (z.name || z.type || 'ZONE').slice(0, 18);
+        const touches = Number(z.touches ?? z.reactions ?? 1);
+        const strength = (String(z.strength || '').toUpperCase() || strengthFromTouches(touches));
+        const color = zoneColor(isBullish, strength, isActive);
+        const lineWidth = zoneWidth(strength, isActive);
+        const shortType = String(z.type || 'ZONE').replace('BULLISH ', '').replace('BEARISH ', '').replace('MAJOR ', '');
+        const star = strength === 'VERY STRONG' ? ' ⭐' : '';
+        const label = `${shortType} ${touches}x ${strength}${star}`.slice(0, 30);
         if (z.low && z.high && Math.abs(z.high - z.low) / Math.abs(z.low) < 0.003) {
-          if (!isZoneDupe((z.low + z.high) / 2)) add((z.low + z.high) / 2, `▭ ${label}`, color, 0, isActive ? 2 : 1);
+          if (!isZoneDupe((z.low + z.high) / 2)) add((z.low + z.high) / 2, `▭ ${label}`, color, 0, lineWidth);
         } else {
-          if (z.low && !isZoneDupe(z.low)) add(z.low, `▭ ${label} L${z.status === 'TESTING' ? ' ●' : ''}`, color, 0, isActive ? 2 : 1);
+          if (z.low && !isZoneDupe(z.low)) add(z.low, `▭ ${label} L${z.status === 'TESTING' ? ' ●' : ''}`, color, 0, lineWidth);
           if (z.high && !isZoneDupe(z.high)) add(z.high, `▭ ${label} H`, color, 0, 1);
         }
       });
     }
 
-    // 2) GEMINI SR = LINES (single price) — from staticSR only
+    // ✅ 2) GEMINI SR = LINES with touches + strength — NO CAP
     if (showGeminiSR) {
       const seenSR = [];
       const isSRDupe = (price) => { const tol = Math.abs(price) * 0.003; if (seenSR.some(p => Math.abs(p - price) <= tol)) return true; seenSR.push(price); return false; };
       geminiSR.forEach(z => {
         if (isSRDupe(z.price)) return;
-        add(z.price, `Gemini ${z.tf || ''} ${z.type === 'SUPPORT' ? 'SUP' : 'RES'} ${z.touches || ''}x`, z.type === 'SUPPORT' ? '#60A5FA' : '#F472B6', 2, 1);
+        const t = Number(z.touches || 1);
+        const s = (String(z.strength || '').toUpperCase() || strengthFromTouches(t));
+        const short = s === 'VERY STRONG' ? 'V.STRONG ⭐' : s === 'STRONG' ? 'STRONG' : s === 'MEDIUM' ? 'MED' : 'WEAK';
+        add(z.price, `Gemini ${z.tf || ''} ${z.type === 'SUPPORT' ? 'SUP' : 'RES'} ${t}x ${short}`, z.type === 'SUPPORT' ? '#60A5FA' : '#F472B6', 2, 1);
       });
     }
 
-    // 3) ENGINE SR = LINES (grey) — fallback only
+    // ✅ 3) ENGINE SR = LINES (grey) — fallback only
     if (showEngineSR && !geminiZones.length && !geminiSR.length) {
-      (analysis?.srZones || []).forEach(z => add(z.price, `SR ${z.tf} (engine)`, '#3F3F46', 2, 1));
+      (analysis?.srZones || []).forEach(z => add(z.price, `SR ${z.tf} (engine) ${z.touches || 1}x`, '#3F3F46', 2, 1));
       if (analysis?.orderBlocks?.[0]) { add(analysis.orderBlocks[0].high, 'OB H (engine)', '#3F3F46'); add(analysis.orderBlocks[0].low, 'OB L (engine)', '#3F3F46'); }
       if (analysis?.fvgs?.[0]) { add(analysis.fvgs[0].top, 'FVG T (engine)', '#3F3F46'); add(analysis.fvgs[0].bottom, 'FVG B (engine)', '#3F3F46'); }
     }
@@ -256,9 +282,9 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis, on
           {TF_OPTIONS.map(opt => { const active = normalizeTf(opt.value) === effectiveTf; return (<button key={opt.value} onClick={() => setTf(opt.value)} className={`px-2.5 py-1 rounded-md border ${active ? 'bg-white text-black border-white font-semibold' : 'border-[#23262D] text-zinc-400 hover:text-white'}`}>{opt.label}</button>); })}
         </div>
         <div className="flex gap-1.5 text-[12px]">
-          <button onClick={() => setShowGeminiZones(v => !v)} title="Potential Reaction Zones - BOXES from Gemini Vision" className={`px-2 py-1 border rounded-md ${toggleCls(showGeminiZones)}`}>▭ Gemini Zones</button>
-          <button onClick={() => setShowGeminiSR(v => !v)} title="Gemini S/R - single-price LINES from staticSR" className={`px-2 py-1 border rounded-md ${toggleCls(showGeminiSR)}`}>— Gemini SR</button>
-          <button onClick={() => setShowEngineSR(v => !v)} title="Engine S/R fallback" className={`px-2 py-1 border rounded-md ${toggleCls(showEngineSR)}`}>SR: {showEngineSR ? 'ON' : 'OFF'}</button>
+          <button onClick={() => setShowGeminiZones(v => !v)} className={`px-2 py-1 border rounded-md ${toggleCls(showGeminiZones)}`}>▭ Gemini Zones</button>
+          <button onClick={() => setShowGeminiSR(v => !v)} className={`px-2 py-1 border rounded-md ${toggleCls(showGeminiSR)}`}>— Gemini SR</button>
+          <button onClick={() => setShowEngineSR(v => !v)} className={`px-2 py-1 border rounded-md ${toggleCls(showEngineSR)}`}>SR: {showEngineSR ? 'ON' : 'OFF'}</button>
         </div>
       </div>
       {entry ? (
@@ -273,21 +299,19 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis, on
           {distLabel && <span className="text-[11px] text-zinc-300 ml-auto">{distLabel}</span>}
           <button onClick={goToEntry} className="text-[11px] px-2.5 py-1.5 rounded bg-white text-black font-semibold">⌖ Go to Entry</button>
         </div>
-      ) : (
-        <div className="px-4 py-2.5 text-[12px] text-zinc-500 border-b border-[#1E2228]">No CONFIRMED entry right now — {analysis?.status || 'WAITING'}. Don't place a trade, wait for the yellow ENTRY line.</div>
-      )}
+      ) : (<div className="px-4 py-2.5 text-[12px] text-zinc-500 border-b border-[#1E2228]">No CONFIRMED entry right now — {analysis?.status || 'WAITING'}. Don't place a trade, wait for the yellow ENTRY line.</div>)}
       <div className="relative w-full h-[460px]">
         <div ref={containerRef} className="w-full h-[460px]" />
         {isLoading && (<div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-[#0B0D10]/80 pointer-events-none"><div className="w-6 h-6 border-2 border-zinc-700 border-t-emerald-400 rounded-full animate-spin" /><span className="text-[12px] text-zinc-500">Loading {symbol} {effectiveTf} chart...</span></div>)}
         {entry && (<div className="absolute top-3 left-3 pointer-events-none bg-[#F59E0B] text-black text-[12px] font-bold px-2.5 py-1.5 rounded shadow-lg">★ ENTRY {direction} @ {fmt(symbol, entry)}</div>)}
       </div>
       <div className="flex flex-wrap gap-4 px-4 py-2 text-[11px] text-zinc-500 border-t border-[#1E2228]">
-        <span><i className="text-amber-400">■</i> Entry (Gemini) — use this price on your broker</span>
+        <span><i className="text-amber-400">■</i> Entry (Gemini)</span>
         <span><i className="text-rose-400">■</i> SL / Invalidation</span>
-        <span><i className="text-emerald-400">■</i> ▭ Gemini Zone = BOX (Potential Reaction Area)</span>
+        <span><i className="text-emerald-400">■</i> ▭ Zone = BOX — 1x WEAK faded | 3x STRONG bright | 5x+ VERY STRONG ⭐ thickest</span>
         <span><i className="text-blue-400">■</i> — Gemini Support = LINE</span>
         <span><i className="text-pink-400">■</i> — Gemini Resistance = LINE</span>
-        <span>White = Active Zone Gemini is watching</span>
+        <span>White = Active Zone</span>
         <span className="ml-auto text-zinc-600">Chart TF is view-only — AI decides on 30m+</span>
       </div>
     </div>
