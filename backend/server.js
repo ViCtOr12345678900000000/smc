@@ -18,7 +18,8 @@ import { startPriceWS, onPriceTick, getPriceFeedHealth } from './services/priceW
 import { getSettings } from './services/settings.js';
 import { generateSignal } from './services/signalEngine.js';
 import { renderChartImage } from './services/chartImage.js';
-import { saveConfirmed, loadConfirmed, clearConfirmed, loadAlerts, saveScanner, loadScanner } from './services/persist.js';
+// ✅ FIX: saveAlert imported — sample was never explicitly saved, so history could drop it
+import { saveConfirmed, loadConfirmed, clearConfirmed, loadAlerts, saveScanner, loadScanner, saveAlert } from './services/persist.js';
 
 const app = express();
 const ALLOWED_ORIGINS = [
@@ -43,7 +44,6 @@ app.use(cors(corsOptions));
 app.options(/.*/, cors(corsOptions));
 app.use(express.json({ limit: '10mb' }));
 app.get('/', (req, res) => res.json({ status: 'ok', service: 'smc-backend', time: new Date().toISOString() }));
-// ✅ INTEGRATED: Health now shows OANDA vs Binance fallback — so you can see in Render if OANDA died
 app.get('/health', (req, res) => {
   try { res.json({ status: 'ok', model: 'gemini-multi-fallback', time: new Date().toISOString(), priceFeed: getPriceFeedHealth() }); }
   catch { res.json({ status: 'ok', model: 'gemini-multi-fallback', time: new Date().toISOString() }); }
@@ -79,16 +79,16 @@ function normalizeSide(d) {
   return d;
 }
 const brokerPrices = new Map();
-// ✅ INTEGRATED: 503 HIGH DEMAND FIX — 7 models across different capacity pools + retry
-// BEFORE: only 3.5-lite / 3.6 / 3.8, 1 try each — one Google spike = all 6 symbols 0/20.
-// NOW: 2.5-lite / 2.5 / 2.0 are on different pools, usually alive when 3.x is down.
-// Retry only 503/429/500, 3 tries per model, 2s -> 4s backoff.
+// ✅ INTEGRATED: YOUR ORIGINALS FIRST — NEVER REMOVED
+// 3.5-lite / 3.6 / 3.8 tried first. 2.5 / 2.0 / 1.5 are ONLY fallback if all 3 originals are 503.
+// BEFORE in this file: 2.5 was first, 3.8 was missing entirely.
 const ASK_MODELS = [
+  'gemini-3.5-flash-lite',
+  'gemini-3.6-flash',
+  'gemini-3.8-flash',
   'gemini-2.5-flash-lite',
   'gemini-2.5-flash',
   'gemini-2.0-flash',
-  'gemini-3.5-flash-lite',
-  'gemini-3.6-flash',
   'gemini-1.5-flash',
   'gemini-1.5-flash-8b',
 ];
@@ -143,8 +143,6 @@ async function askGemini(systemPrompt, userPrompt, purpose = 'signals') {
   throw new Error(`All Ask-Gemini models failed [${purpose}]: ${errors.join(' | ')}`);
 }
 const livePrices = new Map();
-// ✅ INTEGRATED: Track WHERE each live price came from — OANDA vs BINANCE-FALLBACK
-// This is what makes Binance fallback safe: chart + Telegram know if price is fallback
 const livePriceSources = new Map();
 const lastTickRun = new Map();
 const TICK_THROTTLE = 120000;
@@ -320,7 +318,6 @@ app.get('/api/candles/:symbol', async (req, res) => {
     res.json(candles);
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
-// ✅ INTEGRATED: Entry on chart — CONFIRMED Entry/SL/TP drawn, Binance fallback = orange live line
 app.get('/api/chart/:symbol', async (req, res) => {
   try {
     const symbol = normalizeSymbol(req.params.symbol);
@@ -330,7 +327,6 @@ app.get('/api/chart/:symbol', async (req, res) => {
     const live = livePrices.get(symbol);
     if (live && candles.length) candles[candles.length - 1] = { ...candles[candles.length - 1], close: live };
     const engine = runSMCEngine(candles, symbol, 'Neutral', tf);
-    // CONFIRMED entry from memory — same entry Telegram sent. NEVER from Binance fallback price.
     const confirmed = lastConfirmed.get(symbol)?.signal;
     const priceSource = livePriceSources.get(symbol) || 'OANDA';
     const entryLines = confirmed?.entry ? {
@@ -346,12 +342,51 @@ app.get('/api/chart/:symbol', async (req, res) => {
     res.set('Content-Type', 'image/jpeg'); res.set('Cache-Control', 'no-cache, no-store, must-revalidate'); res.send(img);
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
+// ✅ FIXED: Sample now SHOWS in Alert History + sends only ONE Telegram (not two)
+// BEFORE: checkAndAlert() sent Telegram #1, then sendTradeAlert() sent Telegram #2 (duplicate),
+// and sample had no aiExplanation / livePrice / currentPrice, so pickReason + saveAlert got a half-empty object.
 app.get('/api/test-setup', async (req, res) => {
   try {
-    const sampleEngine = { symbol: 'BTCUSD', timeframe: 'H1', status: 'CONFIRMED', validatedStatus: 'CONFIRMED', side: 'BUY', direction: 'BUY', bias: 'Bullish', alertType: 'BUY SIGNAL', price: 97350, entry: 97350, sl: 96800, tp1: 98500, tp2: 99200, rr: 2.1, score20: 16, score: { total: 16, label: 'High-quality setup', grade: 'A' }, grade: 'A', reason: 'Sample: Trend + BOS + OB + Displacement + Sweep Reversal.', activeZone: { id: 'SAMPLE', name: 'Sample OB', low: 97200, high: 97500 }, entryZone: { low: 97200, high: 97500, mid: 97350 }, probability: 62, id: `SAMPLE-${Date.now()}` };
+    const sampleReason = 'Sample: Trend + BOS + OB + Displacement + Sweep Reversal. Price tested bullish demand zone and confirmed continuation with strong 30M close.';
+    const sampleEngine = {
+      symbol: 'BTCUSD', timeframe: 'H1', status: 'CONFIRMED', validatedStatus: 'CONFIRMED',
+      side: 'BUY', direction: 'BUY', bias: 'Bullish', alertType: 'BUY SIGNAL',
+      price: 97350, livePrice: 97350, currentPrice: 97350,
+      entry: 97350, sl: 96800, tp1: 98500, tp2: 99200, rr: 2.1,
+      score20: 16, score: { total: 16, label: 'High-quality setup', grade: 'A' }, grade: 'A',
+      // ✅ FIX: aiExplanation + reasoningFor set — telegram.js pickReason() now finds Gemini-style reason, not empty
+      reason: sampleReason, aiExplanation: sampleReason, reasoningFor: sampleReason,
+      alertReason: sampleReason,
+      activeZone: { id: 'SAMPLE', name: 'Sample OB', low: 97200, high: 97500 },
+      entryZone: { low: 97200, high: 97500, mid: 97350 },
+      probability: 62, id: `SAMPLE-${Date.now()}`, isSample: true, confirmedAt: new Date().toISOString(),
+    };
+    // checkAndAlert(force=true) already sends Telegram AND saveAlert()s internally.
+    // Do NOT call sendTradeAlert() after it — that was the duplicate Telegram.
     const alert = await checkAndAlert(sampleEngine, true);
-    const tradeOk = await sendTradeAlert({ ...sampleEngine, livePrice: 97350, currentPrice: 97350, price: 97350 });
-    res.json({ ok: !!(alert?.telegramOk || tradeOk), message: (alert?.telegramOk || tradeOk) ? 'Sample sent to Telegram' : 'Telegram NOT sent: ' + (alert?.telegramError || 'check logs - token/chatId missing or bot not started'), alert, tradeAlertSent: tradeOk });
+    // ✅ FIX: Explicit save as backup — if persist.js dedupes / drops the internal save,
+    // this guarantees the sample appears in /api/alerts/history.
+    // isSample: true so frontend can show 🧪 SAMPLE tag and you never confuse it with live.
+    try {
+      await saveAlert({
+        ...alert,
+        ...sampleEngine,
+        type: 'alert',
+        alertType: 'BUY SIGNAL',
+        validatedStatus: 'CONFIRMED',
+        status: 'CONFIRMED',
+        alertReason: sampleReason,
+        aiExplanation: sampleReason,
+        message: alert?.message || '',
+        time: new Date().toISOString(),
+        telegramOk: !!(alert?.telegramOk),
+        telegramError: alert?.telegramError || null,
+        isSample: true,
+      });
+    } catch (e) { console.error('Sample saveAlert backup failed:', e.message); }
+    // ✅ FIX: Broadcast so Alert History UI updates without refresh
+    try { if (alert) globalThis.__broadcastAlert?.(alert); } catch {}
+    res.json({ ok: !!(alert?.telegramOk), message: (alert?.telegramOk) ? 'Sample sent to Telegram + saved to Alert History' : 'Telegram NOT sent: ' + (alert?.telegramError || 'check logs - token/chatId missing or bot not started'), alert, tradeAlertSent: !!(alert?.telegramOk), isSample: true });
   } catch (e) { console.error('Test-setup error:', e.message); res.json({ ok: false, error: e.message }); }
 });
 const server = http.createServer(app);
