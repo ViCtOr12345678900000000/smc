@@ -14,7 +14,7 @@ import { runSMCEngine } from './engine/index.js';
 import { checkAndAlert, calcProbability, buildEntryZone, stillValidCheck, normalizeSymbol } from './services/alerts.js';
 import { sendTradeAlert } from './services/telegram.js';
 import { addTrade } from './services/history.js';
-import { startPriceWS, onPriceTick } from './services/priceWS.js';
+import { startPriceWS, onPriceTick, getPriceFeedHealth } from './services/priceWS.js';
 import { getSettings } from './services/settings.js';
 import { generateSignal } from './services/signalEngine.js';
 import { renderChartImage } from './services/chartImage.js';
@@ -43,8 +43,15 @@ app.use(cors(corsOptions));
 app.options(/.*/, cors(corsOptions));
 app.use(express.json({ limit: '10mb' }));
 app.get('/', (req, res) => res.json({ status: 'ok', service: 'smc-backend', time: new Date().toISOString() }));
-app.get('/health', (req, res) => res.json({ status: 'ok', model: 'gemini-3.5-flash-lite', time: new Date().toISOString() }));
-app.get('/api/health', (req, res) => res.json({ status: 'ok', model: 'gemini-3.5-flash-lite', time: new Date().toISOString() }));
+// ✅ INTEGRATED: Health now shows OANDA vs Binance fallback — so you can see in Render if OANDA died
+app.get('/health', (req, res) => {
+  try { res.json({ status: 'ok', model: 'gemini-3.5-flash-lite', time: new Date().toISOString(), priceFeed: getPriceFeedHealth() }); }
+  catch { res.json({ status: 'ok', model: 'gemini-3.5-flash-lite', time: new Date().toISOString() }); }
+});
+app.get('/api/health', (req, res) => {
+  try { res.json({ status: 'ok', model: 'gemini-3.5-flash-lite', time: new Date().toISOString(), priceFeed: getPriceFeedHealth() }); }
+  catch { res.json({ status: 'ok', model: 'gemini-3.5-flash-lite', time: new Date().toISOString() }); }
+});
 
 function keyFor(purpose) {
   if (purpose === 'scanner') return process.env.GEMINI_API_KEY_SCANNER || process.env.GEMINI_API_KEY;
@@ -120,6 +127,9 @@ async function askGemini(systemPrompt, userPrompt, purpose = 'signals') {
   throw new Error(`All Ask-Gemini models failed [${purpose}]: ${errors.join(' | ')}`);
 }
 const livePrices = new Map();
+// ✅ INTEGRATED: Track WHERE each live price came from — OANDA vs BINANCE-FALLBACK
+// This is what makes Binance fallback safe: chart + Telegram know if price is fallback
+const livePriceSources = new Map();
 const lastTickRun = new Map();
 const TICK_THROTTLE = 120000;
 let scannerCache = null;
@@ -186,13 +196,13 @@ app.post('/api/broker-price', (req, res) => {
   brokerPrices.set(sym, price);
   const appPrice = livePrices.get(sym);
   const gap = appPrice ? Math.abs(price - appPrice) : null;
-  res.json({ symbol: sym, brokerPrice: price, appPrice: appPrice ?? null, gap, gapPct: appPrice ? (gap / appPrice * 100) : null });
+  res.json({ symbol: sym, brokerPrice: price, appPrice: appPrice ?? null, priceSource: livePriceSources.get(sym) || null, gap, gapPct: appPrice ? (gap / appPrice * 100) : null });
 });
 app.get('/api/broker-price/:symbol', (req, res) => {
   const sym = normalizeSymbol(req.params.symbol);
   const broker = brokerPrices.get(sym) ?? null;
   const appPrice = livePrices.get(sym) ?? null;
-  res.json({ symbol: sym, brokerPrice: broker, appPrice, gap: broker && appPrice ? Math.abs(broker - appPrice) : null });
+  res.json({ symbol: sym, brokerPrice: broker, appPrice, priceSource: livePriceSources.get(sym) || null, gap: broker && appPrice ? Math.abs(broker - appPrice) : null });
 });
 app.post('/api/ask-gemini', async (req, res) => {
   try {
@@ -256,7 +266,6 @@ app.get('/api/scanner', async (req, res) => {
         const decidedRaw = await generateSignal(symbol, '1H', { priorConfirmed: lastConfirmed.get(symbol)?.signal || null, livePrice: livePrices.get(symbol), brokerPrice: brokerPrices.get(symbol) || null });
         const decided = await applyConfirmedMemory(symbol, normalizeSide(decidedRaw));
         results.push(decided);
-        // ✅ INTEGRATED: Scanner path also sends CONFIRMED / INVALIDATED trade alert — not just background scan
         try { await sendTradeAlert({ ...decided, livePrice: livePrices.get(symbol) ?? decided.currentPrice, currentPrice: livePrices.get(symbol) ?? decided.currentPrice, price: livePrices.get(symbol) ?? decided.price, brokerPrice: brokerPrices.get(symbol) || null }); } catch (e) { console.error('[Telegram] scanner trade alert failed:', e.message); }
       } catch (e) {
         console.error(`Scanner ${symbol}:`, e.message);
@@ -284,7 +293,6 @@ app.get('/api/signal/:symbol', async (req, res) => {
     if (brokerPrice) brokerPrices.set(sym, brokerPrice);
     const signalRaw = await generateSignal(sym, '1H', { priorConfirmed: lastConfirmed.get(sym)?.signal || null, livePrice: livePrices.get(sym), brokerPrice });
     const signal = await applyConfirmedMemory(sym, normalizeSide({ ...signalRaw, brokerPrice: brokerPrice || signalRaw.brokerPrice || null }));
-    // ✅ INTEGRATED: Single-signal path also sends CONFIRMED / INVALIDATED — so manual refresh still alerts you
     try { await sendTradeAlert({ ...signal, livePrice: livePrices.get(sym) ?? signal.currentPrice, currentPrice: livePrices.get(sym) ?? signal.currentPrice, price: livePrices.get(sym) ?? signal.price, brokerPrice: brokerPrice || null }); } catch (e) { console.error('[Telegram] single-signal trade alert failed:', e.message); }
     res.json(signal);
   } catch (e) { console.error('Signal error:', e.message); res.status(500).json({ error: e.message }); }
@@ -296,6 +304,7 @@ app.get('/api/candles/:symbol', async (req, res) => {
     res.json(candles);
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
+// ✅ INTEGRATED: Entry on chart — CONFIRMED Entry/SL/TP drawn, Binance fallback = orange live line
 app.get('/api/chart/:symbol', async (req, res) => {
   try {
     const symbol = normalizeSymbol(req.params.symbol);
@@ -305,7 +314,19 @@ app.get('/api/chart/:symbol', async (req, res) => {
     const live = livePrices.get(symbol);
     if (live && candles.length) candles[candles.length - 1] = { ...candles[candles.length - 1], close: live };
     const engine = runSMCEngine(candles, symbol, 'Neutral', tf);
-    const img = renderChartImage({ candles, zones: engine.orderBlocks || [], srZones: engine.srZonesHTF || engine.srZones || [], symbol, tf, livePrice: live ?? engine.price ?? null });
+    // CONFIRMED entry from memory — same entry Telegram sent. NEVER from Binance fallback price.
+    const confirmed = lastConfirmed.get(symbol)?.signal;
+    const priceSource = livePriceSources.get(symbol) || 'OANDA';
+    const entryLines = confirmed?.entry ? {
+      entry: confirmed.entry,
+      sl: confirmed.sl,
+      tp1: confirmed.tp1,
+      tp2: confirmed.tp2,
+      side: confirmed.side || confirmed.direction,
+      entryZone: confirmed.entryZone || confirmed.activeZone || null,
+      priceSource,
+    } : null;
+    const img = renderChartImage({ candles, zones: engine.orderBlocks || [], srZones: engine.srZonesHTF || engine.srZones || [], symbol, tf, livePrice: live ?? engine.price ?? null, entryLines });
     res.set('Content-Type', 'image/jpeg'); res.set('Cache-Control', 'no-cache, no-store, must-revalidate'); res.send(img);
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
@@ -313,7 +334,6 @@ app.get('/api/test-setup', async (req, res) => {
   try {
     const sampleEngine = { symbol: 'BTCUSD', timeframe: 'H1', status: 'CONFIRMED', validatedStatus: 'CONFIRMED', side: 'BUY', direction: 'BUY', bias: 'Bullish', alertType: 'BUY SIGNAL', price: 97350, entry: 97350, sl: 96800, tp1: 98500, tp2: 99200, rr: 2.1, score20: 16, score: { total: 16, label: 'High-quality setup', grade: 'A' }, grade: 'A', reason: 'Sample: Trend + BOS + OB + Displacement + Sweep Reversal.', activeZone: { id: 'SAMPLE', name: 'Sample OB', low: 97200, high: 97500 }, entryZone: { low: 97200, high: 97500, mid: 97350 }, probability: 62, id: `SAMPLE-${Date.now()}` };
     const alert = await checkAndAlert(sampleEngine, true);
-    // ✅ INTEGRATED: test-setup also proves the new CONFIRMED trade alert path
     const tradeOk = await sendTradeAlert({ ...sampleEngine, livePrice: 97350, currentPrice: 97350, price: 97350 });
     res.json({ ok: !!(alert?.telegramOk || tradeOk), message: (alert?.telegramOk || tradeOk) ? 'Sample sent to Telegram' : 'Telegram NOT sent: ' + (alert?.telegramError || 'check logs - token/chatId missing or bot not started'), alert, tradeAlertSent: tradeOk });
   } catch (e) { console.error('Test-setup error:', e.message); res.json({ ok: false, error: e.message }); }
@@ -348,21 +368,25 @@ async function runEngineFor(symbol, tf = '1H') {
     }
     const alert = await checkAndAlert({ ...decided, livePrice: live ?? decided.currentPrice, currentPrice: live ?? decided.currentPrice, price: live ?? decided.price, brokerPrice });
     if (alert) globalThis.__broadcastAlert(alert);
-    // ✅ INTEGRATED: CONFIRMED / INVALIDATED trade alert — separate from ZONE TESTED, so you never have to watch charts
     try { await sendTradeAlert({ ...decided, livePrice: live ?? decided.currentPrice, currentPrice: live ?? decided.currentPrice, price: live ?? decided.price, brokerPrice }); } catch (e) { console.error('[Telegram] trade alert failed:', e.message); }
-    const payload = JSON.stringify({ type: 'update', symbol, tf, price: decided.price, status: decided.status, validatedStatus: decided.validatedStatus, score: decided.score, score20: decided.score20, probability: decided.probability, entryZone: decided.entryZone, candle: candles[candles.length - 1], candles, engine: decided, alert: alert || null });
+    const payload = JSON.stringify({ type: 'update', symbol, tf, price: decided.price, status: decided.status, validatedStatus: decided.validatedStatus, score: decided.score, score20: decided.score20, probability: decided.probability, entryZone: decided.entryZone, candle: candles[candles.length - 1], candles, engine: decided, alert: alert || null, priceSource: livePriceSources.get(symbol) || null });
     for (const c of clients) if (c.ws.readyState === 1 && normalizeSymbol(c.symbol) === symbol) c.ws.send(payload);
   } catch (e) { console.error('Tick engine:', e.message); }
 }
-onPriceTick(async ({ symbol, price }) => {
+// ✅ INTEGRATED: onPriceTick now captures source — OANDA vs BINANCE-FALLBACK
+onPriceTick(({ symbol, price, source }) => {
   symbol = normalizeSymbol(symbol);
   livePrices.set(symbol, price);
-  const settings = await getSettings();
-  if (!settings.symbols.map(normalizeSymbol).includes(symbol)) return;
-  const now = Date.now(); const last = lastTickRun.get(symbol) || 0;
-  if (now - last < TICK_THROTTLE) return;
-  lastTickRun.set(symbol, now);
-  await runEngineFor(symbol, '1H');
+  if (source) livePriceSources.set(symbol, source);
+  // Fire-and-forget engine run, throttled — don't await inside tick handler to avoid blocking WS
+  (async () => {
+    const settings = await getSettings();
+    if (!settings.symbols.map(normalizeSymbol).includes(symbol)) return;
+    const now = Date.now(); const last = lastTickRun.get(symbol) || 0;
+    if (now - last < TICK_THROTTLE) return;
+    lastTickRun.set(symbol, now);
+    await runEngineFor(symbol, '1H');
+  })().catch(e => console.error('Tick engine:', e.message));
 });
 setInterval(async () => {
   try {
@@ -373,7 +397,7 @@ setInterval(async () => {
   } catch (e) { console.error('Background scan error:', e.message); }
 }, 900000);
 const PORT = process.env.PORT || 3001;
-server.listen(PORT, () => { console.log(`✅ SMC Backend on http://localhost:${PORT} | Gemini split keys | Probability + EntryZone + Broker Gap`); startPriceWS(); });
+server.listen(PORT, () => { console.log(`✅ SMC Backend on http://localhost:${PORT} | Gemini split keys | Probability + EntryZone + Broker Gap | OANDA primary + Binance fallback (no Yahoo) + Entry on Chart`); startPriceWS(); });
 (async () => {
   try {
     const settings = await getSettings();

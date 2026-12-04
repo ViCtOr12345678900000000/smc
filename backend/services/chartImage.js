@@ -1,17 +1,15 @@
+// backend/services/chartImage.js
 // PURE JS chart renderer — NO 'canvas' package needed.
-// Old version used `canvas` (native C++). That breaks on Windows + Render.
-// This version draws pixels in memory + encodes PNG with Node's built-in zlib.
-// Gemini accepts PNG fine. No npm install needed.
+// INTEGRATED v2: + Entry Zone / Entry / SL / TP1 / TP2 for CONFIRMED trades
+// Entry comes from OANDA candles + Gemini ONLY. Binance fallback only moves live price dot.
 
 import zlib from 'node:zlib';
 
-// --- PNG encoder (pure JS) ---
 function encodePNG(width, height, rgb) {
-  // rgb = Uint8Array(width*height*3)
   const raw = Buffer.alloc((width * 3 + 1) * height);
   for (let y = 0; y < height; y++) {
     const dst = y * (width * 3 + 1);
-    raw[dst] = 0; // filter: none
+    raw[dst] = 0;
     rgb.copy(raw, dst + 1, y * width * 3, (y + 1) * width * 3);
   }
   const compressed = zlib.deflateSync(raw);
@@ -19,7 +17,6 @@ function encodePNG(width, height, rgb) {
     const len = Buffer.alloc(4); len.writeUInt32BE(data.length, 0);
     const typeBuf = Buffer.from(type);
     const crcData = Buffer.concat([typeBuf, data]);
-    // CRC32
     let crc = 0xffffffff;
     for (const b of crcData) { crc ^= b; for (let k = 0; k < 8; k++) crc = (crc & 1) ? (0xedb88320 ^ (crc >>> 1)) : (crc >>> 1); }
     crc = (crc ^ 0xffffffff) >>> 0;
@@ -38,7 +35,7 @@ function hexToRgb(hex) {
   return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16)];
 }
 
-export function renderChartImage({ candles, zones = [], srZones = [], symbol = '', tf = '', livePrice = null }) {
+export function renderChartImage({ candles, zones = [], srZones = [], symbol = '', tf = '', livePrice = null, entryLines = null }) {
   const W = 1200, H = 600, PAD_L = 70, PAD_R = 20, PAD_T = 40, PAD_B = 30;
   const rgb = new Uint8Array(W * H * 3);
   const bg = hexToRgb('#FAF7F2');
@@ -55,10 +52,10 @@ export function renderChartImage({ candles, zones = [], srZones = [], symbol = '
     for (let y = Math.max(0, Math.floor(y0)); y < Math.min(H, Math.ceil(y1)); y++)
       for (let x = Math.max(0, Math.floor(x0)); x < Math.min(W, Math.ceil(x1)); x++) setPx(x, y, color);
   };
-  const hLine = (y, x0, x1, color, dash = false) => {
+  const hLine = (y, x0, x1, color, dash = false, thick = 1) => {
     for (let x = Math.floor(x0); x < Math.ceil(x1); x++) {
       if (dash && Math.floor(x / 6) % 2 === 1) continue;
-      setPx(x, y, color);
+      for (let t = 0; t < thick; t++) setPx(x, y + t, color);
     }
   };
   const vLine = (x, y0, y1, color) => {
@@ -72,6 +69,12 @@ export function renderChartImage({ candles, zones = [], srZones = [], symbol = '
   for (const c of data) { lo = Math.min(lo, c.low); hi = Math.max(hi, c.high); }
   const lastClose = livePrice ?? data[data.length - 1]?.close;
   if (lastClose) { lo = Math.min(lo, lastClose); hi = Math.max(hi, lastClose); }
+  // ✅ Expand range to include Entry/SL/TP so they are never cut off
+  if (entryLines) {
+    for (const v of [entryLines.entry, entryLines.sl, entryLines.tp1, entryLines.tp2, entryLines.entryZone?.low, entryLines.entryZone?.high]) {
+      if (Number.isFinite(Number(v))) { lo = Math.min(lo, Number(v)); hi = Math.max(hi, Number(v)); }
+    }
+  }
   const pad = (hi - lo) * 0.08 || 1; lo -= pad; hi += pad;
   const x = (i) => PAD_L + (i / Math.max(data.length - 1, 1)) * (W - PAD_L - PAD_R);
   const y = (p) => PAD_T + (1 - (p - lo) / (hi - lo)) * (H - PAD_T - PAD_B);
@@ -90,6 +93,13 @@ export function renderChartImage({ candles, zones = [], srZones = [], symbol = '
   // Grid
   for (let g = 0; g <= 4; g++) hLine(PAD_T + g * ((H - PAD_T - PAD_B) / 4), PAD_L, W - PAD_R, '#E8E0D3');
 
+  // ✅ ENTRY ZONE BAND — drawn UNDER candles, so you see if live price is inside
+  if (entryLines?.entryZone?.low && entryLines?.entryZone?.high) {
+    const isBuy = String(entryLines.side || '').toUpperCase() === 'BUY';
+    const zoneCol = isBuy ? '#B8E6B8' : '#F5C6C6';
+    fillRect(PAD_L, y(entryLines.entryZone.high), W - PAD_R, y(entryLines.entryZone.low), zoneCol);
+  }
+
   // Candles
   const cw = Math.max(2, (W - PAD_L - PAD_R) / data.length * 0.6);
   data.forEach((c, i) => {
@@ -99,15 +109,25 @@ export function renderChartImage({ candles, zones = [], srZones = [], symbol = '
     fillRect(x(i) - cw / 2, y(Math.max(c.open, c.close)), x(i) + cw / 2, Math.max(y(Math.min(c.open, c.close)) + 1, y(Math.max(c.open, c.close)) + 1), col);
   });
 
-  // Live price line
-  if (lastClose) {
-    hLine(y(lastClose), PAD_L, W - PAD_R, '#1A1815', true);
-    // Live price marker block on right
-    fillRect(W - PAD_R - 2, y(lastClose) - 8, W - 2, y(lastClose) + 8, '#1A1815');
+  // ✅ ENTRY / SL / TP LINES — drawn ON TOP, thick, so Gemini + you can read them
+  if (entryLines?.entry != null) {
+    const isBuy = String(entryLines.side || '').toUpperCase() === 'BUY';
+    // Entry — solid green (BUY) / solid orange (SELL) — thick 3px
+    hLine(y(entryLines.entry), PAD_L, W - PAD_R, isBuy ? '#1E7A1E' : '#D97A00', false, 3);
+    // SL — solid red — thick 3px
+    if (entryLines.sl != null) hLine(y(entryLines.sl), PAD_L, W - PAD_R, '#C00000', false, 3);
+    // TP1 / TP2 — blue dashed
+    if (entryLines.tp1 != null) hLine(y(entryLines.tp1), PAD_L, W - PAD_R, '#1A4FD6', true, 2);
+    if (entryLines.tp2 != null) hLine(y(entryLines.tp2), PAD_L, W - PAD_R, '#1A4FD6', true, 2);
   }
 
-  // NOTE: No text rendering in pure-JS PNG (would need a font lib).
-  // Gemini doesn't need the title text — it reads price action + zones + live line.
-  // Symbol / TF are already in the text prompt, so nothing is lost.
+  // Live price line
+  if (lastClose) {
+    // If Binance fallback is active, live line is ORANGE (warning) not black — so you KNOW it's fallback
+    const isFallback = entryLines?.priceSource === 'BINANCE-FALLBACK' || entryLines?.priceSource === 'BINANCE FALLBACK';
+    hLine(y(lastClose), PAD_L, W - PAD_R, isFallback ? '#E67E00' : '#1A1815', true, 2);
+    fillRect(W - PAD_R - 2, y(lastClose) - 8, W - 2, y(lastClose) + 8, isFallback ? '#E67E00' : '#1A1815');
+  }
+
   return encodePNG(W, H, rgb);
 }
