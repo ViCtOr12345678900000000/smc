@@ -32,9 +32,15 @@ function scoreLabel(d) {
 }
 function geminiStatus(r) { return r?.validatedStatus || r?.status || 'WAITING'; }
 
+// NEW: Lifecycle — backend now sends this. Old data without it falls back to status.
+function lifecycleOf(r) {
+  if (r?.lifecycle) return r.lifecycle;
+  if (r?._movedToInvalidated || r?.validatedStatus === 'INVALIDATED' || r?.status === 'INVALIDATED' || r?.status === 'EXPIRED' || r?.status === 'TP2_HIT') return 'PREVIOUSLY_INVALIDATED';
+  if ((r?.validatedStatus || r?.status) === 'CONFIRMED' && r?.entry) return 'PREVIOUSLY_CONFIRMED';
+  return 'LIVE';
+}
+
 // SINGLE RULE FOR DIRECTION — fixes "everything shows SHORT"
-// Backend now sends side: BUY/SELL, but old trades / Gemini may still send Bullish/Bearish/BUY/SELL.
-// This normalises ALL of them to LONG/SHORT. Never checks direction === 'Bullish' alone.
 function signalSide(s) {
   const v = String(s?.side || s?.direction || s?.finalDecision || s?.bias || '').toLowerCase();
   if (v.includes('buy') || v.includes('bull') || v.includes('long') || v.includes('up')) return 'LONG';
@@ -48,30 +54,37 @@ export default function App() {
   const [selected, setSelected] = useState({ symbol: 'XAUUSD', price: 2648 });
   const [tf, setTf] = useState('30m');
   const [openSignal, setOpenSignal] = useState(null);
+  const [signalsTab, setSignalsTab] = useState('PREVIOUSLY_CONFIRMED'); // NEW: LIVE | PREVIOUSLY_CONFIRMED | PREVIOUSLY_INVALIDATED
   const { data, loading, live } = useLiveAnalysis(selected.symbol, tf);
 
   const [scannerRows, setScannerRows] = useState([]);
   const [history, setHistory] = useState([]);
   const [historyStats, setHistoryStats] = useState({});
 
-  // ===== SINGLE SOURCE OF TRUTH =====
-  // signals = PRINTED CONFIRMED from Scanner. Must first print, then show here.
-  // Clicked symbol only added if Scanner hasn't refreshed yet.
+  // ===== SINGLE SOURCE OF TRUTH — FIXED =====
+  // BEFORE: signals = all CONFIRMED forever -> stale BTC 51810 / XAUUSD 3744 stuck.
+  // NOW: signals split by lifecycle. CONFIRMED lives in PREVIOUSLY_CONFIRMED, NOT in LIVE.
+  // LIVE = fresh TESTING / WAITING that could become CONFIRMED next scan.
   const printedSignals = scannerRows.filter(
     (r) => (r?.validatedStatus || r?.status) === 'CONFIRMED' && r?.entry
   );
   const selectedConfirmed = data && data.status === 'CONFIRMED' && data.entry ? [data] : [];
-  const signals = [
+  const allSignals = [
     ...printedSignals,
     ...selectedConfirmed.filter((s) => !printedSignals.find((p) => p.symbol === s.symbol)),
   ];
+  // Attach lifecycle to every signal so tabs work even for old cached rows
+  const allSignalsWithLifecycle = allSignals.map(s => ({ ...s, lifecycle: lifecycleOf(s) }));
+  const signalsLive = allSignalsWithLifecycle.filter(s => s.lifecycle === 'LIVE');
+  const signalsPrev = allSignalsWithLifecycle.filter(s => s.lifecycle === 'PREVIOUSLY_CONFIRMED');
+  const signalsInv = allSignalsWithLifecycle.filter(s => s.lifecycle === 'PREVIOUSLY_INVALIDATED');
+  // Default view: Previously Confirmed is where CONFIRMED actually lives now.
+  // LIVE tab shows fresh candidates, NOT old CONFIRMED.
+  const signals = signalsTab === 'LIVE' ? signalsLive : signalsTab === 'PREVIOUSLY_INVALIDATED' ? signalsInv : signalsPrev;
+  // For cached-Gemini fallback, use any CONFIRMED for selected symbol regardless of tab
+  const cachedForSelected = allSignalsWithLifecycle.find((s) => s.symbol === selected.symbol);
 
   // ===== CACHED-GEMINI FALLBACK FOR LIVE ANALYSIS =====
-  // Live /api/analysis calls Gemini fresh -> hits 429 when reused keys are exhausted
-  // -> backend returns gemini-failed-hold / engine hints.
-  // In that case, reuse the last good Gemini MTF/SR/SMC from the printed CONFIRMED
-  // for the same symbol, so MTF/SR/SMC never show "engine" while AI Signals shows Gemini.
-  const cachedForSelected = signals.find((s) => s.symbol === selected.symbol);
   const isEngineFallback =
     !!data &&
     !data.geminiMTF &&
@@ -83,7 +96,6 @@ export default function App() {
         geminiMTF: cachedForSelected.geminiMTF ?? cachedForSelected.mtf ?? data.geminiMTF,
         geminiSR: cachedForSelected.geminiSR ?? cachedForSelected.supportResistance ?? cachedForSelected.levels ?? data.geminiSR,
         geminiSMC: cachedForSelected.geminiSMC ?? cachedForSelected.smc ?? data.geminiSMC,
-        // Keep the printed Gemini decision fields too, so score/reason don't go engine
         score20: cachedForSelected.score20 ?? data.score20,
         score: cachedForSelected.score ?? data.score,
         scoreBreakdown: cachedForSelected.scoreBreakdown ?? data.scoreBreakdown,
@@ -97,7 +109,6 @@ export default function App() {
     : data;
 
   const isLegit = liveData?.status === 'CONFIRMED' || liveData?.status === 'TESTING';
-
   const mtfData = liveData?.geminiMTF || liveData?.mtf || null;
   const isGeminiMTF = !!liveData?.geminiMTF;
   const srData = liveData?.geminiSR || null;
@@ -112,7 +123,6 @@ export default function App() {
   useEffect(() => {
     const load = async () => {
       try { const res = await fetchScanner(); setScannerRows(Array.isArray(res) ? res : res?.data || []); } catch {}
-      // Merge /api/signals (printed CONFIRMED) into scannerRows — Scanner + AI Signals never diverge
       try {
         const printed = await fetchSignals();
         if (printed.length) {
@@ -309,11 +319,26 @@ export default function App() {
                     {liveData?.signalType && <p className="text-[11px] text-[#A8A094] mt-2">Signal type: {liveData.signalType} {liveData.activeZone ? `• Active zone: ${liveData.activeZone.name}` : ''}</p>}
                   </div>
                 )}
-                <h2 className="font-serif font-semibold tracking-tight text-[17px] sm:text-[18px]">AI Trade Signals — {signals.length} Confirmed (from Scanner) • Gemini 3.5 Flash Lite (Decider)</h2>
+                {/* ===== AI TRADE SIGNALS — NOW WITH LIFECYCLE TABS ===== */}
+                <h2 className="font-serif font-semibold tracking-tight text-[17px] sm:text-[18px]">AI Trade Signals — Gemini 3.5 Flash Lite (Decider)</h2>
+                <div className="flex gap-1 flex-wrap">
+                  {[
+                    { key: 'PREVIOUSLY_CONFIRMED', label: `Previously Confirmed • ${signalsPrev.length}` },
+                    { key: 'LIVE', label: `Live • ${signalsLive.length}` },
+                    { key: 'PREVIOUSLY_INVALIDATED', label: `Previously Invalidated • ${signalsInv.length}` },
+                  ].map(t => (
+                    <button key={t.key} onClick={() => setSignalsTab(t.key)} className={`px-3 py-1.5 text-[12px] font-semibold rounded-full border whitespace-nowrap ${signalsTab === t.key ? 'bg-[#1A1815] text-white border-[#1A1815]' : 'bg-white text-[#6B655A] border-[#E8E0D3]'}`}>{t.label}</button>
+                  ))}
+                </div>
+                <p className="text-[11px] text-[#A8A094]">
+                  {signalsTab === 'PREVIOUSLY_CONFIRMED' && 'Old CONFIRMED signals being tracked for TP1 / TP2 / SL. They do NOT block Live scanner.'}
+                  {signalsTab === 'LIVE' && 'Fresh setups that could become CONFIRMED next scan.'}
+                  {signalsTab === 'PREVIOUSLY_INVALIDATED' && 'SL hit / TP2 hit / Expired. History only.'}
+                </p>
                 {!hasSignal && (
                   <div className="card p-6 sm:p-8 text-center">
                     <p className="font-serif font-semibold text-[16px]">
-                      {showTesting ? `Score ${scoreLabel(liveData)} — Waiting for Entry` : 'No valid setup currently. Monitoring the market for confirmation.'}
+                      {signalsTab === 'PREVIOUSLY_CONFIRMED' ? 'No Previously Confirmed right now.' : signalsTab === 'LIVE' ? 'No Live setups right now.' : 'No Previously Invalidated yet.'}
                     </p>
                     <p className="text-[12px] text-[#6B655A] mt-2">{liveData?.reason || 'Gemini scans the chart image + candles + your prompt every cycle. Engine is hints only — it cannot CONFIRM.'}</p>
                     {liveData?.alertReason && <p className="text-[12px] text-[#A98A4A] mt-1">{liveData.alertType}: {liveData.alertReason}</p>}
@@ -336,7 +361,7 @@ export default function App() {
                   </div>
                 )}
                 {hasSignal && signals.map(s => (
-                  <button key={s.symbol} onClick={() => setOpenSignal(s)} className="card p-4 sm:p-5 !border-[#1A1815] border-2 text-left w-full block hover:shadow-md transition cursor-pointer">
+                  <button key={`${s.symbol}-${s.entry}`} onClick={() => setOpenSignal(s)} className="card p-4 sm:p-5 !border-[#1A1815] border-2 text-left w-full block hover:shadow-md transition cursor-pointer">
                     <div className="flex flex-wrap gap-2 justify-between"><div className="flex items-center gap-2 flex-wrap"><span className="font-serif font-semibold">{s.symbol}</span><Badge tone={signalSide(s) === 'LONG' ? 'green' : 'red'}>{signalSide(s)}</Badge><Badge tone="green">{s.validatedStatus || s.status}</Badge>{s.srConfluence?.atSR && <Badge tone="amber">★ SR Confluence</Badge>}</div><span className="text-[11px] text-[#A8A094]">{s.source}</span></div>
                     <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-4 text-[12px]"><div><p className="text-[#A8A094]">Entry</p><p className="font-mono font-semibold tabular mt-0.5">{fmt(s.symbol, s.entry)}</p></div><div><p className="text-[#A8A094]">SL</p><p className="font-mono font-semibold tabular mt-0.5">{fmt(s.symbol, s.sl)}</p></div><div><p className="text-[#A8A094]">TP1 / TP2</p><p className="font-mono font-semibold tabular mt-0.5">{fmt(s.symbol, s.tp1)} / {fmt(s.symbol, s.tp2)}</p></div><div><p className="text-[#A8A094]">R:R • Score</p><p className="font-mono font-semibold tabular mt-0.5">{s.rr}R • {scoreLabel(s)}</p></div></div>
                     <p className="text-[13px] text-[#3A352E] mt-4 leading-relaxed line-clamp-2 break-words">{s.aiExplanation || s.explanation}</p>
