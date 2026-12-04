@@ -18,6 +18,7 @@ import { startPriceWS, onPriceTick, getPriceFeedHealth } from './services/priceW
 import { getSettings } from './services/settings.js';
 import { generateSignal } from './services/signalEngine.js';
 import { renderChartImage } from './services/chartImage.js';
+import { interpretWithGemini } from './services/gemini.js';
 // ✅ FIX: saveAlert imported — sample was never explicitly saved, so history could drop it
 import { saveConfirmed, loadConfirmed, clearConfirmed, loadAlerts, saveScanner, loadScanner, saveAlert } from './services/persist.js';
 
@@ -51,6 +52,17 @@ app.get('/health', (req, res) => {
 app.get('/api/health', (req, res) => {
   try { res.json({ status: 'ok', model: 'gemini-multi-fallback', time: new Date().toISOString(), priceFeed: getPriceFeedHealth() }); }
   catch { res.json({ status: 'ok', model: 'gemini-multi-fallback', time: new Date().toISOString() }); }
+});
+// ✅ INTEGRATED: One-test endpoint — 1 Gemini call on SCANNER key, no scanner loop, no cache.
+// Open /api/test-gemini — if this is 0/429, key is dead. If this is 10+, scanner loop was the problem.
+app.get('/api/test-gemini', async (req, res) => {
+  try {
+    const fake = { symbol: 'XAUUSD', direction: 'Neutral', structure: {}, price: 2600 };
+    const out = await interpretWithGemini(fake, { livePrice: 2600, candles: {}, geminiKeyPurpose: 'scanner' });
+    res.json({ ok: true, source: out.source, score20: out.score20, validatedStatus: out.validatedStatus, geminiError: out.geminiError || null, model: out._usedModel || null });
+  } catch (e) {
+    res.json({ ok: false, error: e.message });
+  }
 });
 
 function keyFor(purpose) {
@@ -164,7 +176,7 @@ async function applyConfirmedMemory(symbol, decided) {
   if (!prev) {
     try {
       const saved = await loadConfirmed(symbol);
-      if (saved) { prev = saved; lastConfirmed.set(symbol, prev); console.log(`♻️ Restored CONFIRMED ${symbol} from Upstash`); }
+      if (saved) { prev = saved; lastConfirmed.set(symbol, prev); console.log(`♻️ Restored CONFIRMED ${symbol} from Supabase`); }
     } catch {}
   }
   if (prev && isStillValidConfirmed(prev, decided?.currentPrice ?? decided?.price)) {
@@ -220,7 +232,7 @@ app.post('/api/ask-gemini', async (req, res) => {
 app.get('/api/alerts/history', async (req, res) => {
   try {
     const alerts = await loadAlerts(50);
-    res.json({ data: alerts.map(normalizeSide), count: alerts.length, source: 'upstash' });
+    res.json({ data: alerts.map(normalizeSide), count: alerts.length, source: 'supabase' });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 app.get('/api/scanner/last', async (req, res) => {
@@ -228,7 +240,7 @@ app.get('/api/scanner/last', async (req, res) => {
     const cached = await loadScanner();
     if (!cached) return res.json({ data: [], cached: false, empty: true });
     if (cached.data) cached.data = cached.data.map(normalizeSide);
-    res.json({ ...cached, cached: true, source: 'upstash' });
+    res.json({ ...cached, cached: true, source: 'supabase' });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 app.get('/api/signals', async (req, res) => {
@@ -251,7 +263,7 @@ app.get('/api/scanner', async (req, res) => {
     if (!force) {
       try {
         const persisted = await loadScanner();
-        if (persisted) { persisted.data = (persisted.data || []).map(normalizeSide); scannerCache = persisted; scannerCacheTime = persisted.timestamp || Date.now(); return res.json({ ...persisted, cached: true, source: 'upstash' }); }
+        if (persisted) { persisted.data = (persisted.data || []).map(normalizeSide); scannerCache = persisted; scannerCacheTime = persisted.timestamp || Date.now(); return res.json({ ...persisted, cached: true, source: 'supabase' }); }
       } catch {}
     }
     if (scanning) return res.json({ ...scannerCache, cached: true, scanning: true });
@@ -275,7 +287,8 @@ app.get('/api/scanner', async (req, res) => {
             results.push({ symbol, side: null, direction: null, bias: 'Neutral', status: 'TESTING', validatedStatus: 'TESTING', price: livePrices.get(symbol) || 0, score20: 0, score: { total: 0, label: 'Hold' }, grade: 'C', reason: e.message, live: false, source: 'gemini-failed-hold', alertType: 'NO ALERT', probability: 35 });
           }
         }
-        await new Promise(r => setTimeout(r, 800));
+        // ✅ INTEGRATED: Was 800ms = 7 calls in 5s = instant 429. Now 8000ms.
+        await new Promise(r => setTimeout(r, 8000));
       }
       const rank = { CONFIRMED: 0, TESTING: 1, WAITING: 2, INVALIDATED: 3, NO_TRADE: 4 };
       results.sort((a, b) => (rank[a.status] ?? 5) - (rank[b.status] ?? 5) || (b.score20 ?? 0) - (a.score20 ?? 0) || (b.rr || 0) - (a.rr || 0));
@@ -447,10 +460,11 @@ setInterval(async () => {
   try {
     const settings = await getSettings();
     console.log('🔄 Background scan (Gemini-first):', settings.symbols.join(', '));
-    for (const raw of settings.symbols) { await runEngineFor(normalizeSymbol(raw), '1H'); await new Promise(r => setTimeout(r, 2000)); }
+    // ✅ INTEGRATED: Was 2000ms between symbols + every 15 min. Now 8000ms + every 30 min.
+    for (const raw of settings.symbols) { await runEngineFor(normalizeSymbol(raw), '1H'); await new Promise(r => setTimeout(r, 8000)); }
     scannerCacheTime = 0;
   } catch (e) { console.error('Background scan error:', e.message); }
-}, 900000);
+}, 1800000);
 const PORT = process.env.PORT || 3001;
 server.listen(PORT, () => { console.log(`✅ SMC Backend on http://localhost:${PORT} | Gemini split keys | Probability + EntryZone + Broker Gap | OANDA primary + Binance fallback (no Yahoo) + Entry on Chart`); startPriceWS(); });
 (async () => {
@@ -459,7 +473,7 @@ server.listen(PORT, () => { console.log(`✅ SMC Backend on http://localhost:${P
     for (const raw of settings.symbols || []) {
       const sym = normalizeSymbol(raw);
       const saved = await loadConfirmed(sym);
-      if (saved) { lastConfirmed.set(sym, normalizeSide(saved)); console.log(`♻️ Restored CONFIRMED ${sym} from Upstash @ ${saved.signal?.entry}`); }
+      if (saved) { lastConfirmed.set(sym, normalizeSide(saved)); console.log(`♻️ Restored CONFIRMED ${sym} from Supabase @ ${saved.signal?.entry}`); }
     }
-  } catch (e) { console.log('Upstash preload failed:', e.message); }
+  } catch (e) { console.log('Supabase preload failed:', e.message); }
 })();
