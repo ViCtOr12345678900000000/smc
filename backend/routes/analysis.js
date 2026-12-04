@@ -1,4 +1,3 @@
-// backend/routes/analysis.js — INTEGRATED v3: side + entryZone + probability + broker gap + STILL VALID + 4 Engines + Lifecycle + prevWeek fix + STATIC S/R + OB
 import { Router } from 'express';
 import { getCandles, normalizeSymbol } from '../services/marketData.js';
 import { getCached, setCached } from '../services/cache.js';
@@ -11,7 +10,6 @@ import { getSettings } from '../services/settings.js';
 import { getTradesToday, getTradesForZone } from '../services/history.js';
 import { decimalsFor, fmt, sendTelegram, formatSignalAlert } from '../services/telegram.js';
 import { calcProbability, buildEntryZone, stillValidCheck } from '../services/alerts.js';
-// ENGINES — names must match exports
 import { analyzePriceAction } from '../engine/priceAction.js';
 import { runReactionZoneEngine } from '../engine/reactionZone.js';
 import { runRegimeEngine } from '../engine/regime.js';
@@ -78,7 +76,7 @@ router.get('/:symbol', async (req,res)=>{
   const cacheKey=`${symbol}:${entryTf}:setup-${setupTf}:v3`;
   const cached=getCached(cacheKey); if(cached) return res.json({...cached,cached:true});
   try{
-    const settings=getSettings();
+    const settings=await getSettings();
     const dec=decimalsFor(symbol);
     const brokerPrice=req.query.brokerPrice?Number(req.query.brokerPrice):null;
     const [setupCandles,candles,h1Candles,h4Candles,dailyCandles,weeklyCandles]=await Promise.all([
@@ -126,8 +124,6 @@ router.get('/:symbol', async (req,res)=>{
     engineResult.selectedTF=entryTf;
     try{ const ema=getEMAAlignment(candles); engineResult.ema=ema; engineResult.emaAligned=ema.emaAligned; }catch{ engineResult.ema={emaAligned:false}; engineResult.emaAligned=false; }
     const session=getSession(); engineResult.session=session; engineResult.sessionAligned=session.sessionAligned;
-
-    // PDH/PDL/PWH/PWL — real, not dynamic
     try{
       let pdhZones=[]; const cur=candles[candles.length-1]?.close??engineResult.price;
       if(prev.pdh) pdhZones.push({price:prev.pdh,type:prev.pdh>cur?'RESISTANCE':'SUPPORT',touches:1,strength:'Medium',tf:'PDH',source:'PDH'});
@@ -136,21 +132,17 @@ router.get('/:symbol', async (req,res)=>{
       if(prev.pwl) pdhZones.push({price:prev.pwl,type:prev.pwl>cur?'RESISTANCE':'SUPPORT',touches:1,strength:'Strong',tf:'PWL',source:'PWL'});
       engineResult.previousLevels=prev; engineResult.srPrevious=pdhZones;
     }catch(e){ engineResult.srPrevious=[]; }
-
-    // 4 ENGINES + STATIC S/R
     try{
       engineResult.priceAction=analyzePriceAction(h1Candles,{symbol});
       engineResult.reactionZone=runReactionZoneEngine({price:engineResult.price,zones:[...(engineResult.orderBlocks||[]),...(engineResult.srZonesHTF||[])],atr:calcATR(candles,14)});
       engineResult.regime=runRegimeEngine({candles1H:h1Candles,candles4H:h4Candles,candles1D:dailyCandles});
       engineResult.breakout=runBreakoutEngine({candles:h1Candles,srZonesHTF:engineResult.srZonesHTF});
     }catch(e){ console.warn('New engines failed:',e.message); engineResult.priceAction=null; engineResult.reactionZone=null; engineResult.regime=null; engineResult.breakout=null; }
-
     try{
       engineResult.staticSR=buildStaticSR({weekly:weeklyCandles,daily:dailyCandles,h1:h1Candles,currentPrice:engineResult.price});
       engineResult.srDaily=engineResult.staticSR.daily||[];
       engineResult.srWeekly=engineResult.staticSR.weekly||[];
       engineResult.srZonesHTF=[...(engineResult.staticSR.weekly||[]),...(engineResult.staticSR.daily||[]),...(engineResult.staticSR.h1||[])];
-      // HTF block check against STATIC levels only
       if(engineResult.entry&&engineResult.tp1&&engineResult.direction){
         let blocking=null;
         for(const z of engineResult.srZonesHTF){
@@ -161,7 +153,6 @@ router.get('/:symbol', async (req,res)=>{
         if(blocking) engineResult.srWarning=`HTF ${blocking.tf} ${blocking.type} ${fmt(symbol,blocking.price)} (${blocking.touches}x) blocks TP1 - DO NOT TAKE`;
       }
     }catch(e){ console.warn('Static SR failed:',e.message); engineResult.staticSR=null; engineResult.srDaily=[]; engineResult.srWeekly=[]; engineResult.srZonesHTF=[]; }
-
     engineResult.status='CANDIDATE'; engineResult.engineStatus='CANDIDATE';
     let ai=null;
     if(!settings.geminiEnabled){
@@ -183,16 +174,16 @@ router.get('/:symbol', async (req,res)=>{
     if(ai.entryModel) finalResult.entryModel=ai.entryModel;
     if(ai.finalDecision) finalResult.finalDecision=ai.finalDecision;
     if(finalResult.status==='CONFIRMED'){
-      const tradesToday=getTradesToday(symbol);
+      const tradesToday=await getTradesToday(symbol);
       if(tradesToday.length>=(settings.maxTradesPerDay||2)){ finalResult.status='TESTING'; finalResult.lifecycle='LIVE'; finalResult.reason=`Max ${settings.maxTradesPerDay||2} trades today reached`; }
     }
     if(finalResult.status==='CONFIRMED'&&htfZone){
       const zoneKey=`${htfZone.low.toFixed(dec)}-${htfZone.high.toFixed(dec)}`;
-      const zoneTrades=getTradesForZone(symbol,zoneKey);
+      const zoneTrades=await getTradesForZone(symbol,zoneKey);
       if(zoneTrades.length>=1){ finalResult.status='TESTING'; finalResult.lifecycle='LIVE'; finalResult.reason=`Zone ${zoneKey} already traded`; }
     }
     stripFakeLevels(finalResult);
-    if(finalResult.status==='CONFIRMED') addTrade({...finalResult,id:`${symbol}-${finalResult.entry}-${Date.now()}`,rulesSnapshot:settings.rulesFrozen?settings.frozenRules:{minRR:settings.minRR,minScore:settings.minScore,requireSweep:settings.requireSweep,requireDisplacement:settings.requireDisplacement,requireHTFAlignment:settings.requireHTFAlignment,requireFreshZone:settings.requireFreshZone},mode:settings.mode});
+    if(finalResult.status==='CONFIRMED') await addTrade({...finalResult,id:`${symbol}-${finalResult.entry}-${Date.now()}`,rulesSnapshot:settings.rulesFrozen?settings.frozenRules:{minRR:settings.minRR,minScore:settings.minScore,requireSweep:settings.requireSweep,requireDisplacement:settings.requireDisplacement,requireHTFAlignment:settings.requireHTFAlignment,requireFreshZone:settings.requireFreshZone},mode:settings.mode});
     maybeSendTelegram(settings,finalResult,symbol);
     broadcastGeminiAlert(finalResult,symbol);
     const out={...finalResult,...ai,side,direction:side,source:ai.source||'gemini-decider',geminiError:ai.geminiError||null};
@@ -215,7 +206,7 @@ router.get('/:symbol', async (req,res)=>{
 });
 
 router.get('/', async (req,res)=>{
-  const settings=getSettings(); const symbols=(settings.symbols||SYMBOLS).map(normalizeSymbol);
+  const settings=await getSettings(); const symbols=(settings.symbols||SYMBOLS).map(normalizeSymbol);
   const results=await Promise.allSettled(symbols.map(async s=>{
     try{
       const [candles,h1,h4,d1,w1]=await Promise.all([getCandles(s,'1H',120),getCandles(s,'1H',120),getCandles(s,'4H',120),getCandles(s,'1D',80),getCandles(s,'1W',60)]);

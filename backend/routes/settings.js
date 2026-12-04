@@ -4,16 +4,36 @@ import { sendTelegram, formatSignalAlert, decimalsFor } from '../services/telegr
 
 const router = Router();
 
-router.get('/', (req, res) => res.json(getSettings()));
+// FIXED: getSettings is now async
+router.get('/', async (req, res) => {
+  try {
+    res.json(await getSettings());
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
 
-router.post('/', (req, res) => res.json(saveSettings({ ...(req.body || {}), alertTelegram: true })));
+// FIXED: saveSettings is now async
+router.post('/', async (req, res) => {
+  try {
+    res.json(await saveSettings({ ...(req.body || {}), alertTelegram: true }));
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
 
-router.post('/reset', (req, res) => res.json(saveSettings({ ...DEFAULT_SETTINGS, alertTelegram: true })));
+router.post('/reset', async (req, res) => {
+  try {
+    res.json(await saveSettings({ ...DEFAULT_SETTINGS, alertTelegram: true }));
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
 
 // Test Telegram — needed by SettingsPage
 router.post('/test-telegram', async (req, res) => {
   const { telegramBotToken, telegramChatId } = req.body || {};
-  const settings = getSettings();
+  const settings = await getSettings(); // FIXED: added await
   const token = telegramBotToken || settings.telegramBotToken;
   const chatId = telegramChatId || settings.telegramChatId;
   if (!token || !chatId) return res.status(400).json({ error: 'Bot Token + Chat ID missing' });
@@ -29,30 +49,25 @@ router.post('/test-telegram', async (req, res) => {
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
-// INTEGRATED: Real Sample Setup — backend builds it from Settings minRR.
-// Registered under 3 names so whatever your SettingsPage button calls will hit it.
 async function handleSampleSetup(req, res) {
   try {
-    const settings = getSettings();
-    // INTEGRATED: Use token/chat from body OR Settings — same as test-telegram.
-    // Before, sample ignored body and relied only on .env in telegram.js.
+    const settings = await getSettings(); // FIXED: added await
     const token = req.body?.telegramBotToken || settings.telegramBotToken;
     const chatId = req.body?.telegramChatId || settings.telegramChatId;
     if (!token || !chatId) return res.status(400).json({ error: 'Bot Token + Chat ID missing — paste in Settings first' });
 
     const symbol = 'EURUSD';
-    const dec = decimalsFor(symbol); // 5, NOT 2
+    const dec = decimalsFor(symbol);
     const minRR = settings.minRR || 2.5;
     const entry = 1.08416;
-    const risk = 0.00150; // 15 pips — realistic EURUSD risk
+    const risk = 0.00150;
     const direction = 'Bearish';
-    const sl = +(entry + risk).toFixed(dec); // Bearish: SL above entry
-    const tp1 = +(entry - risk * minRR).toFixed(dec); // 1.08041 at 2.5R
-    const tp2 = +(entry - risk * (minRR + 1)).toFixed(dec); // 1.07891 at 3.5R
+    const sl = +(entry + risk).toFixed(dec);
+    const tp1 = +(entry - risk * minRR).toFixed(dec);
+    const tp2 = +(entry - risk * (minRR + 1)).toFixed(dec);
 
     const sample = {
       symbol, status: 'CONFIRMED', direction, bias: 'Bearish',
-      // INTEGRATED FIX: Was missing — formatSignalAlert returned null without these.
       isSample: true,
       grade: 'A',
       alertType: 'SAMPLE SETUP',
@@ -61,11 +76,9 @@ async function handleSampleSetup(req, res) {
       reason: 'All mandatory conditions met • Grade A • Buy-side Sweep Reversal',
     };
 
-    // INTEGRATED: Check format first — if gate returns null, tell frontend why, don't send empty.
     const msg = formatSignalAlert(sample, symbol);
     if (!msg) return res.status(500).json({ error: 'Sample blocked by formatSignalAlert gate — check grade/status/levels' });
 
-    // INTEGRATED: Pass token/chat explicitly — telegram.js now accepts (message, token, chatId)
     const ok = await sendTelegram(msg, token, chatId);
     if (!ok) return res.status(500).json({ error: 'Telegram send failed — check Bot Token / Chat ID in Settings' });
     res.json({ ok: true, sample });

@@ -5,12 +5,10 @@ import { runBacktest } from '../lib/api';
 const SYMBOLS = ['XAUUSD','BTCUSD','ETHUSD','GBPUSD','EURUSD','USDJPY'];
 
 export default function BacktestPage(){
-  // INTEGRATED: Defaults = frozen live rules. Old: 11 / 2 / 15m / 500 = looser than live, fake win-rate.
-  // New: 15 / 2.5 / 1H / 2000 = same as live. If frozen, backend overrides anyway.
   const [symbol,setSymbol]=useState('XAUUSD');
   const [tf,setTf]=useState('1H');
   const [minScore,setMinScore]=useState(15);
-  const [minRR,setMinRR]=useState(2.5);
+  const [minRR,setMinRR]=useState(2.0);
   const [result,setResult]=useState(null);
   const [loading,setLoading]=useState(false);
   const [error,setError]=useState('');
@@ -18,11 +16,9 @@ export default function BacktestPage(){
   const run=async()=>{
     setLoading(true); setError('');
     try{
-      // INTEGRATED: Same payload route expects: { symbol, tf, limit, minScore, minRR }
       const res = await runBacktest({ symbol, tf, limit: 2000, minScore, minRR });
       if (res?.error) throw new Error(res.error);
       setResult(res);
-      // INTEGRATED: Save real result so Analytics page uses it, not mock
       localStorage.setItem('lastBacktest', JSON.stringify({
         symbol, tf, minScore: res.settingsUsed?.minScore ?? minScore, minRR: res.settingsUsed?.minRR ?? minRR,
         runAt: new Date().toISOString(),
@@ -37,7 +33,7 @@ export default function BacktestPage(){
     <div className="space-y-4">
       <div className="card p-5">
         <h2 className="font-serif font-semibold tracking-tight text-[18px]">Strategy Backtesting — Real Engine Replay</h2>
-        <p className="text-[12px] text-[#6B655A] mt-1">Replays closed candles only. No repainting. No future leak. Same engine + same frozen rules as live (Score ≥15, RR ≥2.5, $5000 / $50 risk).</p>
+        <p className="text-[12px] text-[#6B655A] mt-1">Replays closed candles only. No repainting. No future leak. Same engine + same frozen rules as live (Score ≥15, RR ≥2.0, $5000 / $50 risk).</p>
         {result?.settingsUsed && <p className="text-[11px] text-[#A98A4A] mt-1">Using: Min Score {result.settingsUsed.minScore} / Min RR {result.settingsUsed.minRR} {result.settingsUsed.frozen ? '• Rules FROZEN — frontend values ignored' : ''}</p>}
         <div className="flex flex-wrap gap-2 mt-4">
           <select value={symbol} onChange={e=>setSymbol(e.target.value)} className={inputCls}>{SYMBOLS.map(s=><option key={s}>{s}</option>)}</select>

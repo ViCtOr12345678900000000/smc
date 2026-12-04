@@ -1,9 +1,5 @@
-import fs from 'fs';
-import path from 'path';
-const FILE = path.join(process.cwd(), 'data', 'history.json');
+import { supabase } from '../lib/supabase.js';
 
-// INTEGRATED FIX: Normalize direction everywhere — Gemini sends Bullish/Bearish, Telegram says BUY/SELL, Tracker sends SELL.
-// Without this, same trade = 3 different directions, dedupe + filters never match.
 function normalizeDirection(v) {
   if (!v) return v;
   const s = String(v).toLowerCase();
@@ -13,19 +9,14 @@ function normalizeDirection(v) {
 }
 
 function normalizeRow(t) {
-  if (t.score20 != null) return { ...t, direction: normalizeDirection(t.direction), score: { ...(typeof t.score === 'object' ? t.score : {}), total: t.score20 } };
-  const raw = typeof t.score === 'number' ? t.score : t.score?.total ?? t.validatedScore ?? 0;
+  // t is row from Supabase: { details: {...}, ... }
+  const d = t.details || t;
+  if (d.score20 != null) return { ...d, direction: normalizeDirection(d.direction), score: { ...(typeof d.score === 'object' ? d.score : {}), total: d.score20 } };
+  const raw = typeof d.score === 'number' ? d.score : d.score?.total ?? d.validatedScore ?? 0;
   const score20 = raw > 16 ? Math.round(raw) : Math.round((raw / 16) * 20);
-  return { ...t, direction: normalizeDirection(t.direction), score20, score: { ...(typeof t.score === 'object' ? t.score : {}), total: score20 } };
+  return { ...d, direction: normalizeDirection(d.direction), score20, score: { ...(typeof d.score === 'object' ? d.score : {}), total: score20 } };
 }
 
-export function getHistory() {
-  try {
-    if (!fs.existsSync(FILE)) return [];
-    const raw = JSON.parse(fs.readFileSync(FILE, 'utf8'));
-    return (Array.isArray(raw) ? raw : []).map(normalizeRow);
-  } catch { return []; }
-}
 export function getSession(date = new Date()) {
   const h = date.getUTCHours();
   if (h >= 7 && h < 12) return 'London';
@@ -34,12 +25,21 @@ export function getSession(date = new Date()) {
   return 'Asia';
 }
 
-// INTEGRATED FIX: addTrade now returns the ENTRY (not the whole list), and accepts { force: true } for manual restore.
-// Manual restore must bypass dedupe — otherwise re-adding the BTC trade after a redeploy that left a stale OPEN row does nothing silently.
-export function addTrade(trade, opts = {}) {
-  const list = getHistory();
+export async function getHistory() {
+  const { data, error } = await supabase
+    .from('trades')
+    .select('*')
+    .order('created_at', { ascending: false })
+    .limit(1000);
+  if (error) { console.error(error); return []; }
+  return data.map(normalizeRow);
+}
+
+export async function addTrade(trade, opts = {}) {
+  const list = await getHistory();
   const direction = normalizeDirection(trade.direction);
   const today = new Date().toISOString().slice(0, 10);
+
   if (!opts.force) {
     const exists = list.find(t =>
       t.symbol === trade.symbol &&
@@ -47,9 +47,10 @@ export function addTrade(trade, opts = {}) {
       normalizeDirection(t.direction) === direction &&
       (t.createdAt?.startsWith(today) || (!t.result || t.result === 'OPEN'))
     );
-    if (exists) return exists; // return the existing entry, not list
+    if (exists) return exists;
     if (trade.id && list.find(t => t.id === trade.id)) return list.find(t => t.id === trade.id);
   }
+
   const resolvedScore20 = trade.score20 ?? (typeof trade.score === 'number' ? trade.score : trade.score?.total) ?? 0;
   const entry = {
     id: trade.id || `${trade.symbol}-${Date.now()}`,
@@ -96,54 +97,74 @@ export function addTrade(trade, opts = {}) {
     createdAt: new Date().toISOString(),
     result: 'OPEN', exitPrice: null, pnlR: null, rrAchieved: null, beAt: null
   };
-  list.unshift(entry);
-  fs.mkdirSync(path.dirname(FILE), { recursive: true });
-  fs.writeFileSync(FILE, JSON.stringify(list.slice(0, 1000), null, 2));
+
+  const { error } = await supabase.from('trades').insert([{
+    id: entry.id, // keep your string id? Supabase id is uuid - see note below
+    symbol: entry.symbol,
+    entry: entry.entry, sl: entry.sl, tp1: entry.tp1, tp2: entry.tp2,
+    zone_low: entry.activeZone?.low, zone_high: entry.activeZone?.high,
+    score: entry.score20,
+    status: entry.status || 'OPEN',
+    direction: entry.direction,
+    result: 'OPEN',
+    details: entry
+  }]);
+  if (error) { console.error(error); return entry; }
   return entry;
 }
-export function updateTradeResult(id, result, exitPrice, pnlR, opts = {}) {
-  const list = getHistory(); const t = list.find(x => x.id === id);
-  if (t) {
-    if (result === 'BE' && opts.moveSLToBE) {
-      t.sl = t.entry; t.status = 'BE'; t.beAt = new Date().toISOString();
-    } else if (result === 'CANCELLED') {
-      t.result = 'CANCELLED'; t.status = 'CANCELLED'; t.pnlR = 0; t.rrAchieved = 0;
-      t.cancelledAt = new Date().toISOString(); t.closedAt = new Date().toISOString();
-    } else {
-      t.result = result; t.exitPrice = exitPrice; t.pnlR = pnlR;
-      t.rrAchieved = pnlR; t.closedAt = new Date().toISOString();
-    }
-    fs.writeFileSync(FILE, JSON.stringify(list, null, 2));
+
+export async function updateTradeResult(id, result, exitPrice, pnlR, opts = {}) {
+  const list = await getHistory();
+  const t = list.find(x => x.id === id);
+  if (!t) return null;
+  if (result === 'BE' && opts.moveSLToBE) {
+    t.sl = t.entry; t.status = 'BE'; t.beAt = new Date().toISOString();
+  } else if (result === 'CANCELLED') {
+    t.result = 'CANCELLED'; t.status = 'CANCELLED'; t.pnlR = 0; t.rrAchieved = 0;
+    t.cancelledAt = new Date().toISOString(); t.closedAt = new Date().toISOString();
+  } else {
+    t.result = result; t.exitPrice = exitPrice; t.pnlR = pnlR;
+    t.rrAchieved = pnlR; t.closedAt = new Date().toISOString();
   }
+  await supabase.from('trades').update({
+    details: t, result: t.result, status: t.status, pnl_r: t.pnlR, sl: t.sl
+  }).eq('id', id);
   return t;
 }
-export function deleteTrade(id) {
-  const list = getHistory();
-  const filtered = list.filter(t => t.id !== id);
-  fs.writeFileSync(FILE, JSON.stringify(filtered, null, 2));
-  return filtered;
+
+export async function deleteTrade(id) {
+  await supabase.from('trades').delete().eq('id', id);
+  return await getHistory();
 }
-export function deleteDuplicates() {
-  const list = getHistory();
+
+export async function deleteDuplicates() {
+  const list = await getHistory();
   const seen = new Set(); const clean = [];
   for (const t of list) {
     const key = `${t.symbol}-${t.entry}-${normalizeDirection(t.direction)}-${t.createdAt?.slice(0, 10)}`;
     if (seen.has(key)) continue;
     seen.add(key); clean.push(t);
   }
-  fs.writeFileSync(FILE, JSON.stringify(clean, null, 2));
+  // delete dupes from DB - keep first
+  const keepIds = new Set(clean.map(t => t.id));
+  for (const t of list) {
+    if (!keepIds.has(t.id)) await supabase.from('trades').delete().eq('id', t.id);
+  }
   return { removed: list.length - clean.length, trades: clean };
 }
-export function getTradesToday(symbol) {
+
+export async function getTradesToday(symbol) {
   const today = new Date().toISOString().slice(0, 10);
-  return getHistory().filter(t => t.symbol === symbol && t.createdAt?.startsWith(today) && t.result !== 'CANCELLED');
+  return (await getHistory()).filter(t => t.symbol === symbol && t.createdAt?.startsWith(today) && t.result !== 'CANCELLED');
 }
-export function getTradesForZone(symbol, zoneKey) {
+
+export async function getTradesForZone(symbol, zoneKey) {
   if (!zoneKey) return [];
-  return getHistory().filter(t => t.symbol === symbol && t.zoneKey === zoneKey && t.result !== 'CANCELLED');
+  return (await getHistory()).filter(t => t.symbol === symbol && t.zoneKey === zoneKey && t.result !== 'CANCELLED');
 }
-export function getStats() {
-  const list = getHistory();
+
+export async function getStats() {
+  const list = await getHistory();
   const closed = list.filter(t => ['WIN', 'LOSS'].includes(t.result));
   const open = list.filter(t => !t.result || t.result === 'OPEN');
   const wins = closed.filter(t => t.result === 'WIN');

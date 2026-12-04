@@ -1,7 +1,5 @@
-import fs from 'fs';
-import path from 'path';
+import { supabase } from '../lib/supabase.js';
 
-const FILE = path.join(process.cwd(), 'data', 'settings.json');
 const ALLOWED_SYMBOLS = ['XAUUSD','BTCUSD','ETHUSD','EURUSD','GBPUSD','USDJPY'];
 
 export const DEFAULT_SETTINGS = {
@@ -42,9 +40,8 @@ function cleanSettings(s) {
     out.requireHTFAlignment = true;
     out.requireFreshZone = true;
   }
-  // INTEGRATED: Telegram ALWAYS ON — ignore any saved false / patch false
+  // Telegram ALWAYS ON — ignore any saved false / patch false
   out.alertTelegram = true;
-  // User controls these 4 — do NOT force them true
   for (const k of ['alertsEnabled','alertOnTesting','alertOnConfirmed','alertOnInvalidated']) {
     if (typeof out[k] !== 'boolean') out[k] = DEFAULT_SETTINGS[k];
   }
@@ -63,27 +60,42 @@ function cleanSettings(s) {
   return out;
 }
 
-export function getSettings() {
+export async function getSettings() {
   try {
-    if (!fs.existsSync(FILE)) {
-      fs.mkdirSync(path.dirname(FILE), { recursive: true });
-      fs.writeFileSync(FILE, JSON.stringify({ ...DEFAULT_SETTINGS, alertTelegram: true }, null, 2));
-      return { ...DEFAULT_SETTINGS, alertTelegram: true };
+    const { data, error } = await supabase
+      .from('settings')
+      .select('value')
+      .eq('key', 'main')
+      .single();
+
+    if (error || !data) {
+      // First run - seed defaults in Supabase
+      const seeded = { ...DEFAULT_SETTINGS, alertTelegram: true };
+      await supabase.from('settings').upsert({
+        key: 'main',
+        value: seeded,
+        updated_at: new Date().toISOString()
+      });
+      return seeded;
     }
-    const fileData = JSON.parse(fs.readFileSync(FILE, 'utf8'));
-    return cleanSettings({ ...DEFAULT_SETTINGS, ...fileData, alertTelegram: true });
+    return cleanSettings({ ...DEFAULT_SETTINGS, ...data.value, alertTelegram: true });
   } catch {
     return { ...DEFAULT_SETTINGS, alertTelegram: true };
   }
 }
 
-export function saveSettings(patch) {
-  const cur = getSettings();
-  // INTEGRATED: Block turning Telegram off via API / frontend
+export async function saveSettings(patch) {
+  const cur = await getSettings();
+  // Block turning Telegram off via API / frontend
   const safePatch = { ...patch, alertTelegram: true };
   const next = cleanSettings({ ...cur, ...safePatch });
-  fs.mkdirSync(path.dirname(FILE), { recursive: true });
-  fs.writeFileSync(FILE, JSON.stringify(next, null, 2));
+
+  const { error } = await supabase.from('settings').upsert({
+    key: 'main',
+    value: next,
+    updated_at: new Date().toISOString()
+  });
+  if (error) throw error;
   return next;
 }
 

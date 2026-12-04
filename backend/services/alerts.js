@@ -97,7 +97,7 @@ export function stillValidCheck(r, live) {
 }
 
 export async function checkAndAlert(engineResult, force = false) {
-  const settings = getSettings();
+  const settings = await getSettings();
   if (!settings.alertsEnabled && !force) return null;
   engineResult.symbol = normalizeSymbol(engineResult.symbol);
   engineResult.side = engineResult.side || (String(engineResult.direction || '').toLowerCase().includes('bear') || String(engineResult.direction || '').toLowerCase().includes('sell') ? 'SELL' : String(engineResult.direction || '').toLowerCase().includes('bull') || String(engineResult.direction || '').toLowerCase().includes('buy') ? 'BUY' : null);

@@ -2,7 +2,6 @@ import { Router } from 'express';
 import { getHistory, addTrade, updateTradeResult, getStats, deleteTrade, deleteDuplicates } from '../services/history.js';
 const router = Router();
 
-// INTEGRATED: Normalize every trade to score20 + fix stats.
 function normalizeTrade(t) {
   const score20 = t.score20 ?? (typeof t.score === 'number' ? Math.round((t.score / 16) * 20) : t.score?.total) ?? 0;
   return { ...t, score20, score: { total: score20, grade: t.grade || t.score?.grade || 'C', label: t.finalDecision || t.score?.label || '' } };
@@ -27,19 +26,16 @@ function calcStats(trades) {
   };
 }
 
-router.get('/', (req, res) => {
-  const trades = getHistory().map(normalizeTrade);
+router.get('/', async (req, res) => {
+  const trades = (await getHistory()).map(normalizeTrade);
   res.json({ trades, stats: calcStats(trades) });
 });
 
-// INTEGRATED FIX: POST / — manual add, bypasses dedupe with { force: true }
-// addTrade now returns the ENTRY (not the whole list), so we return that directly.
-// Used by TradeTracker -> "+ Add Telegram Trade Manually"
-router.post('/', (req, res) => {
+router.post('/', async (req, res) => {
   try {
     const t = req.body;
     if (!t?.symbol || t?.entry == null) return res.status(400).json({ error: 'symbol + entry required' });
-    const saved = addTrade({
+    const saved = await addTrade({
       ...t,
       id: t.id || `${t.symbol}-${t.entry}-${Date.now()}`,
       status: t.status || 'CONFIRMED',
@@ -54,16 +50,16 @@ router.post('/', (req, res) => {
   }
 });
 
-router.post('/:id/close', (req, res) => {
+router.post('/:id/close', async (req, res) => {
   const { result, exitPrice, pnlR } = req.body;
-  res.json(updateTradeResult(req.params.id, result, exitPrice, pnlR) || { error: 'not found' });
+  res.json(await updateTradeResult(req.params.id, result, exitPrice, pnlR) || { error: 'not found' });
 });
-router.post('/:id/be', (req, res) => {
-  res.json(updateTradeResult(req.params.id, 'BE', null, null, { moveSLToBE: true }) || { error: 'not found' });
+router.post('/:id/be', async (req, res) => {
+  res.json(await updateTradeResult(req.params.id, 'BE', null, null, { moveSLToBE: true }) || { error: 'not found' });
 });
-router.post('/:id/cancel', (req, res) => {
-  res.json(updateTradeResult(req.params.id, 'CANCELLED', null, 0) || { error: 'not found' });
+router.post('/:id/cancel', async (req, res) => {
+  res.json(await updateTradeResult(req.params.id, 'CANCELLED', null, 0) || { error: 'not found' });
 });
-router.delete('/duplicates', (req, res) => res.json(deleteDuplicates()));
-router.delete('/:id', (req, res) => res.json({ trades: deleteTrade(req.params.id) }));
+router.delete('/duplicates', async (req, res) => res.json(await deleteDuplicates()));
+router.delete('/:id', async (req, res) => res.json({ trades: await deleteTrade(req.params.id) }));
 export default router;
