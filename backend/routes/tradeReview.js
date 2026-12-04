@@ -10,7 +10,9 @@ async function callTradeReviewGemini(systemPrompt, userPrompt, imageBase64) {
   const key = keyFor('signals');
   if (!key) throw new Error('GEMINI_API_KEY_SIGNALS missing in env');
   // Strip "data:image/png;base64," prefix if frontend sent a data URL
-  const cleanB64 = String(imageBase64 || '').replace(/^data:image\/\w+;base64,[STRIPPED], '');
+  // ✅ FIX: Was a broken /.../ regex literal that crashed Render with "Invalid regular expression".
+  // Now uses RegExp constructor — same strip, no regex-literal crash.
+  const cleanB64 = String(imageBase64 || '').replace(new RegExp('^data:image/\\w+;base64,'), '');
   const errors = [];
   for (const model of TRADE_REVIEW_MODELS) {
     try {
