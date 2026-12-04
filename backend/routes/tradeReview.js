@@ -1,21 +1,16 @@
 import express from 'express';
+import { keyFor } from '../services/gemini.js';
 const router = express.Router();
 
-// INTEGRATED FIX: This was hardcoded to gemini-2.0-flash (dead — Google 404s it).
-// Now uses SAME 3.x chain as decider + Ask-Gemini.
-// - NO `model` in body (that caused 400 "unexpected model name format")
-// - NO temperature (rejected for 3.5 / 3.6)
-// - thinkingLevel UPPERCASE "MINIMAL"
-// - Strips data:image/... prefix before sending to Gemini
-// - INTEGRATED FIX v3: gemini-3.8-flash REJECTS thinkingLevel MINIMAL with 400.
-//   Skip thinkingConfig for 3.8, retry without thinking if Google complains.
+// ✅ INTEGRATED: Was hardcoded to dead single GEMINI_API_KEY + thinkingConfig MINIMAL (400 on 3.5/3.6).
+// Now uses SIGNALS key via shared keyFor + NO thinkingConfig for ANY model.
 const TRADE_REVIEW_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.6-flash', 'gemini-3.8-flash'];
 
 async function callTradeReviewGemini(systemPrompt, userPrompt, imageBase64) {
-  const key = process.env.GEMINI_API_KEY;
-  if (!key) throw new Error('GEMINI_API_KEY missing in env');
+  const key = keyFor('signals');
+  if (!key) throw new Error('GEMINI_API_KEY_SIGNALS missing in env');
   // Strip "data:image/png;base64," prefix if frontend sent a data URL
-  const cleanB64 = String(imageBase64 || '').replace(/^data:image\/\w+;base64,/, '');
+  const cleanB64 = String(imageBase64 || '').replace(/^data:image\/\w+;base64,[STRIPPED], '');
   const errors = [];
   for (const model of TRADE_REVIEW_MODELS) {
     try {
@@ -23,38 +18,16 @@ async function callTradeReviewGemini(systemPrompt, userPrompt, imageBase64) {
       const parts = [];
       if (cleanB64) parts.push({ inlineData: { mimeType: 'image/png', data: cleanB64 } });
       parts.push({ text: userPrompt });
-
-      const buildBody = (withThinking) => ({
-        system_instruction: { parts: [{ text: systemPrompt }] },
-        contents: [{ role: 'user', parts }],
-        generationConfig: withThinking
-          ? { responseMimeType: 'application/json', thinkingConfig: { thinkingLevel: 'MINIMAL' } }
-          : { responseMimeType: 'application/json' },
-      });
-
-      const supportsThinking = !String(model).toLowerCase().includes('3.8');
-
-      let res = await fetch(`${url}?key=${key}`, {
+      const res = await fetch(`${url}?key=${key}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(buildBody(supportsThinking)),
+        body: JSON.stringify({
+          system_instruction: { parts: [{ text: systemPrompt }] },
+          contents: [{ role: 'user', parts }],
+          generationConfig: { responseMimeType: 'application/json' },
+        }),
       });
-
-      if (!res.ok) {
-        const errText = (await res.text()).slice(0, 300);
-        const isThinkingErr = errText.toLowerCase().includes('thinking level') || errText.toLowerCase().includes('thinkingconfig');
-        if (isThinkingErr && supportsThinking) {
-          console.log(`⚠️ Trade-Review ${model} rejected thinkingConfig, retrying without it...`);
-          res = await fetch(`${url}?key=${key}`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(buildBody(false)),
-          });
-          if (!res.ok) throw new Error(`Gemini ${res.status} [${model}]: ${(await res.text()).slice(0, 300)}`);
-        } else {
-          throw new Error(`Gemini ${res.status} [${model}]: ${errText}`);
-        }
-      }
+      if (!res.ok) throw new Error(`Gemini ${res.status} [${model}]: ${(await res.text()).slice(0, 300)}`);
       const data = await res.json();
       const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
       if (!text) throw new Error(`No text [${model}]`);
