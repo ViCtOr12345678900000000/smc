@@ -39,6 +39,29 @@ export function toSide(v) {
   return null;
 }
 
+// ✅ FIX: Single source of truth for Reason. Gemini aiExplanation ALWAYS wins.
+// Engine `reason` is only a fallback when Gemini gave nothing.
+export function pickReason(obj) {
+  return obj?.aiExplanation || obj?.alertReason || obj?.reasoningFor || obj?.reason || '—';
+}
+// ✅ FIX: Grade is derived from score20, never from stale engine grade.
+// 18-20 A+ | 15-17 A+ | 12-14 A | 8-11 B | 0-7 C — matches Gemini.js
+export function gradeFromScore20(score20) {
+  const s = Number(score20 ?? 0);
+  if (s >= 18) return 'A+';
+  if (s >= 15) return 'A+';
+  if (s >= 12) return 'A';
+  if (s >= 8) return 'B';
+  return 'C';
+}
+// ✅ FIX: A CONFIRMED with "has not reached zone" is a contradiction — never send it.
+export function isContradictoryConfirmed(obj) {
+  const status = String(obj?.validatedStatus || obj?.status || '').toUpperCase();
+  if (status !== 'CONFIRMED') return false;
+  const r = String(pickReason(obj));
+  return /has not reached|not reached|not in zone|outside.*zone|waiting for.*zone|has not.*zone/i.test(r);
+}
+
 export async function sendTelegram(message, overrideToken, overrideChatId) {
   if (!message) return false;
   const { token, chatId } = getCreds(overrideToken, overrideChatId);
@@ -129,17 +152,18 @@ export function formatWsAlert(a) {
   const t = a.alertType || a.validatedStatus || a.status || 'ALERT';
   if (!t || t === 'NO ALERT') return null;
   if ((a.validatedStatus === 'INVALIDATED' || a.status === 'INVALIDATED') && (a.score20 ?? 0) >= 12) return null;
+  // ✅ FIX: Block contradictory CONFIRMED here too, not just in formatSignalAlert
+  if (isContradictoryConfirmed(a)) return null;
   const sym = normalizeSymbol(a.symbol);
   const emoji = /BUY|BULLISH/.test(t) ? '🟢' : /SELL|BEARISH/.test(t) ? '🔴' : /INVALIDATED|EXPIRED/.test(t) ? '⛔' : /APPROACHING|TESTED/.test(t) ? '👁️' : '🔔';
   if (a.validatedStatus === 'EXPIRED' || a.status === 'EXPIRED') {
     const { lines, prob } = sharedLines(a);
     return `<b>${emoji} ${sym} — PRIOR EXPIRED — ${prob}% Probability</b>\n\n` +
       lines.join('\n') + `\n` +
-      `<b>Reason:</b> ${a.alertReason || a.reason || 'Price left entry zone — do not chase. Wait for retest.'}\n\n` +
+      `<b>Reason:</b> ${pickReason(a)}\n\n` +
       `<i>SMC Intelligence • ${new Date().toLocaleString()}</i>`;
   }
   const { lines, prob } = sharedLines(a);
-  // ✅ FIX: TESTING must never look like a trade to enter
   const testingNote = (a.validatedStatus === 'TESTING' || a.status === 'TESTING')
     ? `\n<b>⚠️ DO NOT ENTER YET — Waiting for confirmation candle. I will send ✅ CONFIRMED when it triggers.</b>\n`
     : '';
@@ -147,7 +171,9 @@ export function formatWsAlert(a) {
     `<b>Status:</b> ${a.validatedStatus || a.status || '—'}</b>\n` +
     `<b>Zone:</b> ${a.activeZone?.name || a.activeZone?.type || '—'}\n` +
     lines.join('\n') + `\n` +
-    `<b>Reason:</b> ${a.alertReason || a.message || a.reason || '—'}\n` +
+    // ✅ FIX: Was `a.alertReason || a.message || a.reason` — a.message is the whole text, it duplicated everything.
+    // Now: Gemini aiExplanation first, always.
+    `<b>Reason:</b> ${pickReason(a)}\n` +
     testingNote +
     `\n<i>SMC Intelligence • ${new Date().toLocaleString()}</i>`;
   return out;
@@ -170,13 +196,13 @@ export async function sendWsAlert(a) {
   return ok;
 }
 
-// ✅ FIXED: CONFIRMED gate — was blocking real trades if grade != A/A+ or alertType == NO ALERT
 export function formatSignalAlert(signal, symbol) {
   const sym = normalizeSymbol(symbol || signal.symbol);
   const validated = signal.validatedStatus || signal.status;
   if (validated !== 'CONFIRMED') return null;
-  // Don't block on grade — Gemini score20 >= 15 already means CONFIRMED. Grade is display only.
   if (signal.entry == null || signal.sl == null || signal.tp1 == null) return null;
+  // ✅ FIX: Contradictory CONFIRMED — reason says price hasn't reached zone — NEVER send as CONFIRMED
+  if (isContradictoryConfirmed(signal)) return null;
   if (signal._staleConfirmed || signal._isReconfirm) {
     const live = signal.livePrice ?? signal.currentPrice ?? signal.price;
     const zone = buildEntryZone(signal);
@@ -199,20 +225,23 @@ export function formatSignalAlert(signal, symbol) {
   }
   if (!Number.isFinite(rr)) { try { rr = getSettings()?.minRR || 2.0; } catch { rr = 2.0; } }
   const { lines, prob } = sharedLines({ ...signal, symbol: sym, side, rr });
-  const grade = signal.grade || signal.score?.grade || signal.score?.label || '';
+  // ✅ FIX: Was `signal.grade || ...` — stale engine grade gave Grade C for a 16/20.
+  // Now grade is always derived from score20.
+  const grade = gradeFromScore20(signal.score20 ?? signal.score?.total);
   const alertType = signal.alertType && signal.alertType !== 'NO ALERT' ? signal.alertType : 'BUY SIGNAL';
   const isReconfirm = signal._staleConfirmed || signal._isReconfirm ? ' • STILL VALID — retest held' : '';
+  // ✅ FIX: Gemini aiExplanation WINS. Was `signal.reason || signal.aiExplanation` — engine reason blocked Gemini.
+  const reasonText = pickReason(signal);
   let out = `<b>${emoji} ${sym} — ${dirLabel} SIGNAL • ${alertType} — ${prob}% Probability${isReconfirm}</b>\n\n` +
     `<b>Status:</b> ✅ CONFIRMED — ENTER NOW • Grade ${grade}\n` +
     `<b>Bias:</b> ${biasEmoji} ${signal.bias || side}\n` +
     lines.join('\n') + `\n` +
-    `<b>Reason:</b> ${signal.reason || signal.aiExplanation || '—'}\n` +
+    `<b>Reason:</b> ${reasonText}\n` +
     `\n<b>👉 ACTION: Place LIMIT at Entry. Do NOT market chase.</b>\n\n` +
     `<i>SMC Intelligence • ${new Date().toLocaleString()}</i>`;
   return out;
 }
 
-// ✅ NEW: INVALIDATED trade alert — so you don't enter a dead trade
 const _sentInvalidated = new Set();
 export async function sendInvalidatedAlert(signal) {
   const sym = normalizeSymbol(signal.symbol);
@@ -223,12 +252,12 @@ export async function sendInvalidatedAlert(signal) {
   const msg = `<b>⛔ ${sym} — TRADE INVALIDATED — ${prob}% Probability</b>\n\n` +
     `<b>Status:</b> INVALIDATED — DO NOT ENTER\n` +
     lines.join('\n') + `\n` +
-    `<b>Reason:</b> ${signal.reason || signal.aiExplanation || 'Zone broken / thesis dead. Wait for next setup.'}\n\n` +
+    // ✅ FIX: Gemini first here too
+    `<b>Reason:</b> ${pickReason(signal)}\n\n` +
     `<i>SMC Intelligence • ${new Date().toLocaleString()}</i>`;
   return sendTelegram(msg);
 }
 
-// ✅ NEW: Single entry point for trade alerts — call this from server.js
 const _sentTrade = new Set();
 export async function sendTradeAlert(signal) {
   const sym = normalizeSymbol(signal.symbol);
@@ -245,8 +274,8 @@ export async function sendTradeAlert(signal) {
   if (status === 'INVALIDATED' && signal._movedToInvalidated) {
     return sendInvalidatedAlert(signal);
   }
-  return false; // TESTING / WAITING handled by formatWsAlert via checkAndAlert — no duplicate here
+  return false;
 }
 
 export const formatAlert = formatSignalAlert;
-export default { sendTelegram, formatSignalAlert, formatAlert, formatWsAlert, sendWsAlert, wsAlertKey, sendTradeAlert, sendInvalidatedAlert, fmt, decimalsFor, calcProbability, buildEntryZone, normalizeSymbol, toSide };
+export default { sendTelegram, formatSignalAlert, formatAlert, formatWsAlert, sendWsAlert, wsAlertKey, sendTradeAlert, sendInvalidatedAlert, fmt, decimalsFor, calcProbability, buildEntryZone, normalizeSymbol, toSide, pickReason, gradeFromScore20, isContradictoryConfirmed };
