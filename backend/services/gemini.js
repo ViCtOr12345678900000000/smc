@@ -25,6 +25,11 @@ function isQuotaError(msg) {
   if (m.includes('broken json') || m.includes('expected double-quoted')) return false;
   return m.includes('429') || m.includes('503') || m.includes('500') || m.includes('overloaded') || m.includes('high demand') || m.includes('unavailable') || m.includes('quota') || m.includes('exceeded') || m.includes('rate limit') || m.includes('resource exhausted') || m.includes('404') || m.includes('not found') || m.includes('no longer available') || m.includes('thinking level') || m.includes('thinkingconfig');
 }
+// ✅ INTEGRATED: 404 / dead model = skip instantly, do NOT retry same model
+function isDeadError(msg) {
+  const m = String(msg || '').toLowerCase();
+  return m.includes('404') || m.includes('not found') || m.includes('no longer available') || m.includes('thinking level') || m.includes('thinkingconfig');
+}
 function safeParseGeminiJSON(rawText) {
   const clean = String(rawText || '').replace(/```json|```/g, '').trim();
   const start = clean.indexOf('{'); const end = clean.lastIndexOf('}');
@@ -311,22 +316,25 @@ Rules:
     const norm = (s) => String(s || '').trim().toLowerCase();
     const envPreferred = opts.model || process.env.GEMINI_MODEL || '';
     const envList = (process.env.GEMINI_MODELS || '').split(',').map(norm).filter(Boolean);
-    // ✅ INTEGRATED: envPreferred / envList FIRST if you set them, then YOUR ORIGINALS, then fallback.
-    // If you set nothing, order = 3.5-lite -> 3.6 -> 3.8 -> 2.5-lite -> 2.5 -> 2.0 -> 1.5 -> 1.5-8b
     const rawOrder = [norm(envPreferred), ...envList, ...GEMINI_MODELS.map(norm)].filter(Boolean);
     const seen = new Set();
-    const tryOrder = rawOrder.filter(m => { if (seen.has(m)) return false; seen.add(m); return !isDeadModel(m); });
+    let tryOrder = rawOrder.filter(m => { if (seen.has(m)) return false; seen.add(m); return !isDeadModel(m); });
     if (!tryOrder.length) tryOrder.push(...GEMINI_MODELS);
+    // ✅ INTEGRATED: Scanner = cheap + fast. Was 8 models x 2 = 16 calls per symbol = 112 calls per scan = guaranteed 429.
+    // Now scanner = first 3 models, 1 attempt each = max 3 calls per symbol. Signals keep full fallback.
+    const isScanner = purpose === 'scanner';
+    if (isScanner) tryOrder = tryOrder.slice(0, 3);
+    const maxAttempts = isScanner ? 1 : 2;
     let rawText = null; let usedModel = null; let lastError = null; const allErrors = [];
-    // ✅ INTEGRATED: 2 tries per model on 503/429 — first 503 might clear in 2s, don't jump models instantly
     for (const model of tryOrder) {
       let gotIt = false;
-      for (let attempt = 0; attempt < 2; attempt++) {
+      for (let attempt = 0; attempt < maxAttempts; attempt++) {
         try { rawText = await callGemini(SYSTEM_PROMPT, prompt, chartB64, model, geminiKey, purpose); usedModel = model; gotIt = true; break; }
         catch (e) {
           lastError = e; allErrors.push(`${model}: ${e.message.slice(0, 200)}`);
+          if (isDeadError(e.message)) break; // 404 / thinking = don't retry same model
           if (!isQuotaError(e.message)) break;
-          if (attempt < 1) await new Promise(r => setTimeout(r, 2000));
+          if (attempt < maxAttempts - 1) await new Promise(r => setTimeout(r, 2000));
         }
       }
       if (gotIt) break;
