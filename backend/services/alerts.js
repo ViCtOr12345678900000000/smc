@@ -38,49 +38,40 @@ export function calcProbability(r) {
   else p = 35;
 
   const live = r.livePrice ?? r.currentPrice ?? r.price;
-  // Inside zone + held retest
   const zone = r.activeZone || r.entryZone || null;
   if (zone && live && zone.low && zone.high && live >= Number(zone.low) && live <= Number(zone.high)) p += 4;
-  // HTF aligned
   if (r.htfAligned) p += 3;
-  // Displacement + engulfing / PA evidence
   const pa = JSON.stringify(r.priceActionEvidence || r.reasoningFor || '');
   if (r.displacement?.isDisplacement) p += 2;
   if (/engulfing|displacement|rejection/i.test(pa)) p += 1;
-  // Distance from entry — Gold kills fake STILL VALID
   if (r.entry && live) {
     const distPct = Math.abs(Number(live) - Number(r.entry)) / Number(live);
     const maxDist = r.symbol === 'XAUUSD' ? 0.003 : 0.005;
     if (distPct > maxDist) p -= 8;
     if (distPct > 0.01) p -= 7;
   }
-  // Broker vs App gap — if brokerPrice passed in, penalise
   if (r.brokerPrice && live) {
     const gapPct = Math.abs(Number(r.brokerPrice) - Number(live)) / Number(live);
     if (gapPct > 0.003) p -= 8;
     else if (gapPct > 0.0015) p -= 4;
   }
-  // No closed-candle confirmation yet
   if (!r.closedCandleConfirmed && r.validatedStatus === 'CONFIRMED') p -= 2;
-  // RR bonus
   if ((r.rr || 0) >= 3) p += 2;
   else if ((r.rr || 0) < 2) p -= 5;
   return Math.max(35, Math.min(82, Math.round(p)));
 }
 
-// Entry Zone from activeZone or entry +/- ATR-ish buffer
 export function buildEntryZone(r) {
   if (r.entryZone?.low && r.entryZone?.high) return r.entryZone;
   const z = r.activeZone;
   if (z?.low && z?.high) return { low: Number(z.low), high: Number(z.high), mid: Number(r.entry ?? z.midpoint ?? (Number(z.low) + Number(z.high)) / 2) };
   if (r.entry != null) {
-    const buf = Math.abs(Number(r.entry)) * 0.002; // 0.2% zone
+    const buf = Math.abs(Number(r.entry)) * 0.002;
     return { low: Number(r.entry) - buf, high: Number(r.entry) + buf, mid: Number(r.entry) };
   }
   return null;
 }
 
-// STILL VALID only if price INSIDE zone + within 0.3% Gold / 0.5% others. Else EXPIRED.
 export function stillValidCheck(r, live) {
   if (!r?.entry || !live) return { valid: false, reason: 'No entry/live price' };
   const distPct = Math.abs(Number(live) - Number(r.entry)) / Number(live);
@@ -126,13 +117,10 @@ export async function checkAndAlert(engineResult, force = false) {
     }
   }
 
-  // STALE / STILL-VALID GUARD — replaces blind "between SL and TP = valid"
-  // If this is a re-alert of a prior CONFIRMED (stale), require zone + distance check
   if (!force && engineResult._staleConfirmed && engineResult.entry) {
     const chk = stillValidCheck(engineResult, livePriceEarly);
     if (!chk.valid) {
       console.log(`🚫 Alert blocked ${engineResult.symbol}: prior CONFIRMED expired — ${chk.reason}`);
-      // Still persist an EXPIRED alert so UI shows it, but do NOT send CONFIRMED Telegram
       const exp = { type: 'alert', symbol: engineResult.symbol, validatedStatus: 'EXPIRED', status: 'EXPIRED', alertType: 'ZONE INVALIDATED', alertReason: chk.reason, entry: engineResult.entry, sl: engineResult.sl, tp1: engineResult.tp1, price: livePriceEarly, livePrice: livePriceEarly, direction: engineResult.direction, side: engineResult.side, probability: calcProbability({ ...engineResult, livePrice: livePriceEarly }), time: new Date().toISOString(), telegramOk: false };
       try { await saveAlert(exp); } catch {}
       return exp;
@@ -162,6 +150,15 @@ export async function checkAndAlert(engineResult, force = false) {
     }
   }
 
+  // ✅ FIX: CONFIRMED can never carry a "has not reached zone" reason.
+  // If engine reason says price hasn't reached zone, it is NOT CONFIRMED — block it.
+  // Gemini aiExplanation WINS over engine reason everywhere below.
+  const finalReason = engineResult.aiExplanation || engineResult.reasoningFor || engineResult.reason || '';
+  if (curr === 'CONFIRMED' && /has not reached|not reached|not in zone|outside.*zone|waiting for.*zone|has not.*zone/i.test(String(finalReason))) {
+    console.log(`🚫 Alert blocked ${engineResult.symbol}: CONFIRMED but reason says price has not reached zone — "${finalReason.slice(0, 120)}"`);
+    return null;
+  }
+
   const alertType = curr === 'CONFIRMED'
     ? (engineResult.side === 'BUY' ? 'BUY SIGNAL' : engineResult.side === 'SELL' ? 'SELL SIGNAL' : 'CONFIRMED')
     : curr === 'TESTING' ? 'ZONE TESTED'
@@ -176,7 +173,10 @@ export async function checkAndAlert(engineResult, force = false) {
 
   const alert = {
     type: 'alert', symbol: engineResult.symbol, validatedStatus: curr, status: curr, alertType,
-    alertReason: engineResult.aiExplanation || engineResult.reason || '',
+    // ✅ FIX: Gemini first, then reasoningFor, engine reason LAST. Never overwrite Gemini.
+    alertReason: finalReason,
+    aiExplanation: engineResult.aiExplanation || null,
+    reasoningFor: engineResult.reasoningFor || null,
     activeZone: engineResult.activeZone || null, entryZone,
     signalType: engineResult.entryModel || engineResult.signalType || '',
     score20, entry: engineResult.entry ?? null, sl: engineResult.sl ?? null,
@@ -207,7 +207,7 @@ export async function checkAndAlert(engineResult, force = false) {
     `Score: ${alert.score20}/20 | RR: ${engineResult.rr || '-'}R\n` +
     `SL: ${engineResult.sl || '-'} | TP1: ${engineResult.tp1 || engineResult.tp || '-'} | TP2: ${engineResult.tp2 || '-'}\n` +
     `${ageMin != null ? `Age: ${ageMin}m ago\n` : ''}` +
-    `${engineResult.aiExplanation || engineResult.reason || ''}`;
+    `${finalReason}`;
 
   const finalAlert = { ...alert, message: textMsg, time: new Date().toISOString(), telegramOk, telegramError };
   try { await saveAlert(finalAlert); } catch {}
