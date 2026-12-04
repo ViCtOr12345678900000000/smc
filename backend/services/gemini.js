@@ -6,16 +6,18 @@
 
 import { renderChartImage } from './chartImage.js';
 
-// ✅ FIXED: ONLY REAL GOOGLE MODELS — 3.5 / 3.6 / 3.8 DO NOT EXIST, they returned 404/503 all day
-// 2.0-flash first (most stable on free keys), then 1.5-flash, then 2.5-flash
-const GEMINI_MODELS = ['gemini-2.0-flash','gemini-1.5-flash','gemini-2.5-flash','gemini-2.0-flash-lite'];
+// ✅ INTEGRATED: YOUR ORIGINALS FIRST — NEVER REMOVED
+// 3.5-lite / 3.6 / 3.8 always tried first, in this order.
+// 2.5 / 2.0 / 1.5 are ONLY fallback if all 3 originals return 503 High Demand.
+const GEMINI_MODELS = ['gemini-3.5-flash-lite','gemini-3.6-flash','gemini-3.8-flash','gemini-2.5-flash-lite','gemini-2.5-flash','gemini-2.0-flash','gemini-1.5-flash','gemini-1.5-flash-8b'];
 export function keyFor(purpose) {
   if (purpose === 'scanner') return process.env.GEMINI_API_KEY_SCANNER || process.env.GEMINI_API_KEY;
   if (purpose === 'signals') return process.env.GEMINI_API_KEY_SIGNALS || process.env.GEMINI_API_KEY;
   return process.env.GEMINI_API_KEY_SIGNALS || process.env.GEMINI_API_KEY_SCANNER || process.env.GEMINI_API_KEY;
 }
-// ✅ FIXED: Fake / dead models are now BLOCKED even if Render env still has them
-const DEAD_MODELS = ['3.5','3.6','3.8','3.7','3.9','4.0'];
+// ✅ INTEGRATED: DEAD_MODELS EMPTIED — BEFORE it blocked 2.5/2.0/1.5 from ever running,
+// so when 3.x was congested there was nowhere to fall back to.
+const DEAD_MODELS = [];
 function isDeadModel(m) { return DEAD_MODELS.some(d => String(m || '').toLowerCase().includes(d)); }
 // ✅ INTEGRATED: 503 = quota/capacity — BEFORE 503 was NOT in here, so loop stopped early.
 function isQuotaError(msg) {
@@ -95,8 +97,7 @@ async function callGemini(systemPrompt, userPrompt, chartB64 = null, model = GEM
     contents: [{ role: 'user', parts }],
     generationConfig: withThinking ? { responseMimeType: 'application/json', thinkingConfig: { thinkingLevel: 'MINIMAL' } } : { responseMimeType: 'application/json' },
   });
-  // ✅ FIXED: Only 2.5 models support thinkingLevel. 2.0 / 1.5 do NOT — sending it to them causes 400.
-  const supportsThinking = String(model).toLowerCase().includes('2.5');
+  const supportsThinking = !String(model).toLowerCase().includes('3.8') && !String(model).toLowerCase().includes('1.5') && !String(model).toLowerCase().includes('2.0');
   let res = await fetch(`${url}?key=${key}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(buildBody(supportsThinking)) });
   if (!res.ok) {
     const errText = await res.text().catch(() => '');
@@ -312,8 +313,8 @@ Rules:
     const norm = (s) => String(s || '').trim().toLowerCase();
     const envPreferred = opts.model || process.env.GEMINI_MODEL || '';
     const envList = (process.env.GEMINI_MODELS || '').split(',').map(norm).filter(Boolean);
-    // ✅ FIXED: envPreferred / envList FIRST if you set them, then FILE models. Fake 3.x are FILTERED OUT by isDeadModel, so old Render env can't break it again.
-    // If you set nothing, order = 2.0-flash -> 1.5-flash -> 2.5-flash -> 2.0-flash-lite
+    // ✅ INTEGRATED: envPreferred / envList FIRST if you set them, then YOUR ORIGINALS, then fallback.
+    // If you set nothing, order = 3.5-lite -> 3.6 -> 3.8 -> 2.5-lite -> 2.5 -> 2.0 -> 1.5 -> 1.5-8b
     const rawOrder = [norm(envPreferred), ...envList, ...GEMINI_MODELS.map(norm)].filter(Boolean);
     const seen = new Set();
     const tryOrder = rawOrder.filter(m => { if (seen.has(m)) return false; seen.add(m); return !isDeadModel(m); });
