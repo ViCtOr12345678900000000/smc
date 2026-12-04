@@ -10,10 +10,15 @@ export function keyFor(purpose) {
   if (purpose === 'signals') return process.env.GEMINI_API_KEY_SIGNALS || process.env.GEMINI_API_KEY;
   return process.env.GEMINI_API_KEY_SIGNALS || process.env.GEMINI_API_KEY_SCANNER || process.env.GEMINI_API_KEY;
 }
+// ✅ INTEGRATED: 503 HIGH DEMAND FIX — 503 is a quota/capacity error, not a JSON error
+// BEFORE: isQuotaError only checked 429/404 — a 503 "model is overloaded" was NOT
+// treated as exhausted, so generateSignal could return a half-broken ai object.
+// NOW: 503 / 500 / overloaded / high demand / unavailable all count as exhausted,
+// so we cleanly fall back to local SMC engine (structure + liquidity + zone still show).
 function isQuotaError(e) {
   const msg = (e?.message || String(e)).toLowerCase();
   if (msg.includes('broken json') || msg.includes('expected double-quoted') || msg.includes('unexpected token')) return false;
-  return msg.includes('429') || msg.includes('quota') || msg.includes('exceeded') || msg.includes('rate limit') || msg.includes('resource exhausted') || msg.includes('404') || msg.includes('not found') || msg.includes('no longer available');
+  return msg.includes('429') || msg.includes('503') || msg.includes('500') || msg.includes('overloaded') || msg.includes('high demand') || msg.includes('unavailable') || msg.includes('quota') || msg.includes('exceeded') || msg.includes('rate limit') || msg.includes('resource exhausted') || msg.includes('404') || msg.includes('not found') || msg.includes('no longer available');
 }
 function toSide(v) {
   const s = String(v || '').toLowerCase();
@@ -85,7 +90,7 @@ export async function generateSignal(symbol, tf = '1H', opts = {}) {
   }
   if (!ai || ai.source === 'gemini-failed-hold' || (ai.geminiError && isQuotaError(ai.geminiError))) {
     console.log(`All Gemini models exhausted for ${sym} — using local engine fallback`);
-    return localFallbackSignal(sym, engine, currentPrice, dec, `All Gemini models quota-exceeded: ${ai?.geminiError || '429/404'}. Using local SMC engine.`);
+    return localFallbackSignal(sym, engine, currentPrice, dec, `All Gemini models quota / overloaded (503/429): ${ai?.geminiError || '429/404/503'}. Using local SMC engine.`);
   }
   if (ai.entry != null && currentPrice) {
     const distPct = Math.abs(Number(ai.entry) - Number(currentPrice)) / Number(currentPrice);
