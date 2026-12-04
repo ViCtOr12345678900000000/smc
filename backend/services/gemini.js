@@ -6,6 +6,7 @@
 // Fallback: gemini-3.5-flash-lite -> gemini-3.6-flash -> gemini-3.8-flash
 // If one is 429 / 404 / quota, next lifts the weight. If all fail, return gemini-failed-hold.
 // SPLIT KEYS: decider/signals = GEMINI_API_KEY_SIGNALS, scanner/chart = GEMINI_API_KEY_SCANNER
+// INTEGRATED 2026-12-04: 4 Engine Advisors (PriceAction / ReactionZone / Regime / Breakout) via slimHints + ENGINE ADVISORS prompt block. Gemini still decides.
 
 import { renderChartImage } from './chartImage.js';
 
@@ -208,6 +209,11 @@ function slimHints(e) {
     orderBlocks: (e.orderBlocks || []).slice(0, 2), fvgs: (e.fvgs || []).slice(0, 2),
     srConfluence: e.srConfluence, htfSRBlocked: e.htfSRBlocked, entryModel: e.entryModel,
     engineReason: e.reason, session: e.session, emaAligned: e.emaAligned,
+    // NEW ENGINES — Advisor only, Gemini decides
+    priceAction: e.priceAction || null,
+    reactionZone: e.reactionZone || null,
+    regime: e.regime || null,
+    breakout: e.breakout || null,
   };
 }
 function compressCandles(candles, n = 120) {
@@ -242,6 +248,11 @@ export async function interpretWithGemini(engineResult, opts = {}) {
 USER SETTINGS: minRR = ${minRR} (reject CONFIRMED if RR < ${minRR}) | minScore20 = ${minScore20} (CONFIRMED requires score >= ${minScore20} AND all hard invalidations pass) | Entry TF = ${engineResult.entryTf || engineResult.tf}, Setup TF = ${engineResult.setupTf}, SetupLabel = "${engineResult.setupLabel || ''}" | LIVE PRICE = ${opts.livePrice ?? engineResult.price} — ALL entry/SL/TP/zones MUST be within 2% of this (5% for BTC/ETH). Never invent a level far away.
 ${prior ? `PRIOR_CONFIRMED (LOCKED — see SYSTEM_PROMPT §15): ${JSON.stringify({ symbol: prior.symbol, side: prior.side || prior.direction, direction: prior.direction, entry: prior.entry, sl: prior.sl, tp1: prior.tp1, tp2: prior.tp2, rr: prior.rr, score20: prior.score20, entryModel: prior.entryModel, activeZone: prior.activeZone, invalidation: prior.invalidation, confirmedAt: prior.confirmedAt })} — Current price is ${opts.livePrice ?? engineResult.price}. Judge THIS trade first: STILL VALID / INVALIDATED / EXPIRED. Do NOT invent a new zone/entry unless you mark this one INVALIDATED/EXPIRED in missingConditions.` : `PRIOR_CONFIRMED: none — fresh analysis.`}
 ENGINE HINTS (verify on chart, do not copy): ${JSON.stringify(slimHints(engineResult))}
+ENGINE ADVISORS (verify on chart, do not copy blindly):
+- PRICE ACTION: ${JSON.stringify(engineResult.priceAction || null)} — If atZone=false, do NOT confirm on pattern alone. If followThrough=NO, treat as weak.
+- REACTION ZONE: ${JSON.stringify(engineResult.reactionZone || null)} — If status=APPROACHING/EXPIRED, validatedStatus CANNOT be CONFIRMED.
+- REGIME: ${JSON.stringify(engineResult.regime || null)} — If RANGING/CONSOLIDATING, require extra confirmation, do NOT take breakout. If TRENDING, continuation favoured.
+- BREAKOUT: ${JSON.stringify(engineResult.breakout || null)} — Wick only is NOT breakout. Genuine needs CLOSE + acceptance + retest. Failed breakout = reversal trap.
 CANDLES [time, open, high, low, close]:
 30m: ${JSON.stringify(compressCandles(candles['30m'] || candles[engineResult.entryTf] || [], 120))}
 1H: ${JSON.stringify(compressCandles(candles['1H'] || [], 120))}
