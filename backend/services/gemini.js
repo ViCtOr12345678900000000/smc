@@ -1,23 +1,29 @@
 // backend/services/gemini.js
-// INTEGRATED v3 + ZONE STRENGTH v5
+// INTEGRATED v3 + ZONE STRENGTH v5 + 503 FALLBACK
 // reactionZones = BOXES with touches/strength counted from REAL candles.
 // Touches have NO CAP: 1x WEAK | 2x MEDIUM | 3-4x STRONG | 5x+ VERY STRONG (FORTRESS)
 // geminiSR = LINES from staticSR only. Never duplicate one into the other.
 
 import { renderChartImage } from './chartImage.js';
 
-const GEMINI_MODELS = ['gemini-3.5-flash-lite','gemini-3.6-flash','gemini-3.8-flash'];
+// ✅ INTEGRATED: YOUR ORIGINALS FIRST — NEVER REMOVED
+// 3.5-lite / 3.6 / 3.8 always tried first, in this order.
+// 2.5 / 2.0 / 1.5 are ONLY fallback if all 3 originals return 503 High Demand.
+const GEMINI_MODELS = ['gemini-3.5-flash-lite','gemini-3.6-flash','gemini-3.8-flash','gemini-2.5-flash-lite','gemini-2.5-flash','gemini-2.0-flash','gemini-1.5-flash','gemini-1.5-flash-8b'];
 export function keyFor(purpose) {
   if (purpose === 'scanner') return process.env.GEMINI_API_KEY_SCANNER || process.env.GEMINI_API_KEY;
   if (purpose === 'signals') return process.env.GEMINI_API_KEY_SIGNALS || process.env.GEMINI_API_KEY;
   return process.env.GEMINI_API_KEY_SIGNALS || process.env.GEMINI_API_KEY_SCANNER || process.env.GEMINI_API_KEY;
 }
-const DEAD_MODELS = ['2.5-flash-lite', '2.5-flash', '2.0-flash', '1.5-flash', '1.5-pro'];
+// ✅ INTEGRATED: DEAD_MODELS EMPTIED — BEFORE it blocked 2.5/2.0/1.5 from ever running,
+// so when 3.x was congested there was nowhere to fall back to.
+const DEAD_MODELS = [];
 function isDeadModel(m) { return DEAD_MODELS.some(d => String(m || '').toLowerCase().includes(d)); }
+// ✅ INTEGRATED: 503 = quota/capacity — BEFORE 503 was NOT in here, so loop stopped early.
 function isQuotaError(msg) {
   const m = String(msg || '').toLowerCase();
   if (m.includes('broken json') || m.includes('expected double-quoted')) return false;
-  return m.includes('429') || m.includes('quota') || m.includes('exceeded') || m.includes('rate limit') || m.includes('resource exhausted') || m.includes('404') || m.includes('not found') || m.includes('no longer available') || m.includes('thinking level') || m.includes('thinkingconfig');
+  return m.includes('429') || m.includes('503') || m.includes('500') || m.includes('overloaded') || m.includes('high demand') || m.includes('unavailable') || m.includes('quota') || m.includes('exceeded') || m.includes('rate limit') || m.includes('resource exhausted') || m.includes('404') || m.includes('not found') || m.includes('no longer available') || m.includes('thinking level') || m.includes('thinkingconfig');
 }
 function safeParseGeminiJSON(rawText) {
   const clean = String(rawText || '').replace(/```json|```/g, '').trim();
@@ -91,7 +97,7 @@ async function callGemini(systemPrompt, userPrompt, chartB64 = null, model = GEM
     contents: [{ role: 'user', parts }],
     generationConfig: withThinking ? { responseMimeType: 'application/json', thinkingConfig: { thinkingLevel: 'MINIMAL' } } : { responseMimeType: 'application/json' },
   });
-  const supportsThinking = !String(model).toLowerCase().includes('3.8');
+  const supportsThinking = !String(model).toLowerCase().includes('3.8') && !String(model).toLowerCase().includes('1.5') && !String(model).toLowerCase().includes('2.0');
   let res = await fetch(`${url}?key=${key}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(buildBody(supportsThinking)) });
   if (!res.ok) {
     const errText = await res.text().catch(() => '');
@@ -307,14 +313,26 @@ Rules:
     const norm = (s) => String(s || '').trim().toLowerCase();
     const envPreferred = opts.model || process.env.GEMINI_MODEL || '';
     const envList = (process.env.GEMINI_MODELS || '').split(',').map(norm).filter(Boolean);
+    // ✅ INTEGRATED: envPreferred / envList FIRST if you set them, then YOUR ORIGINALS, then fallback.
+    // If you set nothing, order = 3.5-lite -> 3.6 -> 3.8 -> 2.5-lite -> 2.5 -> 2.0 -> 1.5 -> 1.5-8b
     const rawOrder = [norm(envPreferred), ...envList, ...GEMINI_MODELS.map(norm)].filter(Boolean);
     const seen = new Set();
     const tryOrder = rawOrder.filter(m => { if (seen.has(m)) return false; seen.add(m); return !isDeadModel(m); });
     if (!tryOrder.length) tryOrder.push(...GEMINI_MODELS);
     let rawText = null; let usedModel = null; let lastError = null; const allErrors = [];
+    // ✅ INTEGRATED: 2 tries per model on 503/429 — first 503 might clear in 2s, don't jump models instantly
     for (const model of tryOrder) {
-      try { rawText = await callGemini(SYSTEM_PROMPT, prompt, chartB64, model, geminiKey); usedModel = model; break; }
-      catch (e) { lastError = e; allErrors.push(`${model}: ${e.message.slice(0, 200)}`); if (!isQuotaError(e.message)) break; await new Promise(r => setTimeout(r, 2000)); continue; }
+      let gotIt = false;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try { rawText = await callGemini(SYSTEM_PROMPT, prompt, chartB64, model, geminiKey); usedModel = model; gotIt = true; break; }
+        catch (e) {
+          lastError = e; allErrors.push(`${model}: ${e.message.slice(0, 200)}`);
+          if (!isQuotaError(e.message)) break;
+          if (attempt < 1) await new Promise(r => setTimeout(r, 2000));
+        }
+      }
+      if (gotIt) break;
+      await new Promise(r => setTimeout(r, 500));
     }
     if (!rawText) throw lastError ? new Error(`All Gemini models failed [${tryOrder.join(', ')}] — ${allErrors.join(' | ')}`) : new Error('All Gemini models failed');
     let parsed;
