@@ -9,12 +9,12 @@ function normalizeDirection(v) {
 }
 
 function normalizeRow(t) {
-  // t is row from Supabase: { details: {...}, ... }
   const d = t.details || t;
-  if (d.score20 != null) return { ...d, direction: normalizeDirection(d.direction), score: { ...(typeof d.score === 'object' ? d.score : {}), total: d.score20 } };
-  const raw = typeof d.score === 'number' ? d.score : d.score?.total ?? d.validatedScore ?? 0;
+  const row = { ...d, id: t.id || d.id };
+  if (row.score20 != null) return { ...row, direction: normalizeDirection(row.direction), score: { ...(typeof row.score === 'object' ? row.score : {}), total: row.score20 } };
+  const raw = typeof row.score === 'number' ? row.score : row.score?.total ?? row.validatedScore ?? 0;
   const score20 = raw > 16 ? Math.round(raw) : Math.round((raw / 16) * 20);
-  return { ...d, direction: normalizeDirection(d.direction), score20, score: { ...(typeof d.score === 'object' ? d.score : {}), total: score20 } };
+  return { ...row, direction: normalizeDirection(row.direction), score20, score: { ...(typeof row.score === 'object' ? row.score : {}), total: score20 } };
 }
 
 export function getSession(date = new Date()) {
@@ -26,16 +26,14 @@ export function getSession(date = new Date()) {
 }
 
 export async function getHistory() {
-  const { data, error } = await supabase
-    .from('trades')
-    .select('*')
-    .order('created_at', { ascending: false })
-    .limit(1000);
-  if (error) { console.error(error); return []; }
+  if (!supabase) { console.log('⚠️ Supabase null - check Render env'); return []; }
+  const { data, error } = await supabase.from('trades').select('*').order('created_at', { ascending: false }).limit(1000);
+  if (error) { console.error('getHistory:', error.message); return []; }
   return data.map(normalizeRow);
 }
 
 export async function addTrade(trade, opts = {}) {
+  if (!supabase) { console.log('⚠️ Supabase null - cannot save trade'); return trade; }
   const list = await getHistory();
   const direction = normalizeDirection(trade.direction);
   const today = new Date().toISOString().slice(0, 10);
@@ -98,8 +96,8 @@ export async function addTrade(trade, opts = {}) {
     result: 'OPEN', exitPrice: null, pnlR: null, rrAchieved: null, beAt: null
   };
 
-  const { error } = await supabase.from('trades').insert([{
-    id: entry.id, // keep your string id? Supabase id is uuid - see note below
+  // FIX: Do NOT send entry.id to Supabase. Let Supabase generate uuid.
+  const { data: inserted, error } = await supabase.from('trades').insert([{
     symbol: entry.symbol,
     entry: entry.entry, sl: entry.sl, tp1: entry.tp1, tp2: entry.tp2,
     zone_low: entry.activeZone?.low, zone_high: entry.activeZone?.high,
@@ -108,12 +106,14 @@ export async function addTrade(trade, opts = {}) {
     direction: entry.direction,
     result: 'OPEN',
     details: entry
-  }]);
-  if (error) { console.error(error); return entry; }
-  return entry;
+  }]).select().single();
+
+  if (error) { console.error('Supabase insert failed:', error.message); return entry; }
+  return { ...entry, id: inserted.id };
 }
 
 export async function updateTradeResult(id, result, exitPrice, pnlR, opts = {}) {
+  if (!supabase) return null;
   const list = await getHistory();
   const t = list.find(x => x.id === id);
   if (!t) return null;
@@ -126,13 +126,15 @@ export async function updateTradeResult(id, result, exitPrice, pnlR, opts = {}) 
     t.result = result; t.exitPrice = exitPrice; t.pnlR = pnlR;
     t.rrAchieved = pnlR; t.closedAt = new Date().toISOString();
   }
-  await supabase.from('trades').update({
+  const { error } = await supabase.from('trades').update({
     details: t, result: t.result, status: t.status, pnl_r: t.pnlR, sl: t.sl
   }).eq('id', id);
+  if (error) console.error('Supabase update failed:', error.message);
   return t;
 }
 
 export async function deleteTrade(id) {
+  if (!supabase) return await getHistory();
   await supabase.from('trades').delete().eq('id', id);
   return await getHistory();
 }
@@ -145,7 +147,6 @@ export async function deleteDuplicates() {
     if (seen.has(key)) continue;
     seen.add(key); clean.push(t);
   }
-  // delete dupes from DB - keep first
   const keepIds = new Set(clean.map(t => t.id));
   for (const t of list) {
     if (!keepIds.has(t.id)) await supabase.from('trades').delete().eq('id', t.id);

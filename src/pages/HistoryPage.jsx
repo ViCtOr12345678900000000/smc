@@ -102,7 +102,7 @@ export default function HistoryPage(){
       <div className="grid grid-cols-2 md:grid-cols-5 gap-3">{[['Total',data.stats.total??trades.length],['Open',data.stats.open??openCount],['Closed',data.stats.closed??closedCount],['Win Rate',`${data.stats.winRate??0}%`],['Total R',`${data.stats.totalR??0}R`]].map(([l,v])=>(<div key={l} className="card p-5"><p className="text-[11px] uppercase tracking-[0.12em] text-[#A8A094] font-semibold">{l}</p><p className="font-serif text-[24px] font-semibold tracking-tight mt-1 tabular">{v}</p></div>))}</div>
       <div className="card overflow-hidden !p-0">
         <div className="px-5 py-4 border-b border-[#E8E0D3] flex justify-between items-center gap-3">
-          <div><h2 className="font-serif font-semibold tracking-tight text-[18px]">Trade History — Persisted</h2><p className="text-[11px] text-[#6B655A] mt-0.5">Saved to backend/data/history.json. Survives refresh. Only Gemini CONFIRMED trades auto-save.</p></div>
+          <div><h2 className="font-serif font-semibold tracking-tight text-[18px]">Trade History — Persisted</h2><p className="text-[11px] text-[#6B655A] mt-0.5">Saved to Supabase. Survives refresh + deploy. Only Gemini CONFIRMED trades auto-save.</p></div>
           <div className="flex gap-2 shrink-0">
             <button onClick={load} className="px-3 py-1.5 bg-white border border-[#E8E0D3] rounded-full text-[11px] font-semibold">Refresh</button>
             <button onClick={cleanDuplicates} className="px-3 py-1.5 bg-red-50 text-[#8E3B3B] border border-red-200 rounded-full text-[11px] font-semibold">Clean Duplicates</button>

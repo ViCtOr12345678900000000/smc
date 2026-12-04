@@ -69,23 +69,47 @@ async function getOandaCandles(symbol, tf, outputsize) {
     if (!OANDA_TOKEN) console.log('OANDA: no OANDA_API_KEY set, skipping');
     return null;
   }
-  const res = await axios.get(`${OANDA_BASE}/v3/instruments/${instrument}/candles`, {
-    params: { granularity: toOandaGranularity(tf), count: Math.min(outputsize, 500), price: 'M' },
-    headers: { Authorization: `Bearer ${OANDA_TOKEN}` },
-    timeout: 10000,
-  });
-  const candles = res.data?.candles || [];
-  if (!candles.length) return null;
-  return candles
-    .filter(c => c.complete !== false)
-    .map(c => ({
-      time: new Date(c.time).getTime(),
-      open: parseFloat(c.mid.o),
-      high: parseFloat(c.mid.h),
-      low: parseFloat(c.mid.l),
-      close: parseFloat(c.mid.c),
-      volume: parseInt(c.volume || 0, 10),
-    }));
+
+  // ✅ FIX: OANDA max 500 per call - paginate backwards with `to` to get full outputsize (e.g. 2000 for backtest)
+  let all = [];
+  let to = null;
+  let remaining = Math.min(outputsize, 5000);
+
+  while (remaining > 0) {
+    const count = Math.min(remaining, 500);
+    const params = { granularity: toOandaGranularity(tf), count, price: 'M' };
+    if (to) params.to = to;
+
+    const res = await axios.get(`${OANDA_BASE}/v3/instruments/${instrument}/candles`, {
+      params,
+      headers: { Authorization: `Bearer ${OANDA_TOKEN}` },
+      timeout: 10000,
+    });
+
+    const candles = res.data?.candles || [];
+    if (!candles.length) break;
+
+    const batch = candles
+      .filter(c => c.complete !== false)
+      .map(c => ({
+        time: new Date(c.time).getTime(),
+        open: parseFloat(c.mid.o),
+        high: parseFloat(c.mid.h),
+        low: parseFloat(c.mid.l),
+        close: parseFloat(c.mid.c),
+        volume: parseInt(c.volume || 0, 10),
+      }));
+
+    if (!batch.length) break;
+    all = [...batch, ...all];
+    remaining -= batch.length;
+    // Next page = everything BEFORE the oldest candle we just got
+    to = new Date(batch[0].time).toISOString();
+    if (batch.length < count) break; // no more history available
+  }
+
+  if (!all.length) return null;
+  return all.slice(-outputsize);
 }
 
 // ---- BINANCE (crypto only now) ----
