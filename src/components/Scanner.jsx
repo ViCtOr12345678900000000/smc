@@ -19,7 +19,6 @@ function Badge({ children, tone }) {
 
 const ALLOWED = ['XAUUSD', 'BTCUSD', 'ETHUSD', 'EURUSD', 'GBPUSD', 'USDJPY'];
 const DECIMALS = { XAUUSD: 2, XAGUSD: 2, BTCUSD: 0, ETHUSD: 2, EURUSD: 5, GBPUSD: 5, USDJPY: 3 };
-// ✅ INTEGRATED: v2 cache — old v1 cache stored '—' rows, this forces fresh data
 const CACHE_KEY = 'smc-scanner-cache-v2';
 
 function fmt(symbol, price) {
@@ -27,7 +26,20 @@ function fmt(symbol, price) {
   return Number(price).toFixed(DECIMALS[symbol] ?? 2);
 }
 
-// ✅ INTEGRATED: Fallback chain — geminiSMC -> engine liquidityLabel -> engine liquidity
+// ✅ FIX: Grade derived from score20, never stale engine grade. Matches telegram.js / Gemini.js
+function gradeFromScore20(score20) {
+  const s = Number(score20 ?? 0);
+  if (s >= 18) return 'A+';
+  if (s >= 15) return 'A+';
+  if (s >= 12) return 'A';
+  if (s >= 8) return 'B';
+  return 'C';
+}
+// ✅ FIX: Gemini aiExplanation WINS — was reason || aiExplanation
+function pickReason(d) {
+  return d?.aiExplanation || d?.alertReason || d?.reasoningFor || d?.reason || '';
+}
+
 function shortLiquidity(d) {
   const smc = d.geminiSMC || {};
   const swept = smc.liquiditySweep || smc.sweep || d.liquidityLabel || d.liquidity?.swept || d.liquidity?.sweep || '';
@@ -57,7 +69,6 @@ function lifecycleOf(d) {
   return 'LIVE';
 }
 
-// ✅ INTEGRATED: Full fallback chain so columns never show '—' when engine has data
 function mapRow(d) {
   const mtf = d.geminiMTF || d.mtf || {};
   const smc = d.geminiSMC || {};
@@ -66,6 +77,7 @@ function mapRow(d) {
   const direction = side === 'LONG' ? 'BUY' : side === 'SHORT' ? 'SELL' : d.direction;
   const structure1H = smc.structure || smc.marketStructure || smc.trend || d.structure1H || d.structure?.type || d.structure?.label || d.engine?.structure?.type || '—';
   const zoneObj = d.activeZone || d.engine?.activeZone || d.reactionZones?.[0] || null;
+  const score = d.score20 ?? d.score?.total ?? 0;
   return {
     symbol: d.symbol,
     price: d.price ?? d.currentPrice,
@@ -79,18 +91,21 @@ function mapRow(d) {
     confirm: d.validatedStatus || d.status,
     status: d.validatedStatus || d.status,
     lifecycle: lifecycleOf(d),
-    lifecycleReason: d.reason || d.aiExplanation || '',
+    // ✅ FIX: Gemini first
+    lifecycleReason: pickReason(d),
     entry: d.entry ?? null,
     sl: d.sl ?? null,
     tp1: d.tp1 ?? null,
     tp2: d.tp2 ?? null,
-    score: d.score20 ?? d.score?.total ?? 0,
+    score,
     scoreLabel: d.finalDecision || d.score?.label || 'Avoid',
-    grade: d.grade || d.score?.grade || 'C',
+    // ✅ FIX: Was d.grade — stale C for 16/20. Now derived.
+    grade: gradeFromScore20(score),
     entryModel: d.entryModel || d.entry_model || d.engine?.entryModel || '—',
     entryTf: d.entryTf || d.tf || '1H',
     alertType: d.alertType || 'NO ALERT',
-    alertReason: d.alertReason || '',
+    // ✅ FIX: Was d.alertReason || '' — dropped aiExplanation
+    alertReason: pickReason(d),
     signalType: d.signalType || '',
     source: d.source || '',
     engine: { ...d, side, direction },
@@ -115,6 +130,16 @@ export default function Scanner({ onSelect, selected }) {
   rowsRef.current = rows;
   const mountedRef = useRef(true);
   const loadRef = useRef(false);
+
+  // ✅ FIX: Single function to reload history — used on mount, on poll, on WS alert, on manual refresh
+  const loadAlertHistory = useCallback(async () => {
+    try {
+      const r = await fetch(`${API}/api/alerts/history`);
+      const d = await r.json();
+      if (!mountedRef.current) return;
+      if (Array.isArray(d?.data)) setAlertHistory(d.data);
+    } catch {}
+  }, []);
 
   const applyData = useCallback((data) => {
     if (!data?.length) return false;
@@ -145,6 +170,8 @@ export default function Scanner({ onSelect, selected }) {
       const data = Array.isArray(res) ? res : res?.data;
       if (!mountedRef.current) return;
       if (data?.length) applyData(data);
+      // ✅ FIX: Refresh history together with scanner — sample appears without hard refresh
+      await loadAlertHistory();
     } catch (e) {
       if (!mountedRef.current) return;
       console.error('Scanner fetch failed:', e.message);
@@ -162,11 +189,10 @@ export default function Scanner({ onSelect, selected }) {
         setForceScanning(false);
       }
     }
-  }, [applyData]);
+  }, [applyData, loadAlertHistory]);
 
   useEffect(() => {
     mountedRef.current = true;
-    // Clear old v1 cache on first load so stale '—' rows never come back
     try { localStorage.removeItem('smc-scanner-cache-v1'); } catch {}
     fetch(`${API}/api/scanner/last`)
       .then(r => r.json())
@@ -174,25 +200,32 @@ export default function Scanner({ onSelect, selected }) {
         if (mountedRef.current && d.data?.length) applyData(d.data);
       })
       .catch(() => {});
-    fetch(`${API}/api/alerts/history`)
-      .then(r => r.json())
-      .then(d => {
-        if (mountedRef.current && d.data?.length) setAlertHistory(d.data);
-      })
-      .catch(() => {});
+    loadAlertHistory();
     load(false);
+    // ✅ FIX: Poll history every 15s — was: never. This is what makes Sample show up.
+    const h = setInterval(() => loadAlertHistory(), 15000);
     const t = setInterval(() => load(false), 60000);
     return () => {
       mountedRef.current = false;
       clearInterval(t);
+      clearInterval(h);
     };
-  }, [load, applyData]);
+  }, [load, applyData, loadAlertHistory]);
 
-  // ===== INTEGRATED: LIVE PRICE — WebSocket, NO Gemini, NO fetch =====
-  // Before this, scanner price only moved when load() ran (60s) or chart reloaded.
-  // Now every OANDA / Binance tick updates the price instantly.
   useEffect(() => {
     const stop = connectLivePrices((tick) => {
+      // ✅ FIX: WS broadcast from server.js __broadcastAlert() sends alert objects, not price ticks.
+      // Before: they were ignored / treated as price. Now: prepend to history instantly.
+      if (tick?.type === 'alert' || tick?.alertType) {
+        setAlertHistory(prev => {
+          // Dedupe same symbol+status+entry within 60s (matches persist.js)
+          const top = prev[0];
+          if (top && top.symbol === tick.symbol && String(top.validatedStatus || top.status) === String(tick.validatedStatus || tick.status) && Number(top.entry ?? -1) === Number(tick.entry ?? -1)) return prev;
+          return [tick, ...prev].slice(0, 50);
+        });
+        return;
+      }
+      if (tick?.type && tick.type !== 'price') return;
       setRows(prev => {
         const row = prev.find(r => r.symbol === tick.symbol);
         if (!row || row.price === tick.price) return prev;
@@ -377,12 +410,15 @@ export default function Scanner({ onSelect, selected }) {
 
       {alertHistory.length > 0 && (
         <div className="px-5 py-4 border-t border-[#E8E0D3]">
-          <div className="text-[12px] font-semibold text-[#6B655A] mb-2">
-            📩 Alert History — persisted (survives refresh)
+          <div className="flex items-center justify-between mb-2">
+            <div className="text-[12px] font-semibold text-[#6B655A]">
+              📩 Alert History — persisted (survives refresh)
+            </div>
+            <button onClick={loadAlertHistory} className="text-[11px] font-semibold underline text-[#6B655A]">Refresh history ↻</button>
           </div>
           <div className="space-y-1">
             {alertHistory.slice(0, 10).map((a, i) => (
-              <div key={i} className="text-[12px] text-[#6B655A] flex justify-between gap-3">
+              <div key={`${a.symbol}-${a.savedAt || a.time}-${i}`} className="text-[12px] text-[#6B655A] flex justify-between gap-3" title={pickReason(a)}>
                 <span>
                   <b className="text-[#1A1815]">{a.symbol}</b>
                   {' → '}
@@ -390,6 +426,9 @@ export default function Scanner({ onSelect, selected }) {
                   {' @ '}
                   {fmt(a.symbol, a.livePrice ?? a.price)}
                   {a.score20 ? ` • ${a.score20}/20` : ''}
+                  {/* ✅ FIX: SAMPLE tag — so sample never looks like live */}
+                  {a.isSample ? ' • 🧪 SAMPLE' : ''}
+                  {a.validatedStatus || a.status ? ` • ${a.validatedStatus || a.status}` : ''}
                 </span>
                 <span className="text-[#A8A094] whitespace-nowrap">
                   {new Date(a.savedAt || a.time).toLocaleString()}
