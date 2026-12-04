@@ -1,5 +1,6 @@
 import { Router } from 'express';
-import { getHistory, addTrade, updateTradeResult, getStats, deleteTrade, deleteDuplicates } from '../services/history.js';
+import { getHistory, addTrade, updateTradeResult, getStats, deleteTrade, deleteDuplicates, getTradesToday } from '../services/history.js';
+import { normalizeSymbol } from '../services/alerts.js';
 const router = Router();
 
 function normalizeTrade(t) {
@@ -28,7 +29,23 @@ function calcStats(trades) {
 
 router.get('/', async (req, res) => {
   const trades = (await getHistory()).map(normalizeTrade);
-  res.json({ trades, stats: calcStats(trades) });
+  const symbol = req.query.symbol ? normalizeSymbol(req.query.symbol) : null;
+  const filtered = symbol ? trades.filter(t => t.symbol === symbol) : trades;
+  res.json({ trades: filtered, data: filtered, stats: calcStats(filtered), count: filtered.length, source: 'memory' });
+});
+
+router.get('/stats', async (req, res) => {
+  try {
+    const stats = await getStats();
+    res.json({ data: stats, stats });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+router.get('/today/:symbol', async (req, res) => {
+  try {
+    const list = (await getTradesToday(normalizeSymbol(req.params.symbol))).map(normalizeTrade);
+    res.json({ data: list, trades: list, count: list.length });
+  } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
 router.post('/', async (req, res) => {
@@ -59,6 +76,11 @@ router.post('/:id/be', async (req, res) => {
 });
 router.post('/:id/cancel', async (req, res) => {
   res.json(await updateTradeResult(req.params.id, 'CANCELLED', null, 0) || { error: 'not found' });
+});
+// PATCH alias for frontend that uses PATCH /:id
+router.patch('/:id', async (req, res) => {
+  const { result, exitPrice, pnlR, moveSLToBE } = req.body || {};
+  res.json(await updateTradeResult(req.params.id, result, exitPrice, pnlR, { moveSLToBE }) || { error: 'not found' });
 });
 router.delete('/duplicates', async (req, res) => res.json(await deleteDuplicates()));
 router.delete('/:id', async (req, res) => res.json({ trades: await deleteTrade(req.params.id) }));
