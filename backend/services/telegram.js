@@ -26,8 +26,6 @@ export function fmt(symbol, price) {
   if (price === null || price === undefined || isNaN(Number(price))) return '—';
   return Number(price).toFixed(decimalsFor(symbol));
 }
-
-// ===== NORMALISE SYMBOL: XAUUSDm -> XAUUSD =====
 export function normalizeSymbol(s) {
   const v = String(s || '').toUpperCase().replace(/[^A-Z]/g, '');
   if (v === 'GOLD' || v === 'XAU' || v === 'XAUUSDM') return 'XAUUSD';
@@ -57,9 +55,6 @@ export async function sendTelegram(message, overrideToken, overrideChatId) {
   }
 }
 
-// ===== PROBABILITY — calculated, never invented =====
-// Same formula as alerts.js calcProbability, duplicated here so telegram.js works standalone.
-// Base from score20, adjusted by real evidence. Capped 35-82%.
 export function calcProbability(r) {
   const score = r.score20 ?? r.score?.total ?? 0;
   let p = 0;
@@ -104,7 +99,6 @@ export function buildEntryZone(r) {
   return null;
 }
 
-// Shared lines for BOTH formats — so WS alerts and CONFIRMED signals can never diverge
 function sharedLines(a) {
   const sym = normalizeSymbol(a.symbol);
   const side = toSide(a.side || a.direction);
@@ -131,15 +125,12 @@ function sharedLines(a) {
   return { lines, prob, side, live, zone, distPct, gap };
 }
 
-// INTEGRATED: Every WS / bell alert → Telegram.
-// formatWsAlert handles ZONE APPROACHING / TESTED / REJECTION / INVALIDATED / EXPIRED + STILL VALID reconfirms.
 export function formatWsAlert(a) {
   const t = a.alertType || a.validatedStatus || a.status || 'ALERT';
   if (!t || t === 'NO ALERT') return null;
   if ((a.validatedStatus === 'INVALIDATED' || a.status === 'INVALIDATED') && (a.score20 ?? 0) >= 12) return null;
   const sym = normalizeSymbol(a.symbol);
   const emoji = /BUY|BULLISH/.test(t) ? '🟢' : /SELL|BEARISH/.test(t) ? '🔴' : /INVALIDATED|EXPIRED/.test(t) ? '⛔' : /APPROACHING|TESTED/.test(t) ? '👁️' : '🔔';
-  // EXPIRED — never send as CONFIRMED, always as warning
   if (a.validatedStatus === 'EXPIRED' || a.status === 'EXPIRED') {
     const { lines, prob } = sharedLines(a);
     return `<b>${emoji} ${sym} — PRIOR EXPIRED — ${prob}% Probability</b>\n\n` +
@@ -148,16 +139,20 @@ export function formatWsAlert(a) {
       `<i>SMC Intelligence • ${new Date().toLocaleString()}</i>`;
   }
   const { lines, prob } = sharedLines(a);
+  // ✅ FIX: TESTING must never look like a trade to enter
+  const testingNote = (a.validatedStatus === 'TESTING' || a.status === 'TESTING')
+    ? `\n<b>⚠️ DO NOT ENTER YET — Waiting for confirmation candle. I will send ✅ CONFIRMED when it triggers.</b>\n`
+    : '';
   let out = `<b>${emoji} ${sym} — ${t} — ${prob}% Probability</b>\n\n` +
-    `<b>Status:</b> ${a.validatedStatus || a.status || '—'}\n` +
+    `<b>Status:</b> ${a.validatedStatus || a.status || '—'}</b>\n` +
     `<b>Zone:</b> ${a.activeZone?.name || a.activeZone?.type || '—'}\n` +
     lines.join('\n') + `\n` +
-    `<b>Reason:</b> ${a.alertReason || a.message || a.reason || '—'}\n\n` +
-    `<i>SMC Intelligence • ${new Date().toLocaleString()}</i>`;
+    `<b>Reason:</b> ${a.alertReason || a.message || a.reason || '—'}\n` +
+    testingNote +
+    `\n<i>SMC Intelligence • ${new Date().toLocaleString()}</i>`;
   return out;
 }
 
-// INTEGRATED: Dedupe — same symbol + alertType + zone = same alert, send once.
 const _sentAlerts = new Set();
 export function wsAlertKey(a) {
   return `${normalizeSymbol(a.symbol)}-${a.alertType || a.validatedStatus || ''}-${a.activeZone?.id || a.activeZone?.name || ''}-${a.validatedStatus || ''}`;
@@ -175,19 +170,13 @@ export async function sendWsAlert(a) {
   return ok;
 }
 
-// CONFIRMED-only gate — for real BUY/SELL signals only.
-// Now includes: Probability + Entry Zone + App vs Broker Gap + Distance + Age + STILL VALID proof.
-// STILL VALID reconfirm: if _isReconfirm / _staleConfirmed, require price inside zone, else return null (no Telegram).
+// ✅ FIXED: CONFIRMED gate — was blocking real trades if grade != A/A+ or alertType == NO ALERT
 export function formatSignalAlert(signal, symbol) {
   const sym = normalizeSymbol(symbol || signal.symbol);
   const validated = signal.validatedStatus || signal.status;
   if (validated !== 'CONFIRMED') return null;
-  const grade = signal.grade || signal.score?.grade || signal.score?.label;
-  if (grade !== 'A' && grade !== 'A+') return null;
-  const alertType = signal.alertType || (signal.isSample ? 'SAMPLE SETUP' : null);
-  if (!alertType || alertType === 'NO ALERT') return null;
+  // Don't block on grade — Gemini score20 >= 15 already means CONFIRMED. Grade is display only.
   if (signal.entry == null || signal.sl == null || signal.tp1 == null) return null;
-  // STILL VALID proof — BTC passes (price inside zone), Gold fails (price outside zone)
   if (signal._staleConfirmed || signal._isReconfirm) {
     const live = signal.livePrice ?? signal.currentPrice ?? signal.price;
     const zone = buildEntryZone(signal);
@@ -210,15 +199,54 @@ export function formatSignalAlert(signal, symbol) {
   }
   if (!Number.isFinite(rr)) { try { rr = getSettings()?.minRR || 2.0; } catch { rr = 2.0; } }
   const { lines, prob } = sharedLines({ ...signal, symbol: sym, side, rr });
+  const grade = signal.grade || signal.score?.grade || signal.score?.label || '';
+  const alertType = signal.alertType && signal.alertType !== 'NO ALERT' ? signal.alertType : 'BUY SIGNAL';
   const isReconfirm = signal._staleConfirmed || signal._isReconfirm ? ' • STILL VALID — retest held' : '';
   let out = `<b>${emoji} ${sym} — ${dirLabel} SIGNAL • ${alertType} — ${prob}% Probability${isReconfirm}</b>\n\n` +
-    `<b>Status:</b> CONFIRMED • Grade ${grade}\n` +
+    `<b>Status:</b> ✅ CONFIRMED — ENTER NOW • Grade ${grade}\n` +
     `<b>Bias:</b> ${biasEmoji} ${signal.bias || side}\n` +
     lines.join('\n') + `\n` +
-    `<b>Reason:</b> ${signal.reason || signal.aiExplanation || '—'}\n\n` +
+    `<b>Reason:</b> ${signal.reason || signal.aiExplanation || '—'}\n` +
+    `\n<b>👉 ACTION: Place LIMIT at Entry. Do NOT market chase.</b>\n\n` +
     `<i>SMC Intelligence • ${new Date().toLocaleString()}</i>`;
   return out;
 }
 
+// ✅ NEW: INVALIDATED trade alert — so you don't enter a dead trade
+const _sentInvalidated = new Set();
+export async function sendInvalidatedAlert(signal) {
+  const sym = normalizeSymbol(signal.symbol);
+  const key = `${sym}-INVALIDATED-${signal.entry || ''}`;
+  if (_sentInvalidated.has(key)) return false;
+  _sentInvalidated.add(key);
+  const { lines, prob } = sharedLines({ ...signal, symbol: sym });
+  const msg = `<b>⛔ ${sym} — TRADE INVALIDATED — ${prob}% Probability</b>\n\n` +
+    `<b>Status:</b> INVALIDATED — DO NOT ENTER\n` +
+    lines.join('\n') + `\n` +
+    `<b>Reason:</b> ${signal.reason || signal.aiExplanation || 'Zone broken / thesis dead. Wait for next setup.'}\n\n` +
+    `<i>SMC Intelligence • ${new Date().toLocaleString()}</i>`;
+  return sendTelegram(msg);
+}
+
+// ✅ NEW: Single entry point for trade alerts — call this from server.js
+const _sentTrade = new Set();
+export async function sendTradeAlert(signal) {
+  const sym = normalizeSymbol(signal.symbol);
+  const status = String(signal.validatedStatus || signal.status || '').toUpperCase();
+  if (status === 'CONFIRMED') {
+    const key = `CONFIRMED:${sym}:${signal.entry}`;
+    if (_sentTrade.has(key)) return false;
+    const msg = formatSignalAlert(signal, sym);
+    if (!msg) return false;
+    const ok = await sendTelegram(msg);
+    if (ok) _sentTrade.add(key);
+    return ok;
+  }
+  if (status === 'INVALIDATED' && signal._movedToInvalidated) {
+    return sendInvalidatedAlert(signal);
+  }
+  return false; // TESTING / WAITING handled by formatWsAlert via checkAndAlert — no duplicate here
+}
+
 export const formatAlert = formatSignalAlert;
-export default { sendTelegram, formatSignalAlert, formatAlert, formatWsAlert, sendWsAlert, wsAlertKey, fmt, decimalsFor, calcProbability, buildEntryZone, normalizeSymbol, toSide };
+export default { sendTelegram, formatSignalAlert, formatAlert, formatWsAlert, sendWsAlert, wsAlertKey, sendTradeAlert, sendInvalidatedAlert, fmt, decimalsFor, calcProbability, buildEntryZone, normalizeSymbol, toSide };

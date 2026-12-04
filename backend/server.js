@@ -12,6 +12,7 @@ import tradeReviewRouter from './routes/tradeReview.js';
 import { getCandles } from './services/marketData.js';
 import { runSMCEngine } from './engine/index.js';
 import { checkAndAlert, calcProbability, buildEntryZone, stillValidCheck, normalizeSymbol } from './services/alerts.js';
+import { sendTradeAlert } from './services/telegram.js';
 import { addTrade } from './services/history.js';
 import { startPriceWS, onPriceTick } from './services/priceWS.js';
 import { getSettings } from './services/settings.js';
@@ -255,6 +256,8 @@ app.get('/api/scanner', async (req, res) => {
         const decidedRaw = await generateSignal(symbol, '1H', { priorConfirmed: lastConfirmed.get(symbol)?.signal || null, livePrice: livePrices.get(symbol), brokerPrice: brokerPrices.get(symbol) || null });
         const decided = await applyConfirmedMemory(symbol, normalizeSide(decidedRaw));
         results.push(decided);
+        // ✅ INTEGRATED: Scanner path also sends CONFIRMED / INVALIDATED trade alert — not just background scan
+        try { await sendTradeAlert({ ...decided, livePrice: livePrices.get(symbol) ?? decided.currentPrice, currentPrice: livePrices.get(symbol) ?? decided.currentPrice, price: livePrices.get(symbol) ?? decided.price, brokerPrice: brokerPrices.get(symbol) || null }); } catch (e) { console.error('[Telegram] scanner trade alert failed:', e.message); }
       } catch (e) {
         console.error(`Scanner ${symbol}:`, e.message);
         const prev = lastConfirmed.get(symbol);
@@ -281,6 +284,8 @@ app.get('/api/signal/:symbol', async (req, res) => {
     if (brokerPrice) brokerPrices.set(sym, brokerPrice);
     const signalRaw = await generateSignal(sym, '1H', { priorConfirmed: lastConfirmed.get(sym)?.signal || null, livePrice: livePrices.get(sym), brokerPrice });
     const signal = await applyConfirmedMemory(sym, normalizeSide({ ...signalRaw, brokerPrice: brokerPrice || signalRaw.brokerPrice || null }));
+    // ✅ INTEGRATED: Single-signal path also sends CONFIRMED / INVALIDATED — so manual refresh still alerts you
+    try { await sendTradeAlert({ ...signal, livePrice: livePrices.get(sym) ?? signal.currentPrice, currentPrice: livePrices.get(sym) ?? signal.currentPrice, price: livePrices.get(sym) ?? signal.price, brokerPrice: brokerPrice || null }); } catch (e) { console.error('[Telegram] single-signal trade alert failed:', e.message); }
     res.json(signal);
   } catch (e) { console.error('Signal error:', e.message); res.status(500).json({ error: e.message }); }
 });
@@ -308,7 +313,9 @@ app.get('/api/test-setup', async (req, res) => {
   try {
     const sampleEngine = { symbol: 'BTCUSD', timeframe: 'H1', status: 'CONFIRMED', validatedStatus: 'CONFIRMED', side: 'BUY', direction: 'BUY', bias: 'Bullish', alertType: 'BUY SIGNAL', price: 97350, entry: 97350, sl: 96800, tp1: 98500, tp2: 99200, rr: 2.1, score20: 16, score: { total: 16, label: 'High-quality setup', grade: 'A' }, grade: 'A', reason: 'Sample: Trend + BOS + OB + Displacement + Sweep Reversal.', activeZone: { id: 'SAMPLE', name: 'Sample OB', low: 97200, high: 97500 }, entryZone: { low: 97200, high: 97500, mid: 97350 }, probability: 62, id: `SAMPLE-${Date.now()}` };
     const alert = await checkAndAlert(sampleEngine, true);
-    res.json({ ok: !!alert?.telegramOk, message: alert?.telegramOk ? 'Sample sent to Telegram' : 'Telegram NOT sent: ' + (alert?.telegramError || 'check logs - token/chatId missing or bot not started'), alert });
+    // ✅ INTEGRATED: test-setup also proves the new CONFIRMED trade alert path
+    const tradeOk = await sendTradeAlert({ ...sampleEngine, livePrice: 97350, currentPrice: 97350, price: 97350 });
+    res.json({ ok: !!(alert?.telegramOk || tradeOk), message: (alert?.telegramOk || tradeOk) ? 'Sample sent to Telegram' : 'Telegram NOT sent: ' + (alert?.telegramError || 'check logs - token/chatId missing or bot not started'), alert, tradeAlertSent: tradeOk });
   } catch (e) { console.error('Test-setup error:', e.message); res.json({ ok: false, error: e.message }); }
 });
 const server = http.createServer(app);
@@ -341,6 +348,8 @@ async function runEngineFor(symbol, tf = '1H') {
     }
     const alert = await checkAndAlert({ ...decided, livePrice: live ?? decided.currentPrice, currentPrice: live ?? decided.currentPrice, price: live ?? decided.price, brokerPrice });
     if (alert) globalThis.__broadcastAlert(alert);
+    // ✅ INTEGRATED: CONFIRMED / INVALIDATED trade alert — separate from ZONE TESTED, so you never have to watch charts
+    try { await sendTradeAlert({ ...decided, livePrice: live ?? decided.currentPrice, currentPrice: live ?? decided.currentPrice, price: live ?? decided.price, brokerPrice }); } catch (e) { console.error('[Telegram] trade alert failed:', e.message); }
     const payload = JSON.stringify({ type: 'update', symbol, tf, price: decided.price, status: decided.status, validatedStatus: decided.validatedStatus, score: decided.score, score20: decided.score20, probability: decided.probability, entryZone: decided.entryZone, candle: candles[candles.length - 1], candles, engine: decided, alert: alert || null });
     for (const c of clients) if (c.ws.readyState === 1 && normalizeSymbol(c.symbol) === symbol) c.ws.send(payload);
   } catch (e) { console.error('Tick engine:', e.message); }
