@@ -46,7 +46,6 @@ function localFallbackSignal(sym, engine, currentPrice, dec, reason) {
     reason, aiExplanation: reason, reasoningFor: null, reasoningAgainst: null, missingConditions: [],
     smcEvidence: [], priceActionEvidence: [], entryModel: engine.entryModel || null, finalDecision: null, invalidation: null,
     reactionZones: engine.orderBlocks || [], activeZone: engine.activeZone || engine.orderBlocks?.[0] || null,
-    // ✅ FIX: These 3 fields are what the scanner table actually reads
     structure: engine.structure || null, structure1H: structureLabel(engine),
     liquidity: engine.liquidity || null, liquidityLabel: liquidityLabel(engine),
     zoneSource: engine.zoneSource || 'NONE',
@@ -60,6 +59,8 @@ function localFallbackSignal(sym, engine, currentPrice, dec, reason) {
 export async function generateSignal(symbol, tf = '1H', opts = {}) {
   const settings = getSettings();
   const sym = symbol.toUpperCase();
+  // ✅ SPLIT KEYS: server.js scanner passes geminiPurpose:'scanner', single signal passes 'signals'
+  const purpose = opts.geminiPurpose || opts.geminiKeyPurpose || 'scanner';
   const priorConfirmed = opts.priorConfirmed || null;
   const livePriceOverride = opts.livePrice != null ? Number(opts.livePrice) : null;
   const [m30, h1, h4, d1, w1] = await Promise.all([
@@ -83,13 +84,14 @@ export async function generateSignal(symbol, tf = '1H', opts = {}) {
   }
   let ai = null;
   try {
-    ai = await interpretWithGemini(engine, { settings, candles: { '30m': m30, '1H': h1, '4H': h4, '1D': d1, '1W': w1 }, livePrice: currentPrice, geminiKey: keyFor('signals'), geminiKeyPurpose: 'signals', priorConfirmed: priorConfirmed ? { symbol: priorConfirmed.symbol || sym, side: priorConfirmed.side || priorConfirmed.direction, direction: priorConfirmed.side || priorConfirmed.direction, entry: priorConfirmed.entry, sl: priorConfirmed.sl, tp1: priorConfirmed.tp1, tp2: priorConfirmed.tp2, rr: priorConfirmed.rr, score20: priorConfirmed.score20, entryModel: priorConfirmed.entryModel, activeZone: priorConfirmed.activeZone, invalidation: priorConfirmed.invalidation, confirmedAt: priorConfirmed.timestamp } : null });
+    // ✅ FIX: was hardcoded keyFor('signals') — scanner was eating the signals key. Now uses purpose.
+    ai = await interpretWithGemini(engine, { settings, candles: { '30m': m30, '1H': h1, '4H': h4, '1D': d1, '1W': w1 }, livePrice: currentPrice, geminiKey: keyFor(purpose), geminiKeyPurpose: purpose, priorConfirmed: priorConfirmed ? { symbol: priorConfirmed.symbol || sym, side: priorConfirmed.side || priorConfirmed.direction, direction: priorConfirmed.side || priorConfirmed.direction, entry: priorConfirmed.entry, sl: priorConfirmed.sl, tp1: priorConfirmed.tp1, tp2: priorConfirmed.tp2, rr: priorConfirmed.rr, score20: priorConfirmed.score20, entryModel: priorConfirmed.entryModel, activeZone: priorConfirmed.activeZone, invalidation: priorConfirmed.invalidation, confirmedAt: priorConfirmed.timestamp } : null });
   } catch (e) {
-    console.log(`Gemini call failed for ${sym}: ${e.message} — using local fallback`);
+    console.log(`Gemini call failed for ${sym} [${purpose}]: ${e.message} — using local fallback`);
     return localFallbackSignal(sym, engine, currentPrice, dec, `Gemini failed: ${e.message}. Prior ${priorConfirmed?.entry} moved to Previously Confirmed. Scanning for new setup.`);
   }
   if (!ai || ai.source === 'gemini-failed-hold' || (ai.geminiError && isQuotaError(ai.geminiError))) {
-    console.log(`All Gemini models exhausted for ${sym} — using local engine fallback`);
+    console.log(`All Gemini models exhausted for ${sym} [${purpose}] — using local engine fallback`);
     return localFallbackSignal(sym, engine, currentPrice, dec, `All Gemini models quota / overloaded (503/429): ${ai?.geminiError || '429/404/503'}. Using local SMC engine.`);
   }
   if (ai.entry != null && currentPrice) {
@@ -107,7 +109,6 @@ export async function generateSignal(symbol, tf = '1H', opts = {}) {
   const side = toSide(ai.side || ai.direction || ai.finalDecision);
   const direction = side;
   const confidence = Math.round(((ai.score20 ?? 0) / 20) * 100);
-  // ✅ FIX: Always carry engine fields, and normalize geminiSMC so frontend never sees empty
   const geminiSMC = {
     structure: ai.geminiSMC?.structure || ai.geminiSMC?.marketStructure || ai.geminiSMC?.trend || ai.structure || structureLabel(engine),
     liquiditySweep: ai.geminiSMC?.liquiditySweep || ai.geminiSMC?.sweep || ai.liquiditySweep || liquidityLabel(engine),
@@ -125,12 +126,10 @@ export async function generateSignal(symbol, tf = '1H', opts = {}) {
     reason: ai.aiExplanation || ai.reasoningFor || 'Gemini decided.', aiExplanation: ai.aiExplanation || '',
     reasoningFor: ai.reasoningFor || null, reasoningAgainst: ai.reasoningAgainst || null,
     smcEvidence: ai.smcEvidence || [], priceActionEvidence: ai.priceActionEvidence || [], missingConditions: ai.missingConditions || [],
-    // ✅ FIX: Fall back to engine entryModel / zone if Gemini returns null
     entryModel: ai.entryModel || engine.entryModel || null, finalDecision: ai.finalDecision || null, invalidation: ai.invalidation || ai.sl || null,
     reactionZones: ai.reactionZones?.length ? ai.reactionZones : (engine.orderBlocks || []),
     activeZone: ai.activeZone || engine.activeZone || engine.orderBlocks?.[0] || null,
     zoneSource: engine.zoneSource || 'NONE',
-    // ✅ FIX: Top-level fields frontend can read directly
     structure: engine.structure || null, structure1H: geminiSMC.structure,
     liquidity: engine.liquidity || null, liquidityLabel: geminiSMC.liquiditySweep,
     signalType: ai.signalType || null,
@@ -141,7 +140,6 @@ export async function generateSignal(symbol, tf = '1H', opts = {}) {
   };
   if (validatedStatus !== 'CONFIRMED' && validatedStatus !== 'TESTING') {
     signal.entry = null; signal.sl = null; signal.stopLoss = null; signal.tp1 = null; signal.takeProfit = null; signal.tp2 = null; signal.rr = 0; signal.lifecycle = 'LIVE';
-    // Keep entryModel / zone for display even when not CONFIRMED — that's what scanner shows
   }
   return signal;
 }
