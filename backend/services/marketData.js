@@ -1,9 +1,9 @@
 import axios from 'axios';
 
-// INTEGRATED v8: OANDA + Binance + Yahoo fallback
-// Forex/Gold -> OANDA spot (uses Render env: OANDA_API_KEY + OANDA_ACCOUNT_ID)
+// INTEGRATED v9: OANDA + Binance ONLY — NO YAHOO
+// Forex/Gold -> OANDA spot (Render env: OANDA_API_KEY + OANDA_ACCOUNT_ID)
 // Crypto -> Binance spot
-// Fallback -> Yahoo, so chart never goes blank
+// If both fail -> return last-good candles, never Yahoo
 
 const cache = new Map();
 const lastGood = new Map();
@@ -69,26 +69,20 @@ async function getOandaCandles(symbol, tf, outputsize) {
     if (!OANDA_TOKEN) console.log('OANDA: no OANDA_API_KEY set, skipping');
     return null;
   }
-
-  // ✅ FIX: OANDA max 500 per call - paginate backwards with `to` to get full outputsize (e.g. 2000 for backtest)
   let all = [];
   let to = null;
   let remaining = Math.min(outputsize, 5000);
-
   while (remaining > 0) {
     const count = Math.min(remaining, 500);
     const params = { granularity: toOandaGranularity(tf), count, price: 'M' };
     if (to) params.to = to;
-
     const res = await axios.get(`${OANDA_BASE}/v3/instruments/${instrument}/candles`, {
       params,
       headers: { Authorization: `Bearer ${OANDA_TOKEN}` },
       timeout: 10000,
     });
-
     const candles = res.data?.candles || [];
     if (!candles.length) break;
-
     const batch = candles
       .filter(c => c.complete !== false)
       .map(c => ({
@@ -99,20 +93,17 @@ async function getOandaCandles(symbol, tf, outputsize) {
         close: parseFloat(c.mid.c),
         volume: parseInt(c.volume || 0, 10),
       }));
-
     if (!batch.length) break;
     all = [...batch, ...all];
     remaining -= batch.length;
-    // Next page = everything BEFORE the oldest candle we just got
     to = new Date(batch[0].time).toISOString();
-    if (batch.length < count) break; // no more history available
+    if (batch.length < count) break;
   }
-
   if (!all.length) return null;
   return all.slice(-outputsize);
 }
 
-// ---- BINANCE (crypto only now) ----
+// ---- BINANCE (crypto only) ----
 const BINANCE_MAP = { BTCUSD: 'BTCUSDT', ETHUSD: 'ETHUSDT' };
 function toBinanceInterval(tf) {
   const t = normalizeTf(tf);
@@ -126,48 +117,6 @@ async function getBinanceCandles(symbol, tf, outputsize) {
   const data = res.data || [];
   if (!Array.isArray(data) || !data.length) return null;
   return data.map(c => ({ time: c[0], open: parseFloat(c[1]), high: parseFloat(c[2]), low: parseFloat(c[3]), close: parseFloat(c[4]), volume: parseFloat(c[5] || 0) }));
-}
-
-// ---- YAHOO (fallback only) ----
-function toYahooSymbol(symbol) {
-  const s = cleanSymbol(symbol);
-  const map = { USDJPY: 'USDJPY=X', XAGUSD: 'SI=F', XAUUSD: 'GC=F', EURUSD: 'EURUSD=X', GBPUSD: 'GBPUSD=X', BTCUSD: 'BTC-USD', ETHUSD: 'ETH-USD' };
-  return map[s] || `${s}=X`;
-}
-function toYahooInterval(tf) {
-  const t = normalizeTf(tf);
-  const map = { '1m': '1m', '5m': '5m', '15m': '15m', '30m': '30m', '1h': '60m', '2h': '60m', '3h': '60m', '4h': '60m', '1d': '1d', '1w': '1wk' };
-  return map[t] || '60m';
-}
-function aggregateCandles(candles, per) {
-  if (per <= 1 || !candles?.length) return candles;
-  const out = [];
-  for (let i = 0; i < candles.length; i += per) {
-    const chunk = candles.slice(i, i + per);
-    if (!chunk.length) continue;
-    out.push({ time: chunk[0].time, open: chunk[0].open, high: Math.max(...chunk.map(c => c.high)), low: Math.min(...chunk.map(c => c.low)), close: chunk[chunk.length - 1].close, volume: chunk.reduce((a, c) => a + (c.volume || 0), 0) });
-  }
-  return out;
-}
-async function getYahooCandles(symbol, tf, outputsize) {
-  const interval = toYahooInterval(tf);
-  const t = normalizeTf(tf);
-  const range = t === '1d' ? '6mo' : t === '1w' ? '2y' : '60d';
-  const res = await axios.get(`https://query1.finance.yahoo.com/v8/finance/chart/${toYahooSymbol(symbol)}`, { params: { interval, range }, timeout: 10000, headers: { 'User-Agent': 'Mozilla/5.0' } });
-  const result = res.data?.chart?.result?.[0];
-  const ts = result?.timestamp || [];
-  const q = result?.indicators?.quote?.[0];
-  if (!ts.length || !q) return null;
-  const out = [];
-  for (let i = 0; i < ts.length; i++) {
-    if (q.close[i] == null) continue;
-    out.push({ time: ts[i] * 1000, open: q.open[i], high: q.high[i], low: q.low[i], close: q.close[i], volume: q.volume[i] || 0 });
-  }
-  let aggregated = out;
-  if (t === '2h') aggregated = aggregateCandles(out, 2);
-  if (t === '3h') aggregated = aggregateCandles(out, 3);
-  if (t === '4h') aggregated = aggregateCandles(out, 4);
-  return aggregated.slice(-outputsize);
 }
 
 // ---- MAIN ----
@@ -187,9 +136,7 @@ export async function getCandles(symbol, tf = '30m', outputsize = 100) {
       // 2. Binance for Crypto
       const binance = await getBinanceCandles(symbol, tf, outputsize).catch(() => null);
       if (binance?.length) { cache.set(key, { time: Date.now(), data: binance }); lastGood.set(key, binance); return binance; }
-      // 3. Yahoo fallback
-      const yahoo = await getYahooCandles(symbol, tf, outputsize).catch((e) => { console.log(`Yahoo ${symbol} ${tf} failed:`, e.message); return null; });
-      if (yahoo?.length) { cache.set(key, { time: Date.now(), data: yahoo }); lastGood.set(key, yahoo); return yahoo; }
+      // 3. NO YAHOO — return last-good so chart never goes blank
       if (lastGood.has(key)) return lastGood.get(key);
       if (cached) return cached.data;
       return [];

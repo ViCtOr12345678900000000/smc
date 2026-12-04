@@ -19,20 +19,23 @@ function Badge({ children, tone }) {
 
 const ALLOWED = ['XAUUSD', 'BTCUSD', 'ETHUSD', 'EURUSD', 'GBPUSD', 'USDJPY'];
 const DECIMALS = { XAUUSD: 2, XAGUSD: 2, BTCUSD: 0, ETHUSD: 2, EURUSD: 5, GBPUSD: 5, USDJPY: 3 };
-const CACHE_KEY = 'smc-scanner-cache-v1';
+// ✅ INTEGRATED: v2 cache — old v1 cache stored '—' rows, this forces fresh data
+const CACHE_KEY = 'smc-scanner-cache-v2';
 
 function fmt(symbol, price) {
   if (price === null || price === undefined || isNaN(Number(price))) return '—';
   return Number(price).toFixed(DECIMALS[symbol] ?? 2);
 }
 
+// ✅ INTEGRATED: Fallback chain — geminiSMC -> engine liquidityLabel -> engine liquidity
 function shortLiquidity(d) {
   const smc = d.geminiSMC || {};
-  const swept = smc.liquiditySweep || smc.sweep || d.liquidity?.swept || '';
+  const swept = smc.liquiditySweep || smc.sweep || d.liquidityLabel || d.liquidity?.swept || d.liquidity?.sweep || '';
   if (/buy/i.test(swept)) return 'Buy Sweep';
   if (/sell/i.test(swept)) return 'Sell Sweep';
   if (smc.sweepReversal?.isReversal) return smc.sweepReversal.type;
-  if (swept) return swept;
+  if (d.liquidity?.sweepReversal?.isReversal) return d.liquidity.sweepReversal.type;
+  if (swept && swept !== '—') return swept;
   return '—';
 }
 
@@ -54,26 +57,25 @@ function lifecycleOf(d) {
   return 'LIVE';
 }
 
+// ✅ INTEGRATED: Full fallback chain so columns never show '—' when engine has data
 function mapRow(d) {
   const mtf = d.geminiMTF || d.mtf || {};
   const smc = d.geminiSMC || {};
   const biasRaw = d.bias || d.htfBias || mtf['4H']?.direction || mtf['4H']?.trend || mtf['1H']?.direction || mtf.trend || d.direction || 'Neutral';
   const side = signalSideFrom(d);
   const direction = side === 'LONG' ? 'BUY' : side === 'SHORT' ? 'SELL' : d.direction;
+  const structure1H = smc.structure || smc.marketStructure || smc.trend || d.structure1H || d.structure?.type || d.structure?.label || d.engine?.structure?.type || '—';
+  const zoneObj = d.activeZone || d.engine?.activeZone || d.reactionZones?.[0] || null;
   return {
     symbol: d.symbol,
     price: d.price ?? d.currentPrice,
     side,
     direction,
     bias4H: /bull/i.test(biasRaw) ? 'UPTREND' : /bear/i.test(biasRaw) ? 'DOWNTREND' : 'NEUTRAL',
-    structure1H: smc.structure || smc.marketStructure || smc.trend || d.structure?.type || '—',
+    structure1H,
     liquidity: shortLiquidity(d),
-    liquidityFull: smc.liquiditySweep || smc.sweep || d.liquidity?.swept || '—',
-    zone: d.activeZone
-      ? `${d.activeZone.name || d.activeZone.type || 'Zone'}${d.activeZone.id ? ` (${d.activeZone.id})` : ''}`
-      : d.reactionZones?.[0]
-        ? (d.reactionZones[0].name || d.reactionZones[0].type || '—')
-        : '—',
+    liquidityFull: smc.liquiditySweep || smc.sweep || d.liquidityLabel || d.liquidity?.swept || '—',
+    zone: zoneObj ? `${zoneObj.name || zoneObj.type || 'Zone'}${zoneObj.id ? ` (${zoneObj.id})` : ''}` : '—',
     confirm: d.validatedStatus || d.status,
     status: d.validatedStatus || d.status,
     lifecycle: lifecycleOf(d),
@@ -85,7 +87,7 @@ function mapRow(d) {
     score: d.score20 ?? d.score?.total ?? 0,
     scoreLabel: d.finalDecision || d.score?.label || 'Avoid',
     grade: d.grade || d.score?.grade || 'C',
-    entryModel: d.entryModel || d.entry_model || '—',
+    entryModel: d.entryModel || d.entry_model || d.engine?.entryModel || '—',
     entryTf: d.entryTf || d.tf || '1H',
     alertType: d.alertType || 'NO ALERT',
     alertReason: d.alertReason || '',
@@ -164,6 +166,8 @@ export default function Scanner({ onSelect, selected }) {
 
   useEffect(() => {
     mountedRef.current = true;
+    // Clear old v1 cache on first load so stale '—' rows never come back
+    try { localStorage.removeItem('smc-scanner-cache-v1'); } catch {}
     fetch(`${API}/api/scanner/last`)
       .then(r => r.json())
       .then(d => {
