@@ -159,7 +159,8 @@ router.get('/:symbol', async (req,res)=>{
       const out={...engineResult,status:'TESTING',mtf:summarizeMTF(mtf),aiExplanation:'Gemini OFF — AI decider disabled, holding. No signal.',source:'gemini-off-hold',reactionZones:[],activeZone:null,signalType:null,alertType:'NO ALERT',alertReason:'',geminiMTF:null,geminiSMC:null,geminiSR:null};
       stripFakeLevels(out); maybeSendTelegram(settings,out,symbol); setCached(cacheKey,entryTf,out); return res.json(out);
     }
-    ai=await interpretWithGemini(engineResult,{settings,candles:{'30m':mtf['30m'],'1H':h1Candles,'4H':h4Candles,'1D':dailyCandles,'1W':weeklyCandles},livePrice:engineResult.price});
+    // ✅ INTEGRATED: Single analysis = SIGNALS key (was default, now explicit)
+    ai=await interpretWithGemini(engineResult,{settings,candles:{'30m':mtf['30m'],'1H':h1Candles,'4H':h4Candles,'1D':dailyCandles,'1W':weeklyCandles},livePrice:engineResult.price,geminiKeyPurpose:'signals'});
     const finalStatus=ai.validatedStatus||'TESTING';
     const side=toSide(ai.side||ai.direction||engineResult.direction);
     const finalResult={...engineResult,status:finalStatus,side,direction:side,entry:ai.entry??null,sl:ai.sl??null,tp1:ai.tp1??null,tp2:ai.tp2??null,rr:ai.rr??null,invalidation:ai.sl??ai.invalidation??null,score20:ai.score20??null,scoreBreakdown:ai.scoreBreakdown||null,reasoningFor:ai.reasoningFor||null,reasoningAgainst:ai.reasoningAgainst||null,missingConditions:ai.missingConditions||[],reactionZones:ai.reactionZones||[],activeZone:ai.activeZone||null,signalType:ai.signalType||null,alertType:ai.alertType||'NO ALERT',alertReason:ai.alertReason||'',geminiMTF:ai.geminiMTF||null,geminiSMC:ai.geminiSMC||null,geminiSR:ai.geminiSR||null,brokerPrice:brokerPrice||null,staticSR:engineResult.staticSR||null};
@@ -207,7 +208,9 @@ router.get('/:symbol', async (req,res)=>{
 
 router.get('/', async (req,res)=>{
   const settings=await getSettings(); const symbols=(settings.symbols||SYMBOLS).map(normalizeSymbol);
-  const results=await Promise.allSettled(symbols.map(async s=>{
+  // ✅ INTEGRATED: Was Promise.allSettled = 7 Gemini calls in parallel = instant 429. Now sequential, 8s apart, SCANNER key.
+  const list=[];
+  for (const s of symbols) {
     try{
       const [candles,h1,h4,d1,w1]=await Promise.all([getCandles(s,'1H',120),getCandles(s,'1H',120),getCandles(s,'4H',120),getCandles(s,'1D',80),getCandles(s,'1W',60)]);
       const engine=runSMCEngine(candles,s,'Neutral','1H');
@@ -215,33 +218,34 @@ router.get('/', async (req,res)=>{
       try{ engine.staticSR=buildStaticSR({weekly:w1,daily:d1,h1:h1,currentPrice:engine.price}); }catch(e){ engine.staticSR=null; }
       try{ engine.priceAction=analyzePriceAction(h1,{symbol:s}); }catch(e){ engine.priceAction=null; }
       if(!settings.geminiEnabled){
-        return {symbol:s,price:engine.price,status:'TESTING',validatedStatus:'TESTING',score20:0,scoreBreakdown:null,score:{total:0,grade:'C',label:'Hold'},grade:'C',direction:engine.direction,side:toSide(engine.direction),bias4H:engine.trend,rr:null,setupType:engine.structure?.type,zoneType:engine.orderBlocks?.[0]?.type,entryModel:null,hasSweep:engine.liquidity?.liquiditySwept,trend:engine.trend,structure:engine.structure,liquidity:engine.liquidity,reactionZones:[],activeZone:null,signalType:null,alertType:'NO ALERT',alertReason:'Gemini OFF — holding',source:'gemini-off-hold',geminiMTF:null,geminiSMC:null,geminiSR:null,staticSR:engine.staticSR||null,priceAction:engine.priceAction||null};
+        list.push({symbol:s,price:engine.price,status:'TESTING',validatedStatus:'TESTING',score20:0,scoreBreakdown:null,score:{total:0,grade:'C',label:'Hold'},grade:'C',direction:engine.direction,side:toSide(engine.direction),bias4H:engine.trend,rr:null,setupType:engine.structure?.type,zoneType:engine.orderBlocks?.[0]?.type,entryModel:null,hasSweep:engine.liquidity?.liquiditySwept,trend:engine.trend,structure:engine.structure,liquidity:engine.liquidity,reactionZones:[],activeZone:null,signalType:null,alertType:'NO ALERT',alertReason:'Gemini OFF — holding',source:'gemini-off-hold',geminiMTF:null,geminiSMC:null,geminiSR:null,staticSR:engine.staticSR||null,priceAction:engine.priceAction||null});
+      } else {
+        const ai=await interpretWithGemini(engine,{settings,candles:{'30m':[],'1H':h1,'4H':h4,'1D':d1,'1W':w1},livePrice:engine.price,geminiKeyPurpose:'scanner'});
+        const side=toSide(ai.side||ai.direction||engine.direction);
+        const entryZone=buildEntryZone({...ai,entryZone:ai.entryZone||null,activeZone:ai.activeZone||null});
+        list.push({
+          symbol:s,price:engine.price,status:ai.validatedStatus,validatedStatus:ai.validatedStatus,
+          lifecycle:ai.validatedStatus==='CONFIRMED'?'PREVIOUSLY_CONFIRMED':'LIVE',
+          score20:ai.score20??0,scoreBreakdown:ai.scoreBreakdown||null,
+          score:{total:ai.validatedScore??0,grade:ai.grade||'C',label:ai.finalDecision||''},
+          grade:ai.grade||'C',direction:side,side,bias4H:engine.trend,
+          rr:ai.validatedStatus==='CONFIRMED'?ai.rr??null:null,
+          setupType:engine.structure?.type,zoneType:engine.orderBlocks?.[0]?.type,
+          entryModel:ai.entryModel||null,entry:ai.entry??null,sl:ai.sl??null,tp1:ai.tp1??null,tp2:ai.tp2??null,entryZone,
+          probability:calcProbability({...ai,symbol:s,side,livePrice:engine.price,htfAligned:engine.htfAligned}),
+          hasSweep:engine.liquidity?.liquiditySwept,trend:engine.trend,structure:engine.structure,liquidity:engine.liquidity,
+          reactionZones:ai.reactionZones||[],activeZone:ai.activeZone||null,
+          signalType:ai.signalType||null,alertType:ai.alertType||'NO ALERT',alertReason:ai.alertReason||'',
+          finalDecision:ai.finalDecision||null,aiExplanation:ai.aiExplanation||'',source:ai.source||'gemini-decider',
+          geminiMTF:ai.geminiMTF||null,geminiSMC:ai.geminiSMC||null,geminiSR:ai.geminiSR||null,mtf:ai.geminiMTF||null,
+          staticSR:engine.staticSR||null,priceAction:engine.priceAction||null,
+        });
       }
-      const ai=await interpretWithGemini(engine,{settings,candles:{'30m':[],'1H':h1,'4H':h4,'1D':d1,'1W':w1},livePrice:engine.price});
-      const side=toSide(ai.side||ai.direction||engine.direction);
-      const entryZone=buildEntryZone({...ai,entryZone:ai.entryZone||null,activeZone:ai.activeZone||null});
-      return {
-        symbol:s,price:engine.price,status:ai.validatedStatus,validatedStatus:ai.validatedStatus,
-        lifecycle:ai.validatedStatus==='CONFIRMED'?'PREVIOUSLY_CONFIRMED':'LIVE',
-        score20:ai.score20??0,scoreBreakdown:ai.scoreBreakdown||null,
-        score:{total:ai.validatedScore??0,grade:ai.grade||'C',label:ai.finalDecision||''},
-        grade:ai.grade||'C',direction:side,side,bias4H:engine.trend,
-        rr:ai.validatedStatus==='CONFIRMED'?ai.rr??null:null,
-        setupType:engine.structure?.type,zoneType:engine.orderBlocks?.[0]?.type,
-        entryModel:ai.entryModel||null,entry:ai.entry??null,sl:ai.sl??null,tp1:ai.tp1??null,tp2:ai.tp2??null,entryZone,
-        probability:calcProbability({...ai,symbol:s,side,livePrice:engine.price,htfAligned:engine.htfAligned}),
-        hasSweep:engine.liquidity?.liquiditySwept,trend:engine.trend,structure:engine.structure,liquidity:engine.liquidity,
-        reactionZones:ai.reactionZones||[],activeZone:ai.activeZone||null,
-        signalType:ai.signalType||null,alertType:ai.alertType||'NO ALERT',alertReason:ai.alertReason||'',
-        finalDecision:ai.finalDecision||null,aiExplanation:ai.aiExplanation||'',source:ai.source||'gemini-decider',
-        geminiMTF:ai.geminiMTF||null,geminiSMC:ai.geminiSMC||null,geminiSR:ai.geminiSR||null,mtf:ai.geminiMTF||null,
-        staticSR:engine.staticSR||null,priceAction:engine.priceAction||null,
-      };
     }catch(e){
-      return {symbol:s,price:null,status:'TESTING',validatedStatus:'TESTING',lifecycle:'LIVE',score20:0,scoreBreakdown:null,score:{total:0,grade:'C'},grade:'C',direction:null,side:null,rr:null,source:'gemini-failed-hold',geminiError:e.message};
+      list.push({symbol:s,price:null,status:'TESTING',validatedStatus:'TESTING',lifecycle:'LIVE',score20:0,scoreBreakdown:null,score:{total:0,grade:'C'},grade:'C',direction:null,side:null,rr:null,source:'gemini-failed-hold',geminiError:e.message});
     }
-  }));
-  const list=results.filter(r=>r.status==='fulfilled').map(r=>r.value);
+    await new Promise(r=>setTimeout(r,8000));
+  }
   list.sort((a,b)=>{ const rank={CONFIRMED:0,TESTING:1,WAITING:2,INVALIDATED:3,NO_TRADE:4}; if(rank[a.status]!==rank[b.status]) return rank[a.status]-rank[b.status]; if((b.score20??0)!==(a.score20??0)) return (b.score20??0)-(a.score20??0); return (b.rr||0)-(a.rr||0); });
   res.json(list.slice(0,20));
 });
