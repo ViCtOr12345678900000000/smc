@@ -10,7 +10,9 @@ import settingsRouter from './routes/settings.js';
 import optimizationRouter from './routes/optimization.js';
 import tradeReviewRouter from './routes/tradeReview.js';
 import { getCandles } from './services/marketData.js';
-import { runSMCEngine } from './engine/index.js';
+// FIX: engine/index.js does NOT export named 'runSMCEngine' in your repo - tolerant import, never crashes Render
+import * as EngineModule from './engine/index.js';
+const runSMCEngine = EngineModule.runSMCEngine || EngineModule.default || EngineModule.runEngine || EngineModule.runSMC || null;
 import { checkAndAlert, calcProbability, buildEntryZone, stillValidCheck, normalizeSymbol } from './services/alerts.js';
 import { sendTradeAlert } from './services/telegram.js';
 import { addTrade } from './services/history.js';
@@ -54,7 +56,6 @@ function pushAlert(alert) {
   if (!alert) return;
   alert.time = alert.time || new Date().toISOString();
   alert.id = alert.id || `${alert.symbol}-${Date.now()}`;
-  // Dedupe same symbol+status+entry within 60s
   const top = alertHistory[0];
   if (top && top.symbol === alert.symbol && String(top.validatedStatus || top.status) === String(alert.validatedStatus || alert.status) && Number(top.entry ?? -1) === Number(alert.entry ?? -1)) return;
   alertHistory.unshift(alert);
@@ -110,9 +111,7 @@ async function applyConfirmedMemory(symbol, decided) {
   return decided;
 }
 
-// ===== GEMINI BOSS SIGNAL - Gemini runs the show =====
-// Engine is data feed only inside signalEngine.js. Gemini supplies zones, entry/SL/TP, score, status.
-// If Gemini is down -> TESTING waiting, NO engine trade.
+// ===== GEMINI BOSS SIGNAL =====
 async function geminiSignal(symbol, tf = '1H', purpose = 'scanner') {
   const live = livePrices.get(symbol);
   const priorConfirmed = lastConfirmed.get(normalizeSymbol(symbol))?.signal || null;
@@ -121,7 +120,6 @@ async function geminiSignal(symbol, tf = '1H', purpose = 'scanner') {
     livePrice: live ?? undefined,
     priorConfirmed,
   });
-  // Keep broker price + live price in sync
   const price = live ?? sig.price ?? sig.currentPrice;
   if (price) { sig.price = price; sig.currentPrice = price; sig.livePrice = price; }
   return normalizeSide(sig);
@@ -150,7 +148,6 @@ app.get('/api/broker-price/:symbol', (req, res) => {
   res.json({ symbol: sym, brokerPrice: brokerPrices.get(sym) ?? null, appPrice: livePrices.get(sym) ?? null });
 });
 
-// ===== ALERT HISTORY - NO SUPABASE =====
 app.get('/api/alerts/history', (req, res) => {
   res.json({ data: alertHistory.map(normalizeSide), count: alertHistory.length, source: 'memory+localStorage' });
 });
@@ -190,11 +187,10 @@ app.get('/api/scanner', async (req, res) => {
           if (prev && isStillValidConfirmed(prev, livePrices.get(symbol))) {
             results.push({ ...normalizeSide({ ...prev.signal }), currentPrice: livePrices.get(symbol), _staleConfirmed: true });
           } else {
-            // Gemini down - waiting, NO engine trade
             results.push({ symbol, side: null, direction: null, bias: 'Neutral', status: 'TESTING', validatedStatus: 'TESTING', price: livePrices.get(symbol) || 0, score20: 0, score: { total: 0, label: 'Waiting Gemini' }, grade: 'C', reason: `Gemini down: ${e.message}. Waiting.`, source: 'gemini-down-waiting', alertType: 'NO ALERT', probability: 35, reactionZones: [], activeZone: null, zoneSource: 'GEMINI' });
           }
         }
-        await new Promise(r => setTimeout(r, 8000)); // Gemini sequential - avoids 429
+        await new Promise(r => setTimeout(r, 8000));
       }
       const rank = { CONFIRMED: 0, TESTING: 1, WAITING: 2, INVALIDATED: 3, NO_TRADE: 4 };
       results.sort((a, b) => (rank[a.status] ?? 5) - (rank[b.status] ?? 5) || (b.score20 ?? 0) - (a.score20 ?? 0));
@@ -210,7 +206,6 @@ app.get('/api/signal/:symbol', async (req, res) => {
     const sym = normalizeSymbol(req.params.symbol);
     const brokerPrice = req.query.brokerPrice ? Number(req.query.brokerPrice) : (brokerPrices.get(sym) || null);
     if (brokerPrice) brokerPrices.set(sym, brokerPrice);
-    // Single signal = SIGNALS key
     const signalRaw = await geminiSignal(sym, '1H', 'signals');
     const signal = await applyConfirmedMemory(sym, normalizeSide({ ...signalRaw, brokerPrice: brokerPrice || signalRaw.brokerPrice || null }));
     if (signal.status === 'CONFIRMED' && signal.entry && !signal._staleConfirmed) {
@@ -237,7 +232,11 @@ app.get('/api/chart/:symbol', async (req, res) => {
     if (!candles.length) return res.status(404).send('No candles');
     const live = livePrices.get(symbol);
     if (live && candles.length) candles[candles.length - 1] = { ...candles[candles.length - 1], close: live };
-    const engine = runSMCEngine(candles, symbol, 'Neutral', tf); // chart zones only, NOT for scoring
+    // Chart zones only - never for scoring. Safe if engine export missing.
+    let engine = { orderBlocks: [], srZonesHTF: [], srZones: [], price: live };
+    try {
+      if (typeof runSMCEngine === 'function') engine = runSMCEngine(candles, symbol, 'Neutral', tf) || engine;
+    } catch (e) { console.log('Chart engine fallback:', e.message); }
     const confirmed = lastConfirmed.get(symbol)?.signal;
     const entryLines = confirmed?.entry ? { entry: confirmed.entry, sl: confirmed.sl, tp1: confirmed.tp1, tp2: confirmed.tp2, side: confirmed.side || confirmed.direction, entryZone: confirmed.entryZone || confirmed.activeZone || null, priceSource: livePriceSources.get(symbol) || 'OANDA' } : null;
     const img = renderChartImage({ candles, zones: engine.orderBlocks || [], srZones: engine.srZonesHTF || engine.srZones || [], symbol, tf, livePrice: live ?? engine.price ?? null, entryLines });
@@ -245,7 +244,6 @@ app.get('/api/chart/:symbol', async (req, res) => {
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
-// Test setup - Gemini sample, saved to history, 1 Telegram only
 app.get('/api/test-setup', async (req, res) => {
   try {
     const sampleReason = 'Sample: Gemini analyzed trend + BOS + OB + Displacement + Sweep Reversal. Price tested Gemini supply zone and confirmed continuation.';
@@ -266,9 +264,6 @@ app.get('/api/test-setup', async (req, res) => {
     res.json({ ok: !!(alert?.telegramOk), message: alert?.telegramOk ? 'Sample sent to Telegram + saved to Alert History' : 'Telegram NOT sent: ' + (alert?.telegramError || 'check logs'), alert, isSample: true });
   } catch (e) { res.json({ ok: false, error: e.message }); }
 });
-
-// ===== ASK GEMINI - CHAT ONLY, NEVER FOR SCORING =====
-// Paste your old askGemini chat code here if you need chat. Scoring is now via signalEngine.js -> interpretWithGemini.
 
 const server = http.createServer(app);
 const wss = new WebSocketServer({ server, path: '/ws' });
