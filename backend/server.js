@@ -45,12 +45,12 @@ app.use(express.json({ limit: '10mb' }));
 app.get('/', (req, res) => res.json({ status: 'ok', service: 'smc-backend', time: new Date().toISOString() }));
 // ✅ INTEGRATED: Health now shows OANDA vs Binance fallback — so you can see in Render if OANDA died
 app.get('/health', (req, res) => {
-  try { res.json({ status: 'ok', model: 'gemini-3.5-flash-lite', time: new Date().toISOString(), priceFeed: getPriceFeedHealth() }); }
-  catch { res.json({ status: 'ok', model: 'gemini-3.5-flash-lite', time: new Date().toISOString() }); }
+  try { res.json({ status: 'ok', model: 'gemini-multi-fallback', time: new Date().toISOString(), priceFeed: getPriceFeedHealth() }); }
+  catch { res.json({ status: 'ok', model: 'gemini-multi-fallback', time: new Date().toISOString() }); }
 });
 app.get('/api/health', (req, res) => {
-  try { res.json({ status: 'ok', model: 'gemini-3.5-flash-lite', time: new Date().toISOString(), priceFeed: getPriceFeedHealth() }); }
-  catch { res.json({ status: 'ok', model: 'gemini-3.5-flash-lite', time: new Date().toISOString() }); }
+  try { res.json({ status: 'ok', model: 'gemini-multi-fallback', time: new Date().toISOString(), priceFeed: getPriceFeedHealth() }); }
+  catch { res.json({ status: 'ok', model: 'gemini-multi-fallback', time: new Date().toISOString() }); }
 });
 
 function keyFor(purpose) {
@@ -79,49 +79,65 @@ function normalizeSide(d) {
   return d;
 }
 const brokerPrices = new Map();
-const ASK_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.6-flash', 'gemini-3.8-flash'];
+// ✅ INTEGRATED: 503 HIGH DEMAND FIX — 7 models across different capacity pools + retry
+// BEFORE: only 3.5-lite / 3.6 / 3.8, 1 try each — one Google spike = all 6 symbols 0/20.
+// NOW: 2.5-lite / 2.5 / 2.0 are on different pools, usually alive when 3.x is down.
+// Retry only 503/429/500, 3 tries per model, 2s -> 4s backoff.
+const ASK_MODELS = [
+  'gemini-2.5-flash-lite',
+  'gemini-2.5-flash',
+  'gemini-2.0-flash',
+  'gemini-3.5-flash-lite',
+  'gemini-3.6-flash',
+  'gemini-1.5-flash',
+  'gemini-1.5-flash-8b',
+];
 async function askGemini(systemPrompt, userPrompt, purpose = 'signals') {
   const key = keyFor(purpose);
   if (!key) throw new Error(`GEMINI key missing for ${purpose}`);
   const errors = [];
   for (const model of ASK_MODELS) {
-    try {
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
-      const supportsThinking = !String(model).toLowerCase().includes('3.8');
-      const buildBody = (withThinking) => ({
-        system_instruction: { parts: [{ text: systemPrompt }] },
-        contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
-        generationConfig: withThinking
-          ? { responseMimeType: 'application/json', thinkingConfig: { thinkingLevel: 'MINIMAL' } }
-          : { responseMimeType: 'application/json' },
-      });
-      let res = await fetch(`${url}?key=${key}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(buildBody(supportsThinking)),
-      });
-      if (!res.ok) {
-        const errText = (await res.text()).slice(0, 300);
-        const isThinkingErr = errText.toLowerCase().includes('thinking level') || errText.toLowerCase().includes('thinkingconfig');
-        if (isThinkingErr && supportsThinking) {
-          res = await fetch(`${url}?key=${key}`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(buildBody(false)),
-          });
-          if (!res.ok) throw new Error(`Gemini ${res.status} [${model}]: ${(await res.text()).slice(0, 300)}`);
-        } else {
-          throw new Error(`Gemini ${res.status} [${model}]: ${errText}`);
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
+        const supportsThinking = !String(model).toLowerCase().includes('3.8') && !String(model).toLowerCase().includes('1.5') && !String(model).toLowerCase().includes('2.0');
+        const buildBody = (withThinking) => ({
+          system_instruction: { parts: [{ text: systemPrompt }] },
+          contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
+          generationConfig: withThinking
+            ? { responseMimeType: 'application/json', thinkingConfig: { thinkingLevel: 'MINIMAL' } }
+            : { responseMimeType: 'application/json' },
+        });
+        let res = await fetch(`${url}?key=${key}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(buildBody(supportsThinking)),
+        });
+        if (!res.ok) {
+          const errText = (await res.text()).slice(0, 300);
+          const isThinkingErr = errText.toLowerCase().includes('thinking level') || errText.toLowerCase().includes('thinkingconfig');
+          if (isThinkingErr && supportsThinking) {
+            res = await fetch(`${url}?key=${key}`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(buildBody(false)),
+            });
+            if (!res.ok) throw new Error(`Gemini ${res.status} [${model}]: ${(await res.text()).slice(0, 300)}`);
+          } else {
+            throw new Error(`Gemini ${res.status} [${model}]: ${errText}`);
+          }
         }
+        const data = await res.json();
+        const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+        if (!text) throw new Error(`No text [${model}]`);
+        return { text, model };
+      } catch (e) {
+        errors.push(e.message);
+        console.log(`Ask-Gemini [${purpose}] ${model} attempt ${attempt + 1} failed: ${e.message.slice(0, 150)}`);
+        const isRetryable = e.message.includes('503') || e.message.includes('429') || e.message.includes('500');
+        if (!isRetryable) break;
+        if (attempt < 2) await new Promise(r => setTimeout(r, 2000 * (attempt + 1)));
       }
-      const data = await res.json();
-      const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
-      if (!text) throw new Error(`No text [${model}]`);
-      return { text, model };
-    } catch (e) {
-      errors.push(e.message);
-      console.log(`Ask-Gemini [${purpose}] ${model} failed: ${e.message.slice(0, 150)}`);
-      continue;
     }
   }
   throw new Error(`All Ask-Gemini models failed [${purpose}]: ${errors.join(' | ')}`);
@@ -218,7 +234,7 @@ app.post('/api/ask-gemini', async (req, res) => {
     const end = clean.lastIndexOf('}');
     if (start === -1 || end === -1) throw new Error('Ask-Gemini returned no JSON');
     const parsed = JSON.parse(clean.slice(start, end + 1).replace(/,(\s*[}\]])/g, '$1'));
-    res.json({ ...parsed, model, source: 'ask-gemini-3x' });
+    res.json({ ...parsed, model, source: 'ask-gemini-multi' });
   } catch (e) { console.error('Ask-Gemini error:', e.message); res.status(500).json({ error: e.message }); }
 });
 app.get('/api/alerts/history', async (req, res) => {
