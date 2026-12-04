@@ -1,12 +1,11 @@
 // backend/services/gemini.js
-// INTEGRATED: NEW PROMPT v2 — ADVANCED INTEGRATED SMC + PRICE ACTION ENGINE
-// + App constraints: MIN TF 30m (NEVER 5m/15m), minRR 2.0, minScore20 15, LOCKED ZONE 4H
-// + Transport: REST fetch + multi-model fallback. No SDK.
-// + Gemini SEES chart: every call re-renders fresh JPEG from live candles + live price.
+// INTEGRATED v3 — YOUR v2 PROMPT + STATIC S/R ONLY + OB + Volume/Session/ATR
+// MIN TF 30m (NEVER 5m/15m), minRR 2.0, minScore20 15, LOCKED ZONE 4H
+// Transport: REST fetch + multi-model fallback. No SDK.
+// Gemini SEES chart: every call re-renders fresh JPEG from live candles + live price.
 // Fallback: gemini-3.5-flash-lite -> gemini-3.6-flash -> gemini-3.8-flash
-// If one is 429 / 404 / quota, next lifts the weight. If all fail, return gemini-failed-hold.
 // SPLIT KEYS: decider/signals = GEMINI_API_KEY_SIGNALS, scanner/chart = GEMINI_API_KEY_SCANNER
-// INTEGRATED 2026-12-04: 4 Engine Advisors (PriceAction / ReactionZone / Regime / Breakout) via slimHints + ENGINE ADVISORS prompt block. Gemini still decides.
+// INTEGRATED 2026-12-04: 4 Engine Advisors + STATIC S/R via slimHints + ENGINE ADVISORS prompt block. Gemini still decides.
 
 import { renderChartImage } from './chartImage.js';
 
@@ -45,7 +44,6 @@ function safeParseGeminiJSON(rawText) {
 }
 
 // SINGLE RULE FOR DIRECTION — same rule as signalEngine.js / server.js / App.jsx / Scanner.jsx / Tracker / History
-// side: BUY/SELL is the truth. direction: Bullish/Bearish is only bias for display.
 function toSide(v) {
   const s = String(v || '').toLowerCase();
   if (s.includes('buy') || s.includes('bull') || s.includes('long')) return 'BUY';
@@ -53,7 +51,6 @@ function toSide(v) {
   return null;
 }
 
-// ===== CHANGED: now takes apiKey as 5th arg, never reads GEMINI_API_KEY directly =====
 async function callGemini(systemPrompt, userPrompt, chartB64 = null, model = GEMINI_MODELS[0], apiKey = null) {
   const key = apiKey || keyFor('signals');
   if (!key) throw new Error('GEMINI_API_KEY missing in env — add GEMINI_API_KEY_SIGNALS / GEMINI_API_KEY_SCANNER in Render > Environment');
@@ -103,8 +100,8 @@ async function callGemini(systemPrompt, userPrompt, chartB64 = null, model = GEM
 }
 
 // ============================================================================
-// NEW PROMPT v2 — ADVANCED INTEGRATED SMC & PRICE ACTION TRADING INTELLIGENCE ENGINE
-// App overrides appended at end (§15) — they WIN over §2 if they conflict.
+// PROMPT v3 — YOUR v2 + STATIC S/R ONLY + OB RULE
+// App overrides §15 WIN over §2 if they conflict.
 // ============================================================================
 const SYSTEM_PROMPT = `ADVANCED INTEGRATED SMC & PRICE ACTION TRADING INTELLIGENCE ENGINE
 
@@ -126,10 +123,10 @@ See §15 for APP OVERRIDE on timeframes — 30M is the minimum, 5M/15M are FORBI
 3. SMART MONEY CONCEPTS ENGINE
 A. Market Structure: HH/HL/LH/LL, BOS, CHOCH, MSS. Distinguish meaningful structural breaks from minor internal movements. A wick through a previous high/low does NOT automatically constitute a valid structural break. Require decisive CLOSE + displacement + follow-through.
 B. Liquidity Analysis: BSL, SSL, equal highs/lows, PDH/PDL, PWH/PWL, PMH/PML, major swing highs/lows, internal/external liquidity, sweeps/stop hunts. Distinguish a liquidity sweep + rejection vs genuine breakout + acceptance.
-C. Order Blocks: Bullish/Bearish, fresh/mitigated/invalidated. Only meaningful OBs associated with displacement or significant structural movement. Track boundaries, midpoint, TF of origin, current status. Do NOT classify every opposing candle as an OB.
+C. Order Blocks: Bullish/Bearish, fresh/mitigated/invalidated. Only meaningful OBs associated with displacement or significant structural movement. Track boundaries, midpoint, TF of origin, current status. Do NOT classify every opposing candle as an OB. If engine provides an OB with low/high, you MUST keep it. If you see a clear OB on the chart image that engine missed, add it with low/high from the chart. Never return zero OBs when chart shows a clear OB.
 D. Breaker Blocks: Failed OB that flips role after invalidation + structural shift. Require evidence of failed zone + reclaim/breakdown + follow-through.
 E. Fair Value Gaps: Bullish/Bearish, Inverse, partially/fully mitigated. Track boundaries + mitigation status. Not every imbalance is a valid entry.
-F. Displacement: Candle body size, range expansion, closing position, consecutive directional candles, structural breaks, imbalance creation. Distinguish genuine displacement from ordinary volatility.
+F. Displacement: Candle body size, range expansion, closing position, consecutive directional candles, structural breaks, imbalance creation. Distinguish genuine displacement from ordinary volatility. Displacement without volume confirmation (>=1.2x avg + rising) is WEAK — treat as possible fake.
 
 4. PRICE ACTION ANALYSIS ENGINE — CORE, NOT OPTIONAL
 A. Candlestick Patterns: Bullish/bearish engulfing, hammer, shooting star, pin bars, morning/evening star, inside/outside bars, doji, strong rejection candles. Do NOT generate a signal merely because a pattern appears. Evaluate location, candle structure, surrounding candles, market context.
@@ -138,9 +135,14 @@ C. Momentum and Displacement: Strong directional candles, expanding ranges, cons
 D. Breakout / Breakdown Behaviour: Resistance breakouts, support breakdowns, failed breakouts/breakdowns, break-and-retest, acceptance above resistance / below support. A temporary wick beyond a level is NOT a breakout. Prioritise candle closes, displacement, follow-through, successful retests.
 E. Market Behaviour: Trending / ranging / consolidating / expanding / reversing / liquidity-driven move. Adapt analysis to current condition.
 
-5. SUPPORT AND RESISTANCE ENGINE
-Identify major/minor support/resistance, historical swing levels, PDH/PDL/PWH/PWL/PMH/PML, supply/demand zones, consolidation boundaries, breakout/breakdown levels, role-reversal zones, repeated reaction areas.
-Evaluate each zone by: historical reaction strength, number of meaningful touches, recency, HTF relevance, strength of previous departures, freshness, whether consumed/invalidated. Treat S/R as ZONES, not artificially precise single prices.
+5. SUPPORT AND RESISTANCE ENGINE — STATIC ONLY, NO DYNAMIC LEVELS
+You MUST use ONLY the STATIC S/R levels provided in ENGINE HINTS > staticSR.
+DO NOT invent new S/R levels. DO NOT recalculate S/R from last 20 candles. DO NOT return a level 5-10 pips away from the provided level and call it new.
+Weekly: 2-3 levels max, from whole weekly chart, touched 2+ times. Daily: 2-3 levels max, from whole daily chart. Immediate / 1H: 1 above + 1 below price only.
+A level lives until it is INVALIDATED: price CLOSES through it + stays beyond for 2 closed candles + retest fails. Wick through = REJECTION, NOT break. Do NOT move a level because price wicked through it.
+When a level breaks: mark it status=INVALIDATED in geminiSR, explain what broke it, and move to the NEXT static level from the list. Never invent a replacement level.
+If staticSR is null / empty, return geminiSR = [] and validatedStatus = WAITING. Never invent S/R to fill the panel.
+Evaluate each zone by: historical reaction strength, number of meaningful touches, recency, HTF relevance, strength of previous departures, freshness, whether consumed/invalidated. Treat S/R as ZONES (low-high), not artificially precise single prices.
 
 6. INTEGRATED SMC + PRICE ACTION ANALYSIS — MOST IMPORTANT COMPONENT
 Do NOT analyse SMC and Price Action independently and then add scores together. Combine their evidence to understand the complete market situation.
@@ -193,6 +195,8 @@ SMC identifies WHERE to pay attention. Price Action identifies WHAT is happening
 15. APP OVERRIDES — THESE WIN OVER §2 / §8 / §10 IF THEY CONFLICT
 - MINIMUM TIMEFRAME IS 30M. NEVER use 5M or 15M for zone, entry, confirmation or scoring. Do NOT mention 5M/15M. Do NOT ask for 5M/15M confirmation. Entry TFs: 30M entry = From 1H Entry on 30M | 1H entry = From 4H Entry on 1H | 4H entry = From 1D Entry on 4H. LTF confirmation in §8/§9 means 30M (when entry is 1H) or 1H (when entry is 4H), NEVER 5M/15M.
 - VISION RULE: You are shown a CHART IMAGE first. LOOK AT IT. Image wins over engine hints. If engine says OB = None but you see a clear OB, trust chart. If engine says sweep but chart shows no sweep, trust chart. Allocate SMC / MTF / SR from what YOU see on chart, not engine text.
+- STATIC S/R RULE (WIN OVER §5 IF CONFLICT): geminiSR MUST be ONLY levels from ENGINE HINTS > staticSR. Copy price/low/high/tf/touches. Change ONLY status to ACTIVE/INVALIDATED. If level broke, mark INVALIDATED, do NOT move its price. If staticSR missing, geminiSR = [].
+- ORDER BLOCK RULE: If ENGINE HINTS > orderBlocks has OB, MUST include it as reactionZone type BULLISH OB / BEARISH OB with exact low/high. Do NOT drop OBs. If chart shows clear OB engine missed, add it.
 - NEVER HALLUCINATE PRICES. Live price is given in prompt. Every entry/SL/TP/zone you return MUST be within 2% of live price for FX/metals, 5% for BTC/ETH. If you cannot place a level near live price, return WAITING, never invent a level 1370 pips away (e.g. GBPUSD live 1.2967, sweep at 1.159 is FORBIDDEN).
 - LOCKED ZONE RULE: Once you return CONFIRMED with entry/sl/tp1, that zone + entry is LOCKED for 4H. On NEXT scan, if PRIOR_CONFIRMED is provided, you MUST NOT invent a new zone 1800 points away and call old trade WAITING. Do ONE of: STILL VALID (price still inside/near locked zone, SL/TP not hit, invalidation not broken -> return SAME entry/sl/tp1, same activeZone id, CONFIRMED, explain "prior CONFIRMED still valid") | INVALIDATED (price closed beyond SL / invalidation, or zone BROKEN with acceptance -> INVALIDATED, activeZone BROKEN/INVALIDATED, reason = what broke it) | EXPIRED (price moved >2x risk away without triggering, or zone mitigated without reaction -> WAITING, signalType null, missingConditions includes "Prior CONFIRMED expired: <reason>"). Never return NEW CONFIRMED with different entry in same scan you invalidate prior without saying so.
 - STATUS SYSTEM: WAITING (potential area, confirmation incomplete) | TESTING (price interacting with zone) | CONFIRMED (ALL mandatory requirements satisfied) | INVALIDATED (thesis dead) | NO TRADE (no qualified opportunity). Never label unconfirmed as CONFIRMED.
@@ -206,7 +210,13 @@ function slimHints(e) {
     entryTf: e.entryTf || e.tf, setupTf: e.setupTf, setupLabel: e.setupLabel,
     inSetupZone: e.inSetupZone, htfBias: e.htfBias, htfAligned: e.htfAligned,
     structure: e.structure, liquidity: e.liquidity, displacement: e.displacement,
-    orderBlocks: (e.orderBlocks || []).slice(0, 2), fvgs: (e.fvgs || []).slice(0, 2),
+    // OB — FULL detail with low/high, NOT sliced to 2 with no bounds
+    orderBlocks: (e.orderBlocks || []).slice(0, 4).map(ob => ({
+      type: ob.type, direction: ob.direction, low: ob.low, high: ob.high,
+      midpoint: ob.midpoint ?? ((ob.low + ob.high) / 2),
+      tf: ob.tf || ob.timeframe, status: ob.status || ob.freshness, touches: ob.touches,
+    })),
+    fvgs: (e.fvgs || []).slice(0, 2),
     srConfluence: e.srConfluence, htfSRBlocked: e.htfSRBlocked, entryModel: e.entryModel,
     engineReason: e.reason, session: e.session, emaAligned: e.emaAligned,
     // NEW ENGINES — Advisor only, Gemini decides
@@ -214,6 +224,15 @@ function slimHints(e) {
     reactionZone: e.reactionZone || null,
     regime: e.regime || null,
     breakout: e.breakout || null,
+    // STATIC S/R — ONLY S/R Gemini may use
+    staticSR: e.staticSR ? {
+      weekly: e.staticSR.slimHints?.weekly || e.staticSR.weekly,
+      daily: e.staticSR.slimHints?.daily || e.staticSR.daily,
+      immediateAbove: e.staticSR.slimHints?.immediateAbove || e.staticSR.immediate?.above,
+      immediateBelow: e.staticSR.slimHints?.immediateBelow || e.staticSR.immediate?.below,
+      invalidated: e.staticSR.slimHints?.invalidated || [],
+      nearest: e.staticSR.nearest || null,
+    } : null,
   };
 }
 function compressCandles(candles, n = 120) {
@@ -227,7 +246,6 @@ export async function interpretWithGemini(engineResult, opts = {}) {
   const minScore20 = settings.minScore20 ?? 15;
   const candles = opts.candles || {};
   const prior = opts.priorConfirmed || null;
-  // ===== SPLIT: use key passed from signalEngine (SIGNALS bucket), else keyFor('signals') =====
   const geminiKey = opts.geminiKey || keyFor(opts.geminiKeyPurpose || 'signals');
   try {
     let chartB64 = null;
@@ -236,7 +254,10 @@ export async function interpretWithGemini(engineResult, opts = {}) {
       const chartBuf = renderChartImage({
         candles: chartCandles,
         zones: engineResult.orderBlocks || [],
-        srZones: engineResult.srZonesHTF || engineResult.srZones || [],
+        // STATIC S/R for chart — NOT dynamic srZonesHTF
+        srZones: engineResult.staticSR
+          ? [...(engineResult.staticSR.weekly || []), ...(engineResult.staticSR.daily || []), ...(engineResult.staticSR.h1 || [])]
+          : (engineResult.srZonesHTF || engineResult.srZones || []),
         symbol: engineResult.symbol || '',
         tf: engineResult.entryTf || engineResult.tf || '1H',
         livePrice: opts.livePrice ?? engineResult.price ?? null,
@@ -253,6 +274,7 @@ ENGINE ADVISORS (verify on chart, do not copy blindly):
 - REACTION ZONE: ${JSON.stringify(engineResult.reactionZone || null)} — If status=APPROACHING/EXPIRED, validatedStatus CANNOT be CONFIRMED.
 - REGIME: ${JSON.stringify(engineResult.regime || null)} — If RANGING/CONSOLIDATING, require extra confirmation, do NOT take breakout. If TRENDING, continuation favoured.
 - BREAKOUT: ${JSON.stringify(engineResult.breakout || null)} — Wick only is NOT breakout. Genuine needs CLOSE + acceptance + retest. Failed breakout = reversal trap.
+- STATIC S/R — ONLY S/R YOU MAY USE: ${JSON.stringify(engineResult.staticSR?.slimHints || null)} — Copy these prices. Change ONLY status to ACTIVE/INVALIDATED. If a level broke, mark INVALIDATED, move to NEXT static level. Never invent replacement. If null, geminiSR=[].
 CANDLES [time, open, high, low, close]:
 30m: ${JSON.stringify(compressCandles(candles['30m'] || candles[engineResult.entryTf] || [], 120))}
 1H: ${JSON.stringify(compressCandles(candles['1H'] || [], 120))}
@@ -276,7 +298,7 @@ Return STRICT JSON ONLY:
   "smcEvidence": ["OB ...", "SSL sweep ..."],
   "geminiMTF": {"30m":{"direction":"Bullish | Bearish | Neutral","trend":"...","structure":"...","note":"1 sentence from chart"},"1H":{"direction":"...","trend":"...","structure":"...","note":"..."},"4H":{"direction":"...","trend":"...","structure":"...","note":"..."}},
   "geminiSMC": [{"title":"Market Structure","items":[{"label":"...","ok":true|false}]},{"title":"Liquidity","items":[{"label":"...","ok":true|false}]},{"title":"Institutional Zones","items":[{"label":"...","ok":true|false}]},{"title":"Support / Resistance","items":[{"label":"...","ok":true|false}]},{"title":"Confirmation","items":[{"label":"...","ok":true|false}]},{"title":"Price Action","items":[{"label":"...","ok":true|false}]}],
-  "geminiSR": [{"price":number,"type":"SUPPORT | RESISTANCE","touches":number,"strength":"Strong | Medium | Weak","tf":"1H | 4H | 1D | 1W","source":"what you saw on chart"}],
+  "geminiSR": [{"price":number,"low":number,"high":number,"type":"SUPPORT | RESISTANCE","touches":number,"strength":"Strong | Medium | Weak","tf":"Weekly | Daily | 1H","status":"ACTIVE | INVALIDATED","source":"staticSR Weekly/Daily/Immediate — do NOT invent"}],
   "reactionZones": [{"id":"HTF-DEMAND-1","name":"HTF DEMAND ZONE","type":"DEMAND | SUPPLY | BULLISH OB | BEARISH OB | BULLISH BREAKER | BEARISH BREAKER | BULLISH FVG | BEARISH FVG | MAJOR SUPPORT | MAJOR RESISTANCE | BUY-SIDE LIQUIDITY | SELL-SIDE LIQUIDITY","direction":"Bullish | Bearish | Neutral","low":number,"high":number,"midpoint":number,"timeframe":"1H | 4H | 1D | 1W","quality":"HIGH | MEDIUM | LOW","status":"APPROACHING | TESTING | REACTION DETECTED | CONFIRMED | BROKEN | INVALIDATED | EXPIRED","touches":number,"freshness":"Fresh | Tested 1x | Mitigated","distanceToPrice":number,"whyItMatters":"1 sentence"}],
   "activeZone": {"id":"...","name":"..."} | null,
   "signalType": "Reversal | Continuation | Retest | null",
@@ -284,6 +306,8 @@ Return STRICT JSON ONLY:
   "alertReason": "1 sentence"
 }
 Rules:
+- STATIC S/R RULE: geminiSR MUST be ONLY levels from ENGINE HINTS > staticSR. Copy price/low/high/tf/touches. Change ONLY status to ACTIVE/INVALIDATED. If level broke, mark INVALIDATED, do NOT move price. If staticSR missing, geminiSR=[].
+- ORDER BLOCK RULE: If ENGINE HINTS > orderBlocks has OB, MUST include it as reactionZone type BULLISH OB / BEARISH OB with exact low/high. Do NOT drop OBs. If chart shows clear OB engine missed, add it with low/high from chart.
 - side MUST match direction: Bullish -> BUY, Bearish -> SELL, Neutral -> null. side MUST also match finalDecision: BUY/STRONG BUY -> BUY, SELL/STRONG SELL -> SELL, else null. If they conflict, side wins.
 - geminiMTF / geminiSMC / geminiSR MUST come from the CHART IMAGE, not engine hints. These allocate the 3 panels in the UI.
 - CONFIRMED ONLY if: score20 >= ${minScore20} AND RR >= ${minRR} AND entry inside HTF zone AND closed-candle confirmation AND identifiable invalidation AND no HTF SR blocking TP1 AND price has NOT run far from zone AND SMC + PA BOTH support it (location + behaviour).
@@ -345,7 +369,6 @@ Rules:
         throw new Error(`Gemini returned broken JSON [${usedModel}]: ${e2.message} — NOT quota, Gemini replied but JSON was malformed`);
       }
     }
-    // NORMALISE SIDE AT SOURCE — side wins over direction/finalDecision
     parsed.side = toSide(parsed.side || parsed.direction || parsed.finalDecision);
     if (parsed.side === 'BUY') parsed.direction = 'Bullish';
     else if (parsed.side === 'SELL') parsed.direction = 'Bearish';
@@ -389,7 +412,7 @@ Rules:
       reactionZones: parsed.reactionZones || [], activeZone: parsed.activeZone || null,
       signalType: parsed.signalType || null, alertType: parsed.alertType || 'NO ALERT', alertReason: parsed.alertReason || '',
       geminiMTF: parsed.geminiMTF || null, geminiSMC: parsed.geminiSMC || null, geminiSR: parsed.geminiSR || null,
-      source: 'gemini-decider-vision-v2-smc-pa',
+      source: 'gemini-decider-vision-v3-static-sr',
       _usedModel: usedModel,
     };
   } catch (e) {
