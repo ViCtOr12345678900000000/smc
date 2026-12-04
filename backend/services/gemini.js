@@ -85,27 +85,24 @@ export function enrichZonesWithStrength(zones, candles) {
   }).filter(z => z.touches > 0).sort((a, b) => b.touches - a.touches);
 }
 
-async function callGemini(systemPrompt, userPrompt, chartB64 = null, model = GEMINI_MODELS[0], apiKey = null) {
-  const key = apiKey || keyFor('signals');
+// ✅ INTEGRATED ONLY CHANGE HERE: NO thinkingConfig for ANY model + purpose-aware key
+// BEFORE: sent thinkingConfig MINIMAL to 3.5/3.6/2.5, Google returned 400 thinking, kings died.
+// NOW: generationConfig is JSON only, for every model. No retry-without-thinking needed.
+async function callGemini(systemPrompt, userPrompt, chartB64 = null, model = GEMINI_MODELS[0], apiKey = null, purpose = 'signals') {
+  const key = apiKey || keyFor(purpose);
   if (!key) throw new Error('GEMINI_API_KEY missing in env — add GEMINI_API_KEY_SIGNALS / GEMINI_API_KEY_SCANNER in Render > Environment');
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
   const parts = [];
   if (chartB64) parts.push({ inlineData: { mimeType: 'image/png', data: chartB64 } });
   parts.push({ text: userPrompt });
-  const buildBody = (withThinking) => ({
+  const res = await fetch(`${url}?key=${key}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
     system_instruction: { parts: [{ text: systemPrompt }] },
     contents: [{ role: 'user', parts }],
-    generationConfig: withThinking ? { responseMimeType: 'application/json', thinkingConfig: { thinkingLevel: 'MINIMAL' } } : { responseMimeType: 'application/json' },
-  });
-  const supportsThinking = !String(model).toLowerCase().includes('3.8') && !String(model).toLowerCase().includes('1.5') && !String(model).toLowerCase().includes('2.0');
-  let res = await fetch(`${url}?key=${key}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(buildBody(supportsThinking)) });
+    generationConfig: { responseMimeType: 'application/json' },
+  }) });
   if (!res.ok) {
     const errText = await res.text().catch(() => '');
-    const isThinkingErr = errText.toLowerCase().includes('thinking level') || errText.toLowerCase().includes('thinkingconfig');
-    if (isThinkingErr && supportsThinking) {
-      res = await fetch(`${url}?key=${key}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(buildBody(false)) });
-      if (!res.ok) { const err2 = await res.text().catch(() => ''); throw new Error(`Gemini ${res.status} [${model}]: ${err2.slice(0, 300)}`); }
-    } else { throw new Error(`Gemini ${res.status} [${model}]: ${errText.slice(0, 300)}`); }
+    throw new Error(`Gemini ${res.status} [${model}]: ${errText.slice(0, 300)}`);
   }
   const data = await res.json();
   const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
@@ -238,7 +235,8 @@ export async function interpretWithGemini(engineResult, opts = {}) {
   const minScore20 = settings.minScore20 ?? 15;
   const candles = opts.candles || {};
   const prior = opts.priorConfirmed || null;
-  const geminiKey = opts.geminiKey || keyFor(opts.geminiKeyPurpose || 'signals');
+  const purpose = opts.geminiKeyPurpose || opts.geminiPurpose || 'signals';
+  const geminiKey = opts.geminiKey || keyFor(purpose);
   try {
     let chartB64 = null;
     try {
@@ -324,7 +322,7 @@ Rules:
     for (const model of tryOrder) {
       let gotIt = false;
       for (let attempt = 0; attempt < 2; attempt++) {
-        try { rawText = await callGemini(SYSTEM_PROMPT, prompt, chartB64, model, geminiKey); usedModel = model; gotIt = true; break; }
+        try { rawText = await callGemini(SYSTEM_PROMPT, prompt, chartB64, model, geminiKey, purpose); usedModel = model; gotIt = true; break; }
         catch (e) {
           lastError = e; allErrors.push(`${model}: ${e.message.slice(0, 200)}`);
           if (!isQuotaError(e.message)) break;
@@ -338,7 +336,7 @@ Rules:
     let parsed;
     try { parsed = safeParseGeminiJSON(rawText); }
     catch (parseErr) {
-      const repairText = await callGemini(SYSTEM_PROMPT, prompt + `\n\nIMPORTANT: Your last reply was INVALID JSON (${parseErr.message.slice(0, 150)}). Return STRICT JSON ONLY, no markdown, no trailing commas. Keep reactionZones to max 2 zones.`, chartB64, usedModel, geminiKey);
+      const repairText = await callGemini(SYSTEM_PROMPT, prompt + `\n\nIMPORTANT: Your last reply was INVALID JSON (${parseErr.message.slice(0, 150)}). Return STRICT JSON ONLY, no markdown, no trailing commas. Keep reactionZones to max 2 zones.`, chartB64, usedModel, geminiKey, purpose);
       rawText = repairText;
       try { parsed = safeParseGeminiJSON(rawText); } catch (e2) { throw new Error(`Gemini returned broken JSON [${usedModel}]: ${e2.message}`); }
     }
