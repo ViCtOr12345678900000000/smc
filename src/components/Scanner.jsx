@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { fetchScanner } from '../lib/api';
+import { fetchScanner, connectLivePrices } from '../lib/api';
 
 const API = import.meta.env.VITE_API_URL || '';
 
@@ -187,6 +187,20 @@ export default function Scanner({ onSelect, selected }) {
       clearInterval(t);
     };
   }, [load, applyData]);
+
+  // ===== INTEGRATED: LIVE PRICE — WebSocket, NO Gemini, NO fetch =====
+  // Before this, scanner price only moved when load() ran (60s) or chart reloaded.
+  // Now every OANDA / Binance tick updates the price instantly.
+  useEffect(() => {
+    const stop = connectLivePrices((tick) => {
+      setRows(prev => {
+        const row = prev.find(r => r.symbol === tick.symbol);
+        if (!row || row.price === tick.price) return prev;
+        return prev.map(r => r.symbol === tick.symbol ? { ...r, price: tick.price, priceSource: tick.priceSource } : r);
+      });
+    });
+    return stop;
+  }, []);
 
   const byTab = rows.filter(r => {
     if (tab === 'LIVE') return r.lifecycle === 'LIVE';

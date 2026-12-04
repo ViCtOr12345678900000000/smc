@@ -342,15 +342,35 @@ const server = http.createServer(app);
 const wss = new WebSocketServer({ server, path: '/ws' });
 const clients = new Set();
 wss.on('connection', (ws) => {
-  const client = { ws, symbol: 'XAUUSD', tf: '15m' };
+  // ✅ INTEGRATED: Client can subscribe to MANY symbols — Scanner subscribes to all 6
+  // BEFORE: client = { symbol: 'XAUUSD' } — last subscribe overwrote it, so only USDJPY got prices.
+  const client = { ws, symbols: new Set(['XAUUSD']), tf: '15m' };
+  // Back-compat: old code reads client.symbol — keep it synced to last subscribed
+  client.symbol = 'XAUUSD';
   clients.add(client);
-  ws.on('message', (msg) => { try { const d = JSON.parse(msg.toString()); if (d.type === 'subscribe') { client.symbol = normalizeSymbol(d.symbol); client.tf = d.tf || '15m'; if (d.brokerPrice) brokerPrices.set(client.symbol, Number(d.brokerPrice)); } } catch {} });
+  ws.on('message', (msg) => {
+    try {
+      const d = JSON.parse(msg.toString());
+      if (d.type === 'subscribe') {
+        const sym = normalizeSymbol(d.symbol);
+        client.symbols.add(sym);
+        client.symbol = sym;
+        client.tf = d.tf || '15m';
+        if (d.brokerPrice) brokerPrices.set(sym, Number(d.brokerPrice));
+        // Instant reply — don't wait for next tick
+        const p = livePrices.get(sym);
+        if (p != null) {
+          try { ws.send(JSON.stringify({ type: 'price', symbol: sym, price: p, priceSource: livePriceSources.get(sym) || null, time: Date.now() })); } catch {}
+        }
+      }
+    } catch {}
+  });
   ws.on('close', () => clients.delete(client));
 });
 globalThis.__broadcastAlert = (msg) => {
   for (const c of clients) {
     if (c.ws.readyState !== 1) continue;
-    if (msg.symbol && normalizeSymbol(c.symbol) !== normalizeSymbol(msg.symbol)) continue;
+    if (msg.symbol && c.symbols && !c.symbols.has(normalizeSymbol(msg.symbol))) continue;
     try { c.ws.send(JSON.stringify(msg)); } catch {}
   }
 };
@@ -370,14 +390,21 @@ async function runEngineFor(symbol, tf = '1H') {
     if (alert) globalThis.__broadcastAlert(alert);
     try { await sendTradeAlert({ ...decided, livePrice: live ?? decided.currentPrice, currentPrice: live ?? decided.currentPrice, price: live ?? decided.price, brokerPrice }); } catch (e) { console.error('[Telegram] trade alert failed:', e.message); }
     const payload = JSON.stringify({ type: 'update', symbol, tf, price: decided.price, status: decided.status, validatedStatus: decided.validatedStatus, score: decided.score, score20: decided.score20, probability: decided.probability, entryZone: decided.entryZone, candle: candles[candles.length - 1], candles, engine: decided, alert: alert || null, priceSource: livePriceSources.get(symbol) || null });
-    for (const c of clients) if (c.ws.readyState === 1 && normalizeSymbol(c.symbol) === symbol) c.ws.send(payload);
+    for (const c of clients) if (c.ws.readyState === 1 && (!c.symbols || c.symbols.has(symbol))) c.ws.send(payload);
   } catch (e) { console.error('Tick engine:', e.message); }
-}
-// ✅ INTEGRATED: onPriceTick now captures source — OANDA vs BINANCE-FALLBACK
+});
+// ✅ INTEGRATED: Broadcast every price tick to WS — Scanner + Chart go live, NO Gemini
+// BEFORE: onPriceTick only did livePrices.set() — frontend never got the tick.
 onPriceTick(({ symbol, price, source }) => {
   symbol = normalizeSymbol(symbol);
   livePrices.set(symbol, price);
   if (source) livePriceSources.set(symbol, source);
+  // Push to every WS client subscribed to this symbol
+  for (const c of clients) {
+    if (c.ws.readyState !== 1) continue;
+    if (c.symbols && !c.symbols.has(symbol)) continue;
+    try { c.ws.send(JSON.stringify({ type: 'price', symbol, price, priceSource: source || null, time: Date.now() })); } catch {}
+  }
   // Fire-and-forget engine run, throttled — don't await inside tick handler to avoid blocking WS
   (async () => {
     const settings = await getSettings();

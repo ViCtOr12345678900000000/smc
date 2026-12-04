@@ -1,6 +1,7 @@
 /* eslint-disable react-hooks/exhaustive-deps */
 import { useEffect, useRef, useMemo, useState } from 'react';
 import { createChart, ColorType } from 'lightweight-charts';
+import { connectLivePrices } from '../lib/api';
 
 const API = import.meta.env.VITE_API_URL || '';
 const DECIMALS = { XAUUSD: 2, XAGUSD: 2, BTCUSD: 0, ETHUSD: 2, EURUSD: 5, GBPUSD: 5, USDJPY: 3 };
@@ -153,9 +154,15 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis, on
     return () => { dead = true; clearInterval(t); };
   }, [symbol, effectiveTf]);
 
+  // ===== INTEGRATED: LIVE PRICE — WebSocket, NO Gemini =====
+  // BEFORE: this was setInterval 5s -> fetch /api/signal -> Gemini call every 5s = 720 calls/hour, killed quota.
+  // NOW: WS tick from OANDA / Binance, 0 Gemini, instant.
   useEffect(() => {
-    const t = setInterval(async () => { try { const res = await fetch(`${API}/api/signal/${symbol}`); const s = await res.json(); const p = Number(s.price ?? s.currentPrice); if (p) setLiveTick(p); } catch {} }, 5000);
-    return () => clearInterval(t);
+    const stop = connectLivePrices((tick) => {
+      if (tick.symbol !== symbol) return;
+      setLiveTick(tick.price);
+    });
+    return stop;
   }, [symbol]);
 
   const formatted = useMemo(() => {

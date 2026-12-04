@@ -10,7 +10,7 @@ import HistoryPage from './pages/HistoryPage';
 import SettingsPage from './pages/SettingsPage';
 import TradeTracker from './pages/TradeTracker';
 import { useLiveAnalysis } from './hooks/useLiveAnalysis';
-import { fetchScanner, fetchHistory, fetchSignals } from './lib/api';
+import { fetchScanner, fetchHistory, fetchSignals, connectLivePrices } from './lib/api';
 
 const NAV = [{ id: 'overview', label: 'Overview', icon: LayoutDashboard }, { id: 'scanner', label: 'Market Scanner', icon: ScanSearch }, { id: 'live', label: 'Live Analysis', icon: CandlestickChart }, { id: 'signals', label: 'Trade Signals', icon: Zap }, { id: 'backtest', label: 'Strategy Backtesting', icon: History }, { id: 'history', label: 'Trade History', icon: History }, { id: 'tracker', label: 'Trade Tracker', icon: History }, { id: 'analytics', label: 'Performance Analytics', icon: BarChart3 }, { id: 'settings', label: 'Settings', icon: Settings }];
 
@@ -149,6 +149,17 @@ export default function App() {
     return () => clearInterval(t);
   }, []);
 
+  // ===== INTEGRATED: LIVE PRICE — WebSocket, NO Gemini, NO fetch =====
+  // This is what makes scanner + selected price tick every second.
+  // Before this, price only moved when fetchScanner (5 min) or chart reload happened.
+  useEffect(() => {
+    const stop = connectLivePrices((tick) => {
+      setSelected(prev => prev.symbol === tick.symbol ? { ...prev, price: tick.price } : prev);
+      setScannerRows(prev => prev.map(r => r.symbol === tick.symbol ? { ...r, price: tick.price, currentPrice: tick.price } : r));
+    });
+    return stop;
+  }, []);
+
   const handleSelect = (m) => {
     setSelected(m);
     setPage('live');
@@ -240,7 +251,7 @@ export default function App() {
           <div className="flex items-center gap-2 bg-white border border-[#E8E0D3] rounded-full px-3 sm:px-4 py-2 sm:py-2.5 flex-1 max-w-[420px] min-w-0"><Search size={16} className="text-[#A8A094] shrink-0" /><input placeholder="Search markets..." className="bg-transparent outline-none text-[13px] w-full placeholder:text-[#A8A094]" /></div>
           <div className="hidden md:flex items-center gap-2 text-[12px]">
             <span className="px-3 py-1.5 bg-[#1A1815] text-white rounded-full font-semibold whitespace-nowrap">Session: London</span>
-            <span className={`flex items-center gap-2 px-3 py-1.5 rounded-full border font-medium whitespace-nowrap ${live ? 'bg-white border-[#E8E0D3] text-[#1A1815]' : 'bg-[#C6A664]/10 border-[#C6A664]/30 text-[#A98A4A]'}`}><span className="w-2 h-2 bg-[#5A7A5A] rounded-full animate-pulse" />{live ? 'Live • Binance + Yahoo' : 'Mock Feed'}</span>
+            <span className={`flex items-center gap-2 px-3 py-1.5 rounded-full border font-medium whitespace-nowrap ${live ? 'bg-white border-[#E8E0D3] text-[#1A1815]' : 'bg-[#C6A664]/10 border-[#C6A664]/30 text-[#A98A4A]'}`}><span className="w-2 h-2 bg-[#5A7A5A] rounded-full animate-pulse" />{live ? 'Live • OANDA + Binance' : 'Mock Feed'}</span>
           </div>
           <div className="ml-auto shrink-0"><AlertBell symbol={selected.symbol} /></div>
           <div className="w-9 h-9 shrink-0 rounded-full bg-[#1A1815] flex items-center justify-center text-white text-[13px] font-semibold">V</div>
@@ -417,7 +428,7 @@ export default function App() {
             </div>
             <Analytics />
           </>)}
-          <p className="text-center text-[11px] text-[#A8A094] pb-4">SMC Intelligence v1.0.0 • Gemini 3.5 Flash Lite (Decider + Vision) • Binance + Yahoo • Twelve Data fallback only</p>
+          <p className="text-center text-[11px] text-[#A8A094] pb-4">SMC Intelligence v1.0.0 • Gemini 3.5 Flash Lite (Decider + Vision) • OANDA + Binance • No Yahoo</p>
         </main>
       </div>
     </div>

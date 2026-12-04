@@ -128,3 +128,57 @@ export async function fetchTestSetup() {
   if (!r.ok) throw new Error(`Test-setup ${r.status}`);
   return r.json();
 }
+
+// ===== INTEGRATED: LIVE PRICES — WebSocket, NO Gemini, NO fetch =====
+// Usage: const stop = connectLivePrices((tick) => setPrice(tick.price))
+// tick = { type:'price', symbol:'XAUUSD', price:3708.12, priceSource:'OANDA', time:123 }
+let liveWs = null;
+let liveListeners = new Set();
+let liveReconnectTimer = null;
+let liveWanted = false;
+
+function ensureLiveWS() {
+  if (liveWs && (liveWs.readyState === WebSocket.OPEN || liveWs.readyState === WebSocket.CONNECTING)) return;
+  try {
+    liveWs = new WebSocket(`${WS_URL}/ws`);
+  } catch { scheduleLiveReconnect(); return; }
+  liveWs.onopen = () => {
+    // Subscribe to all 6 — backend broadcasts price for subscribed symbols
+    for (const s of ['XAUUSD','BTCUSD','ETHUSD','EURUSD','GBPUSD','USDJPY']) {
+      try { liveWs.send(JSON.stringify({ type: 'subscribe', symbol: s, tf: '1H' })); } catch {}
+    }
+  };
+  liveWs.onmessage = (e) => {
+    try {
+      const msg = JSON.parse(e.data);
+      if (msg.type === 'price' || msg.type === 'tick' || msg.type === 'update') {
+        const symbol = msg.symbol;
+        const price = Number(msg.price ?? msg.currentPrice ?? msg.livePrice);
+        if (symbol && Number.isFinite(price)) {
+          const tick = { type: 'price', symbol, price, priceSource: msg.priceSource || msg.source || null, time: msg.time || Date.now() };
+          liveListeners.forEach(fn => { try { fn(tick); } catch {} });
+        }
+      }
+    } catch {}
+  };
+  liveWs.onclose = () => { liveWs = null; if (liveWanted) scheduleLiveReconnect(); };
+  liveWs.onerror = () => { try { liveWs.close(); } catch {} };
+}
+function scheduleLiveReconnect() {
+  if (liveReconnectTimer) return;
+  liveReconnectTimer = setTimeout(() => { liveReconnectTimer = null; if (liveWanted) ensureLiveWS(); }, 3000);
+}
+export function connectLivePrices(fn) {
+  liveListeners.add(fn);
+  liveWanted = true;
+  ensureLiveWS();
+  return () => {
+    liveListeners.delete(fn);
+    if (!liveListeners.size) {
+      liveWanted = false;
+      if (liveReconnectTimer) { clearTimeout(liveReconnectTimer); liveReconnectTimer = null; }
+      try { liveWs?.close(); } catch {}
+      liveWs = null;
+    }
+  };
+}
