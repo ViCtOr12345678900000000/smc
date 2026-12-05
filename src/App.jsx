@@ -86,7 +86,7 @@ export default function App() {
   const [selected, setSelected] = useState({ symbol: 'XAUUSD', price: 2648 });
   const [tf, setTf] = useState('30m');
   const [openSignal, setOpenSignal] = useState(null);
-  const [signalsTab, setSignalsTab] = useState('PREVIOUSLY_CONFIRMED');
+  const [signalsTab, setSignalsTab] = useState('LIVE');
   const [search, setSearch] = useState('');
   const shouldLoadLive = page === 'live';
   const { data, loading, live } = useLiveAnalysis(shouldLoadLive ? selected.symbol : null, tf);
@@ -100,10 +100,17 @@ export default function App() {
     if (bySym.has(selected.symbol)) { const cur = bySym.get(selected.symbol); bySym.set(selected.symbol, { ...cur, price: selected.price, currentPrice: selected.price }); }
     return [...bySym.values()];
   }, [scannerRows, selected.symbol, selected.price]);
+  // FIX: Signals = ALL scanner rows with an entry, not just CONFIRMED.
+  // Before: Live tab could never show anything because it filtered CONFIRMED-only list for LIVE.
+  // Now: TESTING/WAITING -> LIVE, CONFIRMED -> PREVIOUSLY_CONFIRMED, INVALIDATED -> PREVIOUSLY_INVALIDATED.
+  // Live Analysis (useLiveAnalysis) and Signals (scannerRows) are now the same source.
   const { allSignals, signalsLive, signalsPrev, signalsInv } = useMemo(() => {
-    const printed = scannerRows.filter(r => (r?.validatedStatus || r?.status) === 'CONFIRMED' && r?.entry);
-    const selConfirmed = data && data.status === 'CONFIRMED' && data.entry ? [data] : [];
-    const all = [...printed, ...selConfirmed.filter(s => !printed.find(p => p.symbol === s.symbol))].map(s => ({ ...s, lifecycle: lifecycleOf(s) }));
+    const all = scannerRows
+      .filter(r => r?.symbol && r?.entry != null)
+      .map(s => ({ ...s, lifecycle: lifecycleOf(s) }));
+    if (data && data.entry != null && !all.find(p => p.symbol === data.symbol)) {
+      all.push({ ...data, lifecycle: lifecycleOf(data) });
+    }
     return { allSignals: all, signalsLive: all.filter(s => s.lifecycle === 'LIVE'), signalsPrev: all.filter(s => s.lifecycle === 'PREVIOUSLY_CONFIRMED'), signalsInv: all.filter(s => s.lifecycle === 'PREVIOUSLY_INVALIDATED') };
   }, [scannerRows, data]);
   const signals = signalsTab === 'LIVE' ? signalsLive : signalsTab === 'PREVIOUSLY_INVALIDATED' ? signalsInv : signalsPrev;
@@ -322,12 +329,13 @@ export default function App() {
           {page === 'signals' && (
             <>
               <div className="flex flex-wrap justify-between gap-2 items-center"><h1 className="font-bold text-[22px] tracking-tight">AI Trade Signals</h1><p className="text-[12px] text-zinc-500">Gemini 3.5 Flash Lite (Decider) <span className="ml-1 px-2 py-0.5 rounded-full bg-violet-100 text-violet-700 text-[10px] font-bold">VISION</span></p></div>
-              <div className="flex gap-1.5 flex-wrap">{[{ key: 'PREVIOUSLY_CONFIRMED', label: `Previously Confirmed • ${signalsPrev.length}` }, { key: 'LIVE', label: `Live • ${signalsLive.length}` }, { key: 'PREVIOUSLY_INVALIDATED', label: `Previously Invalidated • ${signalsInv.length}` }].map(t => <button key={t.key} onClick={() => setSignalsTab(t.key)} className={`px-3.5 py-2 text-[12px] font-bold rounded-full border whitespace-nowrap transition ${signalsTab === t.key ? 'bg-[#1A1815] text-white border-[#1A1815] shadow' : 'bg-white text-zinc-500 border-[#EDE6D6] hover:text-black'}`}>{t.label}</button>)}</div>
+              <div className="flex gap-1.5 flex-wrap">{[{ key: 'LIVE', label: `Live • ${signalsLive.length}` }, { key: 'PREVIOUSLY_CONFIRMED', label: `Previously Confirmed • ${signalsPrev.length}` }, { key: 'PREVIOUSLY_INVALIDATED', label: `Previously Invalidated • ${signalsInv.length}` }].map(t => <button key={t.key} onClick={() => setSignalsTab(t.key)} className={`px-3.5 py-2 text-[12px] font-bold rounded-full border whitespace-nowrap transition ${signalsTab === t.key ? 'bg-[#1A1815] text-white border-[#1A1815] shadow' : 'bg-white text-zinc-500 border-[#EDE6D6] hover:text-black'}`}>{t.label}</button>)}</div>
               <p className="text-[11px] text-zinc-400">{signalsTab === 'PREVIOUSLY_CONFIRMED' ? 'Old CONFIRMED being tracked for TP1 / TP2 / SL. They do NOT block Live scanner.' : signalsTab === 'LIVE' ? 'Fresh setups that could become CONFIRMED next scan.' : 'SL hit / TP2 hit / Expired. History only.'}</p>
               {!signals.length ? (
                 <div className="bg-white border border-[#EDE6D6] rounded-[24px] p-8 text-center shadow-sm">
                   <p className="font-bold text-[16px] tracking-tight">{signalsTab === 'PREVIOUSLY_CONFIRMED' ? 'No Previously Confirmed right now.' : signalsTab === 'LIVE' ? 'No Live setups right now.' : 'No Previously Invalidated yet.'}</p>
                   <p className="text-[12px] text-zinc-500 mt-2 leading-relaxed">Gemini scans the chart image + candles every cycle. Engine is hints only — it cannot CONFIRM.</p>
+                  {signalsTab === 'LIVE' && <p className="text-[11px] text-zinc-400 mt-2">Live = any scanner row with an entry (TESTING / WAITING). If this is empty, Scanner has no entries yet — check Scanner tab.</p>}
                 </div>
               ) : <div className="space-y-3">{signals.map(s => <SignalCard key={`${s.symbol}-${s.entry}`} s={s} onOpen={setOpenSignal} />)}</div>}
             </>

@@ -41,7 +41,6 @@ function calcATR(candles, period = 14) {
   }
   return count ? trSum / count : 0;
 }
-// Parse Gemini geminiSMC ARRAY [{title, items}] — old code read it as object, always null
 function parseSMC(geminiSMC) {
   const byTitle = {};
   if (Array.isArray(geminiSMC)) geminiSMC.forEach(s => { if (s?.title) byTitle[s.title] = s.items || []; });
@@ -52,7 +51,8 @@ function parseSMC(geminiSMC) {
   return byTitle;
 }
 
-// HYBRID FALLBACK: Gemini down/off = Engine proposal visible, TESTING (pending). Never 0 blank if engine found something, never CONFIRMED.
+// FIX: Gemini down/off = keep engine proposal ENTRY for display, so Scanner/Signals don't go blank.
+// Status stays TESTING (pending), never CONFIRMED. Frontend shows it as Live / Engine proposal, not tradable.
 function geminiDownSignal(sym, currentPrice, dec, reason, eng = null, extras = {}) {
   const engScore20 = eng?.score?.total ? Math.round((eng.score.total / 16) * 20) : (eng?.score20 ?? 0);
   const engineProposal = eng ? {
@@ -66,7 +66,8 @@ function geminiDownSignal(sym, currentPrice, dec, reason, eng = null, extras = {
     symbol: sym, side: null, direction: null, bias: eng?.direction || 'Neutral',
     confidence: 0, status: 'TESTING', validatedStatus: 'TESTING', lifecycle: 'LIVE',
     grade: 'C', score20: engScore20, score: { total: engScore20, grade: 'C', label: 'Engine proposal — awaiting Gemini' },
-    entry: null, sl: null, stopLoss: null, tp1: null, takeProfit: null, tp2: null, rr: 0,
+    // KEEP engine entry for display — was null before, which made Signals filter drop the row
+    entry: eng?.entry ?? null, sl: eng?.sl ?? null, stopLoss: eng?.sl ?? null, tp1: eng?.tp1 ?? null, takeProfit: eng?.tp1 ?? null, tp2: eng?.tp2 ?? null, rr: eng?.rr ?? 0,
     reason, aiExplanation: reason, reasoningFor: null, reasoningAgainst: null, missingConditions: [reason],
     smcEvidence: [], priceActionEvidence: [], entryModel: eng?.entryModel || null, finalDecision: 'WAIT FOR CONFIRMATION', invalidation: null,
     reactionZones: eng?.orderBlocks || [],
@@ -105,7 +106,6 @@ export async function generateSignal(symbol, tf = '1H', opts = {}) {
     }
   }
 
-  // ===== ENGINE = TERMINAL — proposes everything, decides nothing =====
   const atr = calcATR(h1, 14);
   const prevDay = d1.length >= 2 ? d1[d1.length - 2] : null;
   const prevWeek = w1.length >= 2 ? w1[w1.length - 2] : null;
@@ -134,7 +134,6 @@ export async function generateSignal(symbol, tf = '1H', opts = {}) {
     return geminiDownSignal(sym, currentPrice, dec, 'Gemini OFF - engine proposal visible, waiting for Gemini trader. No setup without Gemini.', eng, { staticSR, priceAction, reactionZone, regime, breakout });
   }
 
-  // ===== DATA FEED — HYBRID: Engine proposal at TOP LEVEL so slimHints() sees it =====
   const dataFeed = {
     symbol: sym, tf: '1H', entryTf: '1H', setupTf: '4H',
     setupLabel: 'From 4H Entry on 1H',
@@ -158,7 +157,6 @@ export async function generateSignal(symbol, tf = '1H', opts = {}) {
     entryModel: eng?.entryModel || null,
   };
 
-  // ===== GEMINI = TRADER — decides, only Gemini can CONFIRM =====
   let ai = null;
   try {
     ai = await interpretWithGemini(dataFeed, {
@@ -197,16 +195,18 @@ export async function generateSignal(symbol, tf = '1H', opts = {}) {
   const byTitle = parseSMC(ai.geminiSMC);
   const liqItems = byTitle['Liquidity'] || [];
   const structItems = byTitle['Market Structure'] || [];
-
   const missingConditions = ai.missingConditions || [];
 
   const signal = {
     symbol: sym, side, direction, bias: ai.direction || 'Neutral', confidence,
     status: validatedStatus, validatedStatus,
-    lifecycle: validatedStatus === 'CONFIRMED' ? 'PREVIOUSLY_CONFIRMED' : 'LIVE',
+    lifecycle: validatedStatus === 'CONFIRMED' ? 'PREVIOUSLY_CONFIRMED' : validatedStatus === 'INVALIDATED' || validatedStatus === 'EXPIRED' || validatedStatus === 'TP2_HIT' ? 'PREVIOUSLY_INVALIDATED' : 'LIVE',
     grade: ai.grade || 'C', score20: ai.score20 ?? 0, scoreBreakdown: ai.scoreBreakdown || null,
     validatedScore: ai.validatedScore ?? Math.round(((ai.score20 ?? 0) / 20) * 16),
     score: { total: ai.score20 ?? 0, grade: ai.grade || 'C', label: ai.finalDecision || '' },
+    // FIX: Keep Gemini entry for ALL statuses (TESTING/WAITING/INVALIDATED) for display.
+    // Before: WAITING/INVALIDATED had entry nulled here, so Signals dropped the row.
+    // Frontend still gates trading on validatedStatus === 'CONFIRMED' only.
     entry: ai.entry ?? null, sl: ai.sl ?? null, stopLoss: ai.sl ?? null, tp1: ai.tp1 ?? null, takeProfit: ai.tp1 ?? null, tp2: ai.tp2 ?? null, rr: ai.rr ?? 0,
     reason: ai.aiExplanation || ai.reasoningFor || 'Gemini decided.', aiExplanation: ai.aiExplanation || '',
     reasoningFor: ai.reasoningFor || null, reasoningAgainst: ai.reasoningAgainst || null,
@@ -228,8 +228,7 @@ export async function generateSignal(symbol, tf = '1H', opts = {}) {
     engineProposal, staticSR, priceAction, reactionZone, regime, breakout,
     isGeminiPending: false,
   };
-  if (validatedStatus !== 'CONFIRMED' && validatedStatus !== 'TESTING') {
-    signal.entry = null; signal.sl = null; signal.stopLoss = null; signal.tp1 = null; signal.takeProfit = null; signal.tp2 = null; signal.rr = 0; signal.lifecycle = 'LIVE';
-  }
+  // REMOVED: the old block that nulled entry/sl/tp for non-CONFIRMED/TESTING.
+  // That block is what made Signals empty while Live Analysis showed a setup.
   return signal;
 }
