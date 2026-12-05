@@ -1,4 +1,14 @@
-import { supabase } from '../lib/supabase.js';
+// Backend settings — FILE persistency only. No Supabase.
+// File: backend/data/settings.json
+// Frontend uses browser localStorage (smc-settings-v1).
+// Backend uses this file. Route Settings.js bridges them: frontend POST -> this file -> getSettings() reads it live.
+import fs from 'fs/promises';
+import path from 'path';
+import { fileURLToPath } from 'url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+// backend/services/ -> backend/data/settings.json
+const FILE = path.join(__dirname, '..', 'data', 'settings.json');
 
 const ALLOWED_SYMBOLS = ['XAUUSD','BTCUSD','ETHUSD','EURUSD','GBPUSD','USDJPY'];
 
@@ -17,12 +27,13 @@ export const DEFAULT_SETTINGS = {
   blockNewsMinutes: 30,
   geminiEnabled: true,
   alertsEnabled: true,
-  alertTelegram: true, // ALWAYS ON
+  alertTelegram: true,
   telegramChatId: '',
   telegramBotToken: '',
-  alertOnTesting: false, // HYBRID: NEVER ON — TESTING never alerts
+  // ALLOW ALL ALERTS — Testing + Confirmed + Invalidated all ON by default
+  alertOnTesting: true,
   alertOnConfirmed: true,
-  alertOnInvalidated: false,
+  alertOnInvalidated: true,
   symbols: [...ALLOWED_SYMBOLS],
   rulesFrozen: true,
   frozenAt: null,
@@ -40,12 +51,9 @@ function cleanSettings(s) {
     out.requireHTFAlignment = true;
     out.requireFreshZone = true;
   }
-  // Telegram ALWAYS ON — ignore any saved false / patch false
+  // Only Telegram is forced ON. Alert toggles are NEVER forced here.
   out.alertTelegram = true;
-  // HYBRID: TESTING alerts ALWAYS OFF — ignore any saved true / patch true
-  // This is the mirror of alertTelegram: one is forced on, one is forced off.
-  out.alertOnTesting = false;
-  for (const k of ['alertsEnabled','alertOnConfirmed','alertOnInvalidated']) {
+  for (const k of ['alertsEnabled','alertOnTesting','alertOnConfirmed','alertOnInvalidated']) {
     if (typeof out[k] !== 'boolean') out[k] = DEFAULT_SETTINGS[k];
   }
   if (Array.isArray(out.symbols)) {
@@ -63,39 +71,46 @@ function cleanSettings(s) {
   return out;
 }
 
+// --- File helpers ---
+async function readFile() {
+  try {
+    const raw = await fs.readFile(FILE, 'utf8');
+    const parsed = JSON.parse(raw);
+    // Support both formats: { ...settings } and { value: { ...settings } } (old Supabase shape)
+    return parsed?.value ?? parsed;
+  } catch {
+    return null;
+  }
+}
+
+async function writeFile(settings) {
+  await fs.mkdir(path.dirname(FILE), { recursive: true });
+  // Atomic-ish: write temp then rename, so a crash mid-save never corrupts settings.json
+  const tmp = `${FILE}.tmp`;
+  await fs.writeFile(tmp, JSON.stringify(settings, null, 2), 'utf8');
+  await fs.rename(tmp, FILE);
+}
+
 export async function getSettings() {
   try {
-    const { data, error } = await supabase
-      .from('settings')
-      .select('value')
-      .eq('key', 'main')
-      .single();
-    if (error || !data) {
-      const seeded = { ...DEFAULT_SETTINGS, alertTelegram: true, alertOnTesting: false };
-      await supabase.from('settings').upsert({
-        key: 'main',
-        value: seeded,
-        updated_at: new Date().toISOString()
-      });
+    const stored = await readFile();
+    if (!stored) {
+      const seeded = { ...DEFAULT_SETTINGS, alertTelegram: true };
+      await writeFile(seeded);
       return seeded;
     }
-    return cleanSettings({ ...DEFAULT_SETTINGS, ...data.value, alertTelegram: true, alertOnTesting: false });
+    return cleanSettings({ ...DEFAULT_SETTINGS, ...stored, alertTelegram: true });
   } catch {
-    return { ...DEFAULT_SETTINGS, alertTelegram: true, alertOnTesting: false };
+    return { ...DEFAULT_SETTINGS, alertTelegram: true };
   }
 }
 
 export async function saveSettings(patch) {
   const cur = await getSettings();
-  // Block turning Telegram off, and block turning TESTING alerts on — via API / frontend
-  const safePatch = { ...patch, alertTelegram: true, alertOnTesting: false };
+  // Only force Telegram ON. Testing / Confirmed / Invalidated pass through untouched.
+  const safePatch = { ...patch, alertTelegram: true };
   const next = cleanSettings({ ...cur, ...safePatch });
-  const { error } = await supabase.from('settings').upsert({
-    key: 'main',
-    value: next,
-    updated_at: new Date().toISOString()
-  });
-  if (error) throw error;
+  await writeFile(next);
   return next;
 }
 
