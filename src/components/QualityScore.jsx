@@ -6,6 +6,20 @@ function gradeFromScore20(s) {
   return 'C';
 }
 
+function getOrderType(side, entry, live) {
+  if (!Number.isFinite(Number(entry)) || !Number.isFinite(Number(live))) return 'MARKET';
+  const diffPct = (Number(entry) - Number(live)) / Number(live);
+  if (Math.abs(diffPct) < 0.0005) return 'MARKET';
+  const s = String(side || '').toLowerCase();
+  const isBuy = s.includes('buy') || s.includes('bull') || s.includes('long');
+  const isSell = s.includes('sell') || s.includes('bear') || s.includes('short');
+  if (isBuy && Number(entry) > Number(live)) return 'BUY STOP';
+  if (isBuy && Number(entry) < Number(live)) return 'BUY LIMIT';
+  if (isSell && Number(entry) < Number(live)) return 'SELL STOP';
+  if (isSell && Number(entry) > Number(live)) return 'SELL LIMIT';
+  return 'MARKET';
+}
+
 export function deriveFromGemini(result = {}) {
   const ai = result.ai || result.gemini || result;
   const smcRaw = ai.geminiSMC || ai.smc || result.geminiSMC || {};
@@ -24,6 +38,15 @@ export function deriveFromGemini(result = {}) {
   // Grade is always recomputed from the Gemini score20 number.
   const score20 = ai.score20 ?? result.score20 ?? null;
   const grade = score20 != null ? gradeFromScore20(score20) : 'C';
+  const side = ai.side ?? result.side ?? ai.direction ?? result.direction ?? null;
+  const entry = ai.entry ?? result.entry ?? null;
+  const livePrice = ai.livePrice ?? result.livePrice ?? ai.currentPrice ?? result.currentPrice ?? ai.price ?? result.price ?? null;
+  const orderType = ai.orderType ?? result.orderType ?? getOrderType(side, entry, livePrice);
+  const orderHint = orderType.includes('STOP')
+    ? 'Pending breakout — wait for price to hit entry'
+    : orderType.includes('LIMIT')
+    ? 'Pending pullback — wait for price to pull back to entry'
+    : 'Price at entry — market / limit at entry OK';
   return {
     score20, scoreBreakdown: ai.scoreBreakdown ?? result.scoreBreakdown ?? null, grade,
     engineScore20, engineDirection: eng.direction || null, engineZones, engineEntryModel: eng.entryModel || null, isGeminiPending, geminiError: result.geminiError || ai.geminiError || null, source: result.source || ai.source || '',
@@ -38,6 +61,7 @@ export function deriveFromGemini(result = {}) {
     entryModel: ai.entryModel ?? result.entryModel ?? smcObj.entryModel ?? null,
     smcEvidence: ai.smcEvidence ?? result.smcEvidence ?? [], priceActionEvidence: ai.priceActionEvidence ?? result.priceActionEvidence ?? [],
     finalDecision: ai.finalDecision ?? result.finalDecision ?? result.aiExplanation ?? '', smcByTitle,
+    side, entry, livePrice, orderType, orderHint,
   };
 }
 export default function QualityScore({ result, q, score20: score20Prop, scoreBreakdown: breakdownProp, smcEvidence: smcEvProp, priceActionEvidence: paEvProp }) {
@@ -68,6 +92,7 @@ export default function QualityScore({ result, q, score20: score20Prop, scoreBre
       <div className="grid grid-cols-2 md:grid-cols-4 gap-2 mt-4">
         <Info label="Alert Status — Gemini" value={d.alertStatus} sub={d.alertType} />
         <Info label="Grade — Gemini" value={displayGrade} sub={`${total}/${max} ${label}`} />
+        <Info label="Order Type" value={d.orderType} sub={d.orderHint} />
         <Info label="4H Bias" value={d.bias4H} sub={d.structure1HDetail?.trend || ''} />
         <Info label="1H Structure" value={d.structure1H} sub={d.finalDecision ? '' : ''} />
         <Info label="Liquidity" value={d.liquidityLabel} sub={d.liquiditySub} />
@@ -123,6 +148,7 @@ export function QualityScoreList({ items = [], selected, onSelect }) {
               <span className="w-[50px] text-[12px] font-bold text-[#1A1815] shrink-0 break-words whitespace-normal">{total}/20</span>
               <div className="flex-1 h-1.5 bg-[#F3EEE2] rounded-full overflow-hidden"><div className="h-full bg-gradient-to-r from-[#C9A227] to-violet-400" style={{ width: `${total / 20 * 100}%` }} /></div>
               <span className="w-[30px] text-[12px] font-bold text-right text-[#1A1815] shrink-0 break-words whitespace-normal">{listGrade}</span>
+              <span className="hidden md:block w-[90px] text-[11px] font-bold text-zinc-900 break-words whitespace-normal leading-snug">{d.orderType}</span>
               <span className="hidden md:block w-[90px] text-[11px] text-zinc-500 break-words whitespace-normal leading-snug">4H: {d.bias4H}</span>
               <span className="hidden md:block w-[90px] text-[11px] text-zinc-500 break-words whitespace-normal leading-snug">1H: {d.structure1H}</span>
               <span className="hidden md:block w-[90px] text-[11px] text-zinc-500 break-words whitespace-normal leading-snug">{d.liquidityLabel}</span>
