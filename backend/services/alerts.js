@@ -1,4 +1,3 @@
-// backend/services/alerts.js
 import { getSettings } from './settings.js';
 import { sendTelegram, formatWsAlert } from './telegram.js';
 import { saveAlert } from './persist.js';
@@ -6,14 +5,12 @@ import { saveAlert } from './persist.js';
 const lastStatus = new Map();
 const lastAlertAt = new Map();
 
-// ===== NORMALISE SYMBOL: XAUUSDm / XAUUSD / GOLD -> XAUUSD =====
 export function normalizeSymbol(s) {
   const v = String(s || '').toUpperCase().replace(/[^A-Z]/g, '');
   if (v === 'GOLD' || v === 'XAU' || v === 'XAUUSDM') return 'XAUUSD';
   if (v.endsWith('M')) return v.slice(0, -1);
   return v || String(s || '').toUpperCase();
 }
-
 function maxDistance(symbol) {
   if (symbol === 'XAUUSD') return 15;
   if (symbol === 'XAGUSD') return 0.5;
@@ -22,9 +19,6 @@ function maxDistance(symbol) {
   if (symbol === 'USDJPY') return 0.5;
   return 0.002;
 }
-
-// ===== PROBABILITY — calculated, never invented by Gemini =====
-// Base from score20, adjusted by real evidence. Capped 35-82%.
 export function calcProbability(r) {
   const score = r.score20 ?? r.score?.total ?? 0;
   let p = 0;
@@ -36,7 +30,6 @@ export function calcProbability(r) {
   else if (score >= 12) p = 50;
   else if (score >= 8) p = 42;
   else p = 35;
-
   const live = r.livePrice ?? r.currentPrice ?? r.price;
   const zone = r.activeZone || r.entryZone || null;
   if (zone && live && zone.low && zone.high && live >= Number(zone.low) && live <= Number(zone.high)) p += 4;
@@ -60,7 +53,6 @@ export function calcProbability(r) {
   else if ((r.rr || 0) < 2) p -= 5;
   return Math.max(35, Math.min(82, Math.round(p)));
 }
-
 export function buildEntryZone(r) {
   if (r.entryZone?.low && r.entryZone?.high) return r.entryZone;
   const z = r.activeZone;
@@ -71,7 +63,6 @@ export function buildEntryZone(r) {
   }
   return null;
 }
-
 export function stillValidCheck(r, live) {
   if (!r?.entry || !live) return { valid: false, reason: 'No entry/live price' };
   const distPct = Math.abs(Number(live) - Number(r.entry)) / Number(live);
@@ -94,8 +85,16 @@ export async function checkAndAlert(engineResult, force = false) {
   engineResult.side = engineResult.side || (String(engineResult.direction || '').toLowerCase().includes('bear') || String(engineResult.direction || '').toLowerCase().includes('sell') ? 'SELL' : String(engineResult.direction || '').toLowerCase().includes('bull') || String(engineResult.direction || '').toLowerCase().includes('buy') ? 'BUY' : null);
   if (engineResult.side) engineResult.direction = engineResult.side;
 
-  if (!force && (engineResult.source === 'gemini-failed-hold' || engineResult.source === 'local-engine-fallback' || engineResult.geminiError)) {
-    if (!(engineResult.validatedStatus === 'CONFIRMED' && engineResult.entry && !engineResult._staleConfirmed)) {
+  // HYBRID: TESTING / WAITING / engine-proposal can NEVER alert, even with force=false.
+  // Only CONFIRMED alerts. INVALIDATED alerts only if alertOnInvalidated is on.
+  const currEarly = String(engineResult.status || engineResult.validatedStatus || '').toUpperCase();
+  if (!force && (currEarly === 'TESTING' || currEarly === 'WAITING')) {
+    console.log(`🔕 Alert blocked ${engineResult.symbol}: ${currEarly} — engine proposal, waiting for Gemini CONFIRMED`);
+    return null;
+  }
+  // Engine fallback / Gemini down — never alert unless it's a real CONFIRMED with entry
+  if (!force && (engineResult.source === 'gemini-failed-hold' || engineResult.source === 'local-engine-fallback' || engineResult.source === 'engine-hybrid + gemini-pending' || engineResult.isGeminiPending || engineResult.geminiError)) {
+    if (!(engineResult.validatedStatus === 'CONFIRMED' && engineResult.entry && !engineResult._staleConfirmed && !engineResult.isGeminiPending)) {
       console.log(`🔕 Alert blocked ${engineResult.symbol}: source=${engineResult.source} — not a real setup`);
       return null;
     }
@@ -106,7 +105,6 @@ export async function checkAndAlert(engineResult, force = false) {
     console.log(`🔕 Alert blocked ${engineResult.symbol}: INVALIDATED but score ${score20}/20`);
     return null;
   }
-
   const livePriceEarly = engineResult.livePrice ?? engineResult.currentPrice ?? engineResult.price;
   if (!force && livePriceEarly && engineResult.entry != null) {
     const distPct = Math.abs(Number(engineResult.entry) - Number(livePriceEarly)) / Number(livePriceEarly);
@@ -116,7 +114,6 @@ export async function checkAndAlert(engineResult, force = false) {
       return null;
     }
   }
-
   if (!force && engineResult._staleConfirmed && engineResult.entry) {
     const chk = stillValidCheck(engineResult, livePriceEarly);
     if (!chk.valid) {
@@ -132,27 +129,12 @@ export async function checkAndAlert(engineResult, force = false) {
   if (!force && prev === curr) return null;
   lastStatus.set(engineResult.symbol, curr);
 
-  const shouldAlert = force || (curr === 'TESTING' && settings.alertOnTesting) || (curr === 'CONFIRMED' && settings.alertOnConfirmed) || (curr === 'INVALIDATED' && settings.alertOnInvalidated);
+  // HYBRID: TESTING removed — it can never be in shouldAlert, even if a stale setting says so
+  const shouldAlert = force || (curr === 'CONFIRMED' && settings.alertOnConfirmed) || (curr === 'INVALIDATED' && settings.alertOnInvalidated);
   if (!shouldAlert) return null;
 
   const livePrice = engineResult.livePrice ?? engineResult.currentPrice ?? engineResult.price;
   const zone = engineResult.activeZone || null;
-
-  if (!force && curr === 'TESTING' && zone && livePrice) {
-    const lo = Math.min(Number(zone.low ?? zone.price ?? 0), Number(zone.high ?? zone.price ?? 0));
-    const hi = Math.max(Number(zone.low ?? zone.price ?? 0), Number(zone.high ?? zone.price ?? 0));
-    if (lo > 0 && hi > 0) {
-      const dist = livePrice < lo ? lo - livePrice : livePrice > hi ? livePrice - hi : 0;
-      if (dist > maxDistance(engineResult.symbol)) {
-        console.log(`🚫 Alert blocked ${engineResult.symbol}: live ${livePrice} ${dist.toFixed(2)} away from zone ${lo}-${hi}`);
-        return null;
-      }
-    }
-  }
-
-  // ✅ FIX: CONFIRMED can never carry a "has not reached zone" reason.
-  // If engine reason says price hasn't reached zone, it is NOT CONFIRMED — block it.
-  // Gemini aiExplanation WINS over engine reason everywhere below.
   const finalReason = engineResult.aiExplanation || engineResult.reasoningFor || engineResult.reason || '';
   if (curr === 'CONFIRMED' && /has not reached|not reached|not in zone|outside.*zone|waiting for.*zone|has not.*zone/i.test(String(finalReason))) {
     console.log(`🚫 Alert blocked ${engineResult.symbol}: CONFIRMED but reason says price has not reached zone — "${finalReason.slice(0, 120)}"`);
@@ -161,10 +143,8 @@ export async function checkAndAlert(engineResult, force = false) {
 
   const alertType = curr === 'CONFIRMED'
     ? (engineResult.side === 'BUY' ? 'BUY SIGNAL' : engineResult.side === 'SELL' ? 'SELL SIGNAL' : 'CONFIRMED')
-    : curr === 'TESTING' ? 'ZONE TESTED'
     : curr === 'INVALIDATED' ? 'ZONE INVALIDATED'
     : curr;
-
   const entryZone = buildEntryZone(engineResult);
   const probability = calcProbability({ ...engineResult, livePrice });
   const distPct = engineResult.entry && livePrice ? (Math.abs(Number(livePrice) - Number(engineResult.entry)) / Number(livePrice) * 100) : null;
@@ -173,7 +153,6 @@ export async function checkAndAlert(engineResult, force = false) {
 
   const alert = {
     type: 'alert', symbol: engineResult.symbol, validatedStatus: curr, status: curr, alertType,
-    // ✅ FIX: Gemini first, then reasoningFor, engine reason LAST. Never overwrite Gemini.
     alertReason: finalReason,
     aiExplanation: engineResult.aiExplanation || null,
     reasoningFor: engineResult.reasoningFor || null,
@@ -196,7 +175,7 @@ export async function checkAndAlert(engineResult, force = false) {
     } catch (e) { telegramError = e.message; console.error('Telegram alert failed:', telegramError); }
   } else telegramError = 'formatWsAlert returned null (NO ALERT)';
 
-  const emoji = curr === 'CONFIRMED' ? '🚨' : curr === 'TESTING' ? '👀' : '❌';
+  const emoji = curr === 'CONFIRMED' ? '🚨' : '❌';
   const textMsg = `${emoji} SMC Intelligence\n` +
     `${engineResult.symbol} → ${curr} — ${probability}% Probability\n` +
     `Dir: ${engineResult.side || engineResult.direction || '-'}\n` +
