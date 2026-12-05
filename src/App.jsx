@@ -121,17 +121,23 @@ export default function App() {
     if (bySym.has(selected.symbol)) { const cur = bySym.get(selected.symbol); bySym.set(selected.symbol, { ...cur, price: selected.price, currentPrice: selected.price }); }
     return [...bySym.values()];
   }, [scannerRows, selected.symbol, selected.price]);
-  // CONFIRMED -> Previously Confirmed, Live keeps monitoring for NEW setups.
-  // Live = scanner rows with entry that are NOT CONFIRMED (TESTING/WAITING).
-  // Previously Confirmed = CONFIRMED with entry, tracked for TP1/TP2/SL. It never blocks Live.
+  // INTERCHANGED:
+  // Live = scanning text only, NEVER cards. Live is still scanning, so signalsLive = [] on purpose.
+  // That makes Live tab hit the empty-state below (Gemini scans... / Against... / MISSING FOR CONFIRMED / Status...).
+  // Previously Confirmed = ALL setups with an entry (TESTING + CONFIRMED) — the cards that were in Live before.
+  // Previously Invalidated = INVALIDATED / EXPIRED / TP2_HIT only.
   const { allSignals, signalsLive, signalsPrev, signalsInv } = useMemo(() => {
-    const printed = scannerRows.filter(r => (r?.validatedStatus || r?.status) === 'CONFIRMED' && r?.entry);
-    const selConfirmed = data && data.status === 'CONFIRMED' && data.entry ? [data] : [];
-    const prevAll = [...printed, ...selConfirmed.filter(s => !printed.find(p => p.symbol === s.symbol))].map(s => ({ ...s, lifecycle: 'PREVIOUSLY_CONFIRMED' }));
-    const liveAll = scannerRows.filter(r => r?.symbol && r?.entry != null && (r?.validatedStatus || r?.status) !== 'CONFIRMED').map(s => ({ ...s, lifecycle: 'LIVE' }));
-    const liveFiltered = liveAll.filter(l => !prevAll.find(p => p.symbol === l.symbol && String(p.entry) === String(l.entry)));
-    const invAll = scannerRows.filter(r => (r?.validatedStatus || r?.status) === 'INVALIDATED' || r?.status === 'EXPIRED' || r?.status === 'TP2_HIT').map(s => ({ ...s, lifecycle: 'PREVIOUSLY_INVALIDATED' }));
-    const all = [...prevAll, ...liveFiltered, ...invAll.filter(i => !prevAll.find(p => p.symbol === i.symbol && String(p.entry) === String(i.entry)))];
+    const prevAll = scannerRows
+      .filter(r => r?.symbol && r?.entry != null && (r?.validatedStatus || r?.status) !== 'INVALIDATED' && r?.status !== 'EXPIRED' && r?.status !== 'TP2_HIT')
+      .map(s => ({ ...s, lifecycle: 'PREVIOUSLY_CONFIRMED' }));
+    if (data && data.entry != null && !prevAll.find(p => p.symbol === data.symbol && String(p.entry) === String(data.entry))) {
+      prevAll.push({ ...data, lifecycle: 'PREVIOUSLY_CONFIRMED' });
+    }
+    const liveFiltered = [];
+    const invAll = scannerRows
+      .filter(r => (r?.validatedStatus || r?.status) === 'INVALIDATED' || r?.status === 'EXPIRED' || r?.status === 'TP2_HIT')
+      .map(s => ({ ...s, lifecycle: 'PREVIOUSLY_INVALIDATED' }));
+    const all = [...prevAll, ...invAll];
     return { allSignals: all, signalsLive: liveFiltered, signalsPrev: prevAll, signalsInv: invAll };
   }, [scannerRows, data]);
   const signals = signalsTab === 'LIVE' ? signalsLive : signalsTab === 'PREVIOUSLY_INVALIDATED' ? signalsInv : signalsPrev;
