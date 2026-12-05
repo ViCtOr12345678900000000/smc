@@ -180,7 +180,13 @@ export default function App() {
     return stop;
   }, []);
 
-  const handleSelect = (m) => { setSelected(m); setPage('live'); };
+  // INTEGRATED FIX 1: Never let fallback price 0 overwrite a real price.
+  // Quick Pick / Top Scanner pass price 0 when scanner is offline — keep last known price instead.
+  const handleSelect = (m) => {
+    const price = Number(m?.price) > 0 ? Number(m.price) : (selected.price || 0);
+    setSelected({ symbol: m.symbol, price });
+    setPage('live');
+  };
   const go = (id) => { setPage(id); setMenuOpen(false); window.scrollTo({ top: 0 }); };
 
   // --- Stats ---
@@ -369,7 +375,8 @@ export default function App() {
                 </div>
               </div>
 
-              <details className="card p-5"><summary className="cursor-pointer font-serif font-semibold text-[15px] list-none flex justify-between">All Instruments — Engine vs Gemini <span className="text-[12px] font-sans font-medium text-[#6B655A]">Tap to expand ↓</span></summary><div className="mt-4"><QualityScoreList items={scannerRows} selected={selected.symbol} onSelect={(symbol) => { const row = scannerRows.find(r => r.symbol === symbol); setSelected({ symbol, price: row?.price ?? row?.currentPrice ?? 0 }); }} /></div></details>
+              {/* INTEGRATED FIX 2: All Instruments uses displayRows (never empty), not scannerRows */}
+              <details className="card p-5"><summary className="cursor-pointer font-serif font-semibold text-[15px] list-none flex justify-between">All Instruments — Engine vs Gemini <span className="text-[12px] font-sans font-medium text-[#6B655A]">Tap to expand ↓</span></summary><div className="mt-4"><QualityScoreList items={displayRows} selected={selected.symbol} onSelect={(symbol) => { const row = displayRows.find(r => r.symbol === symbol); handleSelect({ symbol, price: row?.price ?? row?.currentPrice ?? 0 }); }} /></div></details>
             </>
           )}
 
