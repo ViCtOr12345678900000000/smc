@@ -44,6 +44,35 @@ export function toSide(v) {
   if (s.includes('sell') || s.includes('bear') || s.includes('short')) return 'SELL';
   return null;
 }
+
+// ===== v4.3: ORDER TYPE — computed from numbers, never trusted from Gemini =====
+// BUY + entry > live = BUY STOP (breakout)
+// BUY + entry < live = BUY LIMIT (pullback)
+// SELL + entry < live = SELL STOP (breakdown)
+// SELL + entry > live = SELL LIMIT (pullback)
+// within 0.05% = MARKET
+export function getOrderType(side, entry, live) {
+  if (!Number.isFinite(Number(entry)) || !Number.isFinite(Number(live))) return 'MARKET';
+  const diffPct = (Number(entry) - Number(live)) / Number(live);
+  if (Math.abs(diffPct) < 0.0005) return 'MARKET';
+  const s = toSide(side);
+  if (s === 'BUY' && Number(entry) > Number(live)) return 'BUY STOP';
+  if (s === 'BUY' && Number(entry) < Number(live)) return 'BUY LIMIT';
+  if (s === 'SELL' && Number(entry) < Number(live)) return 'SELL STOP';
+  if (s === 'SELL' && Number(entry) > Number(live)) return 'SELL LIMIT';
+  return 'MARKET';
+}
+export function maxEntryDistFor(orderType, symbol) {
+  const isCrypto = normalizeSymbol(symbol) === 'BTCUSD' || normalizeSymbol(symbol) === 'ETHUSD';
+  if (orderType === 'BUY STOP' || orderType === 'SELL STOP') return isCrypto ? 0.03 : 0.015;
+  if (orderType === 'BUY LIMIT' || orderType === 'SELL LIMIT') return isCrypto ? 0.015 : 0.008;
+  return isCrypto ? 0.01 : 0.005;
+}
+export function hardMaxEntryDistFor(symbol) {
+  const isCrypto = normalizeSymbol(symbol) === 'BTCUSD' || normalizeSymbol(symbol) === 'ETHUSD';
+  return isCrypto ? 0.05 : 0.02;
+}
+
 export function pickReason(obj) {
   return obj?.aiExplanation || obj?.alertReason || obj?.reasoningFor || obj?.reason || '—';
 }
@@ -138,9 +167,11 @@ export function calcProbability(r) {
   if (/engulfing|displacement|rejection/i.test(JSON.stringify(r.priceActionEvidence || r.reasoningFor || ''))) p += 1;
   if (r.entry && live) {
     const distPct = Math.abs(Number(live) - Number(r.entry)) / Number(live);
-    const maxDist = normalizeSymbol(r.symbol) === 'XAUUSD' ? 0.003 : 0.005;
+    // v4.3: penalty now split by order type — a 1.3% BUY STOP is normal, a 1.3% BUY LIMIT is far
+    const orderType = r.orderType || getOrderType(r.side || r.direction, r.entry, live);
+    const maxDist = maxEntryDistFor(orderType, r.symbol);
     if (distPct > maxDist) p -= 8;
-    if (distPct > 0.01) p -= 7;
+    if (distPct > hardMaxEntryDistFor(r.symbol)) p -= 7;
   }
   if (r.brokerPrice && live) {
     const gapPct = Math.abs(Number(r.brokerPrice) - Number(live)) / Number(live);
@@ -171,9 +202,11 @@ function sharedLines(a) {
   const zone = buildEntryZone({ ...a, symbol: sym });
   const distPct = a.distanceFromEntryPct ?? (a.entry && live ? (Math.abs(Number(live) - Number(a.entry)) / Number(live) * 100) : null);
   const gap = a.priceGap ?? (a.brokerPrice && live ? Math.abs(Number(a.brokerPrice) - Number(live)) : null);
+  const orderType = a.orderType || getOrderType(side, a.entry, live);
   const lines = [];
   lines.push(`<b>Probability:</b> ${prob}% (model estimate, not backtested)`);
   lines.push(`<b>Dir:</b> ${side || '—'}`);
+  lines.push(`<b>Order:</b> ${orderType}`);
   lines.push(`<b>Score:</b> ${a.score20 != null ? `${a.score20}/20` : `${a.score?.total ?? '—'}`}`);
   if (a.rr != null) lines.push(`<b>RR:</b> ${Number(a.rr).toFixed(2)}R`);
   if (zone) lines.push(`<b>Entry Zone:</b> ${fmt(sym, zone.low)} - ${fmt(sym, zone.high)} (mid ${fmt(sym, zone.mid ?? a.entry)})`);
@@ -186,34 +219,37 @@ function sharedLines(a) {
     const ageMin = Math.round((Date.now() - new Date(a.confirmedAt).getTime()) / 60000);
     lines.push(`<b>Age:</b> ${ageMin}m ago`);
   }
-  return { lines, prob, side, live, zone, distPct, gap };
+  return { lines, prob, side, live, zone, distPct, gap, orderType };
 }
 
 // ===== NEW: SINGLE BUILDER — all Telegram goes through here, returns null if it must not send =====
 export function buildTelegramMessage(signal, kind = 'signal') {
   if (!signal?.symbol) return null;
-  if (isPendingStatus(signal)) return null; // PENDING = wick warning, bell only
-  if (isHalfSignal(signal)) return null; // CONFIRMED without entry/sl/tp1
+  if (isPendingStatus(signal)) return null;
+  if (isHalfSignal(signal)) return null;
   if (isContradictoryConfirmed(signal)) return null;
-  if (signal.structuralFailures?.length) return null; // structurally failed, even if Gemini said CONFIRMED
+  if (signal.structuralFailures?.length) return null;
   if (kind === 'signal' && signal._staleConfirmed) {
-    // Re-confirm must still be in zone, otherwise it's a stale re-send
     const live = signal.livePrice ?? signal.currentPrice ?? signal.price;
     const zone = buildEntryZone(signal);
     if (live && zone && (live < Number(zone.low) || live > Number(zone.high))) return null;
-    if (live && signal.entry && Math.abs(Number(live) - Number(signal.entry)) / Number(live) > (normalizeSymbol(signal.symbol) === 'XAUUSD' ? 0.003 : 0.005)) return null;
+    if (live && signal.entry) {
+      const distPct = Math.abs(Number(live) - Number(signal.entry)) / Number(live);
+      // v4.3: stale check now uses order-type limit, not flat 0.5%
+      const orderType = signal.orderType || getOrderType(signal.side || signal.direction, signal.entry, live);
+      if (distPct > maxEntryDistFor(orderType, signal.symbol)) return null;
+    }
   }
   const prob = signal.probability ?? calcProbability({ ...signal, symbol: normalizeSymbol(signal.symbol) });
   if (prob < 50) return null;
-  return formatSignalAlert(signal, signal.symbol); // formatSignalAlert now only formats, guards live here
+  return formatSignalAlert(signal, signal.symbol);
 }
 
 // ===== SITE ALERT ONLY — allows TESTING + CONFIRMED + INVALIDATED =====
-// Site bell must show TESTING. Telegram blocking stays in formatWsAlert() below.
 export function formatSiteAlert(a) {
   const t = a.alertType || a.validatedStatus || a.status || 'ALERT';
   if (!t || t === 'NO ALERT') return null;
-  if (isPendingStatus(a)) return null; // PENDING is bell-list only, not a site alert message
+  if (isPendingStatus(a)) return null;
   if (isContradictoryConfirmed(a)) return null;
   const sym = normalizeSymbol(a.symbol);
   const st = String(a.validatedStatus || a.status || '').toUpperCase();
@@ -281,16 +317,20 @@ export function formatSignalAlert(signal, symbol) {
   if ((signal.probability ?? calcProbability({ ...signal, symbol: sym })) < 50) return null;
   if (signal.entry == null || signal.sl == null || signal.tp1 == null) return null;
   if (isContradictoryConfirmed(signal)) return null;
+  const liveForOrder = signal.livePrice ?? signal.currentPrice ?? signal.price;
+  const sideEarly = toSide(signal.side || signal.direction);
+  const orderType = signal.orderType || getOrderType(sideEarly, signal.entry, liveForOrder);
   if (signal._staleConfirmed || signal._isReconfirm) {
-    const live = signal.livePrice ?? signal.currentPrice ?? signal.price;
+    const live = liveForOrder;
     const zone = buildEntryZone(signal);
     if (live && zone && (live < Number(zone.low) || live > Number(zone.high))) return null;
     if (live && signal.entry) {
       const distPct = Math.abs(Number(live) - Number(signal.entry)) / Number(live);
-      if (distPct > (sym === 'XAUUSD' ? 0.003 : 0.005)) return null;
+      // v4.3: was flat 0.003 / 0.005 — now order-type aware
+      if (distPct > maxEntryDistFor(orderType, sym)) return null;
     }
   }
-  const side = toSide(signal.side || signal.direction);
+  const side = sideEarly;
   const emoji = side === 'BUY' ? '🟢' : '🔴';
   const dirLabel = side || '—';
   const biasEmoji = signal.bias === 'Bullish' ? '📈' : signal.bias === 'Bearish' ? '📉' : '➡️';
@@ -302,24 +342,29 @@ export function formatSignalAlert(signal, symbol) {
     if (risk > 0) rr = reward / risk;
   }
   if (!Number.isFinite(rr)) { try { rr = getSettings()?.minRR || 2.0; } catch { rr = 2.0; } }
-  const { lines, prob } = sharedLines({ ...signal, symbol: sym, side, rr });
+  const { lines, prob } = sharedLines({ ...signal, symbol: sym, side, rr, orderType });
   const grade = gradeFromScore20(signal.score20 ?? signal.score?.total);
   const alertType = signal.alertType && signal.alertType !== 'NO ALERT' ? signal.alertType : 'BUY SIGNAL';
   const isReconfirm = signal._staleConfirmed || signal._isReconfirm ? ' • STILL VALID — retest held' : '';
   const reasonText = escapeHtml(pickReason(signal));
+  const actionLine = orderType.includes('STOP')
+    ? `Place ${orderType} at Entry — wait for breakout to entry, do NOT enter early`
+    : orderType.includes('LIMIT')
+    ? `Place ${orderType} at Entry — wait for pullback to entry, do NOT enter early`
+    : `Price at entry — enter now`;
   let out = `<b>${emoji} ${sym} — ${dirLabel} SIGNAL • ${escapeHtml(alertType)} — ${prob}% Probability${isReconfirm}</b>\n\n` +
     `<b>Status:</b> ✅ CONFIRMED — ENTER NOW • Grade ${grade}\n` +
     `<b>Bias:</b> ${biasEmoji} ${escapeHtml(signal.bias || side)}\n` +
     lines.join('\n') + `\n` +
     `<b>Reason:</b> ${reasonText}\n` +
-    `\n<b>👉 ACTION: Place LIMIT at Entry. Do NOT market chase.</b>\n\n` +
+    `\n<b>👉 ACTION: ${actionLine}</b>\n\n` +
     `<i>SMC Intelligence • ${new Date().toLocaleString()}</i>`;
   return out;
 }
 
 const _sentInvalidated = makeTtlSet();
 export async function sendInvalidatedAlert(signal) {
-  if (isPendingStatus(signal)) return false; // PENDING is not INVALIDATED
+  if (isPendingStatus(signal)) return false;
   const sym = normalizeSymbol(signal.symbol);
   const key = `${sym}-INVALIDATED-${signal.entry || ''}`;
   if (_sentInvalidated.has(key)) return false;
@@ -338,12 +383,10 @@ const _sentTrade = makeTtlSet();
 export async function sendTradeAlert(signal) {
   const sym = normalizeSymbol(signal.symbol);
   const status = String(signal.validatedStatus || signal.status || '').toUpperCase();
-  // PENDING / TESTING / WAITING never Telegram — bell only
   if (isPendingStatus(signal)) return false;
   if (status === 'CONFIRMED') {
     const key = `CONFIRMED:${sym}:${signal.entry}`;
     if (_sentTrade.has(key)) return false;
-    // Single builder — returns null on half-signal / structural / contradictory / prob < 50
     const msg = buildTelegramMessage(signal, 'signal');
     if (!msg) return false;
     const ok = await sendTelegram(msg);
@@ -357,4 +400,4 @@ export async function sendTradeAlert(signal) {
 }
 
 export const formatAlert = formatSignalAlert;
-export default { sendTelegram, formatSignalAlert, formatAlert, formatWsAlert, formatSiteAlert, sendWsAlert, wsAlertKey, sendTradeAlert, sendInvalidatedAlert, buildTelegramMessage, isPendingStatus, isHalfSignal, escapeHtml, fmt, decimalsFor, calcProbability, buildEntryZone, normalizeSymbol, toSide, pickReason, gradeFromScore20, isContradictoryConfirmed };
+export default { sendTelegram, formatSignalAlert, formatAlert, formatWsAlert, formatSiteAlert, sendWsAlert, wsAlertKey, sendTradeAlert, sendInvalidatedAlert, buildTelegramMessage, isPendingStatus, isHalfSignal, escapeHtml, fmt, decimalsFor, calcProbability, buildEntryZone, normalizeSymbol, toSide, pickReason, gradeFromScore20, isContradictoryConfirmed, getOrderType, maxEntryDistFor, hardMaxEntryDistFor };
