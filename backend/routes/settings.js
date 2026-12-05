@@ -8,14 +8,18 @@ router.get('/', async (req, res) => {
   try { res.json(await getSettings()); }
   catch (e) { res.status(500).json({ error: e.message }); }
 });
+
+// ALLOW ALL: only alertTelegram is forced. alertOnTesting / alertOnConfirmed / alertOnInvalidated pass through.
 router.post('/', async (req, res) => {
-  try { res.json(await saveSettings({ ...(req.body || {}), alertTelegram: true, alertOnTesting: false })); }
+  try { res.json(await saveSettings({ ...(req.body || {}), alertTelegram: true })); }
   catch (e) { res.status(500).json({ error: e.message }); }
 });
+
 router.post('/reset', async (req, res) => {
-  try { res.json(await saveSettings({ ...DEFAULT_SETTINGS, alertTelegram: true, alertOnTesting: false })); }
+  try { res.json(await saveSettings({ ...DEFAULT_SETTINGS, alertTelegram: true })); }
   catch (e) { res.status(500).json({ error: e.message }); }
 });
+
 router.post('/test-telegram', async (req, res) => {
   const { telegramBotToken, telegramChatId } = req.body || {};
   const settings = await getSettings();
@@ -26,7 +30,7 @@ router.post('/test-telegram', async (req, res) => {
     const r = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ chat_id: chatId, text: '✅ SMC GOD MODE — Telegram test OK. Alerts are connected. Telegram is ALWAYS ON. TESTING never alerts — only CONFIRMED.' })
+      body: JSON.stringify({ chat_id: chatId, text: `✅ SMC GOD MODE — Telegram test OK. Alerts active: ${[settings.alertOnTesting && 'TESTING', settings.alertOnConfirmed && 'CONFIRMED', settings.alertOnInvalidated && 'INVALIDATED'].filter(Boolean).join(' • ') || 'NONE'}` })
     });
     const data = await r.json();
     if (!data.ok) throw new Error(data.description || 'Telegram failed');
@@ -51,9 +55,7 @@ async function handleSampleSetup(req, res) {
     const tp2 = +(entry - risk * (minRR + 1)).toFixed(dec);
     const sample = {
       symbol, status: 'CONFIRMED', validatedStatus: 'CONFIRMED', direction, bias: 'Bearish',
-      isSample: true,
-      grade: 'A',
-      alertType: 'SAMPLE SETUP',
+      isSample: true, grade: 'A', alertType: 'SAMPLE SETUP',
       currentPrice: entry, entry, sl, tp1, tp2, rr: minRR,
       score20: 16,
       score: { total: 16, grade: 'A', label: 'High-quality setup' },
@@ -61,9 +63,9 @@ async function handleSampleSetup(req, res) {
       aiExplanation: 'Sample setup — all mandatory conditions met • Grade A • Buy-side Sweep Reversal',
     };
     const msg = formatSignalAlert(sample, symbol);
-    if (!msg) return res.status(500).json({ error: 'Sample blocked by formatSignalAlert gate — check grade/status/levels' });
+    if (!msg) return res.status(500).json({ error: 'Sample blocked by formatSignalAlert gate' });
     const ok = await sendTelegram(msg, token, chatId);
-    if (!ok) return res.status(500).json({ error: 'Telegram send failed — check Bot Token / Chat ID in Settings' });
+    if (!ok) return res.status(500).json({ error: 'Telegram send failed — check Bot Token / Chat ID' });
     res.json({ ok: true, sample });
   } catch (e) { res.status(500).json({ error: e.message }); }
 }
