@@ -20,7 +20,7 @@ export const DEFAULT_SETTINGS = {
   alertTelegram: true, // ALWAYS ON
   telegramChatId: '',
   telegramBotToken: '',
-  alertOnTesting: false,
+  alertOnTesting: false, // HYBRID: NEVER ON — TESTING never alerts
   alertOnConfirmed: true,
   alertOnInvalidated: false,
   symbols: [...ALLOWED_SYMBOLS],
@@ -42,7 +42,10 @@ function cleanSettings(s) {
   }
   // Telegram ALWAYS ON — ignore any saved false / patch false
   out.alertTelegram = true;
-  for (const k of ['alertsEnabled','alertOnTesting','alertOnConfirmed','alertOnInvalidated']) {
+  // HYBRID: TESTING alerts ALWAYS OFF — ignore any saved true / patch true
+  // This is the mirror of alertTelegram: one is forced on, one is forced off.
+  out.alertOnTesting = false;
+  for (const k of ['alertsEnabled','alertOnConfirmed','alertOnInvalidated']) {
     if (typeof out[k] !== 'boolean') out[k] = DEFAULT_SETTINGS[k];
   }
   if (Array.isArray(out.symbols)) {
@@ -67,10 +70,8 @@ export async function getSettings() {
       .select('value')
       .eq('key', 'main')
       .single();
-
     if (error || !data) {
-      // First run - seed defaults in Supabase
-      const seeded = { ...DEFAULT_SETTINGS, alertTelegram: true };
+      const seeded = { ...DEFAULT_SETTINGS, alertTelegram: true, alertOnTesting: false };
       await supabase.from('settings').upsert({
         key: 'main',
         value: seeded,
@@ -78,18 +79,17 @@ export async function getSettings() {
       });
       return seeded;
     }
-    return cleanSettings({ ...DEFAULT_SETTINGS, ...data.value, alertTelegram: true });
+    return cleanSettings({ ...DEFAULT_SETTINGS, ...data.value, alertTelegram: true, alertOnTesting: false });
   } catch {
-    return { ...DEFAULT_SETTINGS, alertTelegram: true };
+    return { ...DEFAULT_SETTINGS, alertTelegram: true, alertOnTesting: false };
   }
 }
 
 export async function saveSettings(patch) {
   const cur = await getSettings();
-  // Block turning Telegram off via API / frontend
-  const safePatch = { ...patch, alertTelegram: true };
+  // Block turning Telegram off, and block turning TESTING alerts on — via API / frontend
+  const safePatch = { ...patch, alertTelegram: true, alertOnTesting: false };
   const next = cleanSettings({ ...cur, ...safePatch });
-
   const { error } = await supabase.from('settings').upsert({
     key: 'main',
     value: next,
