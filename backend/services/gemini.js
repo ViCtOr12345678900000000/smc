@@ -1,8 +1,9 @@
 // backend/services/gemini.js
-// HYBRID v4.1: Engine proposes, Gemini disposes. Gemini = TRADER.
-// NEW: Structural Gate — score can NOT override structure.
-// If SL is not beyond structure / HTF conflicts / zone is WEAK / price far from entry,
-// score is capped and CONFIRMED is forced to TESTING. This stops 16/20 + 35% CONFIRMEDs.
+// HYBRID v4.2: Engine proposes, Gemini disposes. Gemini = TRADER.
+// Structural Gate — score can NOT override structure.
+// FIXED v4.2: Gate now runs AFTER zones are enriched (touches/strength/low/high),
+// so WEAK ZONE + SL-BEYOND-STRUCTURE actually see real data. HTF now from structured
+// geminiMTF, not from English text. Dead models are remembered. Fetch has a timeout.
 
 import { renderChartImage } from './chartImage.js';
 
@@ -14,10 +15,14 @@ export function keyFor(purpose) {
 }
 const DEAD_MODELS = [];
 function isDeadModel(m) { return DEAD_MODELS.some(d => String(m || '').toLowerCase().includes(d)); }
+function markDeadModel(m) {
+  const n = String(m || '').trim().toLowerCase();
+  if (n && !DEAD_MODELS.includes(n)) DEAD_MODELS.push(n);
+}
 function isQuotaError(msg) {
   const m = String(msg || '').toLowerCase();
   if (m.includes('broken json') || m.includes('expected double-quoted')) return false;
-  return m.includes('429') || m.includes('503') || m.includes('500') || m.includes('overloaded') || m.includes('high demand') || m.includes('unavailable') || m.includes('quota') || m.includes('exceeded') || m.includes('rate limit') || m.includes('resource exhausted') || m.includes('404') || m.includes('not found') || m.includes('no longer available') || m.includes('thinking level') || m.includes('thinkingconfig');
+  return m.includes('429') || m.includes('503') || m.includes('500') || m.includes('overloaded') || m.includes('high demand') || m.includes('unavailable') || m.includes('quota') || m.includes('exceeded') || m.includes('rate limit') || m.includes('resource exhausted') || m.includes('404') || m.includes('not found') || m.includes('no longer available') || m.includes('thinking level') || m.includes('thinkingconfig') || m.includes('timeout') || m.includes('timed out') || m.includes('abort');
 }
 function isDeadError(msg) {
   const m = String(msg || '').toLowerCase();
@@ -37,6 +42,14 @@ function toSide(v) {
   if (s.includes('sell') || s.includes('bear') || s.includes('short')) return 'SELL';
   return null;
 }
+function htfDirectionFromStructured(parsed, engineResult) {
+  // Structured only — never parse English reasoning for HTF. Range/Neutral = pass.
+  const raw = parsed?.geminiMTF?.['4H']?.direction || parsed?.geminiMTF?.['4H']?.trend || parsed?.htfBias || engineResult?.htfBias || engineResult?.htfDirection || '';
+  const s = String(raw).toLowerCase();
+  if (s.includes('bear')) return 'BEARISH';
+  if (s.includes('bull')) return 'BULLISH';
+  return 'NEUTRAL';
+}
 
 export function countZoneTouches(candles, low, high, direction) {
   if (!candles?.length || !low || !high) return 0;
@@ -46,7 +59,9 @@ export function countZoneTouches(candles, low, high, direction) {
   for (let i = 0; i < candles.length; i++) {
     const c = candles[i];
     const inside = c.low <= high && c.high >= low;
-    if (inside && !wasInside) wasInside = true;
+    // Count entry into zone as a touch, plus exit-and-hold as confirmation — fixes
+    // zones price is currently sitting inside showing 0 touches.
+    if (inside && !wasInside) { touches++; wasInside = true; continue; }
     if (wasInside && !inside) {
       const held = isBullish ? c.close > high : c.close < low;
       if (held) touches++;
@@ -70,11 +85,19 @@ export function enrichZonesWithStrength(zones, candles) {
     return { ...z, touches, reactions: touches, strength, quality: touches >= 3 ? 'HIGH' : touches === 2 ? 'MEDIUM' : 'LOW', freshness: touches >= 5 ? 'Tested 5x+ FORTRESS' : touches >= 3 ? 'Tested 3x+' : touches === 2 ? 'Tested 2x' : touches === 1 ? 'Tested 1x' : 'Fresh' };
   }).filter(z => z.touches > 0).sort((a, b) => b.touches - a.touches);
 }
+function resolveActiveZone(parsed, enrichedZones) {
+  if (!parsed?.activeZone) return enrichedZones[0] || null;
+  const id = parsed.activeZone.id, name = parsed.activeZone.name;
+  const found = enrichedZones.find(z => (id && z.id === id) || (name && z.name === name));
+  if (found) return found;
+  // Gemini returned {id,name} with no low/high — merge it onto the enriched zone so gate sees real levels
+  if (enrichedZones[0]) return { ...enrichedZones[0], id: id || enrichedZones[0].id, name: name || enrichedZones[0].name };
+  return { ...parsed.activeZone };
+}
 
-// ===== NEW: STRUCTURAL GATE =====
-// This is the fix for BTCUSD 43918 / SL 43100 printing 16/20 CONFIRMED.
+// ===== STRUCTURAL GATE =====
 // Score is a checklist. Structure is truth. Structure caps score.
-// Returns { score20, validatedStatus, structuralFailures[], probability }
+// v4.2: caller must pass the ENRICHED activeZone (with touches/strength/low/high).
 export function enforceStructuralGate(parsed, opts = {}) {
   const { livePrice, symbol, htfBias, candles1H } = opts;
   const failures = [];
@@ -85,17 +108,14 @@ export function enforceStructuralGate(parsed, opts = {}) {
   const tp1 = Number(parsed.tp1);
   const live = Number(livePrice);
 
-  // 1) HTF CONFLICT — buying into bearish HTF, or selling into bullish HTF = -6, cannot CONFIRM
-  const htfText = String(htfBias || parsed.htfBias || parsed.geminiMTF?.['4H']?.direction || parsed.geminiMTF?.['4H']?.trend || '').toLowerCase();
-  const againstText = String(parsed.reasoningAgainst || parsed.aiExplanation || '').toLowerCase();
-  const htfBearish = htfText.includes('bear') || againstText.includes('htf bearish') || againstText.includes('overall bearish');
-  const htfBullish = htfText.includes('bull') || againstText.includes('htf bullish') || againstText.includes('overall bullish');
-  if ((side === 'BUY' && htfBearish) || (side === 'SELL' && htfBullish)) {
-    failures.push('HTF CONFLICT: direction fights HTF trend');
+  // 1) HTF CONFLICT — structured only
+  const htfDir = htfDirectionFromStructured(parsed, { htfBias });
+  if ((side === 'BUY' && htfDir === 'BEARISH') || (side === 'SELL' && htfDir === 'BULLISH')) {
+    failures.push(`HTF CONFLICT: ${side} fights 4H ${htfDir} trend`);
     score -= 6;
   }
 
-  // 2) WEAK ZONE — activeZone touches <=1 or strength WEAK = -4, cannot CONFIRM
+  // 2) WEAK ZONE — now uses enriched touches/strength, not Gemini's empty {id,name}
   const az = parsed.activeZone || (parsed.reactionZones || [])[0];
   const azTouches = Number(az?.touches ?? az?.reactions ?? 0);
   const azStrength = String(az?.strength || '').toUpperCase();
@@ -104,10 +124,9 @@ export function enforceStructuralGate(parsed, opts = {}) {
     score -= 4;
   }
 
-  // 3) SL NOT BEYOND STRUCTURE — SL must be BEYOND full zone + buffer, not inside noise
-  // For BUY: SL must be BELOW zone.low (not above it, not inside zone). For SELL: SL ABOVE zone.high.
-  if (az && Number.isFinite(entry) && Number.isFinite(sl)) {
-    const buf = Math.abs(Number(az.high) - Number(az.low)) * 0.1; // 10% of zone height as buffer
+  // 3) SL NOT BEYOND STRUCTURE — SL must be BEYOND full zone + buffer
+  if (az && Number.isFinite(entry) && Number.isFinite(sl) && Number.isFinite(Number(az.low)) && Number.isFinite(Number(az.high))) {
+    const buf = Math.abs(Number(az.high) - Number(az.low)) * 0.1;
     if (side === 'BUY' && sl > (Number(az.low) - buf)) {
       failures.push(`SL NOT STRUCTURAL: BUY SL ${sl} is not below zone low ${az.low} + buffer — SL is inside noise, will be swept`);
       score -= 6;
@@ -118,11 +137,10 @@ export function enforceStructuralGate(parsed, opts = {}) {
     }
   }
 
-  // 4) SL TOO CLOSE TO LIVE PRICE — if price is already at SL, trade is already invalidated
+  // 4) SL TOO CLOSE TO LIVE PRICE
   if (Number.isFinite(live) && Number.isFinite(sl) && Number.isFinite(entry)) {
     const slDistPct = Math.abs(live - sl) / live;
     const entryDistPct = Math.abs(live - entry) / live;
-    // Example that killed you: live 43182, SL 43100 = 0.19% away = already dead
     if (slDistPct < 0.003) {
       failures.push(`SL ALREADY AT PRICE: live ${live} is ${(slDistPct*100).toFixed(2)}% from SL ${sl} — trade already invalidated`);
       score -= 6;
@@ -135,8 +153,8 @@ export function enforceStructuralGate(parsed, opts = {}) {
     }
   }
 
-  // 6) TP INTO OPPOSING HTF ZONE — TP1 must not be inside HTF supply (for BUY) / demand (for SELL)
-  // We check reasoningAgainst for "TP blocked / TP into resistance / HTF SR blocking"
+  // 6) TP INTO OPPOSING HTF ZONE — TP1 must not be inside HTF supply (BUY) / demand (SELL)
+  const againstText = String(parsed.reasoningAgainst || parsed.aiExplanation || '').toLowerCase();
   if (/tp.*(block|resist|supply|htf sr|opposing)|htf.*block.*tp/i.test(againstText)) {
     failures.push('TP BLOCKED: TP1 is into opposing HTF zone / SR');
     score -= 4;
@@ -144,7 +162,7 @@ export function enforceStructuralGate(parsed, opts = {}) {
 
   score = Math.max(0, Math.min(20, Math.round(score)));
 
-  // Probability = honest version of score. 16/20 checklist with structural failures = low probability.
+  // Probability = model estimate, NOT backtested win-rate. Label it honestly in UI.
   let prob = 35;
   if (score >= 19) prob = 74;
   else if (score >= 18) prob = 70;
@@ -156,12 +174,8 @@ export function enforceStructuralGate(parsed, opts = {}) {
   else prob = 35;
   if (failures.length) prob = Math.min(prob, 45);
 
-  // HARD GATE: Any structural failure = CANNOT be CONFIRMED. Ever.
   let status = parsed.validatedStatus;
-  if (status === 'CONFIRMED' && failures.length > 0) {
-    status = 'TESTING';
-  }
-  // Extra hard gate: Probability < 50% can never be CONFIRMED
+  if (status === 'CONFIRMED' && failures.length > 0) status = 'TESTING';
   if (status === 'CONFIRMED' && prob < 50) status = 'TESTING';
 
   return { score20: score, validatedStatus: status, structuralFailures: failures, probability: prob, originalScore20: Number(parsed.score20 ?? 0) };
@@ -174,11 +188,17 @@ async function callGemini(systemPrompt, userPrompt, chartB64 = null, model = GEM
   const parts = [];
   if (chartB64) parts.push({ inlineData: { mimeType: 'image/png', data: chartB64 } });
   parts.push({ text: userPrompt });
-  const res = await fetch(`${url}?key=${key}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
-    system_instruction: { parts: [{ text: systemPrompt }] },
-    contents: [{ role: 'user', parts }],
-    generationConfig: { responseMimeType: 'application/json' },
-  }) });
+  // NEW: 45s timeout — a hung Gemini call used to hang the whole scanner
+  const res = await fetch(`${url}?key=${key}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    signal: AbortSignal.timeout(45000),
+    body: JSON.stringify({
+      system_instruction: { parts: [{ text: systemPrompt }] },
+      contents: [{ role: 'user', parts }],
+      generationConfig: { responseMimeType: 'application/json' },
+    }),
+  });
   if (!res.ok) {
     const errText = await res.text().catch(() => '');
     throw new Error(`Gemini ${res.status} [${model}]: ${errText.slice(0, 300)}`);
@@ -232,17 +252,20 @@ export async function interpretWithGemini(engineResult, opts = {}) {
   const geminiKey = opts.geminiKey || keyFor(purpose);
   try {
     let chartB64 = null;
-    try {
-      const chartCandles = candles[engineResult.entryTf] || candles['1H'] || candles['30m'] || [];
-      const chartBuf = renderChartImage({
-        candles: chartCandles,
-        zones: engineResult.orderBlocks || engineResult.engineContext?.orderBlocks || [],
-        srZones: engineResult.staticSR ? [...(engineResult.staticSR.weekly || []), ...(engineResult.staticSR.daily || []), ...(engineResult.staticSR.h1 || [])] : (engineResult.srZonesHTF || engineResult.srZones || []),
-        symbol: engineResult.symbol || '', tf: engineResult.entryTf || engineResult.tf || '1H',
-        livePrice: opts.livePrice ?? engineResult.price ?? null,
-      });
-      chartB64 = chartBuf.toString('base64');
-    } catch (e) { console.warn('Chart render failed, falling back to text candles:', e.message); }
+    // Scanner skips chart image — saves ~60% tokens / quota, scanner only needs text candles
+    if (purpose !== 'scanner') {
+      try {
+        const chartCandles = candles[engineResult.entryTf] || candles['1H'] || candles['30m'] || [];
+        const chartBuf = renderChartImage({
+          candles: chartCandles,
+          zones: engineResult.orderBlocks || engineResult.engineContext?.orderBlocks || [],
+          srZones: engineResult.staticSR ? [...(engineResult.staticSR.weekly || []), ...(engineResult.staticSR.daily || []), ...(engineResult.staticSR.h1 || [])] : (engineResult.srZonesHTF || engineResult.srZones || []),
+          symbol: engineResult.symbol || '', tf: engineResult.entryTf || engineResult.tf || '1H',
+          livePrice: opts.livePrice ?? engineResult.price ?? null,
+        });
+        chartB64 = chartBuf.toString('base64');
+      } catch (e) { console.warn('Chart render failed, falling back to text candles:', e.message); }
+    }
 
     const prompt = `You are the TRADER. Engine is your terminal — it calculated price, zones, structure, liquidity, score from REAL candles.
 ENGINE PROPOSES, YOU DISPOSE. You verify on CHART IMAGE + YOUR SYSTEM PROMPT RULES. If engine is right, CONFIRM it. If engine missed mitigation / fake sweep / HTF block, INVALIDATE it.
@@ -321,7 +344,7 @@ Rules:
         try { rawText = await callGemini(SYSTEM_PROMPT, prompt, chartB64, model, geminiKey, purpose); usedModel = model; gotIt = true; break; }
         catch (e) {
           lastError = e; allErrors.push(`${model}: ${e.message.slice(0, 200)}`);
-          if (isDeadError(e.message)) break;
+          if (isDeadError(e.message)) { markDeadModel(model); break; }
           if (!isQuotaError(e.message)) break;
           if (attempt < maxAttempts - 1) await new Promise(r => setTimeout(r, 2000));
         }
@@ -333,8 +356,12 @@ Rules:
     let parsed;
     try { parsed = safeParseGeminiJSON(rawText); }
     catch (parseErr) {
-      const repairText = await callGemini(SYSTEM_PROMPT, prompt + `\n\nIMPORTANT: Your last reply was INVALID JSON (${parseErr.message.slice(0, 150)}). Return STRICT JSON ONLY, no markdown, no trailing commas. Keep reactionZones to max 2 zones.`, chartB64, usedModel, geminiKey, purpose);
+      // Repair with NEXT model, not the same one that just returned broken JSON
+      const repairIdx = Math.min(tryOrder.indexOf(usedModel) + 1, tryOrder.length - 1);
+      const repairModel = tryOrder[repairIdx] || usedModel;
+      const repairText = await callGemini(SYSTEM_PROMPT, prompt + `\n\nIMPORTANT: Your last reply was INVALID JSON (${parseErr.message.slice(0, 150)}). Return STRICT JSON ONLY, no markdown, no trailing commas. Keep reactionZones to max 2 zones.`, chartB64, repairModel, geminiKey, purpose);
       rawText = repairText;
+      usedModel = repairModel;
       try { parsed = safeParseGeminiJSON(rawText); } catch (e2) { throw new Error(`Gemini returned broken JSON [${usedModel}]: ${e2.message}`); }
     }
     parsed.side = toSide(parsed.side || parsed.direction || parsed.finalDecision);
@@ -359,9 +386,21 @@ Rules:
     }
     if (parsed.validatedStatus === 'INVALIDATED' && (parsed.score20 ?? 0) >= 12) parsed.score20 = 0;
 
-    // ===== APPLY STRUCTURAL GATE — THIS IS THE FIX =====
-    // Runs AFTER Gemini returns, BEFORE anything is sent. Gemini cannot override this.
-    const gate = enforceStructuralGate(parsed, {
+    // ===== ENRICH FIRST, THEN GATE — v4.2 FIX =====
+    // Previously gate ran on Gemini's bare {id,name} activeZone (no touches/low/high),
+    // so WEAK ZONE + SL-BEYOND-STRUCTURE were checking empty data.
+    const validatedScore16 = Math.round(((parsed.score20 ?? 0) / 20) * 16);
+    const grade = (parsed.score20 ?? 0) >= 18 ? 'A+' : (parsed.score20 ?? 0) >= 15 ? 'A+' : (parsed.score20 ?? 0) >= 12 ? 'A' : (parsed.score20 ?? 0) >= 8 ? 'B' : 'C';
+    const strengthCandles = candles['1H'] || candles['30m'] || candles[engineResult.entryTf] || [];
+    const enrichedZones = enrichZonesWithStrength(parsed.reactionZones || [], strengthCandles);
+    const enrichedSR = (parsed.geminiSR || []).map(s => {
+      const t = countZoneTouches(strengthCandles, s.low || s.price, s.high || s.price, s.type);
+      return { ...s, touches: t > 0 ? t : (s.touches || 1), strength: strengthFromTouches(t > 0 ? t : (s.touches || 1)) };
+    });
+    // Resolve activeZone to the full enriched zone before gating
+    const enrichedActiveZone = resolveActiveZone(parsed, enrichedZones);
+    const parsedForGate = { ...parsed, reactionZones: enrichedZones, activeZone: enrichedActiveZone };
+    const gate = enforceStructuralGate(parsedForGate, {
       livePrice: live,
       symbol: engineResult.symbol,
       htfBias: engineResult.htfBias || engineResult.htfDirection,
@@ -374,24 +413,15 @@ Rules:
       parsed.probability = gate.probability;
       parsed.structuralFailures = gate.structuralFailures;
       parsed.missingConditions = [...(parsed.missingConditions || []), ...gate.structuralFailures];
-      // If gate downgraded it, it is no longer a signal — clear alert so Telegram never fires
       if (gate.validatedStatus !== 'CONFIRMED') parsed.alertType = 'NO ALERT';
     } else {
       parsed.probability = gate.probability;
     }
 
-    const validatedScore16 = Math.round(((parsed.score20 ?? 0) / 20) * 16);
-    const grade = (parsed.score20 ?? 0) >= 18 ? 'A+' : (parsed.score20 ?? 0) >= 15 ? 'A+' : (parsed.score20 ?? 0) >= 12 ? 'A' : (parsed.score20 ?? 0) >= 8 ? 'B' : 'C';
-    const strengthCandles = candles['1H'] || candles['30m'] || candles[engineResult.entryTf] || [];
-    const enrichedZones = enrichZonesWithStrength(parsed.reactionZones || [], strengthCandles);
-    const enrichedSR = (parsed.geminiSR || []).map(s => {
-      const t = countZoneTouches(strengthCandles, s.low || s.price, s.high || s.price, s.type);
-      return { ...s, touches: t > 0 ? t : (s.touches || 1), strength: strengthFromTouches(t > 0 ? t : (s.touches || 1)) };
-    });
     return {
       ...parsed, side: parsed.side || null, validatedScore: validatedScore16, score20: parsed.score20 ?? 0, grade,
       entry: parsed.entry, sl: parsed.sl, tp1: parsed.tp1, tp2: parsed.tp2, rr: parsed.rr,
-      reactionZones: enrichedZones, activeZone: parsed.activeZone || null,
+      reactionZones: enrichedZones, activeZone: enrichedActiveZone,
       signalType: parsed.signalType || null, alertType: parsed.alertType || 'NO ALERT', alertReason: parsed.alertReason || '',
       geminiMTF: parsed.geminiMTF || null, geminiSMC: parsed.geminiSMC || null, geminiSR: enrichedSR,
       source: 'gemini-trader-hybrid-v4', _usedModel: usedModel,

@@ -50,6 +50,47 @@ function parseSMC(geminiSMC) {
   }
   return byTitle;
 }
+
+// ===== NEW: VALIDATE GEMINI NUMBERS BEFORE ANY CONFIRMED CAN LEAVE HERE =====
+// Gemini is a language model — it can return BUY with TP1 < entry, RR 0.4, SL inside the zone.
+// Previously we only warned on far entry and kept the setup. Now invalid numbers force TESTING.
+function validateGeminiNumbers(ai, currentPrice, sym, minRR) {
+  const failures = [];
+  const side = toSide(ai.side || ai.direction || ai.finalDecision);
+  const entry = Number(ai.entry), sl = Number(ai.sl), tp1 = Number(ai.tp1), tp2 = Number(ai.tp2);
+  const live = Number(currentPrice);
+  const isCrypto = ['BTCUSD', 'ETHUSD'].includes(sym);
+
+  if (!side) failures.push('No side / direction from Gemini');
+  if (!Number.isFinite(entry) || !Number.isFinite(sl) || !Number.isFinite(tp1)) {
+    failures.push('Missing entry / SL / TP1 — cannot CONFIRM without full levels');
+  } else {
+    if (entry === sl) failures.push('Entry == SL — zero risk, invalid');
+    if (side === 'BUY') {
+      if (!(sl < entry)) failures.push(`BUY invalid: SL ${sl} must be BELOW entry ${entry}`);
+      if (!(tp1 > entry)) failures.push(`BUY invalid: TP1 ${tp1} must be ABOVE entry ${entry}`);
+      if (Number.isFinite(tp2) && tp2 && !(tp2 > tp1)) failures.push(`BUY invalid: TP2 ${tp2} must be ABOVE TP1 ${tp1}`);
+    }
+    if (side === 'SELL') {
+      if (!(sl > entry)) failures.push(`SELL invalid: SL ${sl} must be ABOVE entry ${entry}`);
+      if (!(tp1 < entry)) failures.push(`SELL invalid: TP1 ${tp1} must be BELOW entry ${entry}`);
+      if (Number.isFinite(tp2) && tp2 && !(tp2 < tp1)) failures.push(`SELL invalid: TP2 ${tp2} must be BELOW TP1 ${tp1}`);
+    }
+    const rr = Math.abs(tp1 - entry) / Math.abs(entry - sl);
+    if (Number.isFinite(rr) && rr < minRR) failures.push(`RR ${rr.toFixed(2)}R < minRR ${minRR} — not a valid setup`);
+    if (Number.isFinite(rr) && rr > 10) failures.push(`RR ${rr.toFixed(2)}R unrealistic — Gemini hallucinated TP`);
+    // SL already at price = trade already dead
+    if (Number.isFinite(live) && Math.abs(live - sl) / live < 0.003) failures.push(`SL already at price: live ${live} is within 0.3% of SL ${sl}`);
+    // Entry far from live = chasing / stale — hard gate, not just warning
+    if (Number.isFinite(live)) {
+      const distPct = Math.abs(entry - live) / live;
+      const maxPct = isCrypto ? 0.01 : 0.005;
+      if (distPct > maxPct) failures.push(`ENTRY FAR: entry ${entry} is ${(distPct * 100).toFixed(2)}% from live ${live} — wait for pullback, do not chase`);
+    }
+  }
+  return failures;
+}
+
 function geminiDownSignal(sym, currentPrice, dec, reason, eng = null, extras = {}) {
   const engScore20 = eng?.score?.total ? Math.round((eng.score.total / 16) * 20) : (eng?.score20 ?? 0);
   const engineProposal = eng ? {
@@ -80,7 +121,35 @@ function geminiDownSignal(sym, currentPrice, dec, reason, eng = null, extras = {
     reactionZone: extras.reactionZone || null, regime: extras.regime || null, breakout: extras.breakout || null,
   };
 }
+
+// NEW: In-flight dedupe — scanner + tick + API calling same symbol at same second
+// previously fired 3x Gemini calls and burned quota into 429/503.
+const inflight = new Map();
+const CACHE_TTL_MS = 60 * 1000;
+const lastResultCache = new Map(); // sym -> { at, result }
+
 export async function generateSignal(symbol, tf = '1H', opts = {}) {
+  const sym = symbol.toUpperCase();
+  const purpose = opts.geminiPurpose || opts.geminiKeyPurpose || 'scanner';
+  // Cache: same symbol + purpose within 60s reuses last result — prevents quota burn
+  if (!opts.forceRefresh) {
+    const cached = lastResultCache.get(`${sym}-${purpose}`);
+    if (cached && Date.now() - cached.at < CACHE_TTL_MS) return cached.result;
+    const pending = inflight.get(`${sym}-${purpose}`);
+    if (pending) return pending;
+  }
+  const p = _generateSignal(sym, tf, opts);
+  inflight.set(`${sym}-${purpose}`, p);
+  try {
+    const res = await p;
+    lastResultCache.set(`${sym}-${purpose}`, { at: Date.now(), result: res });
+    return res;
+  } finally {
+    inflight.delete(`${sym}-${purpose}`);
+  }
+}
+
+async function _generateSignal(symbol, tf = '1H', opts = {}) {
   const settings = getSettings();
   const sym = symbol.toUpperCase();
   const purpose = opts.geminiPurpose || opts.geminiKeyPurpose || 'scanner';
@@ -167,6 +236,20 @@ export async function generateSignal(symbol, tf = '1H', opts = {}) {
     console.log(`Gemini exhausted for ${sym} [${purpose}] - engine proposal, waiting`);
     return geminiDownSignal(sym, currentPrice, dec, `Gemini quota / overloaded (503/429): ${ai?.geminiError || '429/404/503'}. Engine proposal visible, waiting for Gemini.`, eng, { staticSR, priceAction, reactionZone, regime, breakout });
   }
+  // ===== NEW: HARD NUMBER VALIDATION — runs BEFORE any CONFIRMED leaves here =====
+  // gemini.js already ran its Structural Gate. This is the second gate: pure math.
+  // If Gemini's numbers are impossible, it cannot be CONFIRMED — force TESTING.
+  const minRR = settings.minRR ?? 2.0;
+  const minScore20 = settings.minScore20 ?? 15;
+  const numberFailures = validateGeminiNumbers(ai, currentPrice, sym, minRR);
+  if (numberFailures.length) {
+    console.log(`[NumberGate] ${sym} ${ai.validatedStatus} -> TESTING | ${numberFailures.join(' | ')}`);
+    ai.validatedStatus = 'TESTING';
+    ai.alertType = 'NO ALERT';
+    ai.missingConditions = [...(ai.missingConditions || []), ...numberFailures];
+    // Keep score but cap it — a setup with impossible numbers is not a 16/20
+    if ((ai.score20 ?? 0) > 12) ai.score20 = 12;
+  }
   let geminiEntryFar = false, geminiEntryDistPct = null;
   if (ai.entry != null && currentPrice) {
     const distPct = Math.abs(Number(ai.entry) - Number(currentPrice)) / Number(currentPrice);
@@ -174,7 +257,8 @@ export async function generateSignal(symbol, tf = '1H', opts = {}) {
     const maxPct = ['BTCUSD', 'ETHUSD'].includes(sym) ? 0.05 : 0.02;
     if (distPct > maxPct) {
       geminiEntryFar = true;
-      console.log(`⚠️ Gemini entry far ${sym}: live ${currentPrice}, entry ${ai.entry} (${geminiEntryDistPct}% away) - KEEPING Gemini setup as-is`);
+      console.log(`⚠️ Gemini entry far ${sym}: live ${currentPrice}, entry ${ai.entry} (${geminiEntryDistPct}% away) - forced to TESTING by NumberGate`);
+      ai.validatedStatus = 'TESTING';
       ai.missingConditions = [...(ai.missingConditions || []), `⚠️ Gemini entry ${geminiEntryDistPct}% away from live ${currentPrice} - Gemini still runs show, showing as-is`];
     }
   }
@@ -206,7 +290,7 @@ export async function generateSignal(symbol, tf = '1H', opts = {}) {
     liquidity: ai.liquidity || eng?.liquidity || null,
     liquidityLabel: liqItems.find(i => i?.ok)?.label || liqItems[0]?.label || ai.liquidity?.swept || '—',
     signalType: ai.signalType || null,
-    alertType: ai.alertType || 'NO ALERT', alertReason: ai.alertReason || '',
+    alertType: validatedStatus === 'CONFIRMED' ? (ai.alertType || 'NO ALERT') : 'NO ALERT', alertReason: ai.alertReason || '',
     geminiMTF: ai.geminiMTF || null, geminiSMC: ai.geminiSMC || null, geminiSR: ai.geminiSR || null, mtf: ai.geminiMTF || null,
     geminiEntryFar, geminiEntryDistPct,
     currentPrice: +currentPrice.toFixed(dec), price: +currentPrice.toFixed(dec),
