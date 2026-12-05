@@ -16,6 +16,17 @@ import { calcATR as calcATREngine } from '../engine/zones.js';
 import * as EngineModule from '../engine/index.js';
 const runSMCEngine = EngineModule.runSMCEngine || EngineModule.default || EngineModule.runEngine || EngineModule.runSMC || null;
 
+function gradeFromScore20(s) {
+  // FIX: Never trust ai.grade from Gemini. Gemini said B for 7/20.
+  // Single source of truth, same as backtest + frontend + engine:
+  // A+ >=18, A >=15, B >=12, else C
+  const n = Number(s ?? 0);
+  if (n >= 18) return 'A+';
+  if (n >= 15) return 'A';
+  if (n >= 12) return 'B';
+  return 'C';
+}
+
 export function keyFor(purpose) {
   if (purpose === 'scanner') return process.env.GEMINI_API_KEY_SCANNER || process.env.GEMINI_API_KEY;
   if (purpose === 'signals') return process.env.GEMINI_API_KEY_SIGNALS || process.env.GEMINI_API_KEY;
@@ -103,7 +114,7 @@ function geminiDownSignal(sym, currentPrice, dec, reason, eng = null, extras = {
   return {
     symbol: sym, side: null, direction: null, bias: eng?.direction || 'Neutral',
     confidence: 0, status: 'TESTING', validatedStatus: 'TESTING', lifecycle: 'LIVE',
-    grade: 'C', score20: engScore20, score: { total: engScore20, grade: 'C', label: 'Engine proposal — awaiting Gemini' },
+    grade: 'C', score20: engScore20, score: { total: engScore20, grade: gradeFromScore20(engScore20), label: 'Engine proposal — awaiting Gemini' },
     entry: eng?.entry ?? null, sl: eng?.sl ?? null, stopLoss: eng?.sl ?? null, tp1: eng?.tp1 ?? null, takeProfit: eng?.tp1 ?? null, tp2: eng?.tp2 ?? null, rr: eng?.rr ?? 0,
     reason, aiExplanation: reason, reasoningFor: null, reasoningAgainst: null, missingConditions: [reason],
     smcEvidence: [], priceActionEvidence: [], entryModel: eng?.entryModel || null, finalDecision: 'WAIT FOR CONFIRMATION', invalidation: null,
@@ -270,13 +281,15 @@ async function _generateSignal(symbol, tf = '1H', opts = {}) {
   const liqItems = byTitle['Liquidity'] || [];
   const structItems = byTitle['Market Structure'] || [];
   const missingConditions = ai.missingConditions || [];
+  // FIX: Recompute grade from score AFTER NumberGate cap. ai.grade is ignored.
+  const finalGrade = gradeFromScore20(ai.score20 ?? 0);
   const signal = {
     symbol: sym, side, direction, bias: ai.direction || 'Neutral', confidence,
     status: validatedStatus, validatedStatus,
     lifecycle: validatedStatus === 'CONFIRMED' ? 'PREVIOUSLY_CONFIRMED' : validatedStatus === 'INVALIDATED' || validatedStatus === 'EXPIRED' || validatedStatus === 'TP2_HIT' ? 'PREVIOUSLY_INVALIDATED' : 'LIVE',
-    grade: ai.grade || 'C', score20: ai.score20 ?? 0, scoreBreakdown: ai.scoreBreakdown || null,
+    grade: finalGrade, score20: ai.score20 ?? 0, scoreBreakdown: ai.scoreBreakdown || null,
     validatedScore: ai.validatedScore ?? Math.round(((ai.score20 ?? 0) / 20) * 16),
-    score: { total: ai.score20 ?? 0, grade: ai.grade || 'C', label: ai.finalDecision || '' },
+    score: { total: ai.score20 ?? 0, grade: finalGrade, label: ai.finalDecision || '' },
     entry: ai.entry ?? null, sl: ai.sl ?? null, stopLoss: ai.sl ?? null, tp1: ai.tp1 ?? null, takeProfit: ai.tp1 ?? null, tp2: ai.tp2 ?? null, rr: ai.rr ?? 0,
     reason: ai.aiExplanation || ai.reasoningFor || 'Gemini decided.', aiExplanation: ai.aiExplanation || '',
     reasoningFor: ai.reasoningFor || null, reasoningAgainst: ai.reasoningAgainst || null,
