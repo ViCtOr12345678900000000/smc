@@ -2,10 +2,6 @@ import { useEffect, useState, useRef } from 'react';
 import { fetchHistory } from '../lib/api';
 const API = import.meta.env.VITE_API_URL || '';
 const LS_KEY = 'smc-tracker-manual-trades';
-
-// SINGLE RULE FOR DIRECTION — same rule as App.jsx / Scanner.jsx / HistoryPage.jsx / backend
-// Backend now sends side: BUY/SELL, but old trades / Gemini may still send Bullish/Bearish/BUY/SELL.
-// Normalise ALL of them to LONG/SHORT. Never checks direction === 'Bearish' alone.
 function signalSide(t) {
   const v = String(t?.side || t?.direction || t?.finalDecision || t?.bias || '').toLowerCase();
   if (v.includes('buy') || v.includes('bull') || v.includes('long')) return 'LONG';
@@ -23,40 +19,24 @@ export default function TradeTracker() {
   const [showManual, setShowManual] = useState(false);
   const [manual, setManual] = useState({ symbol: 'BTCUSD', side: 'SELL', direction: 'SELL', entry: '56170', sl: '57150', tp1: '53500', tp2: '', status: 'CONFIRMED' });
   const pasteRef = useRef(null);
-
   const loadHistory = async () => {
     let backendTrades = [];
-    try {
-      const h = await fetchHistory();
-      backendTrades = Array.isArray(h) ? h : (h?.trades || h?.data || h?.history || []);
-    } catch {}
-    // INTEGRATED: Merge backend + localStorage — so redeploy wiping Render disk doesn't wipe Tracker
+    try { const h = await fetchHistory(); backendTrades = Array.isArray(h) ? h : (h?.trades || h?.data || h?.history || []); } catch {}
     let local = [];
     try { local = JSON.parse(localStorage.getItem(LS_KEY) || '[]'); } catch {}
     const seen = new Set();
-    const merged = [...backendTrades, ...local].filter(t => {
-      const k = `${t.symbol}-${t.entry}-${t.sl}`;
-      if (seen.has(k)) return false;
-      seen.add(k); return true;
-    });
+    const merged = [...backendTrades, ...local].filter(t => { const k = `${t.symbol}-${t.entry}-${t.sl}`; if (seen.has(k)) return false; seen.add(k); return true; });
     setHistory(merged);
   };
-
   useEffect(() => { loadHistory(); }, []);
-
   const saveManual = async () => {
     const side = signalSide(manual) === 'LONG' ? 'BUY' : 'SELL';
     const trade = { ...manual, side, direction: side, entry: Number(manual.entry), sl: Number(manual.sl), tp1: Number(manual.tp1), tp2: manual.tp2 ? Number(manual.tp2) : null, id: `${manual.symbol}-${manual.entry}-${Date.now()}`, timestamp: new Date().toISOString(), source: 'manual-telegram-restore' };
-    // 1. Save to phone browser — survives Render redeploy
     const local = JSON.parse(localStorage.getItem(LS_KEY) || '[]');
     localStorage.setItem(LS_KEY, JSON.stringify([trade, ...local]));
-    // 2. Try save to backend too (will be wiped on next redeploy, but try anyway)
     try { await fetch(`${API}/api/history`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(trade) }); } catch {}
-    setShowManual(false);
-    setSelected(trade);
-    loadHistory();
+    setShowManual(false); setSelected(trade); loadHistory();
   };
-
   const handlePaste = (e) => {
     const item = [...(e.clipboardData?.items || [])].find(i => i.type.startsWith('image/'));
     if (!item) return;
@@ -81,73 +61,72 @@ export default function TradeTracker() {
     } catch { setReview({ verdict: 'ERROR', reason: 'Backend failed. Check Render logs.' }); }
     setLoading(false);
   };
-  const verdictColor = { MOVE_TO_BE: 'bg-emerald-500 text-white', HOLD_SL: 'bg-amber-500 text-black', CLOSE_PARTIAL_THEN_BE: 'bg-blue-500 text-white', CLOSE_NOW: 'bg-rose-500 text-white' };
+  const verdictColor = { MOVE_TO_BE: 'bg-emerald-500 text-white border-emerald-500', HOLD_SL: 'bg-sky-500 text-white border-sky-500', CLOSE_PARTIAL_THEN_BE: 'bg-violet-500 text-white border-violet-500', CLOSE_NOW: 'bg-rose-500 text-white border-rose-500' };
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap gap-2 items-center justify-between">
+      <div className="flex flex-wrap gap-3 items-center justify-between">
         <div>
-          <h1 className="font-serif font-semibold tracking-tight text-[20px]">📋 Trade Tracker</h1>
-          <p className="text-[13px] text-[#6B655A] mt-1">Click a trade → paste screenshot → ask Gemini if you should move to BE.</p>
+          <h1 className="font-bold tracking-tight text-[22px] text-[#1A1815]">📋 Trade Tracker</h1>
+          <p className="text-[13px] text-zinc-500 mt-1">Click a trade → paste screenshot → ask Gemini if you should move to BE.</p>
         </div>
-        <button onClick={() => setShowManual(!showManual)} className="px-4 py-2 rounded-full bg-[#1A1815] text-white text-[13px] font-semibold">+ Add Telegram Trade Manually</button>
+        <button onClick={() => setShowManual(!showManual)} className="px-5 py-2.5 rounded-full bg-gradient-to-r from-[#C9A227] to-[#E7C95C] text-white text-[13px] font-bold shadow-[0_4px_16px_rgba(201,162,39,0.35)] hover:brightness-[1.03] transition">+ Add Telegram Trade Manually</button>
       </div>
-
       {showManual && (
-        <div className="card p-4 space-y-3">
-          <p className="text-[13px] font-semibold">Restore a trade Telegram sent but History lost (after redeploy)</p>
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+        <div className="bg-white border border-[#EDE6D6] rounded-[22px] p-5 space-y-3 shadow-[0_4px_20px_rgba(0,0,0,0.04)] overflow-hidden relative">
+          <div className="absolute top-0 left-0 right-0 h-[3px] bg-gradient-to-r from-[#C9A227] via-sky-400 to-violet-400" />
+          <p className="text-[13.5px] font-bold text-[#1A1815]">Restore a trade Telegram sent but History lost (after redeploy)</p>
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
             {['symbol', 'direction', 'entry', 'sl', 'tp1', 'tp2'].map(k => (
-              <label key={k} className="text-[12px] text-[#6B655A]">{k.toUpperCase()}
-                <input value={manual[k]} onChange={e => setManual({ ...manual, [k]: e.target.value, side: e.target.value })} className="w-full mt-1 bg-white border border-[#E8E0D3] rounded-lg px-3 py-2 text-[13px] text-black outline-none" />
+              <label key={k} className="text-[12px] text-zinc-500 font-medium">{k.toUpperCase()}
+                <input value={manual[k]} onChange={e => setManual({ ...manual, [k]: e.target.value, side: e.target.value })} className="w-full mt-1.5 bg-[#FBF9F6] border border-[#EDE6D6] rounded-xl px-3.5 py-2.5 text-[13px] text-black outline-none focus:border-[#C9A227] focus:bg-white transition" />
               </label>
             ))}
           </div>
-          <button onClick={saveManual} className="w-full py-2.5 rounded-full bg-emerald-600 text-white font-bold text-[13px]">Save BTC Trade → Tracker</button>
-          <p className="text-[11px] text-[#A8A094]">Prefilled with your BTC trade: SELL 56170 / SL 57150 / TP1 53500. Edit if needed, then Save.</p>
+          <button onClick={saveManual} className="w-full py-3 rounded-full bg-gradient-to-r from-emerald-500 to-emerald-600 text-white font-bold text-[13px] shadow hover:brightness-[1.03] transition">Save BTC Trade → Tracker</button>
+          <p className="text-[11px] text-zinc-400">Prefilled with your BTC trade: SELL 56170 / SL 57150 / TP1 53500. Edit if needed, then Save.</p>
         </div>
       )}
-
-      <div className="grid gap-2">
-        {history.length === 0 && <p className="text-[#6B655A] text-[13px] card p-4">No trades yet. Tap “+ Add Telegram Trade Manually” to restore the BTC one.</p>}
+      <div className="grid gap-2.5">
+        {history.length === 0 && <p className="text-zinc-500 text-[13px] bg-white border border-[#EDE6D6] rounded-[20px] p-5">No trades yet. Tap “+ Add Telegram Trade Manually” to restore the BTC one.</p>}
         {history.map((t, i) => {
           const key = t.id || `${t.symbol}-${t.entry}-${i}`;
           const active = selected && (selected.id === t.id || (selected.symbol === t.symbol && String(selected.entry) === String(t.entry)));
           return (
-            <button key={key} onClick={() => { setSelected(t); setReview(null); setImage(null); }} className={`text-left p-3 rounded-xl border flex flex-wrap gap-3 items-center ${active ? 'border-[#1A1815] bg-white border-2' : 'border-[#E8E0D3] bg-white'}`}>
-              <span className="font-bold">{t.symbol}</span>
-              <span className={`text-[12px] px-2 py-0.5 rounded-full ${signalSide(t) === 'SHORT' ? 'bg-[#8E3B3B]/10 text-[#8E3B3B]' : 'bg-[#5A7A5A]/10 text-[#5A7A5A]'}`}>{signalSide(t)}</span>
-              <span className="text-[12px] text-[#6B655A]">Entry {t.entry}</span>
-              <span className="text-[12px] text-[#6B655A]">SL {t.sl}</span>
-              <span className="text-[12px] text-[#6B655A]">TP1 {t.tp1}</span>
-              <span className="text-[12px] ml-auto">{t.status || t.validatedStatus || ''}</span>
-              <span className="text-[11px] text-[#A8A094]">{t.time || t.timestamp || t.openedAt || ''}</span>
+            <button key={key} onClick={() => { setSelected(t); setReview(null); setImage(null); }} className={`text-left p-4 rounded-[18px] border flex flex-wrap gap-3 items-center transition ${active ? 'border-[#C9A227] bg-white shadow-[0_4px_20px_rgba(201,162,39,0.15)] ring-1 ring-[#C9A227]/20' : 'border-[#EDE6D6] bg-white hover:border-[#C9A227]/30 hover:shadow-sm'}`}>
+              <span className="font-bold text-[#1A1815]">{t.symbol}</span>
+              <span className={`text-[12px] px-2.5 py-1 rounded-full font-bold border ${signalSide(t) === 'SHORT' ? 'bg-rose-50 text-rose-700 border-rose-200' : 'bg-emerald-50 text-emerald-700 border-emerald-200'}`}>{signalSide(t)}</span>
+              <span className="text-[12px] text-zinc-500">Entry <span className="text-black font-semibold">{t.entry}</span></span>
+              <span className="text-[12px] text-zinc-500">SL <span className="text-black font-semibold">{t.sl}</span></span>
+              <span className="text-[12px] text-zinc-500">TP1 <span className="text-black font-semibold">{t.tp1}</span></span>
+              <span className="text-[12px] ml-auto px-2.5 py-1 rounded-full bg-violet-50 text-violet-700 border border-violet-200 font-bold">{t.status || t.validatedStatus || ''}</span>
+              <span className="text-[11px] text-zinc-400">{t.time || t.timestamp || t.openedAt || ''}</span>
             </button>
           );
         })}
       </div>
-
       {selected && (
-        <div className="card p-4 sm:p-5 space-y-3">
-          <h2 className="font-bold">{selected.symbol} {signalSide(selected)} @ {selected.entry} <span className="text-[#6B655A] text-[13px] font-normal">— SL {selected.sl} • TP1 {selected.tp1} • TP2 {selected.tp2}</span></h2>
-          <div ref={pasteRef} onPaste={handlePaste} tabIndex={0} onClick={() => pasteRef.current?.focus()} className="border-2 border-dashed border-[#E8E0D3] rounded-xl p-6 text-center cursor-pointer outline-none focus:border-[#1A1815]">
-            {image ? <img src={image} alt="trade screenshot" className="max-h-[320px] mx-auto rounded" /> : <div><p className="text-[14px]">📸 Click here then press <b>Ctrl+V</b> to paste your broker screenshot</p><p className="text-[12px] text-[#6B655A] mt-1">Screenshot from Binance — showing price + floating P/L</p></div>}
+        <div className="bg-white border border-[#EDE6D6] rounded-[22px] p-5 space-y-4 shadow-[0_4px_24px_rgba(0,0,0,0.04)] overflow-hidden relative">
+          <div className="absolute top-0 left-0 right-0 h-[3px] bg-gradient-to-r from-[#C9A227] via-sky-400 to-violet-400" />
+          <h2 className="font-bold text-[#1A1815]">{selected.symbol} {signalSide(selected)} @ {selected.entry} <span className="text-zinc-500 text-[13px] font-normal">— SL {selected.sl} • TP1 {selected.tp1} • TP2 {selected.tp2}</span></h2>
+          <div ref={pasteRef} onPaste={handlePaste} tabIndex={0} onClick={() => pasteRef.current?.focus()} className="border-2 border-dashed border-[#EDE6D6] hover:border-sky-400 rounded-[18px] p-6 text-center cursor-pointer outline-none focus:border-[#C9A227] bg-[#FBF9F6] transition">
+            {image ? <img src={image} alt="trade screenshot" className="max-h-[320px] mx-auto rounded-xl shadow" /> : <div><p className="text-[14px] font-medium text-[#1A1815]">📸 Click here then press <b>Ctrl+V</b> to paste your broker screenshot</p><p className="text-[12px] text-zinc-500 mt-1">Screenshot from Binance — showing price + floating P/L</p></div>}
           </div>
-          <div className="flex gap-2">
-            <label className="text-[12px] px-3 py-2 rounded-full bg-[#FAF7F2] border border-[#E8E0D3] cursor-pointer">Or upload image<input type="file" accept="image/*" onChange={handleFile} className="hidden" /></label>
-            {image && <button onClick={() => setImage(null)} className="text-[12px] px-3 py-2 rounded-full bg-[#FAF7F2] border border-[#E8E0D3]">Remove</button>}
+          <div className="flex gap-2 flex-wrap">
+            <label className="text-[12px] px-4 py-2.5 rounded-full bg-sky-50 border border-sky-200 text-sky-700 font-bold cursor-pointer hover:bg-sky-100 transition">Or upload image<input type="file" accept="image/*" onChange={handleFile} className="hidden" /></label>
+            {image && <button onClick={() => setImage(null)} className="text-[12px] px-4 py-2.5 rounded-full bg-[#FBF9F6] border border-[#EDE6D6] font-bold">Remove</button>}
           </div>
-          <textarea value={question} onChange={e => setQuestion(e.target.value)} rows={2} className="w-full bg-white border border-[#E8E0D3] rounded-xl p-3 text-[13px] outline-none" />
-          <button onClick={askGemini} disabled={!image || loading} className="w-full py-3 rounded-full bg-[#1A1815] text-white font-bold disabled:opacity-50">{loading ? 'Gemini is looking at your screenshot…' : '👁 Ask Gemini — Should I move to BE?'}</button>
+          <textarea value={question} onChange={e => setQuestion(e.target.value)} rows={2} className="w-full bg-[#FBF9F6] border border-[#EDE6D6] rounded-2xl p-3.5 text-[13px] outline-none focus:border-[#C9A227] focus:bg-white transition" />
+          <button onClick={askGemini} disabled={!image || loading} className="w-full py-3.5 rounded-full bg-gradient-to-r from-violet-500 to-violet-400 text-white font-bold disabled:opacity-50 shadow-[0_4px_16px_rgba(167,139,250,0.4)] hover:brightness-[1.03] transition">{loading ? 'Gemini is looking at your screenshot…' : '👁 Ask Gemini — Should I move to BE?'}</button>
           {review && (
-            <div className="rounded-xl border border-[#E8E0D3] p-4 space-y-2 bg-[#FAF7F2]/60">
-              <span className={`inline-block px-3 py-1 rounded-full font-bold text-[13px] ${verdictColor[review.verdict] || 'bg-[#1A1815] text-white'}`}>{review.verdict === 'MOVE_TO_BE' ? '✅ MOVE TO BE' : review.verdict === 'HOLD_SL' ? '⏳ HOLD — DON’T MOVE TO BE YET' : review.verdict === 'CLOSE_PARTIAL_THEN_BE' ? '✂️ CLOSE PARTIAL, THEN BE' : review.verdict === 'CLOSE_NOW' ? '🚨 CLOSE NOW' : review.verdict}</span>
-              <p className="text-[14px]">{review.reason}</p>
-              {review.currentPriceSeen && <p className="text-[12px] text-[#6B655A]">Price Gemini saw: {review.currentPriceSeen} {review.distanceToTP1_pct != null && `• ${review.distanceToTP1_pct}% to TP1`}</p>}
+            <div className="rounded-[18px] border border-[#EDE6D6] p-4 space-y-2 bg-gradient-to-br from-[#FBF9F6] to-violet-50/50">
+              <span className={`inline-block px-3.5 py-1.5 rounded-full font-bold text-[13px] border ${verdictColor[review.verdict] || 'bg-[#1A1815] text-white border-[#1A1815]'}`}>{review.verdict === 'MOVE_TO_BE' ? '✅ MOVE TO BE' : review.verdict === 'HOLD_SL' ? '⏳ HOLD — DON’T MOVE TO BE YET' : review.verdict === 'CLOSE_PARTIAL_THEN_BE' ? '✂️ CLOSE PARTIAL, THEN BE' : review.verdict === 'CLOSE_NOW' ? '🚨 CLOSE NOW' : review.verdict}</span>
+              <p className="text-[14px] text-[#1A1815] leading-relaxed">{review.reason}</p>
+              {review.currentPriceSeen && <p className="text-[12px] text-zinc-500">Price Gemini saw: {review.currentPriceSeen} {review.distanceToTP1_pct != null && `• ${review.distanceToTP1_pct}% to TP1`}</p>}
               {review.action && <p className="text-[13px]"><b>Do this:</b> {review.action}</p>}
-              {review.riskNote && <p className="text-[12px] text-[#A98A4A]">⚠️ {review.riskNote}</p>}
-              {review.confidence != null && <p className="text-[11px] text-[#A8A094]">Confidence: {review.confidence}%</p>}
-              {review.error && <p className="text-[12px] text-red-600">{review.error} — {review.detail || ''}</p>}
+              {review.riskNote && <p className="text-[12px] text-[#A68A2E] font-medium">⚠️ {review.riskNote}</p>}
+              {review.confidence != null && <p className="text-[11px] text-zinc-400">Confidence: {review.confidence}%</p>}
+              {review.error && <p className="text-[12px] text-rose-600">{review.error} — {review.detail || ''}</p>}
             </div>
           )}
         </div>

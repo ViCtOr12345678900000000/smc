@@ -6,12 +6,7 @@ function fmt(symbol, price) {
   if (price === null || price === undefined || price === '' || isNaN(Number(price))) return '—';
   return Number(price).toFixed(DECIMALS[symbol] ?? 2);
 }
-// INTEGRATED: Gemini status wins over engine status
 function geminiStatus(t) { return t?.validatedStatus || t?.status || '—'; }
-
-// SINGLE RULE FOR DIRECTION — same rule as App.jsx / Scanner.jsx / TradeTracker.jsx / backend
-// Backend now sends side: BUY/SELL, but old trades / Gemini may still send Bullish/Bearish/BUY/SELL.
-// Normalise ALL of them to LONG/SHORT.
 function signalSide(t) {
   const v = String(t?.side || t?.direction || t?.finalDecision || t?.bias || '').toLowerCase();
   if (v.includes('buy') || v.includes('bull') || v.includes('long')) return 'LONG';
@@ -24,7 +19,6 @@ export default function HistoryPage(){
   const [loading,setLoading]=useState(true);
   const [error,setError]=useState('');
   const [busyId,setBusyId]=useState(null);
-
   const load=useCallback(async()=>{
     try{
       setError('');
@@ -35,9 +29,7 @@ export default function HistoryPage(){
     }catch(e){ setError(e.message); }
     setLoading(false);
   },[]);
-
   useEffect(()=>{ load(); const t=setInterval(load, 30000); return ()=>clearInterval(t); },[load]);
-
   const closeTrade=async(t, result)=>{
     const rr = Number(t.rr) || 2;
     const exitPrice = result === 'WIN' ? (t.tp1 ?? t.entry) : (t.sl ?? t.entry);
@@ -47,11 +39,7 @@ export default function HistoryPage(){
     catch(e){ setError(e.message); }
     setBusyId(null);
   };
-  const beTrade=async(id)=>{
-    setBusyId(id);
-    try { await beHistoryTrade(id); await load(); } catch(e){ setError(e.message); }
-    setBusyId(null);
-  };
+  const beTrade=async(id)=>{ setBusyId(id); try { await beHistoryTrade(id); await load(); } catch(e){ setError(e.message); } setBusyId(null); };
   const cancelTrade=async(id)=>{
     if(!confirm('Cancel this trade? It will not count as Win/Loss.')) return;
     setBusyId(id);
@@ -65,17 +53,11 @@ export default function HistoryPage(){
     setBusyId(null);
   };
   const cleanDuplicates=async()=>{
-    try {
-      const r=await cleanHistoryDuplicates();
-      alert(`Removed ${r.removed ?? 0} duplicates`);
-      await load();
-    } catch(e){ setError(e.message); }
+    try { const r=await cleanHistoryDuplicates(); alert(`Removed ${r.removed ?? 0} duplicates`); await load(); }
+    catch(e){ setError(e.message); }
   };
-
   const norm = (t)=>{
     const scoreObj = (t.score && typeof t.score === 'object') ? t.score : null;
-    // INTEGRATED FIX: was scoreTotal from engine score only, hard /16.
-    // Now: prefer Gemini score20 (/20), fallback to old engine /16 for old trades.
     const scoreTotal = t.score20 ?? (scoreObj ? (scoreObj.total ?? 0) : (Number(t.score) || Number(t.scoreTotal) || 0));
     const scoreMax = t.score20 != null ? 20 : 16;
     const grade = scoreObj ? (scoreObj.grade || t.grade || '') : (t.grade || '');
@@ -84,7 +66,6 @@ export default function HistoryPage(){
     const resultLabel = isOpen ? 'OPEN' : rawResult;
     const side = signalSide(t);
     const direction = side;
-    // INTEGRATED: keep Gemini zone / signal / alert so history shows WHY Gemini confirmed it
     const activeZone = t.activeZone || null;
     const signalType = t.signalType || '';
     const alertType = t.alertType || '';
@@ -98,36 +79,43 @@ export default function HistoryPage(){
 
   return (
     <div className="space-y-4">
-      {error && <div className="p-3 bg-[#8E3B3B]/10 border border-[#E8E0D3] rounded-xl text-[13px] text-[#8E3B3B] font-medium">{error} — Check VITE_API_URL / Render backend is up.</div>}
-      <div className="grid grid-cols-2 md:grid-cols-5 gap-3">{[['Total',data.stats.total??trades.length],['Open',data.stats.open??openCount],['Closed',data.stats.closed??closedCount],['Win Rate',`${data.stats.winRate??0}%`],['Total R',`${data.stats.totalR??0}R`]].map(([l,v])=>(<div key={l} className="card p-5"><p className="text-[11px] uppercase tracking-[0.12em] text-[#A8A094] font-semibold">{l}</p><p className="font-serif text-[24px] font-semibold tracking-tight mt-1 tabular">{v}</p></div>))}</div>
-      <div className="card overflow-hidden !p-0">
-        <div className="px-5 py-4 border-b border-[#E8E0D3] flex justify-between items-center gap-3">
-          <div><h2 className="font-serif font-semibold tracking-tight text-[18px]">Trade History — Persisted</h2><p className="text-[11px] text-[#6B655A] mt-0.5">Saved to Supabase. Survives refresh + deploy. Only Gemini CONFIRMED trades auto-save.</p></div>
+      {error && <div className="p-3.5 bg-rose-50 border border-rose-200 rounded-2xl text-[13px] text-rose-700 font-medium">{error} — Check VITE_API_URL / Render backend is up.</div>}
+      <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
+        {[['Total',data.stats.total??trades.length,'from-[#C9A227] to-[#E7C95C]'],['Open',data.stats.open??openCount,'from-sky-400 to-sky-300'],['Closed',data.stats.closed??closedCount,'from-violet-400 to-violet-300'],['Win Rate',`${data.stats.winRate??0}%`,'from-emerald-400 to-emerald-300'],['Total R',`${data.stats.totalR??0}R`,'from-[#C9A227] to-violet-400']].map(([l,v,grad])=>(
+          <div key={l} className="bg-white border border-[#EDE6D6] rounded-[20px] p-5 shadow-[0_2px_16px_rgba(201,162,39,0.06)] overflow-hidden relative">
+            <div className={`absolute top-0 left-0 right-0 h-[3px] bg-gradient-to-r ${grad}`} />
+            <p className="text-[11px] uppercase tracking-[0.12em] text-zinc-400 font-bold">{l}</p>
+            <p className="text-[24px] font-bold tracking-tight mt-1.5 tabular text-[#1A1815]">{v}</p>
+          </div>
+        ))}
+      </div>
+      <div className="bg-white border border-[#EDE6D6] rounded-[22px] overflow-hidden shadow-[0_4px_24px_rgba(0,0,0,0.04)]">
+        <div className="px-5 py-4 border-b border-[#F3EEE2] flex justify-between items-center gap-3 flex-wrap">
+          <div><h2 className="font-bold tracking-tight text-[18px] text-[#1A1815]">Trade History — Persisted</h2><p className="text-[11px] text-zinc-500 mt-0.5">Saved to Supabase. Survives refresh + deploy. Only Gemini CONFIRMED trades auto-save.</p></div>
           <div className="flex gap-2 shrink-0">
-            <button onClick={load} className="px-3 py-1.5 bg-white border border-[#E8E0D3] rounded-full text-[11px] font-semibold">Refresh</button>
-            <button onClick={cleanDuplicates} className="px-3 py-1.5 bg-red-50 text-[#8E3B3B] border border-red-200 rounded-full text-[11px] font-semibold">Clean Duplicates</button>
+            <button onClick={load} className="px-3.5 py-2 bg-[#FBF9F6] border border-[#EDE6D6] rounded-full text-[11px] font-bold hover:border-[#C9A227]/40 transition">Refresh</button>
+            <button onClick={cleanDuplicates} className="px-3.5 py-2 bg-rose-50 text-rose-700 border border-rose-200 rounded-full text-[11px] font-bold">Clean Duplicates</button>
           </div>
         </div>
         <div className="overflow-x-auto">
-        <table className="w-full text-[12px] min-w-[980px]"><thead><tr className="text-left text-[#A8A094] border-b border-[#E8E0D3] bg-[#FAF7F2]">{['Symbol','Dir','Entry','SL','TP1','Score (Gemini)','Status (Gemini)','Result','Action'].map(h=><th key={h} className="px-5 py-3 text-[11px] uppercase tracking-wider font-semibold whitespace-nowrap">{h}</th>)}</tr></thead>
+        <table className="w-full text-[12px] min-w-[980px]"><thead><tr className="text-left text-zinc-400 border-b border-[#F3EEE2] bg-[#FBF9F6]">{['Symbol','Dir','Entry','SL','TP1','Score (Gemini)','Status (Gemini)','Result','Action'].map(h=><th key={h} className="px-5 py-3 text-[11px] uppercase tracking-wider font-bold whitespace-nowrap">{h}</th>)}</tr></thead>
         <tbody>{trades.map(t=>(
-          <tr key={t.id} className="border-b border-[#E8E0D3] hover:bg-[#FAF7F2]">
-            <td className="px-5 py-3 font-serif font-semibold whitespace-nowrap">{t.symbol}</td>
-            <td className="px-5 py-3 whitespace-nowrap"><span className={`text-[11px] px-2 py-0.5 rounded-full font-semibold ${t.side === 'SHORT' ? 'bg-[#8E3B3B]/10 text-[#8E3B3B]' : 'bg-[#5A7A5A]/10 text-[#5A7A5A]'}`}>{t.side}</span></td>
-            <td className="px-5 py-3 font-mono tabular whitespace-nowrap" title={`Entry: ${t.entry}`}>{fmt(t.symbol, t.entry)}</td>
-            <td className="px-5 py-3 font-mono tabular whitespace-nowrap" title={`SL: ${t.sl}`}>{fmt(t.symbol, t.sl)}{t.beAt ? <span className="ml-1 text-[10px] px-1.5 py-0.5 bg-[#FEF3C7] text-[#92400E] rounded-full font-semibold">BE</span> : null}</td>
-            <td className="px-5 py-3 font-mono tabular whitespace-nowrap" title={`TP1: ${t.tp1}`}>{fmt(t.symbol, t.tp1)}</td>
-            {/* INTEGRATED FIX: was {t.scoreTotal}/16 — now /20 for Gemini trades, /16 only for old engine trades */}
-            <td className="px-5 py-3 tabular whitespace-nowrap" title={t.activeZone ? `Zone: ${t.activeZone.name} • ${t.signalType || ''} • ${t.alertType || ''} • ${t.alertReason || ''}` : ''}>
-              {t.scoreTotal}/{t.scoreMax} {t.grade && <span className="ml-1 text-[10px] px-1.5 py-0.5 bg-[#FAF7F2] border border-[#E8E0D3] rounded-full font-semibold">{t.grade}</span>}
-              {t.activeZone ? <span className="block text-[10px] text-[#A8A094]">{t.activeZone.name}{t.signalType ? ` • ${t.signalType}` : ''}</span> : null}
-              {t.alertType && t.alertType !== 'NO ALERT' ? <span className="block text-[10px] text-[#A98A4A]">{t.alertType}</span> : null}
+          <tr key={t.id} className="border-b border-[#F3EEE2] hover:bg-[#FBF9F6] transition">
+            <td className="px-5 py-3.5 font-bold whitespace-nowrap text-[#1A1815]">{t.symbol}</td>
+            <td className="px-5 py-3.5 whitespace-nowrap"><span className={`text-[11px] px-2.5 py-1 rounded-full font-bold ${t.side === 'SHORT' ? 'bg-rose-50 text-rose-700 border border-rose-200' : 'bg-emerald-50 text-emerald-700 border border-emerald-200'}`}>{t.side}</span></td>
+            <td className="px-5 py-3.5 font-mono tabular whitespace-nowrap">{fmt(t.symbol, t.entry)}</td>
+            <td className="px-5 py-3.5 font-mono tabular whitespace-nowrap">{fmt(t.symbol, t.sl)}{t.beAt ? <span className="ml-1.5 text-[10px] px-2 py-0.5 bg-sky-100 text-sky-700 rounded-full font-bold">BE</span> : null}</td>
+            <td className="px-5 py-3.5 font-mono tabular whitespace-nowrap">{fmt(t.symbol, t.tp1)}</td>
+            <td className="px-5 py-3.5 tabular whitespace-nowrap" title={t.activeZone ? `Zone: ${t.activeZone.name} • ${t.signalType || ''} • ${t.alertType || ''} • ${t.alertReason || ''}` : ''}>
+              {t.scoreTotal}/{t.scoreMax} {t.grade && <span className="ml-1.5 text-[10px] px-2 py-0.5 bg-violet-100 text-violet-700 border border-violet-200 rounded-full font-bold">{t.grade}</span>}
+              {t.activeZone ? <span className="block text-[10px] text-zinc-400 mt-0.5">{t.activeZone.name}{t.signalType ? ` • ${t.signalType}` : ''}</span> : null}
+              {t.alertType && t.alertType !== 'NO ALERT' ? <span className="block text-[10px] text-[#A68A2E] font-medium">{t.alertType}</span> : null}
             </td>
-            <td className="px-5 py-3 whitespace-nowrap">{t.status}</td>
-            <td className="px-5 py-3 whitespace-nowrap">{t.resultLabel}</td>
-            <td className="px-5 py-3 flex gap-1 flex-wrap">{t.isOpen && <><button disabled={busyId===t.id} onClick={()=>closeTrade(t,'WIN')} className="px-3 py-1 bg-[#5A7A5A] text-white rounded-full text-[11px] font-semibold disabled:opacity-50">Win</button><button disabled={busyId===t.id} onClick={()=>closeTrade(t,'LOSS')} className="px-3 py-1 bg-white text-[#8E3B3B] border border-[#E8E0D3] rounded-full text-[11px] font-semibold disabled:opacity-50">Loss</button>{!t.beAt && <button disabled={busyId===t.id} onClick={()=>beTrade(t.id)} className="px-3 py-1 bg-[#D9A441] text-white rounded-full text-[11px] font-semibold disabled:opacity-50">BE</button>}<button disabled={busyId===t.id} onClick={()=>cancelTrade(t.id)} className="px-3 py-1 bg-[#E8E0D3] text-[#6B655A] rounded-full text-[11px] font-semibold disabled:opacity-50">Cancel</button></>}<button disabled={busyId===t.id} onClick={()=>deleteOne(t.id)} className="px-2 py-1 text-[#A8A094] text-[11px] font-semibold disabled:opacity-50">🗑️</button></td>
+            <td className="px-5 py-3.5 whitespace-nowrap"><span className="px-2.5 py-1 rounded-full bg-violet-50 text-violet-700 border border-violet-200 text-[11px] font-bold">{t.status}</span></td>
+            <td className="px-5 py-3.5 whitespace-nowrap"><span className={`px-2.5 py-1 rounded-full text-[11px] font-bold ${t.resultLabel === 'WIN' ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : t.resultLabel === 'LOSS' ? 'bg-rose-50 text-rose-700 border border-rose-200' : 'bg-sky-50 text-sky-700 border border-sky-200'}`}>{t.resultLabel}</span></td>
+            <td className="px-5 py-3.5 flex gap-1.5 flex-wrap">{t.isOpen && <><button disabled={busyId===t.id} onClick={()=>closeTrade(t,'WIN')} className="px-3.5 py-1.5 bg-emerald-600 text-white rounded-full text-[11px] font-bold disabled:opacity-50 hover:bg-emerald-700 transition">Win</button><button disabled={busyId===t.id} onClick={()=>closeTrade(t,'LOSS')} className="px-3.5 py-1.5 bg-white text-rose-700 border border-rose-200 rounded-full text-[11px] font-bold disabled:opacity-50">Loss</button>{!t.beAt && <button disabled={busyId===t.id} onClick={()=>beTrade(t.id)} className="px-3.5 py-1.5 bg-sky-500 text-white rounded-full text-[11px] font-bold disabled:opacity-50">BE</button>}<button disabled={busyId===t.id} onClick={()=>cancelTrade(t.id)} className="px-3.5 py-1.5 bg-[#FBF9F6] text-zinc-500 border border-[#EDE6D6] rounded-full text-[11px] font-bold disabled:opacity-50">Cancel</button></>}<button disabled={busyId===t.id} onClick={()=>deleteOne(t.id)} className="px-2 py-1 text-zinc-400 text-[11px] font-bold disabled:opacity-50 hover:text-rose-600">🗑️</button></td>
           </tr>
-        ))}{!loading && trades.length===0 && <tr><td colSpan={9} className="px-5 py-8 text-center text-[#6B655A]">No trades yet. Wait for a Gemini CONFIRMED signal — it will auto-save here.</td></tr>}{loading && <tr><td colSpan={9} className="px-5 py-8 text-center text-[#6B655A]">Loading history…</td></tr>}</tbody></table>
+        ))}{!loading && trades.length===0 && <tr><td colSpan={9} className="px-5 py-10 text-center text-zinc-500">No trades yet. Wait for a Gemini CONFIRMED signal — it will auto-save here.</td></tr>}{loading && <tr><td colSpan={9} className="px-5 py-10 text-center text-zinc-500">Loading history…</td></tr>}</tbody></table>
         </div>
       </div>
     </div>

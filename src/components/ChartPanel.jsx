@@ -2,7 +2,6 @@
 import { useEffect, useRef, useMemo, useState } from 'react';
 import { createChart, ColorType } from 'lightweight-charts';
 import { connectLivePrices } from '../lib/api';
-
 const API = import.meta.env.VITE_API_URL || '';
 const DECIMALS = { XAUUSD: 2, XAGUSD: 2, BTCUSD: 0, ETHUSD: 2, EURUSD: 5, GBPUSD: 5, USDJPY: 3 };
 const TF_OPTIONS = [
@@ -15,75 +14,37 @@ function normalizeTf(tf) {
   if (t === '2h') return '2H'; if (t === '3h') return '3H'; if (t === '4h') return '4H';
   if (t === '1d') return '1D'; if (t === '1w') return '1W'; return tf;
 }
-function fmt(symbol, price) {
-  if (price === null || price === undefined || isNaN(Number(price))) return '—';
-  return Number(price).toFixed(DECIMALS[symbol] ?? 2);
-}
+function fmt(symbol, price) { if (price === null || price === undefined || isNaN(Number(price))) return '—'; return Number(price).toFixed(DECIMALS[symbol] ?? 2); }
 function toSeconds(t) { const n = Number(t); if (!n) return 0; return n > 1e11 ? Math.floor(n / 1000) : Math.floor(n); }
-function strengthFromTouches(touches) {
-  if (touches >= 5) return 'VERY STRONG'; if (touches >= 3) return 'STRONG'; if (touches === 2) return 'MEDIUM'; return 'WEAK';
-}
+function strengthFromTouches(touches) { if (touches >= 5) return 'VERY STRONG'; if (touches >= 3) return 'STRONG'; if (touches === 2) return 'MEDIUM'; return 'WEAK'; }
 function zoneColor(isBullish, strength, isActive) {
   if (isActive) return '#FFFFFF';
-  if (isBullish) {
-    if (strength === 'VERY STRONG') return '#00FF88'; if (strength === 'STRONG') return '#10B981';
-    if (strength === 'MEDIUM') return '#34D399'; return '#6EE7B7';
-  }
-  if (strength === 'VERY STRONG') return '#FF0033'; if (strength === 'STRONG') return '#F43F5E';
-  if (strength === 'MEDIUM') return '#FB7185'; return '#FDA4AF';
+  if (isBullish) { if (strength === 'VERY STRONG') return '#00FF88'; if (strength === 'STRONG') return '#10B981'; if (strength === 'MEDIUM') return '#34D399'; return '#6EE7B7'; }
+  if (strength === 'VERY STRONG') return '#FF0033'; if (strength === 'STRONG') return '#F43F5E'; if (strength === 'MEDIUM') return '#FB7185'; return '#FDA4AF';
 }
-function zoneWidth(strength, isActive) {
-  if (isActive) return 3; if (strength === 'VERY STRONG') return 3; if (strength === 'STRONG') return 2; return 1;
-}
-
+function zoneWidth(strength, isActive) { if (isActive) return 3; if (strength === 'VERY STRONG') return 3; if (strength === 'STRONG') return 2; return 1; }
 export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis, onTfChange }) {
-  const containerRef = useRef(null);
-  const chartRef = useRef(null);
-  const seriesRef = useRef(null);
-  const priceLinesRef = useRef([]);
-  const lastLevelsKey = useRef('');
-  const lastCandleKey = useRef('');
-  const fittedRef = useRef(false);
-  const keptKeyRef = useRef('');
-  const [keptCandles, setKeptCandles] = useState([]);
-  const [polledCandles, setPolledCandles] = useState([]);
-  const [liveTick, setLiveTick] = useState(null);
-  const [showGeminiZones, setShowGeminiZones] = useState(true);
-  const [showGeminiSR, setShowGeminiSR] = useState(true);
-  const [showEngineSR, setShowEngineSR] = useState(true);
+  const containerRef = useRef(null); const chartRef = useRef(null); const seriesRef = useRef(null);
+  const priceLinesRef = useRef([]); const lastLevelsKey = useRef(''); const lastCandleKey = useRef('');
+  const fittedRef = useRef(false); const keptKeyRef = useRef('');
+  const [keptCandles, setKeptCandles] = useState([]); const [polledCandles, setPolledCandles] = useState([]); const [liveTick, setLiveTick] = useState(null);
+  const [showGeminiZones, setShowGeminiZones] = useState(true); const [showGeminiSR, setShowGeminiSR] = useState(true); const [showEngineSR, setShowEngineSR] = useState(true);
   const [localTf, setLocalTf] = useState(null);
-  const effectiveTfRaw = localTf || tf || '30m';
-  const effectiveTf = normalizeTf(effectiveTfRaw);
-  const setTf = (next) => {
-    const n = normalizeTf(next);
-    setLocalTf(n); setPolledCandles([]); setKeptCandles([]);
-    lastCandleKey.current = ''; lastLevelsKey.current = ''; fittedRef.current = false;
-    if (onTfChange) onTfChange(n);
-  };
+  const effectiveTfRaw = localTf || tf || '30m'; const effectiveTf = normalizeTf(effectiveTfRaw);
+  const setTf = (next) => { const n = normalizeTf(next); setLocalTf(n); setPolledCandles([]); setKeptCandles([]); lastCandleKey.current = ''; lastLevelsKey.current = ''; fittedRef.current = false; if (onTfChange) onTfChange(n); };
   const isLegitTrade = analysis?.status === 'CONFIRMED' || analysis?.status === 'TESTING';
-  const labelTF = (analysis?.tf || effectiveTf || '30m').toUpperCase();
-  const symbolTfKey = `${symbol}:${labelTF}`;
+  const labelTF = (analysis?.tf || effectiveTf || '30m').toUpperCase(); const symbolTfKey = `${symbol}:${labelTF}`;
   const isVision = analysis?.source === 'gemini-decider-vision' || analysis?.source === 'gemini-decider-vision-v2-smc-pa' || !!analysis?.geminiMTF || !!analysis?.geminiSR;
   const entry = isLegitTrade ? Number(analysis?.entry) || null : null;
   const sl = isLegitTrade ? Number(analysis?.sl) || null : null;
   const tp1 = isLegitTrade ? Number(analysis?.tp1) || null : null;
   const tp2 = isLegitTrade ? Number(analysis?.tp2) || null : null;
-  const direction = analysis?.direction;
-  const displayPrice = liveTick ?? analysis?.price;
+  const direction = analysis?.direction; const displayPrice = liveTick ?? analysis?.price;
   const distToEntry = entry && displayPrice ? displayPrice - entry : null;
   const distLabel = distToEntry == null ? null : Math.abs(distToEntry) < (Math.abs(entry) * 0.0005) ? '● AT ENTRY' : direction === 'BUY' ? (distToEntry < 0 ? `▼ ${fmt(symbol, Math.abs(distToEntry))} BELOW entry — wait for pullback up` : `▲ ${fmt(symbol, distToEntry)} ABOVE entry — already past it`) : (distToEntry > 0 ? `▼ ${fmt(symbol, Math.abs(distToEntry))} ABOVE entry — wait for pullback down` : `▲ ${fmt(symbol, Math.abs(distToEntry))} BELOW entry — already past it`);
-  const goToEntry = () => {
-    if (!chartRef.current || !entry) return;
-    try { chartRef.current.priceScale('right').applyOptions({ autoScale: false }); chartRef.current.timeScale().scrollToPosition(5, false); if (seriesRef.current) chartRef.current.timeScale().fitContent(); } catch {}
-  };
+  const goToEntry = () => { if (!chartRef.current || !entry) return; try { chartRef.current.priceScale('right').applyOptions({ autoScale: false }); chartRef.current.timeScale().scrollToPosition(5, false); if (seriesRef.current) chartRef.current.timeScale().fitContent(); } catch {} };
   useEffect(() => {
-    if (keptKeyRef.current && keptKeyRef.current !== symbolTfKey) {
-      lastCandleKey.current = ''; lastLevelsKey.current = ''; fittedRef.current = false;
-      setPolledCandles([]); setKeptCandles([]);
-      try { seriesRef.current?.setData([]); } catch {}
-      priceLinesRef.current.forEach(l => { try { seriesRef.current?.removePriceLine(l); } catch {} });
-      priceLinesRef.current = [];
-    }
+    if (keptKeyRef.current && keptKeyRef.current !== symbolTfKey) { lastCandleKey.current = ''; lastLevelsKey.current = ''; fittedRef.current = false; setPolledCandles([]); setKeptCandles([]); try { seriesRef.current?.setData([]); } catch {} priceLinesRef.current.forEach(l => { try { seriesRef.current?.removePriceLine(l); } catch {} }); priceLinesRef.current = []; }
     keptKeyRef.current = symbolTfKey;
   }, [symbolTfKey]);
   useEffect(() => {
@@ -105,21 +66,16 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis, on
     let dead = false;
     const load = async () => {
       try {
-        const res = await fetch(`${API}/api/candles/${symbol}?tf=${effectiveTf}`);
-        const data = await res.json();
+        const res = await fetch(`${API}/api/candles/${symbol}?tf=${effectiveTf}`); const data = await res.json();
         if (dead || !Array.isArray(data) || !data.length) return;
         const mapped = data.map(c => ({ time: toSeconds(c.time ?? c.timestamp ?? c.openTime), open: Number(c.open), high: Number(c.high), low: Number(c.low), close: Number(c.close) })).filter(c => c.time > 0);
         const deduped = [...new Map(mapped.map(c => [c.time, c])).values()].sort((a, b) => a.time - b.time);
         setPolledCandles(deduped); setKeptCandles(deduped); setLiveTick(deduped[deduped.length - 1]?.close ?? null);
       } catch {}
     };
-    load(); const t = setInterval(load, 15000);
-    return () => { dead = true; clearInterval(t); };
+    load(); const t = setInterval(load, 15000); return () => { dead = true; clearInterval(t); };
   }, [symbol, effectiveTf]);
-  useEffect(() => {
-    const stop = connectLivePrices((tick) => { if (tick.symbol !== symbol) return; setLiveTick(tick.price); });
-    return stop;
-  }, [symbol]);
+  useEffect(() => { const stop = connectLivePrices((tick) => { if (tick.symbol !== symbol) return; setLiveTick(tick.price); }); return stop; }, [symbol]);
   const formatted = useMemo(() => {
     const source = polledCandles.length ? polledCandles : (analysis?.candles?.length ? analysis.candles : keptCandles);
     if (!source?.length) return [];
@@ -135,72 +91,53 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis, on
   useEffect(() => {
     if (!seriesRef.current || formatted.length === 0) return;
     const key = `${symbolTfKey}:${formatted.length}-${formatted[formatted.length - 1]?.time}-${formatted[formatted.length - 1]?.close}`;
-    if (key === lastCandleKey.current) return;
-    lastCandleKey.current = key;
+    if (key === lastCandleKey.current) return; lastCandleKey.current = key;
     try { seriesRef.current.setData(formatted); if (!fittedRef.current) { fittedRef.current = true; chartRef.current?.timeScale().fitContent(); } } catch {}
   }, [formatted, symbolTfKey]);
   useEffect(() => {
     if (!seriesRef.current) return;
     const legit = analysis?.status === 'CONFIRMED' || analysis?.status === 'TESTING';
-    const geminiZones = analysis?.reactionZones || [];
-    const geminiSR = analysis?.geminiSR || [];
+    const geminiZones = analysis?.reactionZones || []; const geminiSR = analysis?.geminiSR || [];
     const srKey = geminiZones.map(z => `${z.id}-${z.low}-${z.high}-${z.status}-${z.touches}-${z.strength}`).join('|');
     const gemSRKey = geminiSR.map(z => `${z.price}-${z.type}-${z.touches}-${z.strength}`).join('|');
     const engineFallbackKey = (!geminiZones.length && !geminiSR.length) ? (analysis?.srZones || []).map(z => `${z.price}-${z.touches}`).join('|') : '';
     const levelsKey = [labelTF, legit ? analysis?.entry : null, legit ? analysis?.sl : null, legit ? analysis?.tp1 : null, legit ? analysis?.tp2 : null, legit ? analysis?.invalidation : null, srKey, gemSRKey, engineFallbackKey, analysis?.status, analysis?.activeZone?.id, showGeminiZones, showGeminiSR, showEngineSR].join('|');
-    if (levelsKey === lastLevelsKey.current) return;
-    lastLevelsKey.current = levelsKey;
-    priceLinesRef.current.forEach(l => { try { seriesRef.current.removePriceLine(l); } catch {} });
-    priceLinesRef.current = [];
-    const add = (price, title, color, lineStyle = 2, lineWidth = 1) => {
-      if (!price) return;
-      const line = seriesRef.current.createPriceLine({ price, color, lineWidth, lineStyle, axisLabelVisible: true, title });
-      priceLinesRef.current.push(line);
-    };
+    if (levelsKey === lastLevelsKey.current) return; lastLevelsKey.current = levelsKey;
+    priceLinesRef.current.forEach(l => { try { seriesRef.current.removePriceLine(l); } catch {} }); priceLinesRef.current = [];
+    const add = (price, title, color, lineStyle = 2, lineWidth = 1) => { if (!price) return; const line = seriesRef.current.createPriceLine({ price, color, lineWidth, lineStyle, axisLabelVisible: true, title }); priceLinesRef.current.push(line); };
     if (legit) {
-      if (analysis?.entry) add(analysis.entry, `★ ENTRY ${direction || ''} @ ${fmt(symbol, analysis.entry)}`, '#F59E0B', 0, 2);
+      if (analysis?.entry) add(analysis.entry, `★ ENTRY ${direction || ''} @ ${fmt(symbol, analysis.entry)}`, '#C9A227', 0, 2);
       if (analysis?.sl) add(analysis.sl, `SL @ ${fmt(symbol, analysis.sl)}`, '#F43F5E', 2, 1);
       if (analysis?.tp1) add(analysis.tp1, `TP1 @ ${fmt(symbol, analysis.tp1)}`, '#10B981', 2, 1);
       if (analysis?.tp2) add(analysis.tp2, `TP2 @ ${fmt(symbol, analysis.tp2)}`, '#10B981', 2, 1);
       if (analysis?.invalidation) add(analysis.invalidation, 'INVALIDATION', '#F43F5E', 2, 1);
     }
     if (showGeminiZones) {
-      const seenZone = [];
-      const isZoneDupe = (price) => { const tol = Math.abs(price) * 0.003; if (seenZone.some(p => Math.abs(p - price) <= tol)) return true; seenZone.push(price); return false; };
+      const seenZone = []; const isZoneDupe = (price) => { const tol = Math.abs(price) * 0.003; if (seenZone.some(p => Math.abs(p - price) <= tol)) return true; seenZone.push(price); return false; };
       const sortedZones = [...geminiZones].sort((a, b) => (Number(b.touches || 1) - Number(a.touches || 1)));
       sortedZones.slice(0, 8).forEach(z => {
         const isActive = z.id === analysis?.activeZone?.id;
         const isBullish = z.direction === 'Bullish' || String(z.type || '').includes('DEMAND') || String(z.type || '').includes('BULLISH');
-        const touches = Number(z.touches ?? z.reactions ?? 1);
-        const strength = (String(z.strength || '').toUpperCase() || strengthFromTouches(touches));
-        const color = zoneColor(isBullish, strength, isActive);
-        const lineWidth = zoneWidth(strength, isActive);
+        const touches = Number(z.touches ?? z.reactions ?? 1); const strength = (String(z.strength || '').toUpperCase() || strengthFromTouches(touches));
+        const color = zoneColor(isBullish, strength, isActive); const lineWidth = zoneWidth(strength, isActive);
         const shortType = String(z.type || 'ZONE').replace('BULLISH ', '').replace('BEARISH ', '').replace('MAJOR ', '');
-        const star = strength === 'VERY STRONG' ? ' ⭐' : '';
-        const label = `${shortType} ${touches}x ${strength}${star}`.slice(0, 30);
-        if (z.low && z.high && Math.abs(z.high - z.low) / Math.abs(z.low) < 0.003) {
-          if (!isZoneDupe((z.low + z.high) / 2)) add((z.low + z.high) / 2, `▭ ${label}`, color, 0, lineWidth);
-        } else {
-          if (z.low && !isZoneDupe(z.low)) add(z.low, `▭ ${label} L${z.status === 'TESTING' ? ' ●' : ''}`, color, 0, lineWidth);
-          if (z.high && !isZoneDupe(z.high)) add(z.high, `▭ ${label} H`, color, 0, 1);
-        }
+        const star = strength === 'VERY STRONG' ? ' ⭐' : ''; const label = `${shortType} ${touches}x ${strength}${star}`.slice(0, 30);
+        if (z.low && z.high && Math.abs(z.high - z.low) / Math.abs(z.low) < 0.003) { if (!isZoneDupe((z.low + z.high) / 2)) add((z.low + z.high) / 2, `▭ ${label}`, color, 0, lineWidth); }
+        else { if (z.low && !isZoneDupe(z.low)) add(z.low, `▭ ${label} L${z.status === 'TESTING' ? ' ●' : ''}`, color, 0, lineWidth); if (z.high && !isZoneDupe(z.high)) add(z.high, `▭ ${label} H`, color, 0, 1); }
       });
     }
     if (showGeminiSR) {
-      const seenSR = [];
-      const isSRDupe = (price) => { const tol = Math.abs(price) * 0.003; if (seenSR.some(p => Math.abs(p - price) <= tol)) return true; seenSR.push(price); return false; };
+      const seenSR = []; const isSRDupe = (price) => { const tol = Math.abs(price) * 0.003; if (seenSR.some(p => Math.abs(p - price) <= tol)) return true; seenSR.push(price); return false; };
       geminiSR.forEach(z => {
-        if (isSRDupe(z.price)) return;
-        const t = Number(z.touches || 1);
-        const s = (String(z.strength || '').toUpperCase() || strengthFromTouches(t));
+        if (isSRDupe(z.price)) return; const t = Number(z.touches || 1); const s = (String(z.strength || '').toUpperCase() || strengthFromTouches(t));
         const short = s === 'VERY STRONG' ? 'V.STRONG ⭐' : s === 'STRONG' ? 'STRONG' : s === 'MEDIUM' ? 'MED' : 'WEAK';
-        add(z.price, `Gemini ${z.tf || ''} ${z.type === 'SUPPORT' ? 'SUP' : 'RES'} ${t}x ${short}`, z.type === 'SUPPORT' ? '#60A5FA' : '#F472B6', 2, 1);
+        add(z.price, `Gemini ${z.tf || ''} ${z.type === 'SUPPORT' ? 'SUP' : 'RES'} ${t}x ${short}`, z.type === 'SUPPORT' ? '#38BDF8' : '#A78BFA', 2, 1);
       });
     }
     if (showEngineSR && !geminiZones.length && !geminiSR.length) {
-      (analysis?.srZones || []).forEach(z => add(z.price, `SR ${z.tf} (engine) ${z.touches || 1}x`, '#52525B', 2, 1));
-      if (analysis?.orderBlocks?.[0]) { add(analysis.orderBlocks[0].high, 'OB H (engine)', '#52525B'); add(analysis.orderBlocks[0].low, 'OB L (engine)', '#52525B'); }
-      if (analysis?.fvgs?.[0]) { add(analysis.fvgs[0].top, 'FVG T (engine)', '#52525B'); add(analysis.fvgs[0].bottom, 'FVG B (engine)', '#52525B'); }
+      (analysis?.srZones || []).forEach(z => add(z.price, `SR ${z.tf} (engine) ${z.touches || 1}x`, '#71717A', 2, 1));
+      if (analysis?.orderBlocks?.[0]) { add(analysis.orderBlocks[0].high, 'OB H (engine)', '#71717A'); add(analysis.orderBlocks[0].low, 'OB L (engine)', '#71717A'); }
+      if (analysis?.fvgs?.[0]) { add(analysis.fvgs[0].top, 'FVG T (engine)', '#71717A'); add(analysis.fvgs[0].bottom, 'FVG B (engine)', '#71717A'); }
     }
   }, [analysis?.entry, analysis?.sl, analysis?.tp1, analysis?.tp2, analysis?.invalidation, analysis?.reactionZones, analysis?.geminiSR, analysis?.activeZone, analysis?.srZones, analysis?.orderBlocks, analysis?.fvgs, analysis?.status, labelTF, showGeminiZones, showGeminiSR, showEngineSR]);
   useEffect(() => {
@@ -210,24 +147,23 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis, on
     if (close == null || close === last.close) return;
     try { seriesRef.current.update({ time: last.time, open: last.open, high: Math.max(last.high, close), low: Math.min(last.low, close), close }); } catch {}
   }, [liveTick, formatted]);
-  const isLoading = formatted.length === 0;
-  const srConfluence = analysis?.srConfluence;
-  const htfBlocked = analysis?.htfSRBlocked;
-  const toggleCls = (on) => on ? 'bg-white text-black border-white font-semibold' : 'border-white/10 text-zinc-500 line-through';
+  const isLoading = formatted.length === 0; const srConfluence = analysis?.srConfluence; const htfBlocked = analysis?.htfSRBlocked;
+  const toggleCls = (on) => on ? 'bg-[#1A1815] text-white border-[#1A1815] font-bold' : 'border-[#EDE6D6] text-zinc-400 line-through bg-white';
   return (
-    <div className="bg-[#141416] border border-white/[0.06] rounded-[24px] overflow-hidden">
-      <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-b border-white/[0.06]">
+    <div className="bg-white border border-[#EDE6D6] rounded-[24px] overflow-hidden shadow-[0_4px_24px_rgba(0,0,0,0.04)]">
+      <div className="h-[3px] bg-gradient-to-r from-[#C9A227] via-sky-400 to-violet-400" />
+      <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-b border-[#F3EEE2]">
         <div className="flex items-center gap-2 flex-wrap">
-          <span className="font-bold text-[14px] text-white">{symbol}</span>
-          <span className="text-[12px] text-zinc-400">{displayPrice ? fmt(symbol, displayPrice) : '—'} • {analysis?.status ?? 'Loading...'}</span>
-          <span className="text-[11px] px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 font-semibold">● LIVE</span>
-          {isVision && <span className="text-[11px] px-2 py-0.5 rounded-full bg-violet-500/10 text-violet-400 border border-violet-500/20 font-semibold">👁 Gemini Vision</span>}
-          {isLegitTrade && srConfluence?.atSR && <span className="text-[11px] px-2 py-0.5 rounded-full bg-white/10 text-white border border-white/15 font-semibold">★ SR + OB Confluence ({srConfluence.touches}x)</span>}
-          {isLegitTrade && htfBlocked && <span className="text-[11px] px-2 py-0.5 rounded-full bg-rose-500/10 text-rose-400 border border-rose-500/20 font-semibold">⛔ HTF SR Blocks TP</span>}
-          {isLegitTrade && analysis?.htfSRConfluence && <span className="text-[11px] px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-400 border border-amber-500/20 font-semibold">HTF SR in Favor</span>}
+          <span className="font-bold text-[14px] text-[#1A1815]">{symbol}</span>
+          <span className="text-[12px] text-zinc-500">{displayPrice ? fmt(symbol, displayPrice) : '—'} • {analysis?.status ?? 'Loading...'}</span>
+          <span className="text-[11px] px-2 py-0.5 rounded-full bg-sky-50 text-sky-700 border border-sky-200 font-bold">● LIVE</span>
+          {isVision && <span className="text-[11px] px-2 py-0.5 rounded-full bg-violet-100 text-violet-700 border border-violet-200 font-bold">👁 Gemini Vision</span>}
+          {isLegitTrade && srConfluence?.atSR && <span className="text-[11px] px-2 py-0.5 rounded-full bg-[#FEF9E7] text-[#8A6D1B] border border-[#F3D97A]/60 font-bold">★ SR + OB Confluence ({srConfluence.touches}x)</span>}
+          {isLegitTrade && htfBlocked && <span className="text-[11px] px-2 py-0.5 rounded-full bg-rose-50 text-rose-700 border border-rose-200 font-bold">⛔ HTF SR Blocks TP</span>}
+          {isLegitTrade && analysis?.htfSRConfluence && <span className="text-[11px] px-2 py-0.5 rounded-full bg-sky-50 text-sky-700 border border-sky-200 font-bold">HTF SR in Favor</span>}
         </div>
         <div className="flex gap-1 text-[12px]">
-          {TF_OPTIONS.map(opt => { const active = normalizeTf(opt.value) === effectiveTf; return (<button key={opt.value} onClick={() => setTf(opt.value)} className={`px-2.5 py-1.5 rounded-lg border font-semibold transition ${active ? 'bg-white text-black border-white' : 'border-white/10 text-zinc-400 hover:text-white'}`}>{opt.label}</button>); })}
+          {TF_OPTIONS.map(opt => { const active = normalizeTf(opt.value) === effectiveTf; return (<button key={opt.value} onClick={() => setTf(opt.value)} className={`px-2.5 py-1.5 rounded-lg border font-bold transition ${active ? 'bg-[#1A1815] text-white border-[#1A1815]' : 'border-[#EDE6D6] text-zinc-500 bg-white hover:text-black'}`}>{opt.label}</button>); })}
         </div>
         <div className="flex gap-1.5 text-[12px]">
           <button onClick={() => setShowGeminiZones(v => !v)} className={`px-2.5 py-1.5 border rounded-lg ${toggleCls(showGeminiZones)}`}>▭ Gemini Zones</button>
@@ -236,31 +172,31 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis, on
         </div>
       </div>
       {entry ? (
-        <div className="flex flex-wrap items-center gap-3 px-4 py-3 bg-amber-500/[0.07] border-b border-amber-500/15">
-          <div className="flex items-center gap-2"><span className={`text-[12px] font-bold px-2 py-1 rounded-lg ${direction === 'SELL' ? 'bg-rose-500 text-white' : 'bg-emerald-500 text-white'}`}>{direction || 'TRADE'}</span><span className="text-[11px] text-zinc-400">Place limit at:</span></div>
+        <div className="flex flex-wrap items-center gap-3 px-4 py-3 bg-gradient-to-r from-[#FEF9E7] via-sky-50 to-violet-50 border-b border-[#F3EEE2]">
+          <div className="flex items-center gap-2"><span className={`text-[12px] font-bold px-2.5 py-1 rounded-lg ${direction === 'SELL' ? 'bg-rose-500 text-white' : 'bg-emerald-500 text-white'}`}>{direction || 'TRADE'}</span><span className="text-[11px] text-zinc-500">Place limit at:</span></div>
           <div className="flex flex-wrap gap-4 text-[13px]">
-            <span><span className="text-zinc-500 text-[11px]">ENTRY </span><b className="text-amber-400 text-[16px]">{fmt(symbol, entry)}</b></span>
-            {sl && <span><span className="text-zinc-500 text-[11px]">SL </span><b className="text-rose-400">{fmt(symbol, sl)}</b></span>}
-            {tp1 && <span><span className="text-zinc-500 text-[11px]">TP1 </span><b className="text-emerald-400">{fmt(symbol, tp1)}</b></span>}
-            {tp2 && <span><span className="text-zinc-500 text-[11px]">TP2 </span><b className="text-emerald-400">{fmt(symbol, tp2)}</b></span>}
+            <span><span className="text-zinc-400 text-[11px] font-bold">ENTRY </span><b className="text-[#A68A2E] text-[16px]">{fmt(symbol, entry)}</b></span>
+            {sl && <span><span className="text-zinc-400 text-[11px] font-bold">SL </span><b className="text-rose-600">{fmt(symbol, sl)}</b></span>}
+            {tp1 && <span><span className="text-zinc-400 text-[11px] font-bold">TP1 </span><b className="text-emerald-600">{fmt(symbol, tp1)}</b></span>}
+            {tp2 && <span><span className="text-zinc-400 text-[11px] font-bold">TP2 </span><b className="text-emerald-600">{fmt(symbol, tp2)}</b></span>}
           </div>
-          {distLabel && <span className="text-[11px] text-zinc-300 ml-auto">{distLabel}</span>}
-          <button onClick={goToEntry} className="text-[11px] px-3 py-1.5 rounded-full bg-white text-black font-bold">⌖ Go to Entry</button>
+          {distLabel && <span className="text-[11px] text-zinc-600 ml-auto font-medium">{distLabel}</span>}
+          <button onClick={goToEntry} className="text-[11px] px-3 py-1.5 rounded-full bg-[#1A1815] text-white font-bold hover:bg-black transition">⌖ Go to Entry</button>
         </div>
-      ) : (<div className="px-4 py-2.5 text-[12px] text-zinc-500 border-b border-white/[0.06]">No CONFIRMED entry right now — {analysis?.status || 'WAITING'}. Don't place a trade, wait for the yellow ENTRY line.</div>)}
-      <div className="relative w-full h-[460px]">
+      ) : (<div className="px-4 py-2.5 text-[12px] text-zinc-500 border-b border-[#F3EEE2]">No CONFIRMED entry right now — {analysis?.status || 'WAITING'}. Don't place a trade, wait for the gold ENTRY line.</div>)}
+      <div className="relative w-full h-[460px] bg-[#0B0B0D]">
         <div ref={containerRef} className="w-full h-[460px]" />
-        {isLoading && (<div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-[#0B0B0D]/80 pointer-events-none"><div className="w-6 h-6 border-2 border-zinc-700 border-t-emerald-400 rounded-full animate-spin" /><span className="text-[12px] text-zinc-500">Loading {symbol} {effectiveTf} chart...</span></div>)}
-        {entry && (<div className="absolute top-3 left-3 pointer-events-none bg-amber-400 text-black text-[12px] font-bold px-2.5 py-1.5 rounded-lg shadow-lg">★ ENTRY {direction} @ {fmt(symbol, entry)}</div>)}
+        {isLoading && (<div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-[#0B0B0D]/80 pointer-events-none"><div className="w-6 h-6 border-2 border-zinc-700 border-t-[#C9A227] rounded-full animate-spin" /><span className="text-[12px] text-zinc-400">Loading {symbol} {effectiveTf} chart...</span></div>)}
+        {entry && (<div className="absolute top-3 left-3 pointer-events-none bg-gradient-to-r from-[#C9A227] to-[#E7C95C] text-white text-[12px] font-bold px-2.5 py-1.5 rounded-lg shadow-lg">★ ENTRY {direction} @ {fmt(symbol, entry)}</div>)}
       </div>
-      <div className="flex flex-wrap gap-4 px-4 py-2.5 text-[11px] text-zinc-500 border-t border-white/[0.06]">
-        <span><i className="text-amber-400 not-italic">■</i> Entry (Gemini)</span>
-        <span><i className="text-rose-400 not-italic">■</i> SL / Invalidation</span>
-        <span><i className="text-emerald-400 not-italic">■</i> ▭ Zone = BOX — 1x WEAK faded | 3x STRONG bright | 5x+ VERY STRONG ⭐ thickest</span>
-        <span><i className="text-blue-400 not-italic">■</i> — Gemini Support</span>
-        <span><i className="text-pink-400 not-italic">■</i> — Gemini Resistance</span>
+      <div className="flex flex-wrap gap-4 px-4 py-2.5 text-[11px] text-zinc-500 border-t border-[#F3EEE2] bg-[#FBF9F6]">
+        <span><i className="text-[#C9A227] not-italic font-bold">■</i> Entry (Gemini)</span>
+        <span><i className="text-rose-500 not-italic font-bold">■</i> SL / Invalidation</span>
+        <span><i className="text-emerald-500 not-italic font-bold">■</i> ▭ Zone — 1x WEAK faded | 3x STRONG bright | 5x+ VERY STRONG ⭐ thickest</span>
+        <span><i className="text-sky-500 not-italic font-bold">■</i> — Gemini Support</span>
+        <span><i className="text-violet-400 not-italic font-bold">■</i> — Gemini Resistance</span>
         <span>White = Active Zone</span>
-        <span className="ml-auto text-zinc-600">Chart TF is view-only — AI decides on 30m+</span>
+        <span className="ml-auto text-zinc-400">Chart TF is view-only — AI decides on 30m+</span>
       </div>
     </div>
   );
