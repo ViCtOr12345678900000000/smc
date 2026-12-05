@@ -56,8 +56,11 @@ export function runSMCEngine(candles = [], symbol = 'XAUUSD', htfBias = 'Neutral
   const last = lastCandle(candles);
   const price = last.close;
   const atr = calcATR(candles, 14) || (price * 0.001);
-  const hi = swingHigh(candles, 30);
-  const lo = swingLow(candles, 30);
+  // FIXED: swing must EXCLUDE the last candle — otherwise last.high > hi is always false
+  // and sweep detection is dead code. hi/lo are the prior swing, last candle is tested against it.
+  const priorCandles = candles.slice(0, -1);
+  const hi = swingHigh(priorCandles, 30);
+  const lo = swingLow(priorCandles, 30);
 
   // --- Structure: price vs midpoint + momentum ---
   const mid = (hi.price + lo.price) / 2;
@@ -79,7 +82,7 @@ export function runSMCEngine(candles = [], symbol = 'XAUUSD', htfBias = 'Neutral
     const prev = candles[i - 1];
     const cur = candles[i];
     if (prev.close < prev.open && cur.close > cur.open && (cur.close - cur.open) > (prev.open - prev.close)) {
-      orderBlocks.push({ id: `OB-D-${i}`, type: 'DEMAND', name: 'Demand OB', low: prev.low, high: prev.high, midpoint: (prev.low + prev.high) / 2, mid: (prev.low + prev.high) / 2, tf });
+      orderBlocks.push({ id: `OB-D-${i}`, idx: i, type: 'DEMAND', name: 'Demand OB', low: prev.low, high: prev.high, midpoint: (prev.low + prev.high) / 2, mid: (prev.low + prev.high) / 2, tf });
     }
     if (prev.close > prev.open && cur.close < cur.open && (prev.close - prev.open) < (cur.open - cur.close)) {
       orderBlocks.push({ id: `OB-S-${i}`, type: 'SUPPLY', name: 'Supply OB', low: prev.low, high: prev.high, midpoint: (prev.low + prev.high) / 2, mid: (prev.low + prev.high) / 2, tf });
@@ -92,12 +95,29 @@ export function runSMCEngine(candles = [], symbol = 'XAUUSD', htfBias = 'Neutral
   for (let i = 2; i < candles.length; i++) {
     const a = candles[i-2], b = candles[i-1], c = candles[i];
     if (c.low > a.high) fvgs.push({ type: 'BULLISH_FVG', low: a.high, high: c.low, mid: (a.high + c.low)/2, idx: i, tf });
-    if (c.high < a.low) fvgs.push({ type: 'BEARISH_FVG', low: c.high, high: a.low, mid: (c.low + c.high)/2, idx: i, tf });
+    // FIXED: bearish mid was (c.low + c.high)/2 — midpoint of candle c, not the gap.
+    // Gap is [c.high, a.low], so mid is (a.low + c.high)/2.
+    if (c.high < a.low) fvgs.push({ type: 'BEARISH_FVG', low: c.high, high: a.low, mid: (a.low + c.high)/2, idx: i, tf });
   }
 
+  // --- Filter dead zones BEFORE scoring / entry ---
+  // OB is dead if price closed through it AFTER it printed (DEMAND: close < low, SUPPLY: close > high)
+  // FVG is dead if price closed back inside the gap AFTER it printed.
+  // Old code returned every OB/FVG from last 30 candles, even ones that already failed.
+  const liveOBs = orderBlocks.filter(ob => {
+    const after = candles.slice((ob.idx ?? 0) + 1);
+    if (ob.type === 'DEMAND') return !after.some(c => c.close < ob.low);
+    if (ob.type === 'SUPPLY') return !after.some(c => c.close > ob.high);
+    return true;
+  });
+  const liveFVGs = fvgs.filter(f => {
+    const after = candles.slice((f.idx ?? 0) + 1);
+    return !after.some(c => c.close >= f.low && c.close <= f.high);
+  });
+
   // --- Liquidity sweep ---
+  // Now works: hi/lo exclude last candle, so a wick beyond prior swing can actually be detected.
   let swept = null, liquiditySwept = false;
-  // Sweep = wick beyond swing then close back inside
   const lastWickHigh = last.high > hi.price && last.close < hi.price;
   const lastWickLow = last.low < lo.price && last.close > lo.price;
   if (lastWickHigh) { swept = 'Sell Sweep'; liquiditySwept = true; }
@@ -105,34 +125,39 @@ export function runSMCEngine(candles = [], symbol = 'XAUUSD', htfBias = 'Neutral
   else if (price > hi.price) { swept = 'Buy Sweep'; liquiditySwept = true; }
   else if (price < lo.price) { swept = 'Sell Sweep'; liquiditySwept = true; }
 
-  // --- Displacement ---
-  const range = last.high - last.low || 1;
-  const body = Math.abs(last.close - last.open);
-  const bodyRatio = body / range;
+  // --- Displacement: strongest of last 3 candles, not just last ---
+  // Old code: one doji last candle hid a displacement leg from the candle before it.
+  const last3 = candles.slice(-3);
+  let bodyRatio = 0;
+  for (const c of last3) {
+    const r = (c.high - c.low) || 1;
+    bodyRatio = Math.max(bodyRatio, Math.abs(c.close - c.open) / r);
+  }
   const isDisplacement = bodyRatio > 0.6;
 
   // --- SCORING (0-16) — Engine actually scores now ---
-  // 0-3 Structure, 0-3 Liquidity, 0-3 Displacement, 0-3 OB proximity, 0-2 FVG, 0-2 HTF alignment
   let score = 0;
   const breakdown = {};
-  // Structure
   if (structureType === 'BOS_UP' || structureType === 'BOS_DOWN') { score += 3; breakdown.structure = 3; }
   else if (direction !== 'Neutral') { score += 1; breakdown.structure = 1; }
   else breakdown.structure = 0;
-  // Liquidity: sweep in direction of setup = strong
   if (liquiditySwept) {
     const sweepBull = /buy/i.test(swept);
     const sweepBear = /sell/i.test(swept);
     if ((direction === 'Bullish' && sweepBull) || (direction === 'Bearish' && sweepBear)) { score += 3; breakdown.liquidity = 3; }
     else { score += 1; breakdown.liquidity = 1; }
   } else breakdown.liquidity = 0;
-  // Displacement
   if (isDisplacement) { score += 3; breakdown.displacement = 3; }
   else if (bodyRatio > 0.4) { score += 1; breakdown.displacement = 1; }
   else breakdown.displacement = 0;
-  // OB proximity: price within 1.5 ATR of a valid OB in direction
-  const validOBs = orderBlocks.filter(ob => (direction === 'Bullish' && ob.type === 'DEMAND') || (direction === 'Bearish' && ob.type === 'SUPPLY'));
-  const nearestOB = validOBs[0] || null;
+  // OB proximity: price within 1.5 ATR of a LIVE OB in direction
+  const validOBs = liveOBs.filter(ob => (direction === 'Bullish' && ob.type === 'DEMAND') || (direction === 'Bearish' && ob.type === 'SUPPLY'));
+  // FIXED: nearestOB was validOBs[0] = most recent OB, not closest to price.
+  // Now picked by distance — entry is proposed at the zone price is actually on.
+  const nearestOB = validOBs.reduce((best, ob) => {
+    if (!best) return ob;
+    return Math.abs(price - ob.mid) < Math.abs(price - best.mid) ? ob : best;
+  }, null);
   let obDistATR = null;
   if (nearestOB) {
     obDistATR = Math.abs(price - nearestOB.mid) / atr;
@@ -140,10 +165,9 @@ export function runSMCEngine(candles = [], symbol = 'XAUUSD', htfBias = 'Neutral
     else if (obDistATR <= 3) { score += 1; breakdown.orderBlock = 1; }
     else breakdown.orderBlock = 0;
   } else breakdown.orderBlock = 0;
-  // FVG in direction
-  const hasFVG = fvgs.some(f => (direction === 'Bullish' && f.type === 'BULLISH_FVG') || (direction === 'Bearish' && f.type === 'BEARISH_FVG'));
+  // FVG in direction — LIVE FVGs only, dead ones no longer count
+  const hasFVG = liveFVGs.some(f => (direction === 'Bullish' && f.type === 'BULLISH_FVG') || (direction === 'Bearish' && f.type === 'BEARISH_FVG'));
   if (hasFVG) { score += 2; breakdown.fvg = 2; } else breakdown.fvg = 0;
-  // HTF alignment
   const htfBull = htfBias === 'Bullish' || htfBias === 'BUY';
   const htfBear = htfBias === 'Bearish' || htfBias === 'SELL';
   if ((direction === 'Bullish' && htfBull) || (direction === 'Bearish' && htfBear)) { score += 2; breakdown.htf = 2; }
@@ -156,7 +180,6 @@ export function runSMCEngine(candles = [], symbol = 'XAUUSD', htfBias = 'Neutral
 
   // --- ENTRY / SL / TP — Engine proposes, Gemini decides ---
   let entry = null, sl = null, tp1 = null, tp2 = null, rr = 0, entryModel = null, activeZone = null;
-  // Only propose if we have a direction + a valid OB + score >= 7 (else too weak to propose)
   if (direction !== 'Neutral' && nearestOB && score >= 7) {
     activeZone = nearestOB;
     if (direction === 'Bullish') {
@@ -177,8 +200,7 @@ export function runSMCEngine(candles = [], symbol = 'XAUUSD', htfBias = 'Neutral
       entryModel = liquiditySwept ? 'Sweep + OB + Displacement' : 'OB Retest + BOS';
     }
   } else {
-    // No valid setup — keep nearest OB as context, but no entry
-    activeZone = validOBs[0] || orderBlocks[0] || null;
+    activeZone = validOBs[0] || liveOBs[0] || null;
   }
 
   const reason = score >= 7
@@ -191,9 +213,9 @@ export function runSMCEngine(candles = [], symbol = 'XAUUSD', htfBias = 'Neutral
     status: 'TESTING', validatedStatus: 'TESTING',
     structure: { type: structureType, label: structureType, bias: direction },
     liquidity: { swept, liquiditySwept, sweepReversal: { isReversal: liquiditySwept, type: swept } },
-    orderBlocks: orderBlocks.slice(0, 10),
+    orderBlocks: liveOBs.slice(0, 10),
     breakers: [],
-    fvgs: fvgs.slice(-5),
+    fvgs: liveFVGs.slice(-5),
     srZones: [
       { price: hi.price, type: 'RESISTANCE', touches: 1, strength: 'Medium', tf, source: 'SWING_HIGH' },
       { price: lo.price, type: 'SUPPORT', touches: 1, strength: 'Medium', tf, source: 'SWING_LOW' },

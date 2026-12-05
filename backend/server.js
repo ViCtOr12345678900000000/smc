@@ -3,6 +3,8 @@ import express from 'express';
 import cors from 'cors';
 import { WebSocketServer } from 'ws';
 import http from 'http';
+import fs from 'fs';
+import path from 'path';
 import analysisRouter from './routes/analysis.js';
 import backtestRouter from './routes/backtest.js';
 import historyRouter from './routes/history.js';
@@ -35,7 +37,29 @@ app.use(cors({
 }));
 app.use(express.json({ limit: '10mb' }));
 
-let alertHistory = [];
+// ===== PERSISTENCE — history survives Render restart =====
+const DATA_DIR = process.env.DATA_DIR || process.cwd();
+const ALERT_FILE = path.join(DATA_DIR, 'alertHistory.json');
+function loadPersistedAlerts() {
+  try {
+    if (!fs.existsSync(ALERT_FILE)) return { history: [], lastStatus: {} };
+    const j = JSON.parse(fs.readFileSync(ALERT_FILE, 'utf8'));
+    return { history: Array.isArray(j.history) ? j.history : (Array.isArray(j) ? j : []), lastStatus: j.lastStatus || {} };
+  } catch { return { history: [], lastStatus: {} }; }
+}
+let _persistTimer = null;
+function persistAlerts() {
+  if (_persistTimer) return;
+  _persistTimer = setTimeout(() => {
+    _persistTimer = null;
+    try {
+      fs.writeFileSync(ALERT_FILE, JSON.stringify({ history: alertHistory.slice(0, 100), lastStatus: Object.fromEntries(lastStatus), savedAt: new Date().toISOString() }));
+    } catch (e) { console.log('Persist alerts failed:', e.message); }
+  }, 1000);
+}
+
+const _persisted = loadPersistedAlerts();
+let alertHistory = _persisted.history || [];
 let scannerCache = null;
 let scannerCacheTime = 0;
 const SCANNER_TTL = 300000;
@@ -48,62 +72,132 @@ const livePriceSources = new Map();
 const lastTickRun = new Map();
 const TICK_THROTTLE = 120000;
 
-// ===== GLOBAL ALERTS: track last status per symbol =====
-const lastStatus = new Map(); // symbol -> validatedStatus
+// ===== GLOBAL ALERTS: track last status + entry per symbol =====
+const lastStatus = new Map(Object.entries(_persisted.lastStatus || {}).map(([k, v]) => [k, typeof v === 'string' ? { status: v, entry: null, sl: null, at: 0 } : v]));
+const ALERT_COOLDOWN_MS = 15 * 60 * 1000;
+const lastAlertAt = new Map();
+const lastTelegramAt = new Map();
+
+function alertKeyFor(sym, status, entry, sl) {
+  return `${sym}-${String(status || '').toUpperCase()}-${entry ?? ''}-${sl ?? ''}`;
+}
+function isHalfSignal(d) {
+  if (!d) return true;
+  if (d.isGeminiPending || d.geminiError) return true;
+  const st = String(d.validatedStatus || d.status || '').toUpperCase();
+  if (st !== 'CONFIRMED') return false;
+  return d.entry == null || d.sl == null || d.tp1 == null || !Number.isFinite(Number(d.entry)) || !Number.isFinite(Number(d.sl)) || !Number.isFinite(Number(d.tp1));
+}
 
 function pushAlert(alert) {
   if (!alert) return;
   alert.time = alert.time || new Date().toISOString();
   alert.id = alert.id || `${alert.symbol}-${Date.now()}-${Math.random().toString(36).slice(2,6)}`;
-  // Dedupe only if EXACT same symbol + status + entry + within 60s
   const top = alertHistory[0];
-  if (top && top.symbol === alert.symbol && String(top.newStatus || top.validatedStatus || top.status) === String(alert.newStatus || alert.validatedStatus || alert.status) && Number(top.entry ?? -1) === Number(alert.entry ?? -1) && Date.now() - new Date(top.time).getTime() < 60000) return;
+  if (top && top.symbol === alert.symbol && String(top.newStatus || top.validatedStatus || top.status) === String(alert.newStatus || alert.validatedStatus || alert.status) && Number(top.entry ?? -1) === Number(alert.entry ?? -1) && Number(top.sl ?? -1) === Number(alert.sl ?? -1) && Date.now() - new Date(top.time).getTime() < 60000) return;
   alertHistory.unshift(alert);
   if (alertHistory.length > 100) alertHistory = alertHistory.slice(0, 100);
+  persistAlerts();
 }
 
-// ===== GLOBAL ALERTS: ONE function for site + Telegram =====
-// Call this EVERY time Gemini returns a signal. It fires only on CHANGE.
-// FIXED: First TESTING/CONFIRMED/INVALIDATED now broadcasts to site bell (was swallowed before).
-// Telegram stays CONFIRMED-only inside sendTradeAlert() — site gets TESTING too.
+async function sendTelegramGuarded(decided, livePrice, brokerPrice) {
+  const st = String(decided?.validatedStatus || decided?.status || '').toUpperCase();
+  if (st !== 'CONFIRMED') return null;
+  if (isHalfSignal(decided)) {
+    console.log(`[Telegram] BLOCKED half-signal ${decided.symbol} CONFIRMED but entry/sl/tp1 missing — not sending`);
+    return null;
+  }
+  const key = alertKeyFor(normalizeSymbol(decided.symbol), st, decided.entry, decided.sl);
+  const last = lastTelegramAt.get(key) || 0;
+  if (Date.now() - last < ALERT_COOLDOWN_MS) {
+    console.log(`[Telegram] COOLDOWN ${decided.symbol} ${st} @ ${decided.entry} — last sent ${Math.round((Date.now() - last) / 1000)}s ago`);
+    return null;
+  }
+  lastTelegramAt.set(key, Date.now());
+  return sendTradeAlert({ ...decided, livePrice: livePrice ?? decided.currentPrice, brokerPrice: brokerPrice ?? null });
+}
+
 async function handleStatusChange(decided, livePrice, brokerPrice) {
   if (!decided?.symbol) return null;
   const sym = normalizeSymbol(decided.symbol);
   const newStatus = decided.validatedStatus || decided.status;
-  const oldStatus = lastStatus.get(sym);
+  const prev = lastStatus.get(sym);
+  const oldStatus = prev?.status;
 
-  // FIX: Don't swallow first TESTING/CONFIRMED. First WAITING = just record, no spam.
-  if (!oldStatus) {
-    lastStatus.set(sym, newStatus);
-    if (newStatus === 'WAITING' || newStatus === 'NO_TRADE') return null;
-    // First time we see TESTING/CONFIRMED/INVALIDATED → treat as a change, broadcast it
-    // Fall through to broadcast below with prevStatus = 'FIRST_SEEN'
-  } else if (oldStatus === newStatus) {
-    return null;
+  if (isHalfSignal(decided)) {
+    console.log(`[Alert] Half-signal downgraded ${sym} CONFIRMED -> TESTING (entry/sl/tp1 missing)`);
+    decided = { ...decided, validatedStatus: 'TESTING', status: 'TESTING', alertType: 'NO ALERT' };
   }
+  const finalStatus = decided.validatedStatus || decided.status;
+
+  // ===== NEW: PENDING_* — wick touched SL/TP, candle hasn't closed yet =====
+  // Still tracking, not dead. Bell only. Do NOT overwrite lastStatus (CONFIRMED
+  // must survive), do NOT Telegram, do NOT save as trade, do NOT cooldown-block.
+  const isPending = String(finalStatus || '').toUpperCase().startsWith('PENDING_');
+  if (isPending) {
+    const pendingAlert = {
+      ...decided,
+      type: 'alert',
+      prevStatus: oldStatus || 'FIRST_SEEN',
+      newStatus: finalStatus,
+      validatedStatus: finalStatus,
+      status: finalStatus,
+      alertType: decided.alertType || finalStatus,
+      alertReason: decided.reason || decided.alertReason || decided.aiExplanation || 'Wick touched level — waiting for 1H candle close to confirm',
+      isPending: true,
+      time: new Date().toISOString(),
+      livePrice: livePrice ?? decided.currentPrice,
+      brokerPrice: brokerPrice ?? null,
+    };
+    pushAlert(pendingAlert);
+    try { globalThis.__broadcastAlert?.(pendingAlert); } catch {}
+    return pendingAlert;
+  }
+
+  if (oldStatus) {
+    const sameStatus = oldStatus === finalStatus;
+    const sameEntry = Number(prev?.entry ?? -1) === Number(decided.entry ?? -1);
+    const sameSL = Number(prev?.sl ?? -1) === Number(decided.sl ?? -1);
+    if (sameStatus && sameEntry && sameSL) return null;
+    if (sameStatus && (!sameEntry || !sameSL)) {
+      const key = alertKeyFor(sym, finalStatus, decided.entry, decided.sl);
+      const last = lastAlertAt.get(key) || 0;
+      if (Date.now() - last < ALERT_COOLDOWN_MS) return null;
+    }
+  } else {
+    if (finalStatus === 'WAITING' || finalStatus === 'NO_TRADE') {
+      lastStatus.set(sym, { status: finalStatus, entry: decided.entry ?? null, sl: decided.sl ?? null, at: Date.now() });
+      persistAlerts();
+      return null;
+    }
+  }
+
+  const key = alertKeyFor(sym, finalStatus, decided.entry, decided.sl);
+  const last = lastAlertAt.get(key) || 0;
+  if (Date.now() - last < ALERT_COOLDOWN_MS && oldStatus) return null;
+  lastAlertAt.set(key, Date.now());
 
   const alert = {
     ...decided,
     type: 'alert',
     prevStatus: oldStatus || 'FIRST_SEEN',
-    newStatus,
-    validatedStatus: newStatus,
-    status: newStatus,
-    alertType: decided.alertType || newStatus,
+    newStatus: finalStatus,
+    validatedStatus: finalStatus,
+    status: finalStatus,
+    alertType: decided.alertType || finalStatus,
     time: new Date().toISOString(),
     livePrice: livePrice ?? decided.currentPrice,
     brokerPrice: brokerPrice ?? null,
   };
 
-  lastStatus.set(sym, newStatus);
+  lastStatus.set(sym, { status: finalStatus, entry: decided.entry ?? null, sl: decided.sl ?? null, at: Date.now() });
+  persistAlerts();
   pushAlert(alert);
 
-  // Site + Telegram from SAME trigger
   try { globalThis.__broadcastAlert?.(alert); } catch {}
-  try { await sendTradeAlert({ ...decided, livePrice: livePrice ?? decided.currentPrice, brokerPrice: brokerPrice ?? null }); } catch {}
+  try { await sendTelegramGuarded(decided, livePrice ?? decided.currentPrice, brokerPrice ?? null); } catch (e) { console.log('Telegram send failed:', e.message); }
 
-  // If it became CONFIRMED, also save to history/trades
-  if (newStatus === 'CONFIRMED' && decided.entry && !decided._staleConfirmed && !decided.isGeminiPending && !decided.geminiError) {
+  if (finalStatus === 'CONFIRMED' && decided.entry && !decided._staleConfirmed && !decided.isGeminiPending && !decided.geminiError) {
     try { await addTrade({ ...decided, score20: decided.score20 ?? 0, score: { total: decided.score20 ?? 0, grade: decided.grade || 'C', label: '' }, id: `${sym}-${decided.entry}-${Date.now()}` }); } catch {}
   }
   return alert;
@@ -210,7 +304,6 @@ app.get('/api/broker-price/:symbol', (req, res) => {
   res.json({ symbol: sym, brokerPrice: brokerPrices.get(sym) ?? null, appPrice: livePrices.get(sym) ?? null });
 });
 app.get('/api/alerts/history', (req, res) => {
-  // GLOBAL: ?symbol=BTCUSD filters, no symbol = all instruments
   const filter = req.query.symbol ? normalizeSymbol(req.query.symbol) : null;
   const list = filter ? alertHistory.filter(a => normalizeSymbol(a.symbol) === filter) : alertHistory;
   res.json({ data: list.map(normalizeSide), count: list.length, source: 'memory+localStorage' });
@@ -251,7 +344,6 @@ app.get('/api/scanner', async (req, res) => {
             }
           }
           results.push(decided);
-          // GLOBAL ALERTS: any status change, not just CONFIRMED
           if (!decided.isGeminiPending && !decided.geminiError) {
             await handleStatusChange(decided, livePrices.get(symbol) ?? decided.currentPrice, brokerPrices.get(symbol) || null);
           }
@@ -349,10 +441,8 @@ app.get('/api/test-setup', async (req, res) => {
       probability: 62, id: `SAMPLE-${Date.now()}`, isSample: true, confirmedAt: new Date().toISOString(), type: 'alert', zoneSource: 'GEMINI', source: 'gemini-sample',
       prevStatus: 'TESTING', newStatus: 'CONFIRMED',
     };
-    const alert = await checkAndAlert(sample, true);
-    pushAlert({ ...sample, time: new Date().toISOString(), telegramOk: !!(alert?.telegramOk), telegramError: alert?.telegramError || null });
-    try { if (alert) globalThis.__broadcastAlert?.({ ...sample, type: 'alert' }); } catch {}
-    res.json({ ok: !!(alert?.telegramOk), message: alert?.telegramOk ? 'Sample sent to Telegram + saved to Alert History' : 'Telegram NOT sent: ' + (alert?.telegramError || 'check logs'), alert, isSample: true });
+    const alert = await handleStatusChange({ ...sample, prevStatus: undefined }, sample.livePrice, null);
+    res.json({ ok: true, message: 'Sample sent via guarded path (Telegram only if CONFIRMED + full levels + not in cooldown)', alert, isSample: true });
   } catch (e) { res.json({ ok: false, error: e.message }); }
 });
 
@@ -378,11 +468,11 @@ wss.on('connection', (ws) => {
 });
 
 // GLOBAL: alerts go to ALL clients, not just subscribed symbol
-// FIXED: allow TESTING + CONFIRMED + INVALIDATED to site. Telegram gating is in sendTradeAlert, not here.
+// NEW: PENDING_* allowed through — bell shows them yellow, no badge, no Telegram
 globalThis.__broadcastAlert = (msg) => {
   if (msg?.isGeminiPending || msg?.geminiError) return;
   const st = String(msg?.validatedStatus || msg?.newStatus || msg?.status || '').toUpperCase();
-  if (!['TESTING', 'CONFIRMED', 'INVALIDATED', 'EXPIRED', 'TP2_HIT'].includes(st)) return;
+  if (!['TESTING', 'CONFIRMED', 'INVALIDATED', 'EXPIRED', 'TP2_HIT', 'PENDING_INVALIDATION', 'PENDING_TP1', 'PENDING_TP2'].includes(st)) return;
   const out = { ...msg, type: 'alert', validatedStatus: st, status: st, alertType: msg.alertType || st, isGlobal: true, time: msg.time || new Date().toISOString() };
   for (const c of clients) {
     if (c.ws.readyState !== 1) continue;
@@ -404,11 +494,10 @@ async function runGeminiFor(symbol, tf = '1H') {
     if (!decided.isGeminiPending && !decided.geminiError) {
       await handleStatusChange(decided, live ?? decided.currentPrice, brokerPrice);
     }
-    const alert = await checkAndAlert({ ...decided, livePrice: live ?? decided.currentPrice, currentPrice: live ?? decided.currentPrice, price: live ?? decided.price, brokerPrice });
-    // FIXED: was CONFIRMED-only. Now TESTING also broadcasts to site bell via __broadcastAlert.
-    if (alert && ['TESTING', 'CONFIRMED', 'INVALIDATED'].includes(String(alert.validatedStatus || alert.status || '').toUpperCase())) {
-      globalThis.__broadcastAlert(alert);
-    }
+    let alert = null;
+    try {
+      alert = { validatedStatus: decided.validatedStatus, status: decided.status };
+    } catch {}
     const payload = JSON.stringify({ type: 'update', symbol, tf, price: decided.price, status: decided.status, validatedStatus: decided.validatedStatus, score: decided.score, score20: decided.score20, probability: decided.probability, entryZone: decided.entryZone, candle: candles[candles.length - 1], candles, engine: decided, alert: alert || null, priceSource: livePriceSources.get(symbol) || null });
     for (const c of clients) if (c.ws.readyState === 1 && (!c.symbols || c.symbols.has(symbol))) c.ws.send(payload);
   } catch (e) { console.error('Tick Gemini:', e.message); }

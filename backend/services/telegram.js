@@ -61,6 +61,31 @@ export function isContradictoryConfirmed(obj) {
   const r = String(pickReason(obj));
   return /has not reached|not reached|not in zone|outside.*zone|waiting for.*zone|has not.*zone/i.test(r);
 }
+// NEW: PENDING = wick touched SL/TP, waiting for candle close — never Telegram
+export function isPendingStatus(obj) {
+  const st = String(obj?.validatedStatus || obj?.status || '').toUpperCase();
+  return st.startsWith('PENDING_') || !!obj?.isPending;
+}
+// NEW: Half-signal = CONFIRMED without full levels — never Telegram, never bell as CONFIRMED
+export function isHalfSignal(obj) {
+  if (!obj) return true;
+  if (obj.isGeminiPending || obj.geminiError) return true;
+  const st = String(obj?.validatedStatus || obj?.status || '').toUpperCase();
+  if (st !== 'CONFIRMED') return false;
+  return obj.entry == null || obj.sl == null || obj.tp1 == null || !Number.isFinite(Number(obj.entry)) || !Number.isFinite(Number(obj.sl)) || !Number.isFinite(Number(obj.tp1));
+}
+// NEW: Escape HTML — a '<' in Gemini's reason used to break parse_mode: HTML and silently fail the send
+export function escapeHtml(s) {
+  return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+// NEW: Dedupe with TTL — old code grew forever, new code expires after 4h so a legit re-confirm can re-fire
+function makeTtlSet(ttlMs = 4 * 60 * 60 * 1000) {
+  const m = new Map();
+  return {
+    has(k) { const t = m.get(k); if (!t) return false; if (Date.now() - t > ttlMs) { m.delete(k); return false; } return true; },
+    add(k) { m.set(k, Date.now()); if (m.size > 500) m.delete(m.keys().next().value); },
+  };
+}
 
 export async function sendTelegram(message, overrideToken, overrideChatId, overrideChannelId) {
   if (!message) return false;
@@ -69,14 +94,26 @@ export async function sendTelegram(message, overrideToken, overrideChatId, overr
   const targets = getTargets(chatId, channelId);
   let anyOk = false;
   for (const id of targets) {
-    try {
-      await axios.post(`https://api.telegram.org/bot${token}/sendMessage`, {
-        chat_id: id, text: message, parse_mode: 'HTML',
-      });
-      console.log(`[Telegram] Sent ✅ to ${id}`);
-      anyOk = true;
-    } catch (e) {
-      console.log(`[Telegram] Failed for ${id}:`, e.response?.data?.description || e.message);
+    // NEW: Retry once on 429 / 5xx — Telegram rate-limits bursts from scanner + tick
+    let ok = false;
+    for (let attempt = 0; attempt < 2 && !ok; attempt++) {
+      try {
+        await axios.post(`https://api.telegram.org/bot${token}/sendMessage`, {
+          chat_id: id, text: message, parse_mode: 'HTML',
+        }, { timeout: 15000 });
+        console.log(`[Telegram] Sent ✅ to ${id}`);
+        ok = true; anyOk = true;
+      } catch (e) {
+        const status = e.response?.status;
+        const desc = e.response?.data?.description || e.message;
+        console.log(`[Telegram] Failed for ${id} (attempt ${attempt + 1}):`, desc);
+        if ((status === 429 || (status >= 500 && status < 600)) && attempt === 0) {
+          const retryAfter = Number(e.response?.data?.parameters?.retry_after || 2);
+          await new Promise(r => setTimeout(r, Math.min(retryAfter, 5) * 1000));
+          continue;
+        }
+        break;
+      }
     }
   }
   return anyOk;
@@ -135,7 +172,7 @@ function sharedLines(a) {
   const distPct = a.distanceFromEntryPct ?? (a.entry && live ? (Math.abs(Number(live) - Number(a.entry)) / Number(live) * 100) : null);
   const gap = a.priceGap ?? (a.brokerPrice && live ? Math.abs(Number(a.brokerPrice) - Number(live)) : null);
   const lines = [];
-  lines.push(`<b>Probability:</b> ${prob}%`);
+  lines.push(`<b>Probability:</b> ${prob}% (model estimate, not backtested)`);
   lines.push(`<b>Dir:</b> ${side || '—'}`);
   lines.push(`<b>Score:</b> ${a.score20 != null ? `${a.score20}/20` : `${a.score?.total ?? '—'}`}`);
   if (a.rr != null) lines.push(`<b>RR:</b> ${Number(a.rr).toFixed(2)}R`);
@@ -152,11 +189,31 @@ function sharedLines(a) {
   return { lines, prob, side, live, zone, distPct, gap };
 }
 
-// ===== NEW: SITE ALERT ONLY — allows TESTING + CONFIRMED + INVALIDATED =====
+// ===== NEW: SINGLE BUILDER — all Telegram goes through here, returns null if it must not send =====
+export function buildTelegramMessage(signal, kind = 'signal') {
+  if (!signal?.symbol) return null;
+  if (isPendingStatus(signal)) return null; // PENDING = wick warning, bell only
+  if (isHalfSignal(signal)) return null; // CONFIRMED without entry/sl/tp1
+  if (isContradictoryConfirmed(signal)) return null;
+  if (signal.structuralFailures?.length) return null; // structurally failed, even if Gemini said CONFIRMED
+  if (kind === 'signal' && signal._staleConfirmed) {
+    // Re-confirm must still be in zone, otherwise it's a stale re-send
+    const live = signal.livePrice ?? signal.currentPrice ?? signal.price;
+    const zone = buildEntryZone(signal);
+    if (live && zone && (live < Number(zone.low) || live > Number(zone.high))) return null;
+    if (live && signal.entry && Math.abs(Number(live) - Number(signal.entry)) / Number(live) > (normalizeSymbol(signal.symbol) === 'XAUUSD' ? 0.003 : 0.005)) return null;
+  }
+  const prob = signal.probability ?? calcProbability({ ...signal, symbol: normalizeSymbol(signal.symbol) });
+  if (prob < 50) return null;
+  return formatSignalAlert(signal, signal.symbol); // formatSignalAlert now only formats, guards live here
+}
+
+// ===== SITE ALERT ONLY — allows TESTING + CONFIRMED + INVALIDATED =====
 // Site bell must show TESTING. Telegram blocking stays in formatWsAlert() below.
 export function formatSiteAlert(a) {
   const t = a.alertType || a.validatedStatus || a.status || 'ALERT';
   if (!t || t === 'NO ALERT') return null;
+  if (isPendingStatus(a)) return null; // PENDING is bell-list only, not a site alert message
   if (isContradictoryConfirmed(a)) return null;
   const sym = normalizeSymbol(a.symbol);
   const st = String(a.validatedStatus || a.status || '').toUpperCase();
@@ -164,22 +221,21 @@ export function formatSiteAlert(a) {
   const { lines, prob } = sharedLines(a);
   return `<b>${emoji} ${sym} — ${t} — ${prob}% Probability</b>\n\n` +
     `<b>Status:</b> ${a.validatedStatus || a.status || '—'}</b>\n` +
-    `<b>Zone:</b> ${a.activeZone?.name || a.activeZone?.type || '—'}\n` +
+    `<b>Zone:</b> ${escapeHtml(a.activeZone?.name || a.activeZone?.type || '—')}\n` +
     lines.join('\n') + `\n` +
-    `<b>Reason:</b> ${pickReason(a)}\n` +
-    `${a.structuralFailures?.length ? `\n<b>Structural:</b> ${a.structuralFailures.join(' | ')}\n` : ''}` +
+    `<b>Reason:</b> ${escapeHtml(pickReason(a))}\n` +
+    `${a.structuralFailures?.length ? `\n<b>Structural:</b> ${escapeHtml(a.structuralFailures.join(' | '))}\n` : ''}` +
     `\n<i>SMC Intelligence • ${new Date().toLocaleString()}</i>`;
 }
 
-// HYBRID: WS alerts NEVER fire for TESTING / WAITING. Only CONFIRMED / INVALIDATED / EXPIRED.
+// HYBRID: WS alerts NEVER fire for TESTING / WAITING / PENDING. Only CONFIRMED / INVALIDATED / EXPIRED.
 export function formatWsAlert(a) {
   const t = a.alertType || a.validatedStatus || a.status || 'ALERT';
   if (!t || t === 'NO ALERT') return null;
   const st = String(a.validatedStatus || a.status || '').toUpperCase();
-  if (st === 'TESTING' || st === 'WAITING') return null;
+  if (st === 'TESTING' || st === 'WAITING' || isPendingStatus(a)) return null;
   if ((a.validatedStatus === 'INVALIDATED' || a.status === 'INVALIDATED') && (a.score20 ?? 0) >= 12) return null;
   if (isContradictoryConfirmed(a)) return null;
-  // STRUCTURAL GATE: never send a WS alert for a structurally failed setup
   if (a.structuralFailures?.length) return null;
   if ((a.probability ?? calcProbability(a)) < 50) return null;
   const sym = normalizeSymbol(a.symbol);
@@ -188,35 +244,32 @@ export function formatWsAlert(a) {
     const { lines, prob } = sharedLines(a);
     return `<b>${emoji} ${sym} — PRIOR EXPIRED — ${prob}% Probability</b>\n\n` +
       lines.join('\n') + `\n` +
-      `<b>Reason:</b> ${pickReason(a)}\n\n` +
+      `<b>Reason:</b> ${escapeHtml(pickReason(a))}\n\n` +
       `<i>SMC Intelligence • ${new Date().toLocaleString()}</i>`;
   }
   const { lines, prob } = sharedLines(a);
   let out = `<b>${emoji} ${sym} — ${t} — ${prob}% Probability</b>\n\n` +
     `<b>Status:</b> ${a.validatedStatus || a.status || '—'}</b>\n` +
-    `<b>Zone:</b> ${a.activeZone?.name || a.activeZone?.type || '—'}\n` +
+    `<b>Zone:</b> ${escapeHtml(a.activeZone?.name || a.activeZone?.type || '—')}\n` +
     lines.join('\n') + `\n` +
-    `<b>Reason:</b> ${pickReason(a)}\n` +
+    `<b>Reason:</b> ${escapeHtml(pickReason(a))}\n` +
     `\n<i>SMC Intelligence • ${new Date().toLocaleString()}</i>`;
   return out;
 }
 
-const _sentAlerts = new Set();
+const _sentAlerts = makeTtlSet();
 export function wsAlertKey(a) {
   return `${normalizeSymbol(a.symbol)}-${a.alertType || a.validatedStatus || ''}-${a.activeZone?.id || a.activeZone?.name || ''}-${a.validatedStatus || ''}`;
 }
 export async function sendWsAlert(a) {
   const st = String(a?.validatedStatus || a?.status || '').toUpperCase();
-  if (st === 'TESTING' || st === 'WAITING' || !st) return false;
+  if (st === 'TESTING' || st === 'WAITING' || !st || isPendingStatus(a)) return false;
   const key = wsAlertKey(a);
   if (_sentAlerts.has(key)) return false;
   const msg = formatWsAlert(a);
   if (!msg) return false;
   const ok = await sendTelegram(msg);
-  if (ok) {
-    _sentAlerts.add(key);
-    if (_sentAlerts.size > 200) _sentAlerts.delete([..._sentAlerts][0]);
-  }
+  if (ok) _sentAlerts.add(key);
   return ok;
 }
 
@@ -224,7 +277,6 @@ export function formatSignalAlert(signal, symbol) {
   const sym = normalizeSymbol(symbol || signal.symbol);
   const validated = signal.validatedStatus || signal.status;
   if (validated !== 'CONFIRMED') return null;
-  // STRUCTURAL GATE: block any CONFIRMED that failed structure, even if gemini.js didn't downgrade it
   if (signal.structuralFailures?.length) return null;
   if ((signal.probability ?? calcProbability({ ...signal, symbol: sym })) < 50) return null;
   if (signal.entry == null || signal.sl == null || signal.tp1 == null) return null;
@@ -254,10 +306,10 @@ export function formatSignalAlert(signal, symbol) {
   const grade = gradeFromScore20(signal.score20 ?? signal.score?.total);
   const alertType = signal.alertType && signal.alertType !== 'NO ALERT' ? signal.alertType : 'BUY SIGNAL';
   const isReconfirm = signal._staleConfirmed || signal._isReconfirm ? ' • STILL VALID — retest held' : '';
-  const reasonText = pickReason(signal);
-  let out = `<b>${emoji} ${sym} — ${dirLabel} SIGNAL • ${alertType} — ${prob}% Probability${isReconfirm}</b>\n\n` +
+  const reasonText = escapeHtml(pickReason(signal));
+  let out = `<b>${emoji} ${sym} — ${dirLabel} SIGNAL • ${escapeHtml(alertType)} — ${prob}% Probability${isReconfirm}</b>\n\n` +
     `<b>Status:</b> ✅ CONFIRMED — ENTER NOW • Grade ${grade}\n` +
-    `<b>Bias:</b> ${biasEmoji} ${signal.bias || side}\n` +
+    `<b>Bias:</b> ${biasEmoji} ${escapeHtml(signal.bias || side)}\n` +
     lines.join('\n') + `\n` +
     `<b>Reason:</b> ${reasonText}\n` +
     `\n<b>👉 ACTION: Place LIMIT at Entry. Do NOT market chase.</b>\n\n` +
@@ -265,29 +317,34 @@ export function formatSignalAlert(signal, symbol) {
   return out;
 }
 
-const _sentInvalidated = new Set();
+const _sentInvalidated = makeTtlSet();
 export async function sendInvalidatedAlert(signal) {
+  if (isPendingStatus(signal)) return false; // PENDING is not INVALIDATED
   const sym = normalizeSymbol(signal.symbol);
   const key = `${sym}-INVALIDATED-${signal.entry || ''}`;
   if (_sentInvalidated.has(key)) return false;
-  _sentInvalidated.add(key);
   const { lines, prob } = sharedLines({ ...signal, symbol: sym });
   const msg = `<b>⛔ ${sym} — TRADE INVALIDATED — ${prob}% Probability</b>\n\n` +
     `<b>Status:</b> INVALIDATED — DO NOT ENTER\n` +
     lines.join('\n') + `\n` +
-    `<b>Reason:</b> ${pickReason(signal)}\n\n` +
+    `<b>Reason:</b> ${escapeHtml(pickReason(signal))}\n\n` +
     `<i>SMC Intelligence • ${new Date().toLocaleString()}</i>`;
-  return sendTelegram(msg);
+  const ok = await sendTelegram(msg);
+  if (ok) _sentInvalidated.add(key);
+  return ok;
 }
 
-const _sentTrade = new Set();
+const _sentTrade = makeTtlSet();
 export async function sendTradeAlert(signal) {
   const sym = normalizeSymbol(signal.symbol);
   const status = String(signal.validatedStatus || signal.status || '').toUpperCase();
+  // PENDING / TESTING / WAITING never Telegram — bell only
+  if (isPendingStatus(signal)) return false;
   if (status === 'CONFIRMED') {
     const key = `CONFIRMED:${sym}:${signal.entry}`;
     if (_sentTrade.has(key)) return false;
-    const msg = formatSignalAlert(signal, sym);
+    // Single builder — returns null on half-signal / structural / contradictory / prob < 50
+    const msg = buildTelegramMessage(signal, 'signal');
     if (!msg) return false;
     const ok = await sendTelegram(msg);
     if (ok) _sentTrade.add(key);
@@ -300,4 +357,4 @@ export async function sendTradeAlert(signal) {
 }
 
 export const formatAlert = formatSignalAlert;
-export default { sendTelegram, formatSignalAlert, formatAlert, formatWsAlert, formatSiteAlert, sendWsAlert, wsAlertKey, sendTradeAlert, sendInvalidatedAlert, fmt, decimalsFor, calcProbability, buildEntryZone, normalizeSymbol, toSide, pickReason, gradeFromScore20, isContradictoryConfirmed };
+export default { sendTelegram, formatSignalAlert, formatAlert, formatWsAlert, formatSiteAlert, sendWsAlert, wsAlertKey, sendTradeAlert, sendInvalidatedAlert, buildTelegramMessage, isPendingStatus, isHalfSignal, escapeHtml, fmt, decimalsFor, calcProbability, buildEntryZone, normalizeSymbol, toSide, pickReason, gradeFromScore20, isContradictoryConfirmed };

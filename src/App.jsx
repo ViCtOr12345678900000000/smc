@@ -44,14 +44,16 @@ function Badge({ children, tone }) {
 }
 function scoreLabel(d) { if (d?.score20 != null) return `${d.score20}/20`; if (d?.score?.total != null) return `${d.score.total}/20`; return '—'; }
 function geminiStatus(r) { return r?.validatedStatus || r?.status || 'WAITING'; }
+// NEW: PENDING_* = wick touched SL/TP, waiting for candle close. Still tracking, not dead.
+function isPendingStatus(v) { return String(v?.validatedStatus || v?.status || v || '').toUpperCase().startsWith('PENDING_'); }
 function lifecycleOf(r) {
+  // NEW: PENDING stays LIVE — a wick is not an invalidation
+  if (isPendingStatus(r)) return 'LIVE';
   if (r?.lifecycle) return r.lifecycle;
   if (r?._movedToInvalidated || r?.validatedStatus === 'INVALIDATED' || r?.status === 'INVALIDATED' || r?.status === 'EXPIRED' || r?.status === 'TP2_HIT') return 'PREVIOUSLY_INVALIDATED';
   if ((r?.validatedStatus || r?.status) === 'CONFIRMED' && r?.entry) return 'PREVIOUSLY_CONFIRMED';
   return 'LIVE';
 }
-// Real session from clock, not hardcoded London. Forex sessions in UTC:
-// Sydney 22-07, Tokyo 00-09, London 07-16, New York 12-21
 function getSession(now = new Date()) {
   const h = now.getUTCHours() + now.getUTCMinutes() / 60;
   const inRange = (s, e) => s < e ? (h >= s && h < e) : (h >= s || h < e);
@@ -72,18 +74,22 @@ function signalSide(s) {
   const v = String(s?.side || s?.direction || s?.finalDecision || s?.bias || '').toLowerCase();
   if (v.includes('buy') || v.includes('bull') || v.includes('long') || v.includes('up')) return 'LONG';
   if (v.includes('sell') || v.includes('bear') || v.includes('short') || v.includes('down')) return 'SHORT';
-  return 'SHORT';
+  // FIXED: was 'SHORT' — a TESTING row with no side yet rendered as a fake ▼ SHORT card
+  return null;
 }
 function SignalCard({ s, onOpen }) {
-  const isLong = signalSide(s) === 'LONG';
+  const side = signalSide(s);
+  const isLong = side === 'LONG';
+  const isShort = side === 'SHORT';
   const st = String(s.validatedStatus || s.status || '').toUpperCase();
+  const isPending = isPendingStatus(s) || !!s.isPending;
   return (
-    <button onClick={() => onOpen(s)} className="w-full text-left bg-white border border-[#EDE6D6] rounded-[22px] p-5 hover:border-[#C9A227]/40 hover:shadow-[0_8px_30px_rgba(201,162,39,0.10)] transition cursor-pointer group">
+    <button onClick={() => onOpen(s)} className={`w-full text-left bg-white border rounded-[22px] p-5 hover:border-[#C9A227]/40 hover:shadow-[0_8px_30px_rgba(201,162,39,0.10)] transition cursor-pointer group ${isPending ? 'border-amber-300 border-l-4 border-l-amber-400' : 'border-[#EDE6D6]'}`}>
       <div className="flex flex-wrap gap-2 justify-between items-center">
         <div className="flex items-center gap-2 flex-wrap">
           <span className="text-[16px] font-bold tracking-tight text-[#1A1815]">{s.symbol}</span>
-          <Badge tone={isLong ? 'green' : 'red'}>{isLong ? '▲ LONG' : '▼ SHORT'}</Badge>
-          <Badge tone={st === 'CONFIRMED' ? 'green' : st === 'TESTING' ? 'amber' : st === 'INVALIDATED' ? 'red' : 'gray'}>{s.validatedStatus || s.status}</Badge>
+          <Badge tone={isLong ? 'green' : isShort ? 'red' : 'gray'}>{isLong ? '▲ LONG' : isShort ? '▼ SHORT' : '—'}</Badge>
+          <Badge tone={isPending ? 'amber' : st === 'CONFIRMED' ? 'green' : st === 'TESTING' ? 'amber' : st === 'INVALIDATED' ? 'red' : 'gray'}>{isPending ? `⏳ ${st.replace('PENDING_', 'PENDING ')}` : (s.validatedStatus || s.status)}</Badge>
           {s.srConfluence?.atSR && <Badge tone="gold">★ SR Confluence</Badge>}
         </div>
         <span className="flex items-center gap-1 text-[11px] text-zinc-400 font-semibold">Details <ChevronRight size={13} className="group-hover:translate-x-0.5 transition" /></span>
@@ -123,25 +129,27 @@ export default function App() {
   }, [scannerRows, selected.symbol, selected.price]);
   // INTERCHANGED:
   // Live = scanning text only, NEVER cards. Live is still scanning, so signalsLive = [] on purpose.
-  // That makes Live tab hit the empty-state below (Gemini scans... / Against... / MISSING FOR CONFIRMED / Status...).
   // Previously Confirmed = ALL setups with an entry (TESTING + CONFIRMED) — the cards that were in Live before.
   // Previously Invalidated = INVALIDATED / EXPIRED / TP2_HIT only.
+  // NEW: PENDING_* excluded from Previously Confirmed, kept in Live. A wick is not a confirmed trade.
   const { allSignals, signalsLive, signalsPrev, signalsInv } = useMemo(() => {
     const prevAll = scannerRows
-      .filter(r => r?.symbol && r?.entry != null && (r?.validatedStatus || r?.status) !== 'INVALIDATED' && r?.status !== 'EXPIRED' && r?.status !== 'TP2_HIT')
-      .map(s => ({ ...s, lifecycle: 'PREVIOUSLY_CONFIRMED' }));
-    if (data && data.entry != null && !prevAll.find(p => p.symbol === data.symbol && String(p.entry) === String(data.entry))) {
-      prevAll.push({ ...data, lifecycle: 'PREVIOUSLY_CONFIRMED' });
+      .filter(r => r?.symbol && r?.entry != null && !isPendingStatus(r) && (r?.validatedStatus || r?.status) !== 'INVALIDATED' && r?.status !== 'EXPIRED' && r?.status !== 'TP2_HIT')
+      .map(s => ({ ...s, lifecycle: 'PREVIOUSLY_CONFIRMED', isPending: false }));
+    if (data && data.entry != null && !isPendingStatus(data) && !prevAll.find(p => p.symbol === data.symbol && String(p.entry) === String(data.entry))) {
+      prevAll.push({ ...data, lifecycle: 'PREVIOUSLY_CONFIRMED', isPending: false });
     }
-    const liveFiltered = [];
+    const liveFiltered = scannerRows
+      .filter(r => isPendingStatus(r))
+      .map(s => ({ ...s, lifecycle: 'LIVE', isPending: true }));
     const invAll = scannerRows
       .filter(r => (r?.validatedStatus || r?.status) === 'INVALIDATED' || r?.status === 'EXPIRED' || r?.status === 'TP2_HIT')
-      .map(s => ({ ...s, lifecycle: 'PREVIOUSLY_INVALIDATED' }));
-    const all = [...prevAll, ...invAll];
+      .map(s => ({ ...s, lifecycle: 'PREVIOUSLY_INVALIDATED', isPending: false }));
+    const all = [...prevAll, ...liveFiltered, ...invAll];
     return { allSignals: all, signalsLive: liveFiltered, signalsPrev: prevAll, signalsInv: invAll };
   }, [scannerRows, data]);
   const signals = signalsTab === 'LIVE' ? signalsLive : signalsTab === 'PREVIOUSLY_INVALIDATED' ? signalsInv : signalsPrev;
-  const cachedForSelected = allSignals.find(s => s.symbol === selected.symbol);
+  const cachedForSelected = allSignals.find(s => s.symbol === selected.symbol && !isPendingStatus(s));
   const isEngineFallback = !!data && !data.geminiMTF && !data.geminiSR?.length && !data.geminiSMC?.length;
   const liveData = (isEngineFallback && cachedForSelected) ? { ...data, geminiMTF: cachedForSelected.geminiMTF ?? cachedForSelected.mtf ?? data.geminiMTF, geminiSR: cachedForSelected.geminiSR ?? cachedForSelected.supportResistance ?? cachedForSelected.levels ?? data.geminiSR, geminiSMC: cachedForSelected.geminiSMC ?? cachedForSelected.smc ?? data.geminiSMC, score20: cachedForSelected.score20 ?? data.score20, score: cachedForSelected.score ?? data.score, scoreBreakdown: cachedForSelected.scoreBreakdown ?? data.scoreBreakdown, aiExplanation: cachedForSelected.aiExplanation ?? cachedForSelected.explanation ?? data.aiExplanation, reasoningFor: cachedForSelected.reasoningFor ?? data.reasoningFor, reasoningAgainst: cachedForSelected.reasoningAgainst ?? data.reasoningAgainst, finalDecision: cachedForSelected.finalDecision ?? data.finalDecision, entryModel: cachedForSelected.entryModel ?? data.entryModel, missingConditions: cachedForSelected.missingConditions ?? data.missingConditions, source: 'cached-gemini (live at quota)' } : data;
   const isLegit = liveData?.status === 'CONFIRMED' || liveData?.status === 'TESTING';
@@ -156,7 +164,7 @@ export default function App() {
   useEffect(() => {
     const load = async () => {
       try { const res = await fetchScanner(); const rows = Array.isArray(res) ? res : res?.data || []; if (rows.length) setScannerRows(rows); } catch {}
-      try { const printed = await fetchSignals(); if (printed.length) setScannerRows(prev => { const merged = [...prev]; for (const p of printed) { const i = merged.findIndex(r => r.symbol === p.symbol); if (i >= 0) merged[i] = { ...merged[i], ...p }; else merged.push(p); } return merged; }); } catch {}
+      try { const printed = await fetchSignals(); if (printed.length) setScannerRows(prev => { const merged = [...prev]; for (const p of printed) { const i = merged.findIndex(r => r.symbol === p.symbol); if (i >= 0) merged[i] = { ...merged[i], ...p, isPending: false }; else merged.push(p); } return merged; }); } catch {}
       try { const h = await fetchHistory(); const trades = Array.isArray(h) ? h : (h?.trades || h?.data || []); setHistory(trades); if (h?.stats) setHistoryStats(h.stats); } catch {}
     };
     load(); const t = setInterval(load, 300000); return () => clearInterval(t);
@@ -165,6 +173,7 @@ export default function App() {
   // 1) pop the bell via smc-global-alert, AND
   // 2) upsert into scannerRows so Previously Confirmed / Previously Invalidated update instantly,
   //    without waiting for the 5-min fetchScanner poll.
+  // NEW: PENDING tick does NOT overwrite validatedStatus / entry / sl — CONFIRMED must survive a wick.
   useEffect(() => {
     const stop = connectLivePrices((tick) => {
       if (tick?.type === 'alert') {
@@ -172,7 +181,16 @@ export default function App() {
         if (tick?.symbol) {
           setScannerRows(prev => {
             const idx = prev.findIndex(r => r.symbol === tick.symbol);
-            const merged = { ...(idx >= 0 ? prev[idx] : { symbol: tick.symbol }), ...tick, symbol: tick.symbol, price: tick.livePrice ?? tick.price ?? tick.currentPrice ?? (idx >= 0 ? prev[idx].price : 0), currentPrice: tick.livePrice ?? tick.price ?? tick.currentPrice ?? (idx >= 0 ? prev[idx].currentPrice : 0) };
+            const tickSt = String(tick.validatedStatus || tick.newStatus || tick.status || '').toUpperCase();
+            const tickIsPending = isPendingStatus(tickSt) || !!tick.isPending;
+            if (tickIsPending) {
+              // PENDING: flag only, keep original CONFIRMED + entry/sl intact
+              if (idx < 0) return [...prev, { symbol: tick.symbol, isPending: true, pendingStatus: tickSt, price: tick.livePrice ?? tick.price ?? tick.currentPrice ?? 0, currentPrice: tick.livePrice ?? tick.price ?? tick.currentPrice ?? 0 }];
+              const next = [...prev];
+              next[idx] = { ...prev[idx], isPending: true, pendingStatus: tickSt, price: tick.livePrice ?? tick.price ?? tick.currentPrice ?? prev[idx].price, currentPrice: tick.livePrice ?? tick.price ?? tick.currentPrice ?? prev[idx].currentPrice };
+              return next;
+            }
+            const merged = { ...(idx >= 0 ? prev[idx] : { symbol: tick.symbol }), ...tick, symbol: tick.symbol, isPending: false, pendingStatus: null, price: tick.livePrice ?? tick.price ?? tick.currentPrice ?? (idx >= 0 ? prev[idx].price : 0), currentPrice: tick.livePrice ?? tick.price ?? tick.currentPrice ?? (idx >= 0 ? prev[idx].currentPrice : 0) };
             if (idx >= 0) { const next = [...prev]; next[idx] = merged; return next; }
             return [...prev, merged];
           });
@@ -191,8 +209,9 @@ export default function App() {
   }, []);
   const handleSelect = (m) => { const price = Number(m?.price) > 0 ? Number(m.price) : (selected.price || 0); setSelected({ symbol: m.symbol, price }); setPage('live'); };
   const go = (id) => { setPage(id); setMenuOpen(false); window.scrollTo({ top: 0 }); };
-  const activeCount = scannerRows.filter(r => geminiStatus(r) === 'TESTING' || geminiStatus(r) === 'CONFIRMED').length;
-  const confirmedCount = scannerRows.filter(r => geminiStatus(r) === 'CONFIRMED').length;
+  // NEW: Active Setups counts TESTING + CONFIRMED + PENDING — a wick must not drop it from Overview
+  const activeCount = scannerRows.filter(r => geminiStatus(r) === 'TESTING' || geminiStatus(r) === 'CONFIRMED' || isPendingStatus(r) || !!r.isPending).length;
+  const confirmedCount = scannerRows.filter(r => geminiStatus(r) === 'CONFIRMED' && !isPendingStatus(r)).length;
   const wins = historyStats.wins ?? history.filter(t => t.result === 'WIN').length;
   const totalTrades = historyStats.closed ?? history.filter(t => ['WIN','LOSS'].includes(t.result)).length;
   const wrLabel = totalTrades > 0 ? `${((wins / totalTrades) * 100).toFixed(1)}% WR` : 'No live trades yet';
@@ -292,7 +311,7 @@ export default function App() {
                   <div className="mt-4 space-y-2">
                     {topScanner.map(r => (
                       <button key={r.symbol} onClick={() => handleSelect({ symbol: r.symbol, price: r.price ?? r.currentPrice })} className="w-full flex items-center justify-between gap-2 bg-[#FBF9F6] border border-[#EDE6D6] rounded-2xl px-3.5 py-3 text-left hover:bg-white hover:border-[#C9A227]/30 transition">
-                        <span className="flex items-center gap-2.5 min-w-0"><span className="font-bold text-[13.5px] text-[#1A1815]">{r.symbol}</span><Badge tone={geminiStatus(r) === 'CONFIRMED' ? 'green' : geminiStatus(r) === 'TESTING' ? 'amber' : 'gray'}>{geminiStatus(r)}</Badge></span>
+                        <span className="flex items-center gap-2.5 min-w-0"><span className="font-bold text-[13.5px] text-[#1A1815]">{r.symbol}</span><Badge tone={isPendingStatus(r) ? 'amber' : geminiStatus(r) === 'CONFIRMED' ? 'green' : geminiStatus(r) === 'TESTING' ? 'amber' : 'gray'}>{isPendingStatus(r) ? `⏳ ${String(geminiStatus(r)).replace('PENDING_', 'PENDING ')}` : geminiStatus(r)}</Badge></span>
                         <span className="flex items-center gap-2 shrink-0"><span className="font-mono tabular text-[12px] text-zinc-500">{fmt(r.symbol, r.price ?? r.currentPrice)}</span><span className="font-mono tabular text-[12px] font-bold text-[#1A1815]">{scoreLabel(r)}</span><ChevronRight size={14} className="text-zinc-400" /></span>
                       </button>
                     ))}
@@ -372,7 +391,7 @@ export default function App() {
             <>
               <div className="flex flex-wrap justify-between gap-2 items-center"><h1 className="font-bold text-[22px] tracking-tight">AI Trade Signals</h1><p className="text-[12px] text-zinc-500">Gemini 3.5 Flash Lite (Decider) <span className="ml-1 px-2 py-0.5 rounded-full bg-violet-100 text-violet-700 text-[10px] font-bold">VISION</span></p></div>
               <div className="flex gap-1.5 flex-wrap">{[{ key: 'PREVIOUSLY_CONFIRMED', label: `Previously Confirmed • ${signalsPrev.length}` }, { key: 'LIVE', label: `Live • ${signalsLive.length}` }, { key: 'PREVIOUSLY_INVALIDATED', label: `Previously Invalidated • ${signalsInv.length}` }].map(t => <button key={t.key} onClick={() => setSignalsTab(t.key)} className={`px-3.5 py-2 text-[12px] font-bold rounded-full border whitespace-nowrap transition ${signalsTab === t.key ? 'bg-[#1A1815] text-white border-[#1A1815] shadow' : 'bg-white text-zinc-500 border-[#EDE6D6] hover:text-black'}`}>{t.label}</button>)}</div>
-              <p className="text-[11px] text-zinc-400">{signalsTab === 'PREVIOUSLY_CONFIRMED' ? 'Old CONFIRMED being tracked for TP1 / TP2 / SL. They do NOT block Live scanner.' : signalsTab === 'LIVE' ? 'Fresh setups that could become CONFIRMED next scan.' : 'SL hit / TP2 hit / Expired. History only.'}</p>
+              <p className="text-[11px] text-zinc-400">{signalsTab === 'PREVIOUSLY_CONFIRMED' ? 'Old CONFIRMED being tracked for TP1 / TP2 / SL. They do NOT block Live scanner.' : signalsTab === 'LIVE' ? 'Fresh setups that could become CONFIRMED next scan. ⏳ PENDING = wick touched SL/TP, waiting for 1H candle close — still tracking.' : 'SL hit / TP2 hit / Expired. History only.'}</p>
               {!signals.length ? (
                 <div className="bg-white border border-[#EDE6D6] rounded-[24px] p-8 text-center shadow-sm">
                   <p className="font-bold text-[16px] tracking-tight">{signalsTab === 'PREVIOUSLY_CONFIRMED' ? 'No Previously Confirmed right now.' : signalsTab === 'LIVE' ? 'No Live setups right now.' : 'No Previously Invalidated yet.'}</p>
@@ -387,7 +406,7 @@ export default function App() {
                   )}
                   <p className="text-[11px] text-zinc-400 mt-4 tabular">Status: {liveData?.status} • Score: {scoreLabel(liveData)} • Decision: {liveData?.finalDecision || '—'} • Source: {liveData?.source || '—'}</p>
                 </div>
-              ) : <div className="space-y-3">{signals.map(s => <SignalCard key={`${s.symbol}-${s.entry}`} s={s} onOpen={setOpenSignal} />)}</div>}
+              ) : <div className="space-y-3">{signals.map(s => <SignalCard key={`${s.symbol}-${s.entry}-${s.isPending ? 'pending' : s.validatedStatus || s.status}`} s={s} onOpen={setOpenSignal} />)}</div>}
             </>
           )}
           {page === 'tracker' && <TradeTracker />}
@@ -406,7 +425,7 @@ export default function App() {
           <div className="fixed inset-0 bg-black/50 backdrop-blur-sm z-50" onClick={() => setOpenSignal(null)} />
           <div className="fixed inset-x-3 top-[5vh] bottom-[5vh] sm:left-1/2 sm:-translate-x-1/2 sm:w-[640px] bg-white border border-[#EDE6D6] z-50 rounded-[24px] flex flex-col overflow-hidden shadow-2xl">
             <div className="h-[3px] bg-gradient-to-r from-[#C9A227] via-sky-400 to-violet-400" />
-            <div className="flex justify-between items-center p-4 border-b border-[#F3EEE2]"><div className="flex items-center gap-2 flex-wrap"><span className="font-bold text-[16px] text-[#1A1815]">{openSignal.symbol}</span><Badge tone={signalSide(openSignal) === 'LONG' ? 'green' : 'red'}>{signalSide(openSignal)}</Badge><Badge tone="green">{openSignal.validatedStatus || openSignal.status}</Badge></div><button onClick={() => setOpenSignal(null)} className="p-2 rounded-full hover:bg-[#FBF9F6] text-zinc-400"><X size={18} /></button></div>
+            <div className="flex justify-between items-center p-4 border-b border-[#F3EEE2]"><div className="flex items-center gap-2 flex-wrap"><span className="font-bold text-[16px] text-[#1A1815]">{openSignal.symbol}</span><Badge tone={signalSide(openSignal) === 'LONG' ? 'green' : signalSide(openSignal) === 'SHORT' ? 'red' : 'gray'}>{signalSide(openSignal) === 'LONG' ? 'LONG' : signalSide(openSignal) === 'SHORT' ? 'SHORT' : '—'}</Badge><Badge tone={isPendingStatus(openSignal) ? 'amber' : 'green'}>{isPendingStatus(openSignal) ? `⏳ ${String(openSignal.validatedStatus || openSignal.status).replace('PENDING_', 'PENDING ')}` : (openSignal.validatedStatus || openSignal.status)}</Badge></div><button onClick={() => setOpenSignal(null)} className="p-2 rounded-full hover:bg-[#FBF9F6] text-zinc-400"><X size={18} /></button></div>
             <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-3 break-words">
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-[12px]">{[['Entry', fmt(openSignal.symbol, openSignal.entry)], ['SL', fmt(openSignal.symbol, openSignal.sl)], ['TP1 / TP2', `${fmt(openSignal.symbol, openSignal.tp1)} / ${fmt(openSignal.symbol, openSignal.tp2)}`], ['R:R • Score', `${openSignal.rr}R • ${scoreLabel(openSignal)}`]].map(([l, v]) => <div key={l} className="bg-[#FBF9F6] border border-[#EDE6D6] rounded-2xl px-3 py-3"><p className="text-zinc-400 text-[11px] uppercase tracking-wider font-bold">{l}</p><p className="font-mono font-bold tabular text-[#1A1815] mt-1">{v}</p></div>)}</div>
               <p className="text-[13px] leading-relaxed whitespace-pre-wrap break-words text-zinc-700">{openSignal.aiExplanation || openSignal.explanation}</p>

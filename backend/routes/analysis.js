@@ -9,14 +9,17 @@ import { interpretWithGemini } from '../services/gemini.js';
 import { addTrade } from '../services/history.js';
 import { getSettings } from '../services/settings.js';
 import { getTradesToday, getTradesForZone } from '../services/history.js';
-import { decimalsFor, fmt, sendTelegram, formatSignalAlert } from '../services/telegram.js';
-import { calcProbability, buildEntryZone, stillValidCheck } from '../services/alerts.js';
+import { decimalsFor, fmt } from '../services/telegram.js';
+import { calcProbability, buildEntryZone } from '../services/alerts.js';
 import { analyzePriceAction } from '../engine/priceAction.js';
 import { runReactionZoneEngine } from '../engine/reactionZone.js';
 import { runRegimeEngine } from '../engine/regime.js';
 import { runBreakoutEngine } from '../engine/breakout.js';
 import { buildStaticSR } from '../engine/srLevels.js';
 // HYBRID: Gemini = TRADER, Engine = TERMINAL. Engine proposes, Gemini disposes. Only Gemini CONFIRMED sends.
+// TELEGRAM: server.js handleStatusChange is the SOLE sender. This file NEVER calls sendTelegram
+// directly — it only returns data + broadcasts the full result to the bell. Deleting maybeSendTelegram
+// here fixed the last double-Telegram path (analysis + scanner both firing for 1 setup).
 
 const router = Router();
 const SYMBOLS = ['XAUUSD','XAGUSD','BTCUSD','ETHUSD','GBPUSD','EURUSD','AUDUSD'];
@@ -28,6 +31,13 @@ function toSide(v){
   if(s.includes('buy')||s.includes('bull')||s.includes('long')) return 'BUY';
   if(s.includes('sell')||s.includes('bear')||s.includes('short')) return 'SELL';
   return null;
+}
+function isHalfSignal(r){
+  if (!r) return true;
+  if (r.isGeminiPending || r.geminiError) return true;
+  const st = String(r.validatedStatus || r.status || '').toUpperCase();
+  if (st !== 'CONFIRMED') return false;
+  return r.entry == null || r.sl == null || r.tp1 == null || !Number.isFinite(Number(r.entry)) || !Number.isFinite(Number(r.sl)) || !Number.isFinite(Number(r.tp1));
 }
 function stripFakeLevels(r){
   if(r.status!=='CONFIRMED'&&r.status!=='TESTING'){
@@ -42,32 +52,24 @@ function gradeFromScore20(s){
   if(v>=18) return 'A+'; if(v>=15) return 'A+'; if(v>=12) return 'A'; if(v>=8) return 'B'; return 'C';
 }
 function inZone(price,zone,atr){ const tol=Math.max(atr*0.5,0.0001); return price>=zone.low-tol&&price<=zone.high+tol; }
-const sentSignals=new Set();
-function telegramKey(symbol,entry){ return `${symbol}-${entry}`; }
-function shouldSendAlert(settings,result){
-  if(settings.alertsEnabled===false) return false;
-  if(settings.alertTelegram===false) return false;
-  if(result.status==='CONFIRMED') return settings.alertOnConfirmed!==false;
-  if(result.status==='TESTING') return settings.alertOnTesting===true;
-  if(result.status==='INVALIDATED') return settings.alertOnInvalidated===true;
-  return false;
-}
-function maybeSendTelegram(settings,result,symbol){
-  if(!shouldSendAlert(settings,result)) return;
-  const grade=result.score?.grade||'';
-  if(result.status==='CONFIRMED'&&grade!=='A'&&grade!=='A+') return;
-  if(result.status==='CONFIRMED'&&result._isReconfirm){
-    const chk=stillValidCheck(result,result.price);
-    if(!chk.valid) return;
-  }
-  const key=telegramKey(symbol,`${result.status}-${result.alertType||''}-${result.activeZone?.id||result.entry||result.reason||''}`);
-  if(sentSignals.has(key)) return;
-  sentSignals.add(key); if(sentSignals.size>100) sentSignals.delete([...sentSignals][0]);
-  sendTelegram(formatSignalAlert(result,symbol)).catch(e=>console.log('[Telegram] Failed:',e.message));
-}
+// FIXED: broadcast the FULL result — old code sent no entry/sl/tp, so bell got "Entry: —"
+// and AlertBell dedupe on symbol-status-entry collapsed everything.
 function broadcastAlert(result,symbol){
   if(!result.alertType||result.alertType==='NO ALERT') return;
-  try{ if(typeof globalThis.__broadcastAlert==='function'){ globalThis.__broadcastAlert({type:'alert',symbol,validatedStatus:result.status,alertType:result.alertType,alertReason:result.alertReason,activeZone:result.activeZone,entryZone:result.entryZone,probability:result.probability,signalType:result.signalType,score20:result.score20,time:Date.now()}); } }catch{}
+  try{
+    if(typeof globalThis.__broadcastAlert==='function'){
+      globalThis.__broadcastAlert({
+        ...result,
+        type:'alert',
+        symbol,
+        prevStatus: result.prevStatus || '—',
+        newStatus: result.validatedStatus || result.status,
+        validatedStatus: result.validatedStatus || result.status,
+        status: result.validatedStatus || result.status,
+        time: Date.now(),
+      });
+    }
+  }catch{}
 }
 function summarizeMTF(mtf){
   const out={};
@@ -107,7 +109,6 @@ router.get('/:symbol', async (req,res)=>{
     let staticSR=null; try{ staticSR=buildStaticSR({weekly:weeklyCandles,daily:dailyCandles,h1:h1Candles,currentPrice:livePrice}); }catch{}
     let priceAction=null; try{ priceAction=analyzePriceAction(h1Candles,{symbol}); }catch{}
 
-    // ===== ENGINE = TERMINAL — proposes everything, decides nothing =====
     let setupResult=null, htfResult=null, engineContext=null;
     try{
       if(typeof runSMCEngine === 'function'){
@@ -135,7 +136,6 @@ router.get('/:symbol', async (req,res)=>{
       if(prev.pwl) srPrevious.push({price:prev.pwl,type:prev.pwl>livePrice?'RESISTANCE':'SUPPORT',touches:1,strength:'Strong',tf:'PWL',source:'PWL'});
     }catch{}
 
-    // HYBRID: Engine proposal at TOP LEVEL so slimHints() sees it. Gemini verifies it.
     const dataFeed={
       symbol, tf:entryTf, entryTf, setupTf, setupLabel:`From ${setupTf} Entry on ${entryTf}`,
       price:livePrice, livePrice, atr,
@@ -145,7 +145,6 @@ router.get('/:symbol', async (req,res)=>{
       srDaily:staticSR?.daily||[], srWeekly:staticSR?.weekly||[], srPrevious,
       priceAction, reactionZone, regime, breakout,
       engineContext:{ direction:engineContext?.direction||null, trend:engineContext?.trend||null, structure:engineContext?.structure||null, liquidity:engineContext?.liquidity||null, displacement:engineContext?.displacement||null, orderBlocks:engineContext?.orderBlocks||[], fvgs:engineContext?.fvgs||[], score:engineContext?.score||null, entry:engineContext?.entry??null, sl:engineContext?.sl??null, tp1:engineContext?.tp1??null, tp2:engineContext?.tp2??null, rr:engineContext?.rr??null, entryModel:engineContext?.entryModel||null, htfZone, htfDirection, htfBias, htfScore:setupResult?.score||null },
-      // Top-level mirror — THIS is what fixes the old bug where Gemini saw empty hints
       direction:engineContext?.direction||null, score:engineContext?.score||null, orderBlocks:engineContext?.orderBlocks||[], structure:engineContext?.structure||null, liquidity:engineContext?.liquidity||null,
       entry:engineContext?.entry??null, sl:engineContext?.sl??null, tp1:engineContext?.tp1??null, tp2:engineContext?.tp2??null, rr:engineContext?.rr??null, entryModel:engineContext?.entryModel||null,
       htfBias, htfDirection,
@@ -157,17 +156,15 @@ router.get('/:symbol', async (req,res)=>{
       setCached(cacheKey,entryTf,out); return res.json(out);
     }
 
-    // ===== GEMINI = TRADER — decides, only Gemini can CONFIRM =====
     const ai=await interpretWithGemini(dataFeed,{settings,candles:{'30m':mtf['30m'],'1H':h1Candles,'4H':h4Candles,'1D':dailyCandles,'1W':weeklyCandles},livePrice,geminiKeyPurpose:'signals'});
 
     if(!ai || ai.source==='engine-hybrid + gemini-pending' || ai.geminiError){
-      // HYBRID: Gemini down -> show engine proposal, status TESTING, NEVER blank, NEVER CONFIRMED
       const engScore20 = ai?.engineProposal?.score20 ?? (engineContext?.score?.total ? Math.round((engineContext.score.total/16)*20) : 0);
       const out={...dataFeed,status:'TESTING',validatedStatus:'TESTING',aiExplanation:`Gemini down: ${ai?.geminiError||'failed'}. Engine proposal visible, waiting for Gemini trader — engine does not send setups.`,source:'gemini-down-hybrid',reactionZones:ai?.reactionZones||engineContext?.orderBlocks||[],activeZone:ai?.activeZone||engineContext?.orderBlocks?.[0]||null,signalType:null,alertType:'NO ALERT',alertReason:'',entry:null,sl:null,tp1:null,tp2:null,rr:null,score20:engScore20,score:{total:engScore20,grade:'C'},geminiError:ai?.geminiError||'failed',engineProposal:ai?.engineProposal||{score20:engScore20,direction:engineContext?.direction,orderBlocks:engineContext?.orderBlocks||[]},mtf:summarizeMTF(mtf)};
       setCached(cacheKey,entryTf,out); return res.json(out);
     }
 
-    const finalStatus=ai.validatedStatus||'TESTING';
+    let finalStatus=ai.validatedStatus||'TESTING';
     const side=toSide(ai.side||ai.direction);
     let geminiEntryFar=false, geminiEntryDistPct=null;
     if(ai.entry!=null && livePrice){
@@ -195,6 +192,13 @@ router.get('/:symbol', async (req,res)=>{
       }
     }catch{}
 
+    // NEW: Half-signal CONFIRMED downgraded BEFORE addTrade / broadcast — a CONFIRMED
+    // with missing entry/sl/tp1 never saves as a trade, never broadcasts as CONFIRMED.
+    if (finalStatus === 'CONFIRMED' && isHalfSignal({ validatedStatus: finalStatus, entry: ai.entry, sl: ai.sl, tp1: ai.tp1 })) {
+      console.log(`[Analysis] Half-signal downgraded ${symbol} CONFIRMED -> TESTING (entry/sl/tp1 missing)`);
+      finalStatus = 'TESTING';
+    }
+
     const finalResult={
       ...dataFeed, status:finalStatus, validatedStatus:finalStatus, side, direction:side,
       entry:ai.entry??null, sl:ai.sl??null, tp1:ai.tp1??null, tp2:ai.tp2??null, rr:ai.rr??null,
@@ -202,7 +206,7 @@ router.get('/:symbol', async (req,res)=>{
       score20:ai.score20??0, score:{total:ai.score20??0, grade:ai.grade||gradeFromScore20(ai.score20), label:ai.finalDecision||''}, grade:ai.grade||gradeFromScore20(ai.score20),
       scoreBreakdown:ai.scoreBreakdown||null, reasoningFor:ai.reasoningFor||null, reasoningAgainst:ai.reasoningAgainst||null, missingConditions:warnings,
       reactionZones:ai.reactionZones||[], activeZone:ai.activeZone||null, signalType:ai.signalType||null,
-      alertType:ai.alertType||'NO ALERT', alertReason:ai.alertReason||'',
+      alertType: finalStatus === 'TESTING' && (ai.alertType === 'NO ALERT' || !ai.alertType) ? 'NO ALERT' : (ai.alertType||'NO ALERT'), alertReason:ai.alertReason||'',
       geminiMTF:ai.geminiMTF||null, geminiSMC:ai.geminiSMC||null, geminiSR:ai.geminiSR||null,
       brokerPrice:brokerPrice||null, staticSR, priceAction, reactionZone, regime, breakout,
       aiExplanation:ai.aiExplanation||'', finalDecision:ai.finalDecision||null, entryModel:ai.entryModel||null,
@@ -214,16 +218,16 @@ router.get('/:symbol', async (req,res)=>{
       priceGap:brokerPrice?Math.abs(brokerPrice-livePrice):null,
       distanceFromEntryPct:ai.entry?(Math.abs(livePrice-ai.entry)/livePrice*100):null,
       confirmedAt:finalStatus==='CONFIRMED'?new Date().toISOString():null,
-      lifecycle:finalStatus==='CONFIRMED'?'PREVIOUSLY_CONFIRMED':'LIVE',
+      lifecycle:'LIVE',
       source:ai.source||'gemini-trader-hybrid', geminiError:ai.geminiError||null, geminiModel:ai._usedModel||null,
       engineProposal:{score20:engineContext?.score?.total?Math.round((engineContext.score.total/16)*20):0,direction:engineContext?.direction,orderBlocks:engineContext?.orderBlocks||[],entry:engineContext?.entry,sl:engineContext?.sl,tp1:engineContext?.tp1,tp2:engineContext?.tp2,rr:engineContext?.rr},
       mtf:summarizeMTF(mtf),
     };
     finalResult.entryZone=buildEntryZone({...finalResult,entryZone:ai.entryZone||null});
     stripFakeLevels(finalResult);
-    // ONLY Gemini CONFIRMED sends — engine can never trigger this
+    // ONLY real Gemini CONFIRMED (full levels) saves — half-signal was downgraded above, so it never reaches here as CONFIRMED
     if(finalResult.status==='CONFIRMED') await addTrade({...finalResult,id:`${symbol}-${finalResult.entry}-${Date.now()}`,rulesSnapshot:settings.rulesFrozen?settings.frozenRules:{minRR:settings.minRR,minScore:settings.minScore},mode:settings.mode});
-    maybeSendTelegram(settings,finalResult,symbol);
+    // Bell only — Telegram is sent ONLY by server.js handleStatusChange, never from this route
     broadcastAlert(finalResult,symbol);
 
     const out={...finalResult, ...ai, side, direction:side, source:finalResult.source, status:finalResult.status, validatedStatus:finalResult.status, entry:finalResult.entry, sl:finalResult.sl, tp1:finalResult.tp1, tp2:finalResult.tp2, rr:finalResult.rr, reactionZones:finalResult.reactionZones, activeZone:finalResult.activeZone, entryZone:finalResult.entryZone, probability:finalResult.probability, priceGap:finalResult.priceGap, distanceFromEntryPct:finalResult.distanceFromEntryPct, brokerPrice:finalResult.brokerPrice, signalType:finalResult.signalType, alertType:finalResult.alertType, alertReason:finalResult.alertReason, score20:finalResult.score20, scoreBreakdown:finalResult.scoreBreakdown, lifecycle:finalResult.lifecycle, priceAction, staticSR, tf:entryTf, entryTf, setupTf, setupLabel:dataFeed.setupLabel, selectedTF:entryTf, geminiEntryFar, geminiEntryDistPct, htfSRBlocked, htfSRBlockingZone, srWarning, engineProposal:finalResult.engineProposal };
@@ -242,7 +246,6 @@ router.get('/', async (req,res)=>{
       const atr=calcATR(h1,14);
       let staticSR=null; try{ staticSR=buildStaticSR({weekly:w1,daily:d1,h1:h1,currentPrice:livePrice}); }catch{}
       let priceAction=null; try{ priceAction=analyzePriceAction(h1,{symbol:s}); }catch{}
-      // HYBRID SCANNER: Engine runs FIRST for every symbol — Gemini verifies
       let eng=null, engReaction=null;
       try{
         if(typeof runSMCEngine==='function') eng=runSMCEngine(h1,s,'Neutral','1H');
@@ -261,13 +264,14 @@ router.get('/', async (req,res)=>{
         };
         const ai=await interpretWithGemini(dataFeed,{settings,candles:{'30m':[],'1H':h1,'4H':h4,'1D':d1,'1W':w1},livePrice,geminiKeyPurpose:'scanner'});
         if(!ai || ai.geminiError){
-          // Gemini down -> engine proposal stays, NEVER blank
           list.push({symbol:s,price:livePrice,status:'TESTING',validatedStatus:'TESTING',lifecycle:'LIVE',score20:engScore20,score:{total:engScore20,grade:'C'},grade:'C',direction:eng?.direction||null,side:eng?.direction||null,rr:null,source:'gemini-down-hybrid',alertType:'NO ALERT',alertReason:'Gemini down - engine proposal, waiting for Gemini',reactionZones:ai?.reactionZones||eng?.orderBlocks||[],activeZone:ai?.activeZone||eng?.orderBlocks?.[0]||null,staticSR,priceAction,geminiError:ai?.geminiError,engineProposal});
         } else {
           const side=toSide(ai.side||ai.direction);
+          // NEW: Half-signal downgrade in scanner list too — never list a CONFIRMED with missing levels
+          const aiStatus = (ai.validatedStatus === 'CONFIRMED' && isHalfSignal({ validatedStatus: 'CONFIRMED', entry: ai.entry, sl: ai.sl, tp1: ai.tp1 })) ? 'TESTING' : ai.validatedStatus;
           list.push({
-            symbol:s,price:livePrice,status:ai.validatedStatus,validatedStatus:ai.validatedStatus,
-            lifecycle:ai.validatedStatus==='CONFIRMED'?'PREVIOUSLY_CONFIRMED':'LIVE',
+            symbol:s,price:livePrice,status:aiStatus,validatedStatus:aiStatus,
+            lifecycle:'LIVE',
             score20:ai.score20??0,scoreBreakdown:ai.scoreBreakdown||null,
             score:{total:ai.score20??0,grade:ai.grade||'C',label:ai.finalDecision||''},
             grade:ai.grade||'C',direction:side,side,

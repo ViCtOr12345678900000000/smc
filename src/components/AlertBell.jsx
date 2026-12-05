@@ -6,23 +6,26 @@ import { Bell, X, ChevronRight } from 'lucide-react';
 // 1) WS smc-global-alert (background, any symbol)
 // 2) scannerRows change WAITING -> TESTING / CONFIRMED / INVALIDATED
 // 3) /api/alerts/history on load + liveData TESTING on load
+// NEW: PENDING_* (wick touched SL/TP, waiting for candle close) shows in list in YELLOW,
+// does NOT increase badge, does NOT overwrite lastStatus (CONFIRMED must survive).
+const ALERT_STATUSES = ['TESTING', 'CONFIRMED', 'INVALIDATED', 'EXPIRED', 'TP2_HIT', 'PENDING_INVALIDATION', 'PENDING_TP1', 'PENDING_TP2'];
+const isPendingStatus = (st) => String(st || '').toUpperCase().startsWith('PENDING_');
 export default function AlertBell({ symbol, scannerRows = [], liveData, onOpenSignal }) {
   const [open, setOpen] = useState(false);
   const [alerts, setAlerts] = useState([]);
   const [unread, setUnread] = useState(0);
   const [expanded, setExpanded] = useState(new Set());
-  const lastStatusRef = useRef(new Map()); // symbol -> status, to detect background changes
+  const lastStatusRef = useRef(new Map());
   const seenIdsRef = useRef(new Set());
 
   const pushAlert = (a) => {
     if (!a?.symbol) return;
     const st = String(a.validatedStatus || a.newStatus || a.status || '').toUpperCase();
-    if (!['TESTING', 'CONFIRMED', 'INVALIDATED', 'EXPIRED', 'TP2_HIT'].includes(st)) return;
+    if (!ALERT_STATUSES.includes(st)) return;
     if (a.isGeminiPending || a.geminiError) return;
-    // Dedupe: same symbol + same status + same entry within 60s = same alert
+    const isPending = isPendingStatus(st) || !!a.isPending;
     const id = `${a.symbol}-${st}-${a.entry ?? ''}`;
     const now = Date.now();
-    // Use a simple key with time bucket — allow re-alert after status actually changes (handled by lastStatusRef)
     const key = `${id}`;
     const alertObj = {
       id: `${id}-${now}-${Math.random().toString(36).slice(2, 6)}`,
@@ -37,12 +40,14 @@ export default function AlertBell({ symbol, scannerRows = [], liveData, onOpenSi
       tp2: a.tp2 ?? null,
       side: a.side || a.direction || '',
       score20: a.score20 ?? a.score?.total ?? null,
-      reason: a.aiExplanation || a.reasoningFor || a.reason || a.explanation || '',
+      reason: a.aiExplanation || a.reasoningFor || a.reason || a.alertReason || a.explanation || '',
       time: a.time || new Date().toISOString(),
       livePrice: a.livePrice ?? a.currentPrice ?? a.price ?? null,
+      isPending,
     };
     setAlerts(prev => [alertObj, ...prev].slice(0, 50));
-    setUnread(u => u + 1);
+    // PENDING never increases badge — it's a wick warning, not a new signal
+    if (!isPending) setUnread(u => u + 1);
   };
 
   // 1) Load history on mount so badge survives refresh
@@ -55,38 +60,43 @@ export default function AlertBell({ symbol, scannerRows = [], liveData, onOpenSi
         const j = await r.json();
         const list = Array.isArray(j) ? j : (j?.data || []);
         if (!list.length) return;
-        const mapped = list.slice(0, 20).map(a => ({
-          id: a.id || `${a.symbol}-${a.newStatus || a.validatedStatus}-${a.time}`,
-          symbol: a.symbol,
-          validatedStatus: a.newStatus || a.validatedStatus || a.status,
-          status: a.newStatus || a.validatedStatus || a.status,
-          newStatus: a.newStatus || a.validatedStatus || a.status,
-          prevStatus: a.prevStatus || '—',
-          entry: a.entry ?? null,
-          sl: a.sl ?? null,
-          tp1: a.tp1 ?? null,
-          tp2: a.tp2 ?? null,
-          side: a.side || a.direction || '',
-          score20: a.score20 ?? null,
-          reason: a.reasoningFor || a.reason || a.aiExplanation || '',
-          time: a.time || new Date().toISOString(),
-          livePrice: a.livePrice ?? a.currentPrice ?? null,
-        }));
+        const mapped = list.slice(0, 20).map(a => {
+          const _st = String(a.newStatus || a.validatedStatus || a.status || '').toUpperCase();
+          return {
+            id: a.id || `${a.symbol}-${a.newStatus || a.validatedStatus}-${a.time}`,
+            symbol: a.symbol,
+            validatedStatus: _st,
+            status: _st,
+            newStatus: _st,
+            prevStatus: a.prevStatus || '—',
+            entry: a.entry ?? null,
+            sl: a.sl ?? null,
+            tp1: a.tp1 ?? null,
+            tp2: a.tp2 ?? null,
+            side: a.side || a.direction || '',
+            score20: a.score20 ?? null,
+            reason: a.reasoningFor || a.reason || a.aiExplanation || a.alertReason || '',
+            time: a.time || new Date().toISOString(),
+            livePrice: a.livePrice ?? a.currentPrice ?? null,
+            isPending: isPendingStatus(_st) || !!a.isPending,
+          };
+        });
         setAlerts(mapped);
-        // History items are already seen, don't count as unread on load — only NEW ones after load count
         setUnread(0);
-        for (const m of mapped) lastStatusRef.current.set(m.symbol, String(m.validatedStatus || '').toUpperCase());
+        // Don't seed lastStatus with PENDING — CONFIRMED must survive a wick
+        for (const m of mapped) if (!m.isPending) lastStatusRef.current.set(m.symbol, String(m.validatedStatus || '').toUpperCase());
       } catch {}
     })();
   }, []);
 
-  // 2) WS background alerts — ANY symbol, TESTING + CONFIRMED + INVALIDATED
+  // 2) WS background alerts — ANY symbol, TESTING + CONFIRMED + INVALIDATED + PENDING
   useEffect(() => {
     const h = (e) => {
       const a = e.detail;
       if (!a?.symbol) return;
       const st = String(a.validatedStatus || a.newStatus || a.status || '').toUpperCase();
-      // Only push if status actually changed for this symbol (prevents duplicate badge spam)
+      // PENDING never overwrites lastStatus — next real INVALIDATED must still fire
+      if (isPendingStatus(st) || a.isPending) { pushAlert(a); return; }
       if (lastStatusRef.current.get(a.symbol) === st) return;
       lastStatusRef.current.set(a.symbol, st);
       pushAlert(a);
@@ -95,27 +105,23 @@ export default function AlertBell({ symbol, scannerRows = [], liveData, onOpenSi
     return () => window.removeEventListener('smc-global-alert', h);
   }, []);
 
-  // 3) scannerRows background change — this is what fixes your screenshot:
-  //    You were on XAUUSD Live, scannerRows for BTCUSD went WAITING -> TESTING,
-  //    WS may have been missed, but scannerRows poll still catches it and creates badge.
+  // 3) scannerRows background change
   useEffect(() => {
     if (!scannerRows?.length) return;
     for (const r of scannerRows) {
       if (!r?.symbol) continue;
       const st = String(r.validatedStatus || r.status || '').toUpperCase();
-      if (!['TESTING', 'CONFIRMED', 'INVALIDATED', 'EXPIRED', 'TP2_HIT'].includes(st)) continue;
+      if (!ALERT_STATUSES.includes(st)) continue;
       if (r.isGeminiPending || r.geminiError) continue;
+      if (isPendingStatus(st) || r.isPending) { pushAlert({ ...r, prevStatus: lastStatusRef.current.get(r.symbol) || 'FIRST_SEEN' }); continue; }
       const prev = lastStatusRef.current.get(r.symbol);
       if (prev === st) continue;
-      // First time we see this symbol in scannerRows — if it's TESTING/CONFIRMED, it's a NEW alert, not old state
-      // Don't spam for WAITING (filtered above), so this is safe
       lastStatusRef.current.set(r.symbol, st);
-      // Don't double-push if WS already pushed this exact status in last 2s — lastStatus check above handles it
       pushAlert({ ...r, prevStatus: prev || 'FIRST_SEEN' });
     }
   }, [scannerRows]);
 
-  // 4) liveData TESTING on Live page — so "Live — still scanning / Status: TESTING" also creates a badge
+  // 4) liveData TESTING on Live page
   useEffect(() => {
     if (!liveData?.symbol) return;
     const st = String(liveData.validatedStatus || liveData.status || '').toUpperCase();
@@ -123,7 +129,6 @@ export default function AlertBell({ symbol, scannerRows = [], liveData, onOpenSi
     if (liveData.isGeminiPending || liveData.geminiError) return;
     const prev = lastStatusRef.current.get(liveData.symbol);
     if (prev === st) return;
-    // Only push from liveData if scannerRows hasn't already covered it — lastStatusRef dedupes
     lastStatusRef.current.set(liveData.symbol, st);
     pushAlert({ ...liveData, prevStatus: prev || 'FIRST_SEEN' });
   }, [liveData?.symbol, liveData?.validatedStatus, liveData?.status]);
@@ -132,7 +137,7 @@ export default function AlertBell({ symbol, scannerRows = [], liveData, onOpenSi
 
   const handleOpen = () => {
     setOpen(v => !v);
-    if (!open) setUnread(0); // opening marks as read, but alerts stay in list
+    if (!open) setUnread(0);
   };
 
   const filtered = useMemo(() => alerts, [alerts]);
@@ -141,7 +146,6 @@ export default function AlertBell({ symbol, scannerRows = [], liveData, onOpenSi
     <div className="relative">
       <button onClick={handleOpen} className="relative w-9 h-9 flex items-center justify-center rounded-full bg-white border border-[#EDE6D6] hover:border-[#C9A227]/50 transition shadow-sm">
         <Bell size={17} className="text-[#1A1815]" />
-        {/* BADGE — always shows when unread > 0, even for TESTING */}
         {badgeCount > 0 && (
           <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-red-500 text-white text-[10px] font-bold flex items-center justify-center border-2 border-white shadow">
             {badgeCount > 99 ? '99+' : badgeCount}
@@ -196,6 +200,7 @@ export default function AlertBell({ symbol, scannerRows = [], liveData, onOpenSi
                 const st = String(a.validatedStatus || a.status || '').toUpperCase();
                 const isConf = st === 'CONFIRMED';
                 const isTest = st === 'TESTING';
+                const isPending = isPendingStatus(st) || !!a.isPending;
                 const fullMsg = a.reason || 'Gemini status changed';
                 const isOpen = expanded.has(a.id);
                 const isLong = fullMsg.length > 160;
@@ -203,12 +208,12 @@ export default function AlertBell({ symbol, scannerRows = [], liveData, onOpenSi
                   <button
                     key={a.id}
                     onClick={() => { onOpenSignal?.(a); setOpen(false); setUnread(0); }}
-                    className="w-full text-left bg-[#FBF9F6] border border-[#EDE6D6] rounded-2xl p-3 hover:border-[#C9A227]/40 transition"
+                    className={`w-full text-left bg-[#FBF9F6] border rounded-2xl p-3 hover:border-[#C9A227]/40 transition ${isPending ? 'border-amber-300 border-l-4 border-l-amber-400' : 'border-[#EDE6D6]'}`}
                   >
                     <div className="flex justify-between items-center gap-2">
                       <span className="font-bold text-[13px]">{a.symbol}</span>
-                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${isConf ? 'bg-emerald-100 text-emerald-700' : isTest ? 'bg-[#FEF9E7] text-[#8A6D1B] border border-[#F3D97A]' : 'bg-rose-100 text-rose-700'}`}>
-                        {isConf ? '✅ CONFIRMED' : isTest ? '👀 TESTING' : '⛔ INVALIDATED'}
+                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${isConf ? 'bg-emerald-100 text-emerald-700' : isPending ? 'bg-amber-100 text-amber-800 border border-amber-300' : isTest ? 'bg-[#FEF9E7] text-[#8A6D1B] border border-[#F3D97A]' : 'bg-rose-100 text-rose-700'}`}>
+                        {isConf ? '✅ CONFIRMED' : isPending ? `⏳ ${st.replace('PENDING_', 'PENDING ')}` : isTest ? '👀 TESTING' : '⛔ INVALIDATED'}
                       </span>
                     </div>
                     <p className={`text-[12px] text-zinc-500 mt-1 leading-relaxed whitespace-pre-wrap break-words ${isOpen ? '' : 'line-clamp-2'}`}>{fullMsg}</p>

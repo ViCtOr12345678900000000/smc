@@ -2,8 +2,9 @@ import { getSettings } from './settings.js';
 import { sendTelegram, formatWsAlert } from './telegram.js';
 import { saveAlert } from './persist.js';
 
-const lastStatus = new Map();
-const lastAlertAt = new Map();
+const lastStatus = new Map(); // symbol -> { status, entry, sl, at }
+const lastAlertAt = new Map(); // `${symbol}-${status}-${entry}-${sl}` -> timestamp
+const ALERT_COOLDOWN_MS = 15 * 60 * 1000;
 
 export function normalizeSymbol(s) {
   const v = String(s || '').toUpperCase().replace(/[^A-Z]/g, '');
@@ -18,6 +19,9 @@ function maxDistance(symbol) {
   if (symbol === 'ETHUSD') return 80;
   if (symbol === 'USDJPY') return 0.5;
   return 0.002;
+}
+function alertKeyFor(sym, status, entry, sl) {
+  return `${sym}-${String(status || '').toUpperCase()}-${entry ?? ''}-${sl ?? ''}`;
 }
 export function calcProbability(r) {
   const score = r.score20 ?? r.score?.total ?? 0;
@@ -63,7 +67,12 @@ export function buildEntryZone(r) {
   }
   return null;
 }
-export function stillValidCheck(r, live) {
+// ===== FIXED: tick wick != invalidation. Only a CLOSED candle beyond SL invalidates. =====
+// opts: { closedCandleClose, candleClosed, priceSource }
+// - If candleClosed=false (live tick), a touch beyond SL returns { valid:true, pending:true }
+// - If candleClosed=true and closedCandleClose beyond SL, returns { valid:false }
+// Pass closed candle from 1H candles: candles[candles.length-2].close (last closed), not live tick.
+export function stillValidCheck(r, live, opts = {}) {
   if (!r?.entry || !live) return { valid: false, reason: 'No entry/live price' };
   const distPct = Math.abs(Number(live) - Number(r.entry)) / Number(live);
   const maxDist = normalizeSymbol(r.symbol) === 'XAUUSD' ? 0.003 : 0.005;
@@ -72,32 +81,50 @@ export function stillValidCheck(r, live) {
   if (zone && (live < zone.low || live > zone.high)) return { valid: false, reason: `Price outside entry zone ${zone.low}-${zone.high}, now ${live}` };
   if (r.sl != null) {
     const side = String(r.side || r.direction || '').toLowerCase();
-    if (side.includes('sell') || side.includes('bear')) { if (live > Number(r.sl)) return { valid: false, reason: `SL hit / invalidated at ${r.sl}` }; }
-    else if (side.includes('buy') || side.includes('bull')) { if (live < Number(r.sl)) return { valid: false, reason: `SL hit / invalidated at ${r.sl}` }; }
+    const sl = Number(r.sl);
+    // SL buffer: 0.1% — spread / PAXG-vs-OANDA noise must not kill a trade
+    const buf = Math.abs(sl) * 0.001;
+    const beyondSL = side.includes('sell') || side.includes('bear') ? live > sl + buf : side.includes('buy') || side.includes('bull') ? live < sl - buf : false;
+    if (beyondSL) {
+      if (!opts.candleClosed) {
+        // Tick touched SL but candle hasn't closed beyond it — wick, not invalidation
+        return { valid: true, pending: true, reason: `Tick touched SL ${sl} (live ${live}) — waiting for candle close to confirm invalidation` };
+      }
+      const close = Number(opts.closedCandleClose ?? live);
+      const closedBeyond = side.includes('sell') || side.includes('bear') ? close > sl + buf : close < sl - buf;
+      if (!closedBeyond) return { valid: true, pending: true, reason: `Wick beyond SL ${sl} but closed candle ${close} held — still valid` };
+      return { valid: false, reason: `SL hit / invalidated at ${sl} — closed candle ${close} beyond SL` };
+    }
   }
   return { valid: true, reason: 'Price inside entry zone, SL intact' };
 }
 
-export async function checkAndAlert(engineResult, force = false) {
+// ===== SINGLE TELEGRAM SENDER — only called from server.js handleStatusChange =====
+// checkAndAlert NO LONGER sends Telegram by itself. It builds + saves the alert and
+// returns it. server.js decides if/when to send, with cooldown + half-signal guard.
+// If you call this directly and DO want Telegram, pass { allowTelegram: true }.
+export async function checkAndAlert(engineResult, force = false, opts = {}) {
   const settings = await getSettings();
   if (!settings.alertsEnabled && !force) return null;
   engineResult.symbol = normalizeSymbol(engineResult.symbol);
   engineResult.side = engineResult.side || (String(engineResult.direction || '').toLowerCase().includes('bear') || String(engineResult.direction || '').toLowerCase().includes('sell') ? 'SELL' : String(engineResult.direction || '').toLowerCase().includes('bull') || String(engineResult.direction || '').toLowerCase().includes('buy') ? 'BUY' : null);
   if (engineResult.side) engineResult.direction = engineResult.side;
 
-  // HYBRID: TESTING / WAITING / engine-proposal can NEVER alert, even with force=false.
-  // Only CONFIRMED alerts. INVALIDATED alerts only if alertOnInvalidated is on.
   const currEarly = String(engineResult.status || engineResult.validatedStatus || '').toUpperCase();
   if (!force && (currEarly === 'TESTING' || currEarly === 'WAITING')) {
     console.log(`🔕 Alert blocked ${engineResult.symbol}: ${currEarly} — engine proposal, waiting for Gemini CONFIRMED`);
     return null;
   }
-  // Engine fallback / Gemini down — never alert unless it's a real CONFIRMED with entry
   if (!force && (engineResult.source === 'gemini-failed-hold' || engineResult.source === 'local-engine-fallback' || engineResult.source === 'engine-hybrid + gemini-pending' || engineResult.isGeminiPending || engineResult.geminiError)) {
     if (!(engineResult.validatedStatus === 'CONFIRMED' && engineResult.entry && !engineResult._staleConfirmed && !engineResult.isGeminiPending)) {
       console.log(`🔕 Alert blocked ${engineResult.symbol}: source=${engineResult.source} — not a real setup`);
       return null;
     }
+  }
+  // Half-signal CONFIRMED — never alert, never Telegram
+  if (currEarly === 'CONFIRMED' && (engineResult.entry == null || engineResult.sl == null || engineResult.tp1 == null)) {
+    console.log(`🚫 Alert blocked ${engineResult.symbol}: CONFIRMED but entry/sl/tp1 missing — half-signal`);
+    return null;
   }
 
   const score20 = engineResult.score20 ?? engineResult.score?.total ?? 0;
@@ -115,7 +142,12 @@ export async function checkAndAlert(engineResult, force = false) {
     }
   }
   if (!force && engineResult._staleConfirmed && engineResult.entry) {
-    const chk = stillValidCheck(engineResult, livePriceEarly);
+    // Stale CONFIRMED: use CLOSED candle, not live tick, for invalidation
+    const chk = stillValidCheck(engineResult, livePriceEarly, { closedCandleClose: opts.closedCandleClose, candleClosed: opts.candleClosed ?? false });
+    if (chk.pending) {
+      console.log(`⏳ Alert pending ${engineResult.symbol}: ${chk.reason}`);
+      return null; // don't expire on a wick
+    }
     if (!chk.valid) {
       console.log(`🚫 Alert blocked ${engineResult.symbol}: prior CONFIRMED expired — ${chk.reason}`);
       const exp = { type: 'alert', symbol: engineResult.symbol, validatedStatus: 'EXPIRED', status: 'EXPIRED', alertType: 'ZONE INVALIDATED', alertReason: chk.reason, entry: engineResult.entry, sl: engineResult.sl, tp1: engineResult.tp1, price: livePriceEarly, livePrice: livePriceEarly, direction: engineResult.direction, side: engineResult.side, probability: calcProbability({ ...engineResult, livePrice: livePriceEarly }), time: new Date().toISOString(), telegramOk: false };
@@ -124,12 +156,18 @@ export async function checkAndAlert(engineResult, force = false) {
     }
   }
 
+  // Dedupe: status + entry + sl, not just status. New entry = new setup.
   const prev = lastStatus.get(engineResult.symbol);
   const curr = engineResult.status;
-  if (!force && prev === curr) return null;
-  lastStatus.set(engineResult.symbol, curr);
+  const key = alertKeyFor(engineResult.symbol, curr, engineResult.entry, engineResult.sl);
+  if (!force && prev && prev.status === curr && Number(prev.entry ?? -1) === Number(engineResult.entry ?? -1) && Number(prev.sl ?? -1) === Number(engineResult.sl ?? -1)) return null;
+  if (!force && prev && prev.status === curr) {
+    const last = lastAlertAt.get(key) || 0;
+    if (Date.now() - last < ALERT_COOLDOWN_MS) return null;
+  }
+  lastStatus.set(engineResult.symbol, { status: curr, entry: engineResult.entry ?? null, sl: engineResult.sl ?? null, at: Date.now() });
+  lastAlertAt.set(key, Date.now());
 
-  // HYBRID: TESTING removed — it can never be in shouldAlert, even if a stale setting says so
   const shouldAlert = force || (curr === 'CONFIRMED' && settings.alertOnConfirmed) || (curr === 'INVALIDATED' && settings.alertOnInvalidated);
   if (!shouldAlert) return null;
 
@@ -165,19 +203,22 @@ export async function checkAndAlert(engineResult, force = false) {
     probability, direction: engineResult.direction, side: engineResult.side, time: Date.now(),
   };
 
-  const msg = formatWsAlert(alert);
+  // Telegram is OFF by default here. server.js handleStatusChange is the sole sender.
   let telegramOk = false; let telegramError = null;
-  if (msg) {
-    try {
-      telegramOk = await sendTelegram(msg);
-      if (telegramOk) console.log(`📩 Telegram sent: ${engineResult.symbol} ${curr} • ${alertType} @ ${livePrice} • ${probability}%`);
-      else telegramError = 'Telegram send returned false — check Bot Token / Chat ID';
-    } catch (e) { telegramError = e.message; console.error('Telegram alert failed:', telegramError); }
-  } else telegramError = 'formatWsAlert returned null (NO ALERT)';
+  if (opts.allowTelegram) {
+    const msg = formatWsAlert(alert);
+    if (msg) {
+      try {
+        telegramOk = await sendTelegram(msg);
+        if (telegramOk) console.log(`📩 Telegram sent: ${engineResult.symbol} ${curr} • ${alertType} @ ${livePrice} • ${probability}%`);
+        else telegramError = 'Telegram send returned false — check Bot Token / Chat ID';
+      } catch (e) { telegramError = e.message; console.error('Telegram alert failed:', telegramError); }
+    } else telegramError = 'formatWsAlert returned null (NO ALERT)';
+  }
 
   const emoji = curr === 'CONFIRMED' ? '🚨' : '❌';
   const textMsg = `${emoji} SMC Intelligence\n` +
-    `${engineResult.symbol} → ${curr} — ${probability}% Probability\n` +
+    `${engineResult.symbol} → ${curr} — ${probability}% Probability (model estimate, not backtested)\n` +
     `Dir: ${engineResult.side || engineResult.direction || '-'}\n` +
     `Live Price: ${livePrice}${engineResult.brokerPrice ? ` | Broker: ${engineResult.brokerPrice} | Gap: ${gap?.toFixed(2)}` : ''}\n` +
     `Entry Zone: ${entryZone ? `${entryZone.low?.toFixed(2)} - ${entryZone.high?.toFixed(2)} (mid ${entryZone.mid?.toFixed(2)})` : '-'}\n` +
