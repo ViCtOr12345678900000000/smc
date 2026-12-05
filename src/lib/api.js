@@ -1,4 +1,5 @@
-// INTEGRATED api.js — single source for all frontend <-> backend calls
+// INTEGRATED api.js — HYBRID Option A: Scanner = /api/scanner (server.js), Detail = /api/analysis/:symbol
+// Single source for all frontend <-> backend calls
 export const API_URL = (import.meta.env.VITE_API_URL || 'http://localhost:3001').replace(/\/$/, '');
 export const WS_URL = API_URL.replace('https://', 'wss://').replace('http://', 'ws://');
 const BASE = `${API_URL}/api`;
@@ -14,9 +15,9 @@ async function fetchWithTimeout(url, opts = {}, ms = 15000) {
   try { const r = await fetch(url, { ...opts, signal: ctrl.signal }); return r; }
   finally { clearTimeout(t); }
 }
-
 export function clearScannerCache() { scannerCache = null; scannerCacheTime = 0; }
 
+// Scanner — hits server.js /api/scanner (hybrid). NOT /api/analysis.
 export async function fetchScanner(force = false) {
   if (force) {
     scannerCache = null; scannerCacheTime = 0;
@@ -26,7 +27,7 @@ export async function fetchScanner(force = false) {
   if (scannerInflight) return scannerInflight;
   scannerInflight = (async () => {
     try {
-      const r = await fetchWithTimeout(`${BASE}/scanner`, {}, 90000);
+      const r = await fetchWithTimeout(`${BASE}/scanner${force ? '?force=true' : ''}`, {}, 90000);
       if (!r.ok) { const txt = await r.text().catch(() => ''); throw new Error(`Scanner ${r.status}: ${txt.slice(0, 120)}`); }
       const data = await r.json();
       scannerCache = data; scannerCacheTime = Date.now();
@@ -36,41 +37,35 @@ export async function fetchScanner(force = false) {
   return scannerInflight;
 }
 
-// ===== NEW: SINGLE SOURCE OF TRUTH FOR AI SIGNALS =====
-// Backend /api/signals returns ONLY printed CONFIRMED signals.
-// App.jsx must use this, not a raw fetch with a different base URL.
+// Backend /api/signals returns ONLY printed Gemini CONFIRMED signals.
 export async function fetchSignals() {
   const r = await fetchWithTimeout(`${BASE}/signals`, {}, 30000);
   if (!r.ok) throw new Error(`Signals ${r.status}`);
   const j = await r.json();
   return Array.isArray(j) ? j : (j?.data || []);
 }
-
 export async function fetchScannerLast() {
   const r = await fetchWithTimeout(`${BASE}/scanner/last`, {}, 30000);
   if (!r.ok) throw new Error(`ScannerLast ${r.status}`);
   return r.json();
 }
-
+// Detail — hits analysis.js hybrid router /api/analysis/:symbol
 export async function fetchAnalysis(symbol, tf = '1H') {
   const safeTf = ['5m','15m','30m','1H','4H'].includes(tf) ? tf : '1H';
   const r = await fetchWithTimeout(`${BASE}/analysis/${symbol}?tf=${safeTf}`, {}, 90000);
   if (!r.ok) throw new Error(`Analysis ${r.status}`);
   return r.json();
 }
-
 export async function fetchSignal(symbol) {
   const r = await fetchWithTimeout(`${BASE}/signal/${symbol}`, {}, 90000);
   if (!r.ok) throw new Error(`Signal ${r.status}`);
   return r.json();
 }
-
 export async function fetchCandles(symbol, tf = '1H') {
   const r = await fetchWithTimeout(`${BASE}/candles/${symbol}?tf=${tf}`, {}, 30000);
   if (!r.ok) throw new Error(`Candles ${r.status}`);
   return r.json();
 }
-
 export async function fetchHistory() {
   const r = await fetchWithTimeout(`${BASE}/history`, {}, 30000);
   if (!r.ok) throw new Error(`History ${r.status}`);
@@ -129,21 +124,16 @@ export async function fetchTestSetup() {
   return r.json();
 }
 
-// ===== INTEGRATED: LIVE PRICES — WebSocket, NO Gemini, NO fetch =====
-// Usage: const stop = connectLivePrices((tick) => setPrice(tick.price))
-// tick = { type:'price', symbol:'XAUUSD', price:3708.12, priceSource:'OANDA', time:123 }
+// ===== LIVE PRICES — WebSocket, HYBRID: price only, never overwrite status/score/zone =====
+// Scanner only wants price from WS. Alerts only if Gemini CONFIRMED.
 let liveWs = null;
 let liveListeners = new Set();
 let liveReconnectTimer = null;
 let liveWanted = false;
-
 function ensureLiveWS() {
   if (liveWs && (liveWs.readyState === WebSocket.OPEN || liveWs.readyState === WebSocket.CONNECTING)) return;
-  try {
-    liveWs = new WebSocket(`${WS_URL}/ws`);
-  } catch { scheduleLiveReconnect(); return; }
+  try { liveWs = new WebSocket(`${WS_URL}/ws`); } catch { scheduleLiveReconnect(); return; }
   liveWs.onopen = () => {
-    // Subscribe to all 6 — backend broadcasts price for subscribed symbols
     for (const s of ['XAUUSD','BTCUSD','ETHUSD','EURUSD','GBPUSD','USDJPY']) {
       try { liveWs.send(JSON.stringify({ type: 'subscribe', symbol: s, tf: '1H' })); } catch {}
     }
@@ -151,12 +141,34 @@ function ensureLiveWS() {
   liveWs.onmessage = (e) => {
     try {
       const msg = JSON.parse(e.data);
-      if (msg.type === 'price' || msg.type === 'tick' || msg.type === 'update') {
+      // HYBRID: Alert — only real Gemini CONFIRMED reaches Scanner's pushLocalAlert
+      if (msg.type === 'alert' || msg.alertType) {
+        if (msg.validatedStatus === 'CONFIRMED' || msg.status === 'CONFIRMED') {
+          if (!msg.isGeminiPending && !msg.geminiError) {
+            liveListeners.forEach(fn => { try { fn({ ...msg, type: 'alert' }); } catch {} });
+          }
+        }
+        return;
+      }
+      if (msg.type === 'price' || msg.type === 'tick') {
         const symbol = msg.symbol;
         const price = Number(msg.price ?? msg.currentPrice ?? msg.livePrice);
         if (symbol && Number.isFinite(price)) {
-          const tick = { type: 'price', symbol, price, priceSource: msg.priceSource || msg.source || null, time: msg.time || Date.now() };
-          liveListeners.forEach(fn => { try { fn(tick); } catch {} });
+          liveListeners.forEach(fn => { try { fn({ type: 'price', symbol, price, priceSource: msg.priceSource || msg.source || null, time: msg.time || Date.now() }); } catch {} });
+        }
+        return;
+      }
+      // 'update' carries full decided object — Scanner must NOT take status/score/zone from it.
+      // Only extract price, or WS will overwrite hybrid TESTING* / engine proposal.
+      if (msg.type === 'update') {
+        const symbol = msg.symbol;
+        const price = Number(msg.price ?? msg.currentPrice);
+        if (symbol && Number.isFinite(price)) {
+          liveListeners.forEach(fn => { try { fn({ type: 'price', symbol, price, priceSource: msg.priceSource || null, time: Date.now() }); } catch {} });
+        }
+        // If update is a real Gemini CONFIRMED, also forward as alert for history
+        if ((msg.validatedStatus === 'CONFIRMED' || msg.status === 'CONFIRMED') && msg.engine?.entry && !msg.engine?.isGeminiPending) {
+          liveListeners.forEach(fn => { try { fn({ ...msg.engine, type: 'alert', validatedStatus: 'CONFIRMED' }); } catch {} });
         }
       }
     } catch {}
