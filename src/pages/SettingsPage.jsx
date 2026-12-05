@@ -15,8 +15,10 @@ const DEFAULTS = {
   mode: 'GOD', rulesFrozen: true, frozenAt: null,
   geminiEnabled: true,
   alertsEnabled: true,
-  alertOnTesting: false, alertOnConfirmed: true, alertOnInvalidated: false,
-  alertTelegram: true, // ALWAYS ON — no toggle in UI
+  alertOnTesting: true, // USER WANTS TESTING — default ON
+  alertOnConfirmed: true,
+  alertOnInvalidated: true, // also ON — you want to know when a setup dies
+  alertTelegram: true,
   telegramBotToken: '', telegramChatId: '',
   frozenRules: { minRR: 2.0, minScore: 15, requireSweep: true, requireDisplacement: true, requireHTFAlignment: true, requireFreshZone: true },
 };
@@ -36,11 +38,12 @@ export default function SettingsPage() {
       const local = loadLocal() || {};
       const merged = {
         ...DEFAULTS, ...local, ...data,
-        alertTelegram: true, // INTEGRATED: Always on — ignore old saved false
+        alertTelegram: true,
         telegramBotToken: local.telegramBotToken || data.telegramBotToken || '',
         telegramChatId: local.telegramChatId || data.telegramChatId || '',
         symbols: data.symbols?.length ? data.symbols : (local.symbols || DEFAULTS.symbols),
         alertsEnabled: data.alertsEnabled ?? local.alertsEnabled ?? DEFAULTS.alertsEnabled,
+        // ALLOW ALL: respect backend/local, never force TESTING off
         alertOnTesting: data.alertOnTesting ?? local.alertOnTesting ?? DEFAULTS.alertOnTesting,
         alertOnConfirmed: data.alertOnConfirmed ?? local.alertOnConfirmed ?? DEFAULTS.alertOnConfirmed,
         alertOnInvalidated: data.alertOnInvalidated ?? local.alertOnInvalidated ?? DEFAULTS.alertOnInvalidated,
@@ -56,8 +59,8 @@ export default function SettingsPage() {
   }, []);
 
   const update = (patch) => {
-    // INTEGRATED: Block turning Telegram off from anywhere
     if (patch.alertTelegram === false) patch = { ...patch, alertTelegram: true };
+    // ALLOW ALL: do NOT force alertOnTesting false here
     setS(prev => {
       const next = { ...prev, ...patch, alertTelegram: true };
       try { localStorage.setItem(LS_KEY, JSON.stringify(next)); } catch {}
@@ -76,7 +79,6 @@ export default function SettingsPage() {
     if (s.minRR < 1 || s.minRR > 5) return setError('Min R:R must be 1-5');
     if (s.maxTradesPerDay < 1 || s.maxTradesPerDay > 10) return setError('Max Trades/Day must be 1-10');
     if (!s.symbols?.length) return setError('Pick at least 1 symbol');
-    // INTEGRATED: No alertTelegram check — Telegram is always on, only master matters
     if (s.alertsEnabled && (!s.telegramBotToken || !s.telegramChatId)) return setError('Alerts are ON — paste Bot Token + Chat ID first, or turn Alerts Enabled off.');
     try {
       const payload = { ...s, alertTelegram: true };
@@ -159,14 +161,14 @@ export default function SettingsPage() {
 
       <Field label="Gemini AI" help="Gemini 3.5 Flash Lite interprets engine output. Turn off for engine-only mode."><Toggle checked={s.geminiEnabled} onChange={v => update({ geminiEnabled: v })} /></Field>
 
-      <Field label="Alerts — You Control Them" help="Master switch first. Telegram is ALWAYS ON. Then pick which statuses ping you. TESTING can be noisy — leave it off if you only want real signals.">
+      <Field label="Alerts — You Control Them" help="Master switch first. Telegram is ALWAYS ON. Then pick which statuses ping you. TESTING = heads-up, do NOT enter yet. CONFIRMED = enter. INVALIDATED = do not enter.">
         <div className="space-y-1 text-[13px]">
           <div className="flex items-center justify-between gap-3 py-2"><div><p className="font-medium">Alerts Enabled</p><p className="text-[11px] text-[#6B655A]">Master switch — off = no alerts at all</p></div><Toggle checked={!!s.alertsEnabled} onChange={v => update({ alertsEnabled: v })} /></div>
           <div className="flex items-center justify-between gap-3 py-2"><div><p className="font-medium">Telegram Alerts</p><p className="text-[11px] text-[#6B655A]">Always on — if Alerts Enabled is ON, Telegram sends</p></div><span className="px-3 py-1 text-[11px] font-semibold rounded-full bg-[#5A7A5A]/10 text-[#5A7A5A] border border-[#5A7A5A]/20 whitespace-nowrap">● ALWAYS ON</span></div>
           <div className="border-t border-[#E8E0D3] mt-2 pt-2">
-            {alertRow('CONFIRMED', 'Real A+ signal — entry / SL / TP ready', 'alertOnConfirmed')}
-            {alertRow('TESTING', 'Almost there — waiting for alignment / zone / sweep', 'alertOnTesting')}
-            {alertRow('INVALIDATED', 'Signal killed — HTF SR blocked it / RR too low / zone used', 'alertOnInvalidated')}
+            {alertRow('CONFIRMED', 'Real A+ signal — entry / SL / TP ready — ENTER', 'alertOnConfirmed')}
+            {alertRow('TESTING', 'Almost there — waiting for alignment / zone / sweep — DO NOT ENTER YET, just watch', 'alertOnTesting')}
+            {alertRow('INVALIDATED', 'Signal killed — HTF SR blocked it / RR too low / zone used — DO NOT ENTER', 'alertOnInvalidated')}
           </div>
           {!s.alertsEnabled && <p className="text-[11px] text-[#8E3B3B]">Alerts are OFF — you will not get TESTING / CONFIRMED / INVALIDATED.</p>}
           {s.alertsEnabled && !s.alertOnConfirmed && !s.alertOnTesting && !s.alertOnInvalidated && <p className="text-[11px] text-[#8E3B3B]">All 3 statuses are OFF — turn at least one on or you get nothing.</p>}
@@ -186,7 +188,7 @@ export default function SettingsPage() {
       </Field>
 
       <button onClick={save} className="bg-[#1A1815] text-white px-6 py-2.5 rounded-full text-[13px] font-semibold">{saved ? 'Saved!' : 'Save Settings'}</button>
-      <p className="text-[11px] text-[#A8A094]">Saved to LocalStorage (smc-settings-v1) + backend/data/settings.json. Engine reads backend live. Backend wins on load.</p>
+      <p className="text-[11px] text-[#A8A094]">Saved to LocalStorage (smc-settings-v1) + backend. Engine reads backend live. Backend wins on load.</p>
     </div>
   );
 }
