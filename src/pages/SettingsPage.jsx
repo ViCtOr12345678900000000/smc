@@ -1,19 +1,21 @@
 import { useEffect, useState } from 'react';
 import { fetchSettings, saveSettings } from '../lib/api';
 
-const ALLOWED_SYMBOLS = ['XAUUSD', 'BTCUSD', 'ETHUSD', 'EURUSD', 'GBPUSD', 'USDJPY'];
+const ALLOWED_SYMBOLS = ['XAUUSD', 'XAGUSD', 'BTCUSD', 'ETHUSD', 'EURUSD', 'GBPUSD', 'AUDUSD', 'USDJPY'];
 const inputCls = "bg-[#FBF9F6] border border-[#EDE6D6] rounded-full px-4 py-2.5 text-[13px] outline-none focus:bg-white focus:border-[#C9A227] focus:ring-2 focus:ring-[#C9A227]/15 disabled:opacity-50 w-full transition text-[#1A1815] placeholder:text-zinc-400";
 const LS_KEY = 'smc-settings-v1';
 const API = import.meta.env.VITE_API_URL || 'http://localhost:3001';
 const DEFAULTS = {
-  symbols: [...ALLOWED_SYMBOLS],
+  symbols: [...ALLOWED_SYMBOLS].slice(0, 6),
   minRR: 2.0, minScore: 15,
   requireDisplacement: true, requireSweep: true, requireHTFAlignment: true, requireFreshZone: true, requireHTFZone: true,
   blockAsiaUnlessAPlus: true, blockNewsMinutes: 30,
   maxTradesPerDay: 2, maxTradesPerZone: 1,
-  mode: 'GOD', rulesFrozen: true, frozenAt: null,
+  mode: 'GOD', rulesFrozen: true, frozenAt: null, unfrozenAt: null,
   geminiEnabled: true,
-  alertsEnabled: true, alertOnTesting: true, alertOnConfirmed: true, alertOnInvalidated: true, alertTelegram: true,
+  // FIXED: TESTING defaults to OFF for Telegram — bell only. TESTING flips constantly,
+  // ON = 20-30 pings/day, you ignore Telegram, miss the 1 real CONFIRMED.
+  alertsEnabled: true, alertOnTesting: false, alertOnConfirmed: true, alertOnInvalidated: true, alertOnPending: true, alertTelegram: true,
   telegramBotToken: '', telegramChatId: '', telegramChannelId: '',
   frozenRules: { minRR: 2.0, minScore: 15, requireSweep: true, requireDisplacement: true, requireHTFAlignment: true, requireFreshZone: true },
 };
@@ -36,9 +38,14 @@ export default function SettingsPage() {
         telegramChannelId: local.telegramChannelId || data.telegramChannelId || data.channelId || '',
         symbols: data.symbols?.length ? data.symbols : (local.symbols || DEFAULTS.symbols),
         alertsEnabled: data.alertsEnabled ?? local.alertsEnabled ?? DEFAULTS.alertsEnabled,
+        // NEW: PENDING toggle, TESTING defaults to false (bell only) if backend/local never set it
         alertOnTesting: data.alertOnTesting ?? local.alertOnTesting ?? DEFAULTS.alertOnTesting,
         alertOnConfirmed: data.alertOnConfirmed ?? local.alertOnConfirmed ?? DEFAULTS.alertOnConfirmed,
         alertOnInvalidated: data.alertOnInvalidated ?? local.alertOnInvalidated ?? DEFAULTS.alertOnInvalidated,
+        alertOnPending: data.alertOnPending ?? local.alertOnPending ?? DEFAULTS.alertOnPending,
+        blockAsiaUnlessAPlus: data.blockAsiaUnlessAPlus ?? local.blockAsiaUnlessAPlus ?? DEFAULTS.blockAsiaUnlessAPlus,
+        blockNewsMinutes: data.blockNewsMinutes ?? local.blockNewsMinutes ?? DEFAULTS.blockNewsMinutes,
+        maxTradesPerZone: data.maxTradesPerZone ?? local.maxTradesPerZone ?? DEFAULTS.maxTradesPerZone,
       };
       if (merged.rulesFrozen) { merged.minScore = 15; merged.minRR = 2.0; merged.maxTradesPerDay = 2; merged.requireSweep = true; merged.requireDisplacement = true; merged.requireHTFAlignment = true; merged.requireFreshZone = true; }
       setS(merged); localStorage.setItem(LS_KEY, JSON.stringify(merged));
@@ -49,11 +56,19 @@ export default function SettingsPage() {
     setS(prev => { const next = { ...prev, ...patch, alertTelegram: true }; try { localStorage.setItem(LS_KEY, JSON.stringify(next)); } catch {} return next; });
   };
   const toggleSymbol = (sym) => { const has = s.symbols.includes(sym); update({ symbols: has ? s.symbols.filter(x => x !== sym) : [...s.symbols, sym] }); };
+  // NEW: Freeze actually locks — unfreeze requires explicit confirm + stamps unfrozenAt, so a
+  // corrupted 100-trade test leaves a trace instead of silently changing mid-test.
+  const unfreezeRules = () => {
+    if (!confirm('Unfreezing voids the 100-trade test. Your frozen results will no longer be valid. Continue?')) return;
+    update({ rulesFrozen: false, unfrozenAt: new Date().toISOString() });
+  };
   const save = async () => {
     setError('');
     if (s.minScore < 0 || s.minScore > 20) return setError('Min Score must be 0-20');
     if (s.minRR < 1 || s.minRR > 5) return setError('Min R:R must be 1-5');
     if (s.maxTradesPerDay < 1 || s.maxTradesPerDay > 10) return setError('Max Trades/Day must be 1-10');
+    if (s.maxTradesPerZone < 1 || s.maxTradesPerZone > 5) return setError('Max Trades/Zone must be 1-5');
+    if (s.blockNewsMinutes < 0 || s.blockNewsMinutes > 120) return setError('Block News must be 0-120 minutes');
     if (!s.symbols?.length) return setError('Pick at least 1 symbol');
     if (s.alertsEnabled && (!s.telegramBotToken || !s.telegramChatId)) return setError('Alerts are ON — paste Bot Token + Chat ID first, or turn Alerts Enabled off.');
     try {
@@ -121,12 +136,21 @@ export default function SettingsPage() {
           <label className="flex items-center gap-2.5 cursor-pointer"><input type="checkbox" className="accent-[#C9A227] w-4 h-4" checked={s.requireHTFAlignment} disabled={s.rulesFrozen} onChange={e => update({ requireHTFAlignment: e.target.checked })} /> Require 4H Alignment</label>
           <label className="flex items-center gap-2.5 cursor-pointer"><input type="checkbox" className="accent-[#C9A227] w-4 h-4" checked={s.requireFreshZone} disabled={s.rulesFrozen} onChange={e => update({ requireFreshZone: e.target.checked })} /> Require Fresh Zone (no mitigated OB)</label>
           <label className="flex items-center gap-2.5">Max Trades / Day <input type="number" min="1" max="10" value={s.maxTradesPerDay} disabled={s.rulesFrozen} onChange={e => update({ maxTradesPerDay: +e.target.value })} className="w-[64px] bg-[#FBF9F6] border border-[#EDE6D6] rounded-full px-3 py-1.5 ml-2 disabled:opacity-50 outline-none focus:border-[#C9A227]" /></label>
+          <label className="flex items-center gap-2.5">Max Trades / Zone <input type="number" min="1" max="5" value={s.maxTradesPerZone} disabled={s.rulesFrozen} onChange={e => update({ maxTradesPerZone: +e.target.value })} className="w-[64px] bg-[#FBF9F6] border border-[#EDE6D6] rounded-full px-3 py-1.5 ml-2 disabled:opacity-50 outline-none focus:border-[#C9A227]" /></label>
+          <label className="flex items-center gap-2.5 cursor-pointer"><input type="checkbox" className="accent-[#C9A227] w-4 h-4" checked={s.blockAsiaUnlessAPlus} disabled={s.rulesFrozen} onChange={e => update({ blockAsiaUnlessAPlus: e.target.checked })} /> Block Asia session unless A+ (Score 18+)</label>
+          <label className="flex items-center gap-2.5">Block News <input type="number" min="0" max="120" value={s.blockNewsMinutes} disabled={s.rulesFrozen} onChange={e => update({ blockNewsMinutes: +e.target.value })} className="w-[64px] bg-[#FBF9F6] border border-[#EDE6D6] rounded-full px-3 py-1.5 ml-2 disabled:opacity-50 outline-none focus:border-[#C9A227]" /> min before / after news</label>
         </div>
       </Field>
       <Field label="100-Trade Frozen Test — GOD MODE" help="Freeze rules for 100 trades. Do NOT change algorithm mid-test." accent="bg-gradient-to-r from-violet-400 to-sky-400">
         <div className="space-y-3 text-[13px]">
           <div className="flex items-center gap-3 flex-wrap"><span className="font-medium">Mode:</span><select value={s.mode} onChange={e => update({ mode: e.target.value })} disabled={s.rulesFrozen} className="bg-[#FBF9F6] border border-[#EDE6D6] rounded-full px-3.5 py-2 text-[13px] outline-none focus:border-[#C9A227]"><option value="GOD">GOD — A+ Only</option><option value="PAPER">PAPER — Demo / Frozen Test</option><option value="LIVE">LIVE — Real</option></select></div>
-          <div className="flex items-center gap-2.5"><input type="checkbox" className="accent-[#C9A227] w-4 h-4" checked={s.rulesFrozen} onChange={e => update({ rulesFrozen: e.target.checked, frozenAt: e.target.checked ? new Date().toISOString() : null })} /><span>{s.rulesFrozen ? `Rules FROZEN at ${s.frozenAt ? new Date(s.frozenAt).toLocaleString() : ''}` : 'Freeze Rules for 100-Trade Test'}</span></div>
+          <div className="flex items-center gap-2.5 flex-wrap">
+            <input type="checkbox" className="accent-[#C9A227] w-4 h-4" checked={s.rulesFrozen} disabled={s.rulesFrozen} onChange={e => update({ rulesFrozen: e.target.checked, frozenAt: e.target.checked ? new Date().toISOString() : null })} />
+            <span>{s.rulesFrozen ? `Rules FROZEN at ${s.frozenAt ? new Date(s.frozenAt).toLocaleString() : ''}` : 'Freeze Rules for 100-Trade Test'}</span>
+            {s.rulesFrozen && <button onClick={unfreezeRules} className="px-3.5 py-1.5 bg-rose-50 text-rose-700 border border-rose-200 rounded-full text-[11px] font-bold">Unfreeze — voids test</button>}
+          </div>
+          {s.unfrozenAt && <p className="text-[11.5px] text-rose-600 font-medium">⚠️ Last unfrozen at {new Date(s.unfrozenAt).toLocaleString()} — any test that crossed that time is void.</p>}
+          {s.rulesFrozen && <p className="text-[11.5px] text-zinc-500">Frozen = Min Score 15 • Min RR 2.0 • Max 2/day • Sweep + Displacement + HTF + Fresh Zone required. To change anything, unfreeze first (voids test).</p>}
         </div>
       </Field>
       <Field label="Gemini AI" help="Gemini 3.5 Flash Lite interprets engine output." accent="bg-gradient-to-r from-violet-400 to-violet-300">
@@ -138,12 +162,13 @@ export default function SettingsPage() {
           <div className="flex items-center justify-between gap-3 py-2.5"><div><p className="font-semibold">Telegram Alerts</p><p className="text-[11.5px] text-zinc-500">Always on — if Alerts Enabled is ON, Telegram sends</p></div><span className="px-3 py-1.5 text-[11px] font-bold rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 whitespace-nowrap">● ALWAYS ON</span></div>
           <div className="border-t border-[#F3EEE2] mt-2 pt-2">
             {alertRow('CONFIRMED', 'Real A+ signal — entry / SL / TP ready — ENTER', 'alertOnConfirmed')}
-            {alertRow('TESTING', 'Almost there — waiting for alignment / zone / sweep — DO NOT ENTER YET, just watch', 'alertOnTesting')}
+            {alertRow('PENDING', 'Wick touched SL/TP — waiting for candle close — WATCH, do not close yet', 'alertOnPending')}
+            {alertRow('TESTING', 'Almost there — waiting for alignment / zone / sweep — DO NOT ENTER YET, just watch (bell only, not Telegram)', 'alertOnTesting')}
             {alertRow('INVALIDATED', 'Signal killed — HTF SR blocked it / RR too low / zone used — DO NOT ENTER', 'alertOnInvalidated')}
           </div>
-          {!s.alertsEnabled && <p className="text-[11.5px] text-rose-600 font-medium">Alerts are OFF — you will not get TESTING / CONFIRMED / INVALIDATED.</p>}
-          {s.alertsEnabled && !s.alertOnConfirmed && !s.alertOnTesting && !s.alertOnInvalidated && <p className="text-[11.5px] text-rose-600 font-medium">All 3 statuses are OFF — turn at least one on or you get nothing.</p>}
-          {s.alertsEnabled && (s.alertOnTesting || s.alertOnConfirmed || s.alertOnInvalidated) && <p className="text-[11.5px] text-emerald-600 font-medium">Active: {[s.alertOnTesting && 'TESTING', s.alertOnConfirmed && 'CONFIRMED', s.alertOnInvalidated && 'INVALIDATED'].filter(Boolean).join(' • ')}</p>}
+          {!s.alertsEnabled && <p className="text-[11.5px] text-rose-600 font-medium">Alerts are OFF — you will not get TESTING / CONFIRMED / PENDING / INVALIDATED.</p>}
+          {s.alertsEnabled && !s.alertOnConfirmed && !s.alertOnTesting && !s.alertOnInvalidated && !s.alertOnPending && <p className="text-[11.5px] text-rose-600 font-medium">All 4 statuses are OFF — turn at least one on or you get nothing.</p>}
+          {s.alertsEnabled && (s.alertOnTesting || s.alertOnConfirmed || s.alertOnInvalidated || s.alertOnPending) && <p className="text-[11.5px] text-emerald-600 font-medium">Active: {[s.alertOnTesting && 'TESTING', s.alertOnConfirmed && 'CONFIRMED', s.alertOnPending && 'PENDING', s.alertOnInvalidated && 'INVALIDATED'].filter(Boolean).join(' • ')}</p>}
         </div>
       </Field>
       <Field label="Telegram" help="1. @BotFather → /newbot → copy token. 2. @userinfobot → copy Chat ID. 3. Open your bot and press START. 4. Paste below → Save → Test." accent="bg-gradient-to-r from-sky-400 to-[#C9A227]">

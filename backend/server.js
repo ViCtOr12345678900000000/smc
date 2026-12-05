@@ -107,6 +107,12 @@ async function sendTelegramGuarded(decided, livePrice, brokerPrice) {
     console.log(`[Telegram] BLOCKED half-signal ${decided.symbol} CONFIRMED but entry/sl/tp1 missing — not sending`);
     return null;
   }
+  // NEW: respect Settings — Alerts OFF or CONFIRMED OFF = no Telegram, ever
+  try {
+    const settings = await getSettings();
+    if (!settings.alertsEnabled) { console.log(`[Telegram] BLOCKED ${decided.symbol} — alertsEnabled OFF`); return null; }
+    if (settings.alertOnConfirmed === false) { console.log(`[Telegram] BLOCKED ${decided.symbol} — alertOnConfirmed OFF`); return null; }
+  } catch {}
   const key = alertKeyFor(normalizeSymbol(decided.symbol), st, decided.entry, decided.sl);
   const last = lastTelegramAt.get(key) || 0;
   if (Date.now() - last < ALERT_COOLDOWN_MS) {
@@ -130,11 +136,29 @@ async function handleStatusChange(decided, livePrice, brokerPrice) {
   }
   const finalStatus = decided.validatedStatus || decided.status;
 
+  // NEW: read Settings once — all 4 toggles + master switch respected here
+  let settings = null;
+  try { settings = await getSettings(); } catch {}
+  const alertsEnabled = settings ? settings.alertsEnabled !== false : true;
+  const allowedForStatus = (st) => {
+    if (!alertsEnabled) return false;
+    if (!settings) return true;
+    if (st === 'CONFIRMED') return settings.alertOnConfirmed !== false;
+    if (st === 'INVALIDATED') return settings.alertOnInvalidated !== false;
+    if (st === 'TESTING') return settings.alertOnTesting === true; // TESTING defaults OFF — bell only unless you opt in
+    if (String(st).startsWith('PENDING_')) return settings.alertOnPending !== false;
+    return true;
+  };
+
   // ===== NEW: PENDING_* — wick touched SL/TP, candle hasn't closed yet =====
   // Still tracking, not dead. Bell only. Do NOT overwrite lastStatus (CONFIRMED
   // must survive), do NOT Telegram, do NOT save as trade, do NOT cooldown-block.
   const isPending = String(finalStatus || '').toUpperCase().startsWith('PENDING_');
   if (isPending) {
+    if (!allowedForStatus(finalStatus)) {
+      console.log(`[Alert] PENDING ${sym} ${finalStatus} dropped — alertOnPending OFF / alerts OFF`);
+      return null;
+    }
     const pendingAlert = {
       ...decided,
       type: 'alert',
@@ -176,6 +200,14 @@ async function handleStatusChange(decided, livePrice, brokerPrice) {
   const last = lastAlertAt.get(key) || 0;
   if (Date.now() - last < ALERT_COOLDOWN_MS && oldStatus) return null;
   lastAlertAt.set(key, Date.now());
+
+  // NEW: status toggle OFF = update lastStatus (so it doesn't re-fire), but no bell / no Telegram / no history
+  if (!allowedForStatus(finalStatus)) {
+    console.log(`[Alert] ${sym} ${finalStatus} dropped — toggle OFF / alerts OFF, lastStatus updated only`);
+    lastStatus.set(sym, { status: finalStatus, entry: decided.entry ?? null, sl: decided.sl ?? null, at: Date.now() });
+    persistAlerts();
+    return null;
+  }
 
   const alert = {
     ...decided,
