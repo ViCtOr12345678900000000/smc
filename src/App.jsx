@@ -56,23 +56,6 @@ function signalSide(s) {
   if (v.includes('sell') || v.includes('bear') || v.includes('short') || v.includes('down')) return 'SHORT';
   return 'SHORT';
 }
-function PassedMissing({ d, compact = false }) {
-  const passed = d?.passedConditions || [];
-  const missing = d?.missingConditions || [];
-  if (!passed.length && !missing.length) return null;
-  return (
-    <div className={`grid sm:grid-cols-2 gap-3 text-left ${compact ? 'mt-3' : 'mt-4'}`}>
-      <div className="bg-emerald-50/70 border border-emerald-200 rounded-2xl p-4">
-        <p className="text-[11px] uppercase tracking-[0.14em] text-emerald-700 font-bold">✓ Passed — {passed.length}</p>
-        {passed.length ? <ul className="mt-2 space-y-1.5 text-[12.5px] leading-relaxed text-zinc-700">{passed.map((m, i) => <li key={i} className="flex gap-2"><span className="text-emerald-600 font-bold">✓</span><span>{m}</span></li>)}</ul> : <p className="text-[12px] text-zinc-500 mt-2">Nothing passed yet.</p>}
-      </div>
-      <div className="bg-rose-50/70 border border-rose-200 rounded-2xl p-4">
-        <p className="text-[11px] uppercase tracking-[0.14em] text-rose-700 font-bold">✕ Missing — {missing.length}</p>
-        {missing.length ? <ul className="mt-2 space-y-1.5 text-[12.5px] leading-relaxed text-zinc-700">{missing.map((m, i) => <li key={i} className="flex gap-2"><span className="text-rose-600 font-bold">✕</span><span>{m}</span></li>)}</ul> : <p className="text-[12px] text-emerald-700 mt-2 font-semibold">All checks passed — should be CONFIRMED next scan.</p>}
-      </div>
-    </div>
-  );
-}
 function SignalCard({ s, onOpen }) {
   const isLong = signalSide(s) === 'LONG';
   const st = String(s.validatedStatus || s.status || '').toUpperCase();
@@ -93,7 +76,6 @@ function SignalCard({ s, onOpen }) {
         ))}
       </div>
       <p className="text-[13.5px] text-zinc-600 mt-4 leading-relaxed line-clamp-2">{s.aiExplanation || s.explanation}</p>
-      {(s.passedConditions?.length || s.missingConditions?.length) ? <div onClick={(e) => e.stopPropagation()} className="cursor-default"><PassedMissing d={s} compact /></div> : null}
     </button>
   );
 }
@@ -127,7 +109,7 @@ export default function App() {
   const signals = signalsTab === 'LIVE' ? signalsLive : signalsTab === 'PREVIOUSLY_INVALIDATED' ? signalsInv : signalsPrev;
   const cachedForSelected = allSignals.find(s => s.symbol === selected.symbol);
   const isEngineFallback = !!data && !data.geminiMTF && !data.geminiSR?.length && !data.geminiSMC?.length;
-  const liveData = (isEngineFallback && cachedForSelected) ? { ...data, geminiMTF: cachedForSelected.geminiMTF ?? cachedForSelected.mtf ?? data.geminiMTF, geminiSR: cachedForSelected.geminiSR ?? cachedForSelected.supportResistance ?? cachedForSelected.levels ?? data.geminiSR, geminiSMC: cachedForSelected.geminiSMC ?? cachedForSelected.smc ?? data.geminiSMC, score20: cachedForSelected.score20 ?? data.score20, score: cachedForSelected.score ?? data.score, scoreBreakdown: cachedForSelected.scoreBreakdown ?? data.scoreBreakdown, aiExplanation: cachedForSelected.aiExplanation ?? cachedForSelected.explanation ?? data.aiExplanation, reasoningFor: cachedForSelected.reasoningFor ?? data.reasoningFor, reasoningAgainst: cachedForSelected.reasoningAgainst ?? data.reasoningAgainst, finalDecision: cachedForSelected.finalDecision ?? data.finalDecision, entryModel: cachedForSelected.entryModel ?? data.entryModel, passedConditions: cachedForSelected.passedConditions ?? data.passedConditions, missingConditions: cachedForSelected.missingConditions ?? data.missingConditions, source: 'cached-gemini (live at quota)' } : data;
+  const liveData = (isEngineFallback && cachedForSelected) ? { ...data, geminiMTF: cachedForSelected.geminiMTF ?? cachedForSelected.mtf ?? data.geminiMTF, geminiSR: cachedForSelected.geminiSR ?? cachedForSelected.supportResistance ?? cachedForSelected.levels ?? data.geminiSR, geminiSMC: cachedForSelected.geminiSMC ?? cachedForSelected.smc ?? data.geminiSMC, score20: cachedForSelected.score20 ?? data.score20, score: cachedForSelected.score ?? data.score, scoreBreakdown: cachedForSelected.scoreBreakdown ?? data.scoreBreakdown, aiExplanation: cachedForSelected.aiExplanation ?? cachedForSelected.explanation ?? data.aiExplanation, reasoningFor: cachedForSelected.reasoningFor ?? data.reasoningFor, reasoningAgainst: cachedForSelected.reasoningAgainst ?? data.reasoningAgainst, finalDecision: cachedForSelected.finalDecision ?? data.finalDecision, entryModel: cachedForSelected.entryModel ?? data.entryModel, missingConditions: cachedForSelected.missingConditions ?? data.missingConditions, source: 'cached-gemini (live at quota)' } : data;
   const isLegit = liveData?.status === 'CONFIRMED' || liveData?.status === 'TESTING';
   const mtfData = liveData?.geminiMTF || liveData?.mtf || null;
   const isGeminiMTF = !!liveData?.geminiMTF;
@@ -325,8 +307,7 @@ export default function App() {
               <div className="grid lg:grid-cols-[1fr_380px] gap-4">
                 <div className="space-y-3 min-w-0">
                   {liveData && <QualityScore result={liveData} />}
-                  {showTesting && (<><div className="bg-[#FEF9E7] border border-[#F3D97A]/60 rounded-[20px] p-4 text-[12px] text-[#8A6D1B] font-medium">Engine proposal — awaiting Gemini. Status: {liveData.status} • Score: {scoreLabel(liveData)} • {liveData.alertReason || ''}</div><div className="bg-white border border-[#EDE6D6] rounded-[24px] p-5 shadow-sm"><PassedMissing d={liveData} /></div></>)}
-                  {!showTesting && liveData && (liveData.passedConditions?.length || liveData.missingConditions?.length) ? (<div className="bg-white border border-[#EDE6D6] rounded-[24px] p-5 shadow-sm"><PassedMissing d={liveData} /></div>) : null}
+                  {showTesting && (<div className="bg-[#FEF9E7] border border-[#F3D97A]/60 rounded-[20px] p-4 text-[12px] text-[#8A6D1B] font-medium">Engine proposal — awaiting Gemini. Status: {liveData.status} • Score: {scoreLabel(liveData)} • {liveData.alertReason || ''}</div>)}
                 </div>
                 <div className="bg-white border border-[#EDE6D6] rounded-[24px] p-5 h-fit shadow-sm"><h3 className="font-bold text-[15px] tracking-tight">SMC Breakdown — {selected.symbol} {isGeminiSMC && <span className="text-[11px] text-violet-600 font-bold">• Gemini Vision</span>}</h3>
                   {isGeminiSMC ? smcData.map(group => (
@@ -346,9 +327,7 @@ export default function App() {
               {!signals.length ? (
                 <div className="bg-white border border-[#EDE6D6] rounded-[24px] p-8 text-center shadow-sm">
                   <p className="font-bold text-[16px] tracking-tight">{signalsTab === 'PREVIOUSLY_CONFIRMED' ? 'No Previously Confirmed right now.' : signalsTab === 'LIVE' ? 'No Live setups right now.' : 'No Previously Invalidated yet.'}</p>
-                  <p className="text-[12px] text-zinc-500 mt-2 leading-relaxed">{liveData?.reason || 'Gemini scans the chart image + candles every cycle. Engine is hints only — it cannot CONFIRM.'}</p>
-                  <div className="max-w-[560px] mx-auto"><PassedMissing d={liveData} /></div>
-                  <p className="text-[11px] text-zinc-400 mt-3 tabular">Status: {liveData?.status} • Score: {scoreLabel(liveData)} • Decision: {liveData?.finalDecision || '—'} • Source: {liveData?.source || '—'}</p>
+                  <p className="text-[12px] text-zinc-500 mt-2 leading-relaxed">Gemini scans the chart image + candles every cycle. Engine is hints only — it cannot CONFIRM.</p>
                 </div>
               ) : <div className="space-y-3">{signals.map(s => <SignalCard key={`${s.symbol}-${s.entry}`} s={s} onOpen={setOpenSignal} />)}</div>}
             </>
@@ -373,7 +352,6 @@ export default function App() {
             <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-3 break-words">
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-[12px]">{[['Entry', fmt(openSignal.symbol, openSignal.entry)], ['SL', fmt(openSignal.symbol, openSignal.sl)], ['TP1 / TP2', `${fmt(openSignal.symbol, openSignal.tp1)} / ${fmt(openSignal.symbol, openSignal.tp2)}`], ['R:R • Score', `${openSignal.rr}R • ${scoreLabel(openSignal)}`]].map(([l, v]) => <div key={l} className="bg-[#FBF9F6] border border-[#EDE6D6] rounded-2xl px-3 py-3"><p className="text-zinc-400 text-[11px] uppercase tracking-wider font-bold">{l}</p><p className="font-mono font-bold tabular text-[#1A1815] mt-1">{v}</p></div>)}</div>
               <p className="text-[13px] leading-relaxed whitespace-pre-wrap break-words text-zinc-700">{openSignal.aiExplanation || openSignal.explanation}</p>
-              <PassedMissing d={openSignal} />
               {openSignal.reasoningFor && <p className="text-[12px] text-emerald-700"><b>For:</b> <span className="text-zinc-600">{openSignal.reasoningFor}</span></p>}
               {openSignal.reasoningAgainst && <p className="text-[12px] text-rose-700"><b>Against:</b> <span className="text-zinc-600">{openSignal.reasoningAgainst}</span></p>}
               {openSignal.invalidation && <p className="text-[12px] text-zinc-500"><b>Invalidation:</b> {openSignal.invalidation}</p>}
