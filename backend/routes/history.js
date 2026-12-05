@@ -33,14 +33,12 @@ router.get('/', async (req, res) => {
   const filtered = symbol ? trades.filter(t => t.symbol === symbol) : trades;
   res.json({ trades: filtered, data: filtered, stats: calcStats(filtered), count: filtered.length, source: 'memory' });
 });
-
 router.get('/stats', async (req, res) => {
   try {
     const stats = await getStats();
     res.json({ data: stats, stats });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
-
 router.get('/today/:symbol', async (req, res) => {
   try {
     const list = (await getTradesToday(normalizeSymbol(req.params.symbol))).map(normalizeTrade);
@@ -52,6 +50,11 @@ router.post('/', async (req, res) => {
   try {
     const t = req.body;
     if (!t?.symbol || t?.entry == null) return res.status(400).json({ error: 'symbol + entry required' });
+    // HYBRID: Manual POST is for Telegram restore / sample only.
+    // Block engine TESTING* / pending from becoming a history trade via API.
+    if (t.isGeminiPending || t.geminiError || (t.validatedStatus && t.validatedStatus !== 'CONFIRMED' && t.status !== 'CONFIRMED' && !t.isSample)) {
+      return res.status(400).json({ error: 'Only Gemini CONFIRMED can be saved to history. Engine TESTING* / pending blocked.' });
+    }
     const saved = await addTrade({
       ...t,
       id: t.id || `${t.symbol}-${t.entry}-${Date.now()}`,
@@ -60,6 +63,7 @@ router.post('/', async (req, res) => {
       timestamp: t.timestamp || new Date().toISOString(),
       source: t.source || 'manual-telegram-restore',
     }, { force: true });
+    if (!saved) return res.status(400).json({ error: 'Blocked: not Gemini CONFIRMED' });
     res.json({ ok: true, trade: normalizeTrade(saved) });
   } catch (e) {
     console.error('Manual add trade:', e.message);
@@ -77,7 +81,6 @@ router.post('/:id/be', async (req, res) => {
 router.post('/:id/cancel', async (req, res) => {
   res.json(await updateTradeResult(req.params.id, 'CANCELLED', null, 0) || { error: 'not found' });
 });
-// PATCH alias for frontend that uses PATCH /:id
 router.patch('/:id', async (req, res) => {
   const { result, exitPrice, pnlR, moveSLToBE } = req.body || {};
   res.json(await updateTradeResult(req.params.id, result, exitPrice, pnlR, { moveSLToBE }) || { error: 'not found' });
