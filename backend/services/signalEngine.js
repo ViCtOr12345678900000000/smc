@@ -52,6 +52,68 @@ function parseSMC(geminiSMC) {
   return byTitle;
 }
 
+// ===== ONLY ADDITION 1: helper to build passedConditions from what Gemini already returned =====
+// Gemini already returns geminiSMC [{title, items: [{label, ok}]}] + missingConditions.
+// Passed = every SMC item with ok:true + any known check NOT in missing.
+// No new Gemini call, no prompt change.
+function buildPassedConditions(ai, missingConditions) {
+  const passed = [];
+  const missingText = (missingConditions || []).map(m => String(m).toLowerCase()).join(' | ');
+  const pushUnique = (label) => {
+    if (!label) return;
+    const clean = String(label).trim();
+    if (!clean) return;
+    if (!passed.some(p => p.toLowerCase() === clean.toLowerCase())) passed.push(clean);
+  };
+  // 1) From Gemini SMC checklist — most accurate source, Gemini already decided ok:true/false
+  if (Array.isArray(ai?.geminiSMC)) {
+    for (const group of ai.geminiSMC) {
+      for (const item of (group?.items || [])) {
+        if (item?.ok && item?.label) pushUnique(item.label);
+      }
+    }
+  }
+  // 2) From known CONFIRMED checks — if it's NOT in missing, it passed
+  const KNOWN_CHECKS = [
+    'HTF bias aligned',
+    'Zone tapped / respected',
+    'Sweep of liquidity',
+    'Confirmed displacement candle on 30m',
+    'Volume expansion above average',
+    'LTF structural break (BOS)',
+    'Order block / FVG respected',
+    'No HTF SR blocking TP',
+  ];
+  for (const check of KNOWN_CHECKS) {
+    const key = check.toLowerCase().slice(0, 18);
+    const isMissing = missingText.includes(key) || missingText.includes(check.toLowerCase().split(' ')[0] + ' ' + check.toLowerCase().split(' ')[1]);
+    // More precise: check if any missing string contains the main keyword of this check
+    const keywordMap = {
+      'HTF bias aligned': ['htf bias', 'bias aligned'],
+      'Zone tapped / respected': ['zone tapped', 'zone respected', 'zone tap'],
+      'Sweep of liquidity': ['sweep'],
+      'Confirmed displacement candle on 30m': ['displacement'],
+      'Volume expansion above average': ['volume'],
+      'LTF structural break (BOS)': ['structural break', 'bos'],
+      'Order block / FVG respected': ['order block', 'fvg'],
+      'No HTF SR blocking TP': ['sr block', 'htf sr'],
+    };
+    const keywords = keywordMap[check] || [check.toLowerCase()];
+    const inMissing = keywords.some(k => missingText.includes(k));
+    if (!inMissing) {
+      // Only add if we have some evidence Gemini looked at it — SMC passed list already covers it,
+      // or missing list is non-empty (meaning Gemini did evaluate checks). If missing is empty and
+      // status is CONFIRMED, all checks passed.
+      if (missingConditions?.length || ai?.validatedStatus === 'CONFIRMED') pushUnique(check);
+    }
+  }
+  // 3) If Gemini explicitly sent passedConditions already, keep those too
+  if (Array.isArray(ai?.passedConditions)) {
+    for (const p of ai.passedConditions) pushUnique(p);
+  }
+  return passed;
+}
+
 // HYBRID FALLBACK: Gemini down/off = Engine proposal visible, TESTING (pending). Never 0 blank if engine found something, never CONFIRMED.
 function geminiDownSignal(sym, currentPrice, dec, reason, eng = null, extras = {}) {
   const engScore20 = eng?.score?.total ? Math.round((eng.score.total / 16) * 20) : (eng?.score20 ?? 0);
@@ -68,6 +130,7 @@ function geminiDownSignal(sym, currentPrice, dec, reason, eng = null, extras = {
     grade: 'C', score20: engScore20, score: { total: engScore20, grade: 'C', label: 'Engine proposal — awaiting Gemini' },
     entry: null, sl: null, stopLoss: null, tp1: null, takeProfit: null, tp2: null, rr: 0,
     reason, aiExplanation: reason, reasoningFor: null, reasoningAgainst: null, missingConditions: [reason],
+    passedConditions: [],
     smcEvidence: [], priceActionEvidence: [], entryModel: eng?.entryModel || null, finalDecision: 'WAIT FOR CONFIRMATION', invalidation: null,
     reactionZones: eng?.orderBlocks || [],
     activeZone: eng?.orderBlocks?.[0] || null,
@@ -202,6 +265,10 @@ export async function generateSignal(symbol, tf = '1H', opts = {}) {
   const liqItems = byTitle['Liquidity'] || [];
   const structItems = byTitle['Market Structure'] || [];
 
+  // ===== ONLY ADDITION 2: compute passed from Gemini's own output =====
+  const missingConditions = ai.missingConditions || [];
+  const passedConditions = buildPassedConditions(ai, missingConditions);
+
   const signal = {
     symbol: sym, side, direction, bias: ai.direction || 'Neutral', confidence,
     status: validatedStatus, validatedStatus,
@@ -212,7 +279,7 @@ export async function generateSignal(symbol, tf = '1H', opts = {}) {
     entry: ai.entry ?? null, sl: ai.sl ?? null, stopLoss: ai.sl ?? null, tp1: ai.tp1 ?? null, takeProfit: ai.tp1 ?? null, tp2: ai.tp2 ?? null, rr: ai.rr ?? 0,
     reason: ai.aiExplanation || ai.reasoningFor || 'Gemini decided.', aiExplanation: ai.aiExplanation || '',
     reasoningFor: ai.reasoningFor || null, reasoningAgainst: ai.reasoningAgainst || null,
-    smcEvidence: ai.smcEvidence || [], priceActionEvidence: ai.priceActionEvidence || [], missingConditions: ai.missingConditions || [],
+    smcEvidence: ai.smcEvidence || [], priceActionEvidence: ai.priceActionEvidence || [], missingConditions: missingConditions, passedConditions: passedConditions,
     entryModel: ai.entryModel || null, finalDecision: ai.finalDecision || null, invalidation: ai.invalidation || ai.sl || null,
     // GEMINI zones — engine proposal kept separately for frontend to show Engine vs Gemini
     reactionZones: ai.reactionZones || [],

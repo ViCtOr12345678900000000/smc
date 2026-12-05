@@ -22,8 +22,6 @@ const NAV = [
   { id: 'settings', label: 'Settings', icon: Settings },
 ];
 
-// FIX: Quick Pick / Top Scanner must never disappear when scannerRows is []
-// These are always selectable — real scanner data overlays them when it arrives.
 const FALLBACK_SYMBOLS = ['XAUUSD', 'BTCUSD', 'ETHUSD', 'EURUSD', 'GBPUSD', 'USDJPY'];
 
 const DECIMALS = { XAUUSD: 2, XAGUSD: 2, BTCUSD: 0, ETHUSD: 2, EURUSD: 5, GBPUSD: 5, USDJPY: 3 };
@@ -53,6 +51,29 @@ function signalSide(s) {
   if (v.includes('sell') || v.includes('bear') || v.includes('short') || v.includes('down')) return 'SHORT';
   return 'SHORT';
 }
+
+// ===== PASSED + MISSING — shared by Signals empty state, SignalCard, Live, and Modal =====
+function PassedMissing({ d, compact = false }) {
+  const passed = d?.passedConditions || [];
+  const missing = d?.missingConditions || [];
+  if (!passed.length && !missing.length) return null;
+  return (
+    <div className={`grid sm:grid-cols-2 gap-3 text-left ${compact ? 'mt-3' : 'mt-4'}`}>
+      <div className="bg-[#5A7A5A]/5 border border-[#5A7A5A]/20 rounded-xl p-3">
+        <p className="text-[11px] uppercase tracking-wider text-[#5A7A5A] font-semibold">✅ Passed for CONFIRMED ({passed.length})</p>
+        {passed.length ? (
+          <ul className="mt-1.5 space-y-1 text-[12px]">{passed.map((m, i) => <li key={i} className="flex gap-1.5"><span className="text-[#5A7A5A]">✓</span><span>{m}</span></li>)}</ul>
+        ) : <p className="text-[12px] text-[#A8A094] mt-1.5">Nothing passed yet.</p>}
+      </div>
+      <div className="bg-[#8E3B3B]/5 border border-[#8E3B3B]/20 rounded-xl p-3">
+        <p className="text-[11px] uppercase tracking-wider text-[#8E3B3B] font-semibold">❌ Missing for CONFIRMED ({missing.length})</p>
+        {missing.length ? (
+          <ul className="mt-1.5 space-y-1 text-[12px]">{missing.map((m, i) => <li key={i} className="flex gap-1.5"><span className="text-[#8E3B3B]">✕</span><span>{m}</span></li>)}</ul>
+        ) : <p className="text-[12px] text-[#5A7A5A] mt-1.5 font-medium">All checks passed — should be CONFIRMED next scan.</p>}
+      </div>
+    </div>
+  );
+}
 function SignalCard({ s, onOpen }) {
   return (
     <button onClick={() => onOpen(s)} className="card p-4 text-left w-full block hover:shadow-md transition cursor-pointer group">
@@ -62,6 +83,8 @@ function SignalCard({ s, onOpen }) {
           <Badge tone={signalSide(s) === 'LONG' ? 'green' : 'red'}>{signalSide(s)}</Badge>
           <Badge tone="green">{s.validatedStatus || s.status}</Badge>
           {s.srConfluence?.atSR && <Badge tone="amber">★ SR Confluence</Badge>}
+          {(s.passedConditions?.length || 0) > 0 && <Badge tone="green">✓ {s.passedConditions.length} passed</Badge>}
+          {(s.missingConditions?.length || 0) > 0 && <Badge tone="amber">✕ {s.missingConditions.length} missing</Badge>}
         </div>
         <span className="flex items-center gap-1 text-[11px] text-[#A8A094]">Details <ChevronRight size={12} className="group-hover:translate-x-0.5 transition" /></span>
       </div>
@@ -72,6 +95,12 @@ function SignalCard({ s, onOpen }) {
         <div><p className="text-[#A8A094]">R:R • Score</p><p className="font-mono font-semibold tabular mt-0.5">{s.rr}R • {scoreLabel(s)}</p></div>
       </div>
       <p className="text-[13px] text-[#3A352E] mt-3 leading-relaxed line-clamp-2 break-words">{s.aiExplanation || s.explanation}</p>
+      {/* Inline passed/missing on card — stops click propagation issues by rendering as div inside button is okay, keep compact */}
+      {(s.passedConditions?.length || s.missingConditions?.length) ? (
+        <div onClick={(e) => e.stopPropagation()} className="cursor-default">
+          <PassedMissing d={s} compact />
+        </div>
+      ) : null}
     </button>
   );
 }
@@ -91,7 +120,6 @@ export default function App() {
   const [history, setHistory] = useState([]);
   const [historyStats, setHistoryStats] = useState({});
 
-  // FIX: displayRows = fallback always + real rows overlay. Never empty.
   const displayRows = useMemo(() => {
     const bySym = new Map();
     for (const sym of FALLBACK_SYMBOLS) {
@@ -101,7 +129,6 @@ export default function App() {
       if (!r?.symbol) continue;
       bySym.set(r.symbol, { ...bySym.get(r.symbol), ...r });
     }
-    // Keep selected price fresh even on fallback rows
     if (bySym.has(selected.symbol)) {
       const cur = bySym.get(selected.symbol);
       bySym.set(selected.symbol, { ...cur, price: selected.price, currentPrice: selected.price });
@@ -133,6 +160,8 @@ export default function App() {
     reasoningAgainst: cachedForSelected.reasoningAgainst ?? data.reasoningAgainst,
     finalDecision: cachedForSelected.finalDecision ?? data.finalDecision,
     entryModel: cachedForSelected.entryModel ?? data.entryModel,
+    passedConditions: cachedForSelected.passedConditions ?? data.passedConditions,
+    missingConditions: cachedForSelected.missingConditions ?? data.missingConditions,
     source: 'cached-gemini (live at quota)',
   } : data;
 
@@ -146,13 +175,11 @@ export default function App() {
   const isVision = liveData?.source === 'gemini-decider-vision' || liveData?.source === 'cached-gemini (live at quota)' || isGeminiMTF || isGeminiSR || isGeminiSMC;
   const showTesting = liveData && (liveData.status === 'TESTING' || (liveData.status === 'WAITING' && (liveData.score20 ?? liveData.score?.total ?? 0) >= 12));
 
-  // --- Data loads ---
   useEffect(() => {
     const load = async () => {
       try {
         const res = await fetchScanner();
         const rows = Array.isArray(res) ? res : res?.data || [];
-        // FIX: Never overwrite good rows with an empty fetch. Empty = backend hiccup, keep last good.
         if (rows.length) setScannerRows(rows);
       } catch {}
       try {
@@ -170,9 +197,13 @@ export default function App() {
     return () => clearInterval(t);
   }, []);
 
+  // GLOBAL ALERTS: don't drop alerts, dispatch to AlertBell
   useEffect(() => {
     const stop = connectLivePrices((tick) => {
-      if (tick?.type === 'alert') return;
+      if (tick?.type === 'alert') {
+        window.dispatchEvent(new CustomEvent('smc-global-alert', { detail: tick }));
+        return;
+      }
       if (tick?.type && tick.type !== 'price') return;
       setSelected(prev => prev.symbol === tick.symbol ? { ...prev, price: tick.price } : prev);
       setScannerRows(prev => prev.map(r => r.symbol === tick.symbol ? { ...r, price: tick.price, currentPrice: tick.price } : r));
@@ -180,8 +211,20 @@ export default function App() {
     return stop;
   }, []);
 
-  // INTEGRATED FIX 1: Never let fallback price 0 overwrite a real price.
-  // Quick Pick / Top Scanner pass price 0 when scanner is offline — keep last known price instead.
+  // GLOBAL ALERTS: clicking bell/toast jumps to that instrument
+  useEffect(() => {
+    const h = (e) => {
+      const a = e.detail;
+      if (!a?.symbol) return;
+      setSelected({ symbol: a.symbol, price: a.entry || a.price || 0 });
+      setOpenSignal(null);
+      setPage('live');
+      window.scrollTo({ top: 0 });
+    };
+    window.addEventListener('smc-open-signal', h);
+    return () => window.removeEventListener('smc-open-signal', h);
+  }, []);
+
   const handleSelect = (m) => {
     const price = Number(m?.price) > 0 ? Number(m.price) : (selected.price || 0);
     setSelected({ symbol: m.symbol, price });
@@ -189,7 +232,6 @@ export default function App() {
   };
   const go = (id) => { setPage(id); setMenuOpen(false); window.scrollTo({ top: 0 }); };
 
-  // --- Stats ---
   const activeCount = scannerRows.filter(r => geminiStatus(r) === 'TESTING' || geminiStatus(r) === 'CONFIRMED').length;
   const confirmedCount = scannerRows.filter(r => geminiStatus(r) === 'CONFIRMED').length;
   const wins = historyStats.wins ?? history.filter(t => t.result === 'WIN').length;
@@ -213,7 +255,6 @@ export default function App() {
     ['Avg Risk : Reward', avgRR, avgRRSub, 'analytics'],
     ['Market Sentiment', sentiment, `${bullCount} Bull / ${bearCount} Bear`, 'scanner'],
   ];
-  // Overview: only top 3 — now from displayRows, never empty
   const filteredScanner = search ? displayRows.filter(r => r.symbol.includes(search.toUpperCase())) : displayRows;
   const topScanner = [...filteredScanner].sort((a,b) => (b.score20 ?? b.score?.total ?? 0) - (a.score20 ?? a.score?.total ?? 0)).slice(0, 3);
   const topSignal = signalsPrev[0] || signalsLive[0] || null;
@@ -262,7 +303,7 @@ export default function App() {
             <span className="px-3 py-1.5 bg-[#1A1815] text-white rounded-full font-semibold whitespace-nowrap">Session: London</span>
             <span className={`flex items-center gap-2 px-3 py-1.5 rounded-full border font-medium whitespace-nowrap ${live ? 'bg-white border-[#E8E0D3] text-[#1A1815]' : 'bg-[#C6A664]/10 border-[#C6A664]/30 text-[#A98A4A]'}`}><span className="w-2 h-2 bg-[#5A7A5A] rounded-full animate-pulse" />{live ? 'Live • OANDA + Binance' : 'Mock Feed'}</span>
           </div>
-          <div className="ml-auto shrink-0"><AlertBell symbol={selected.symbol} /></div>
+          <div className="ml-auto shrink-0"><AlertBell symbol={selected.symbol} onOpenSignal={(a) => { setSelected({ symbol: a.symbol, price: a.entry || a.price || selected.price }); setOpenSignal(null); setPage('live'); window.scrollTo({ top: 0 }); }} /></div>
           <div className="w-9 h-9 shrink-0 rounded-full bg-[#1A1815] flex items-center justify-center text-white text-[13px] font-semibold">V</div>
         </header>
 
@@ -365,7 +406,15 @@ export default function App() {
               <div className="grid lg:grid-cols-[1fr_380px] gap-4">
                 <div className="space-y-3 min-w-0">
                   {liveData && <QualityScore result={liveData} />}
-                  {showTesting && <div className="card p-4 text-[12px] text-[#A98A4A]">Engine proposal — awaiting Gemini. Status: {liveData.status} • Score: {scoreLabel(liveData)} • {liveData.alertReason || ''}</div>}
+                  {showTesting && (
+                    <>
+                      <div className="card p-4 text-[12px] text-[#A98A4A]">Engine proposal — awaiting Gemini. Status: {liveData.status} • Score: {scoreLabel(liveData)} • {liveData.alertReason || ''}</div>
+                      <div className="card p-4"><PassedMissing d={liveData} /></div>
+                    </>
+                  )}
+                  {!showTesting && liveData && (liveData.passedConditions?.length || liveData.missingConditions?.length) ? (
+                    <div className="card p-4"><PassedMissing d={liveData} /></div>
+                  ) : null}
                 </div>
                 <div className="card p-5 h-fit"><h3 className="font-serif font-semibold text-[15px]">SMC Breakdown — {selected.symbol} {isGeminiSMC && <span className="text-[11px] text-violet-600 font-medium">• Gemini Vision</span>}</h3>
                   {isGeminiSMC ? smcData.map(group => (
@@ -375,7 +424,6 @@ export default function App() {
                 </div>
               </div>
 
-              {/* INTEGRATED FIX 2: All Instruments uses displayRows (never empty), not scannerRows */}
               <details className="card p-5"><summary className="cursor-pointer font-serif font-semibold text-[15px] list-none flex justify-between">All Instruments — Engine vs Gemini <span className="text-[12px] font-sans font-medium text-[#6B655A]">Tap to expand ↓</span></summary><div className="mt-4"><QualityScoreList items={displayRows} selected={selected.symbol} onSelect={(symbol) => { const row = displayRows.find(r => r.symbol === symbol); handleSelect({ symbol, price: row?.price ?? row?.currentPrice ?? 0 }); }} /></div></details>
             </>
           )}
@@ -386,7 +434,12 @@ export default function App() {
               <div className="flex gap-1 flex-wrap">{[{ key: 'PREVIOUSLY_CONFIRMED', label: `Previously Confirmed • ${signalsPrev.length}` }, { key: 'LIVE', label: `Live • ${signalsLive.length}` }, { key: 'PREVIOUSLY_INVALIDATED', label: `Previously Invalidated • ${signalsInv.length}` }].map(t => <button key={t.key} onClick={() => setSignalsTab(t.key)} className={`px-3 py-1.5 text-[12px] font-semibold rounded-full border whitespace-nowrap ${signalsTab === t.key ? 'bg-[#1A1815] text-white border-[#1A1815]' : 'bg-white text-[#6B655A] border-[#E8E0D3]'}`}>{t.label}</button>)}</div>
               <p className="text-[11px] text-[#A8A094]">{signalsTab === 'PREVIOUSLY_CONFIRMED' ? 'Old CONFIRMED being tracked for TP1 / TP2 / SL. They do NOT block Live scanner.' : signalsTab === 'LIVE' ? 'Fresh setups that could become CONFIRMED next scan.' : 'SL hit / TP2 hit / Expired. History only.'}</p>
               {!signals.length ? (
-                <div className="card p-8 text-center"><p className="font-serif font-semibold text-[16px]">{signalsTab === 'PREVIOUSLY_CONFIRMED' ? 'No Previously Confirmed right now.' : signalsTab === 'LIVE' ? 'No Live setups right now.' : 'No Previously Invalidated yet.'}</p><p className="text-[12px] text-[#6B655A] mt-2">{liveData?.reason || 'Gemini scans the chart image + candles every cycle. Engine is hints only — it cannot CONFIRM.'}</p>{liveData?.missingConditions?.length > 0 && <div className="mt-3 text-left max-w-[420px] mx-auto"><p className="text-[11px] uppercase tracking-wider text-[#A8A094] font-semibold">Missing for CONFIRMED</p><ul className="mt-1.5 space-y-1 text-[12px] text-left">{liveData.missingConditions.map((m,i) => <li key={i}>• {m}</li>)}</ul></div>}<p className="text-[11px] text-[#A8A094] mt-3 tabular">Status: {liveData?.status} • Score: {scoreLabel(liveData)} • Decision: {liveData?.finalDecision || '—'} • Source: {liveData?.source || '—'}</p></div>
+                <div className="card p-8 text-center">
+                  <p className="font-serif font-semibold text-[16px]">{signalsTab === 'PREVIOUSLY_CONFIRMED' ? 'No Previously Confirmed right now.' : signalsTab === 'LIVE' ? 'No Live setups right now.' : 'No Previously Invalidated yet.'}</p>
+                  <p className="text-[12px] text-[#6B655A] mt-2">{liveData?.reason || 'Gemini scans the chart image + candles every cycle. Engine is hints only — it cannot CONFIRM.'}</p>
+                  <div className="max-w-[560px] mx-auto"><PassedMissing d={liveData} /></div>
+                  <p className="text-[11px] text-[#A8A094] mt-3 tabular">Status: {liveData?.status} • Score: {scoreLabel(liveData)} • Decision: {liveData?.finalDecision || '—'} • Source: {liveData?.source || '—'}</p>
+                </div>
               ) : <div className="space-y-3">{signals.map(s => <SignalCard key={`${s.symbol}-${s.entry}`} s={s} onOpen={setOpenSignal} />)}</div>}
             </>
           )}
@@ -413,6 +466,7 @@ export default function App() {
             <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-3 break-words">
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-[12px]"><div><p className="text-[#A8A094]">Entry</p><p className="font-mono font-semibold tabular">{fmt(openSignal.symbol, openSignal.entry)}</p></div><div><p className="text-[#A8A094]">SL</p><p className="font-mono font-semibold tabular">{fmt(openSignal.symbol, openSignal.sl)}</p></div><div><p className="text-[#A8A094]">TP1 / TP2</p><p className="font-mono font-semibold tabular">{fmt(openSignal.symbol, openSignal.tp1)} / {fmt(openSignal.symbol, openSignal.tp2)}</p></div><div><p className="text-[#A8A094]">R:R • Score</p><p className="font-mono font-semibold tabular">{openSignal.rr}R • {scoreLabel(openSignal)}</p></div></div>
               <p className="text-[13px] leading-relaxed whitespace-pre-wrap break-words">{openSignal.aiExplanation || openSignal.explanation}</p>
+              <PassedMissing d={openSignal} />
               {openSignal.reasoningFor && <p className="text-[12px] text-[#5A7A5A]"><b>For:</b> {openSignal.reasoningFor}</p>}
               {openSignal.reasoningAgainst && <p className="text-[12px] text-[#8E3B3B]"><b>Against:</b> {openSignal.reasoningAgainst}</p>}
               {openSignal.invalidation && <p className="text-[12px] text-[#6B655A]"><b>Invalidation:</b> {openSignal.invalidation}</p>}

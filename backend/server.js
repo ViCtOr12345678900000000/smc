@@ -19,8 +19,6 @@ import { startPriceWS, onPriceTick, getPriceFeedHealth } from './services/priceW
 import { getSettings } from './services/settings.js';
 import { renderChartImage } from './services/chartImage.js';
 import { generateSignal } from './services/signalEngine.js';
-// HYBRID Option A: Scanner = server.js /api/scanner (Engine proposes, Gemini decides)
-// Detail = analysis.js /api/analysis/:symbol. Only Gemini CONFIRMED sends Telegram / adds trade.
 
 const app = express();
 const ALLOWED_ORIGINS = [
@@ -50,22 +48,64 @@ const livePriceSources = new Map();
 const lastTickRun = new Map();
 const TICK_THROTTLE = 120000;
 
+// ===== GLOBAL ALERTS: track last status per symbol =====
+const lastStatus = new Map(); // symbol -> validatedStatus
+
 function pushAlert(alert) {
   if (!alert) return;
   alert.time = alert.time || new Date().toISOString();
-  alert.id = alert.id || `${alert.symbol}-${Date.now()}`;
+  alert.id = alert.id || `${alert.symbol}-${Date.now()}-${Math.random().toString(36).slice(2,6)}`;
+  // Dedupe only if EXACT same symbol + status + entry + within 60s
   const top = alertHistory[0];
-  if (top && top.symbol === alert.symbol && String(top.validatedStatus || top.status) === String(alert.validatedStatus || alert.status) && Number(top.entry ?? -1) === Number(alert.entry ?? -1)) return;
+  if (top && top.symbol === alert.symbol && String(top.newStatus || top.validatedStatus || top.status) === String(alert.newStatus || alert.validatedStatus || alert.status) && Number(top.entry ?? -1) === Number(alert.entry ?? -1) && Date.now() - new Date(top.time).getTime() < 60000) return;
   alertHistory.unshift(alert);
   if (alertHistory.length > 100) alertHistory = alertHistory.slice(0, 100);
 }
+
+// ===== GLOBAL ALERTS: ONE function for site + Telegram =====
+// Call this EVERY time Gemini returns a signal. It fires only on CHANGE.
+async function handleStatusChange(decided, livePrice, brokerPrice) {
+  if (!decided?.symbol) return null;
+  const sym = normalizeSymbol(decided.symbol);
+  const newStatus = decided.validatedStatus || decided.status;
+  const oldStatus = lastStatus.get(sym);
+
+  // First time we see this symbol — just record it, don't spam
+  if (!oldStatus) { lastStatus.set(sym, newStatus); return null; }
+  if (oldStatus === newStatus) return null;
+
+  const alert = {
+    ...decided,
+    type: 'alert',
+    prevStatus: oldStatus,
+    newStatus,
+    validatedStatus: newStatus,
+    status: newStatus,
+    time: new Date().toISOString(),
+    livePrice: livePrice ?? decided.currentPrice,
+    brokerPrice: brokerPrice ?? null,
+  };
+
+  lastStatus.set(sym, newStatus);
+  pushAlert(alert);
+
+  // Site + Telegram from SAME trigger
+  try { globalThis.__broadcastAlert?.(alert); } catch {}
+  try { await sendTradeAlert({ ...decided, livePrice: livePrice ?? decided.currentPrice, brokerPrice: brokerPrice ?? null }); } catch {}
+
+  // If it became CONFIRMED, also save to history/trades
+  if (newStatus === 'CONFIRMED' && decided.entry && !decided._staleConfirmed && !decided.isGeminiPending && !decided.geminiError) {
+    try { await addTrade({ ...decided, score20: decided.score20 ?? 0, score: { total: decided.score20 ?? 0, grade: decided.grade || 'C', label: '' }, id: `${sym}-${decided.entry}-${Date.now()}` }); } catch {}
+  }
+  return alert;
+}
+
 function toSide(v) {
   const s = String(v || '').toLowerCase();
   if (s.includes('buy') || s.includes('bull') || s.includes('long')) return 'BUY';
   if (s.includes('sell') || s.includes('bear') || s.includes('short')) return 'SELL';
   return null;
 }
-// HYBRID: preserve engineProposal / geminiError / pending flag through every normalize
 function normalizeSide(d) {
   if (!d || typeof d !== 'object') return d;
   if (d.symbol) d.symbol = normalizeSymbol(d.symbol);
@@ -114,7 +154,6 @@ async function applyConfirmedMemory(symbol, decided) {
   if (prev) lastConfirmed.delete(symbol);
   return decided;
 }
-// HYBRID: Build engine proposal for fallback — never 0/20 blank
 async function buildEngineProposal(symbol) {
   try {
     if (typeof runSMCEngine !== 'function') return null;
@@ -127,7 +166,6 @@ async function buildEngineProposal(symbol) {
   } catch (e) { console.log('Engine proposal fallback:', e.message); return null; }
 }
 function engineFallbackRow(symbol, errMsg) {
-  // Used only when Gemini fails — engine proposal visible, TESTING, never CONFIRMED, never 0 blank if engine found something
   return { symbol, side: null, direction: null, bias: 'Neutral', status: 'TESTING', validatedStatus: 'TESTING', price: livePrices.get(symbol) || 0, score20: 0, score: { total: 0, label: 'Waiting Gemini' }, grade: 'C', reason: `Gemini down: ${errMsg}. Waiting.`, source: 'engine-hybrid + gemini-pending', geminiError: errMsg, isGeminiPending: true, alertType: 'NO ALERT', probability: null, reactionZones: [], activeZone: null, zoneSource: 'ENGINE-PROPOSAL', engineProposal: null };
 }
 async function geminiSignal(symbol, tf = '1H', purpose = 'scanner') {
@@ -136,7 +174,6 @@ async function geminiSignal(symbol, tf = '1H', purpose = 'scanner') {
   const sig = await generateSignal(symbol, tf, { geminiPurpose: purpose, livePrice: live ?? undefined, priorConfirmed });
   const price = live ?? sig.price ?? sig.currentPrice;
   if (price) { sig.price = price; sig.currentPrice = price; sig.livePrice = price; }
-  // HYBRID: If signalEngine returned engine-only fallback, mark pending so frontend shows TESTING* not CONFIRMED
   if (sig.source === 'engine-hybrid + gemini-pending' || sig.geminiError) sig.isGeminiPending = true;
   return normalizeSide(sig);
 }
@@ -164,7 +201,10 @@ app.get('/api/broker-price/:symbol', (req, res) => {
   res.json({ symbol: sym, brokerPrice: brokerPrices.get(sym) ?? null, appPrice: livePrices.get(sym) ?? null });
 });
 app.get('/api/alerts/history', (req, res) => {
-  res.json({ data: alertHistory.map(normalizeSide), count: alertHistory.length, source: 'memory+localStorage' });
+  // GLOBAL: ?symbol=BTCUSD filters, no symbol = all instruments
+  const filter = req.query.symbol ? normalizeSymbol(req.query.symbol) : null;
+  const list = filter ? alertHistory.filter(a => normalizeSymbol(a.symbol) === filter) : alertHistory;
+  res.json({ data: list.map(normalizeSide), count: list.length, source: 'memory+localStorage' });
 });
 app.get('/api/scanner/last', (req, res) => {
   if (!scannerCache) return res.json({ data: [], cached: false, empty: true });
@@ -172,12 +212,10 @@ app.get('/api/scanner/last', (req, res) => {
 });
 app.get('/api/signals', (req, res) => {
   const rows = scannerCache?.data || [];
-  // HYBRID: Only real Gemini CONFIRMED, never engine pending
   const printed = rows.filter(r => (r?.validatedStatus || r?.status) === 'CONFIRMED' && r?.entry && !r?.isGeminiPending).map(normalizeSide);
   res.json({ data: printed, count: printed.length, source: 'printed-signals', timestamp: Date.now() });
 });
 
-// ===== SCANNER — HYBRID Option A: Engine proposes, Gemini decides =====
 app.get('/api/scanner', async (req, res) => {
   try {
     const force = req.query.force === 'true';
@@ -192,7 +230,6 @@ app.get('/api/scanner', async (req, res) => {
         try {
           const decidedRaw = await geminiSignal(symbol, '1H', 'scanner');
           const decided = await applyConfirmedMemory(symbol, decidedRaw);
-          // HYBRID: If Gemini pending, attach engine proposal so Scanner never goes blank
           if (decided.isGeminiPending || decided.geminiError || decided.source === 'engine-hybrid + gemini-pending') {
             const eng = await buildEngineProposal(symbol);
             if (eng) {
@@ -205,10 +242,9 @@ app.get('/api/scanner', async (req, res) => {
             }
           }
           results.push(decided);
-          // ONLY Gemini CONFIRMED sends — never engine, never pending, never stale
-          if (decided.status === 'CONFIRMED' && decided.validatedStatus === 'CONFIRMED' && decided.entry && !decided._staleConfirmed && !decided.isGeminiPending && !decided.geminiError) {
-            pushAlert({ ...decided, type: 'alert', time: new Date().toISOString() });
-            try { await sendTradeAlert({ ...decided, livePrice: livePrices.get(symbol) ?? decided.currentPrice, brokerPrice: brokerPrices.get(symbol) || null }); } catch {}
+          // GLOBAL ALERTS: any status change, not just CONFIRMED
+          if (!decided.isGeminiPending && !decided.geminiError) {
+            await handleStatusChange(decided, livePrices.get(symbol) ?? decided.currentPrice, brokerPrices.get(symbol) || null);
           }
         } catch (e) {
           console.error(`Scanner ${symbol}:`, e.message);
@@ -216,7 +252,6 @@ app.get('/api/scanner', async (req, res) => {
           if (prev && isStillValidConfirmed(prev, livePrices.get(symbol))) {
             results.push({ ...normalizeSide({ ...prev.signal }), currentPrice: livePrices.get(symbol), _staleConfirmed: true });
           } else {
-            // HYBRID FALLBACK: engine proposal, TESTING, never 0 blank if engine found zones
             const eng = await buildEngineProposal(symbol);
             const base = engineFallbackRow(symbol, e.message);
             if (eng) {
@@ -258,9 +293,8 @@ app.get('/api/signal/:symbol', async (req, res) => {
         signal.activeZone = signal.activeZone || eng.orderBlocks?.[0] || null;
       }
     }
-    if (signal.status === 'CONFIRMED' && signal.validatedStatus === 'CONFIRMED' && signal.entry && !signal._staleConfirmed && !signal.isGeminiPending && !signal.geminiError) {
-      pushAlert({ ...signal, type: 'alert', time: new Date().toISOString() });
-      try { await sendTradeAlert({ ...signal, livePrice: livePrices.get(sym) ?? signal.currentPrice, brokerPrice: brokerPrice || null }); } catch {}
+    if (!signal.isGeminiPending && !signal.geminiError) {
+      await handleStatusChange(signal, livePrices.get(sym) ?? signal.currentPrice, brokerPrice || null);
     }
     res.json(signal);
   } catch (e) { console.error('Signal error:', e.message); res.status(500).json({ error: e.message }); }
@@ -304,10 +338,11 @@ app.get('/api/test-setup', async (req, res) => {
       activeZone: { id: 'SAMPLE', name: 'Sample OB (Gemini)', low: 97200, high: 97500 },
       entryZone: { low: 97200, high: 97500, mid: 97350 },
       probability: 62, id: `SAMPLE-${Date.now()}`, isSample: true, confirmedAt: new Date().toISOString(), type: 'alert', zoneSource: 'GEMINI', source: 'gemini-sample',
+      prevStatus: 'TESTING', newStatus: 'CONFIRMED',
     };
     const alert = await checkAndAlert(sample, true);
     pushAlert({ ...sample, time: new Date().toISOString(), telegramOk: !!(alert?.telegramOk), telegramError: alert?.telegramError || null });
-    try { if (alert) globalThis.__broadcastAlert?.(alert); } catch {}
+    try { if (alert) globalThis.__broadcastAlert?.({ ...sample, type: 'alert' }); } catch {}
     res.json({ ok: !!(alert?.telegramOk), message: alert?.telegramOk ? 'Sample sent to Telegram + saved to Alert History' : 'Telegram NOT sent: ' + (alert?.telegramError || 'check logs'), alert, isSample: true });
   } catch (e) { res.json({ ok: false, error: e.message }); }
 });
@@ -332,18 +367,14 @@ wss.on('connection', (ws) => {
   });
   ws.on('close', () => clients.delete(client));
 });
+
+// GLOBAL: alerts go to ALL clients, not just subscribed symbol
 globalThis.__broadcastAlert = (msg) => {
-  // HYBRID: Only broadcast real Gemini CONFIRMED, never engine pending
   if (msg?.isGeminiPending || msg?.geminiError) return;
-  if (msg?.type === 'alert' && msg?.validatedStatus && msg.validatedStatus !== 'CONFIRMED' && msg.status !== 'CONFIRMED') {
-    // Still allow TESTING alerts to reach frontend for history? No — only CONFIRMED broadcasts as alert.
-    // Frontend handles TESTING via scanner poll, not WS alert.
-    if (msg.validatedStatus !== 'CONFIRMED') return;
-  }
+  const out = { ...msg, type: 'alert', isGlobal: true, time: msg.time || new Date().toISOString() };
   for (const c of clients) {
     if (c.ws.readyState !== 1) continue;
-    if (msg.symbol && c.symbols && !c.symbols.has(normalizeSymbol(msg.symbol))) continue;
-    try { c.ws.send(JSON.stringify(msg)); } catch {}
+    try { c.ws.send(JSON.stringify(out)); } catch {}
   }
 };
 
@@ -358,14 +389,10 @@ async function runGeminiFor(symbol, tf = '1H') {
     decided.currentPrice = live ?? decided.currentPrice ?? decided.price;
     decided.price = decided.currentPrice;
     const candles = await getCandles(symbol, tf, 100);
-    // HYBRID: Only Gemini CONFIRMED adds trade + alert + Telegram
-    if (decided.status === 'CONFIRMED' && decided.validatedStatus === 'CONFIRMED' && decided.entry && !decided._staleConfirmed && !decided.isGeminiPending && !decided.geminiError) {
-      try { await addTrade({ ...decided, score20: decided.score20 ?? 0, score: { total: decided.score20 ?? 0, grade: decided.grade || 'C', label: '' }, id: `${symbol}-${decided.entry}-${Date.now()}` }); } catch {}
-      pushAlert({ ...decided, type: 'alert', time: new Date().toISOString() });
-      try { await sendTradeAlert({ ...decided, livePrice: live ?? decided.currentPrice, brokerPrice }); } catch {}
+    if (!decided.isGeminiPending && !decided.geminiError) {
+      await handleStatusChange(decided, live ?? decided.currentPrice, brokerPrice);
     }
     const alert = await checkAndAlert({ ...decided, livePrice: live ?? decided.currentPrice, currentPrice: live ?? decided.currentPrice, price: live ?? decided.price, brokerPrice });
-    // checkAndAlert may return alert for TESTING — only broadcast if CONFIRMED
     if (alert && alert.validatedStatus === 'CONFIRMED') globalThis.__broadcastAlert(alert);
     const payload = JSON.stringify({ type: 'update', symbol, tf, price: decided.price, status: decided.status, validatedStatus: decided.validatedStatus, score: decided.score, score20: decided.score20, probability: decided.probability, entryZone: decided.entryZone, candle: candles[candles.length - 1], candles, engine: decided, alert: alert || null, priceSource: livePriceSources.get(symbol) || null });
     for (const c of clients) if (c.ws.readyState === 1 && (!c.symbols || c.symbols.has(symbol))) c.ws.send(payload);
