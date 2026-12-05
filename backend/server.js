@@ -64,23 +64,32 @@ function pushAlert(alert) {
 
 // ===== GLOBAL ALERTS: ONE function for site + Telegram =====
 // Call this EVERY time Gemini returns a signal. It fires only on CHANGE.
+// FIXED: First TESTING/CONFIRMED/INVALIDATED now broadcasts to site bell (was swallowed before).
+// Telegram stays CONFIRMED-only inside sendTradeAlert() — site gets TESTING too.
 async function handleStatusChange(decided, livePrice, brokerPrice) {
   if (!decided?.symbol) return null;
   const sym = normalizeSymbol(decided.symbol);
   const newStatus = decided.validatedStatus || decided.status;
   const oldStatus = lastStatus.get(sym);
 
-  // First time we see this symbol — just record it, don't spam
-  if (!oldStatus) { lastStatus.set(sym, newStatus); return null; }
-  if (oldStatus === newStatus) return null;
+  // FIX: Don't swallow first TESTING/CONFIRMED. First WAITING = just record, no spam.
+  if (!oldStatus) {
+    lastStatus.set(sym, newStatus);
+    if (newStatus === 'WAITING' || newStatus === 'NO_TRADE') return null;
+    // First time we see TESTING/CONFIRMED/INVALIDATED → treat as a change, broadcast it
+    // Fall through to broadcast below with prevStatus = 'FIRST_SEEN'
+  } else if (oldStatus === newStatus) {
+    return null;
+  }
 
   const alert = {
     ...decided,
     type: 'alert',
-    prevStatus: oldStatus,
+    prevStatus: oldStatus || 'FIRST_SEEN',
     newStatus,
     validatedStatus: newStatus,
     status: newStatus,
+    alertType: decided.alertType || newStatus,
     time: new Date().toISOString(),
     livePrice: livePrice ?? decided.currentPrice,
     brokerPrice: brokerPrice ?? null,
@@ -369,9 +378,12 @@ wss.on('connection', (ws) => {
 });
 
 // GLOBAL: alerts go to ALL clients, not just subscribed symbol
+// FIXED: allow TESTING + CONFIRMED + INVALIDATED to site. Telegram gating is in sendTradeAlert, not here.
 globalThis.__broadcastAlert = (msg) => {
   if (msg?.isGeminiPending || msg?.geminiError) return;
-  const out = { ...msg, type: 'alert', isGlobal: true, time: msg.time || new Date().toISOString() };
+  const st = String(msg?.validatedStatus || msg?.newStatus || msg?.status || '').toUpperCase();
+  if (!['TESTING', 'CONFIRMED', 'INVALIDATED', 'EXPIRED', 'TP2_HIT'].includes(st)) return;
+  const out = { ...msg, type: 'alert', validatedStatus: st, status: st, alertType: msg.alertType || st, isGlobal: true, time: msg.time || new Date().toISOString() };
   for (const c of clients) {
     if (c.ws.readyState !== 1) continue;
     try { c.ws.send(JSON.stringify(out)); } catch {}
@@ -393,7 +405,10 @@ async function runGeminiFor(symbol, tf = '1H') {
       await handleStatusChange(decided, live ?? decided.currentPrice, brokerPrice);
     }
     const alert = await checkAndAlert({ ...decided, livePrice: live ?? decided.currentPrice, currentPrice: live ?? decided.currentPrice, price: live ?? decided.price, brokerPrice });
-    if (alert && alert.validatedStatus === 'CONFIRMED') globalThis.__broadcastAlert(alert);
+    // FIXED: was CONFIRMED-only. Now TESTING also broadcasts to site bell via __broadcastAlert.
+    if (alert && ['TESTING', 'CONFIRMED', 'INVALIDATED'].includes(String(alert.validatedStatus || alert.status || '').toUpperCase())) {
+      globalThis.__broadcastAlert(alert);
+    }
     const payload = JSON.stringify({ type: 'update', symbol, tf, price: decided.price, status: decided.status, validatedStatus: decided.validatedStatus, score: decided.score, score20: decided.score20, probability: decided.probability, entryZone: decided.entryZone, candle: candles[candles.length - 1], candles, engine: decided, alert: alert || null, priceSource: livePriceSources.get(symbol) || null });
     for (const c of clients) if (c.ws.readyState === 1 && (!c.symbols || c.symbols.has(symbol))) c.ws.send(payload);
   } catch (e) { console.error('Tick Gemini:', e.message); }

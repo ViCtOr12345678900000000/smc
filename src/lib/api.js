@@ -1,5 +1,7 @@
 // INTEGRATED api.js — HYBRID Option A: Scanner = /api/scanner (server.js), Detail = /api/analysis/:symbol
 // Single source for all frontend <-> backend calls
+// BACKGROUND ALERTS: site bell gets TESTING + CONFIRMED + INVALIDATED + EXPIRED + TP2_HIT.
+// Telegram stays CONFIRMED-only in backend telegram.js — frontend does NOT filter TESTING here.
 export const API_URL = (import.meta.env.VITE_API_URL || 'http://localhost:3001').replace(/\/$/, '');
 export const WS_URL = API_URL.replace('https://', 'wss://').replace('http://', 'ws://');
 const BASE = `${API_URL}/api`;
@@ -150,8 +152,10 @@ export async function fetchTestTelegram(token, chatId) {
   return r.json();
 }
 
-// ===== LIVE PRICES — WebSocket, HYBRID: price only, never overwrite status/score/zone =====
-// Scanner only wants price from WS. Alerts only if Gemini CONFIRMED.
+// ===== LIVE PRICES + BACKGROUND ALERTS — WebSocket =====
+// Price: price only, never overwrite status/score/zone.
+// Alert: TESTING + CONFIRMED + INVALIDATED + EXPIRED + TP2_HIT all forward to bell + App scannerRows.
+// Telegram gating stays in backend — frontend does NOT block TESTING.
 let liveWs = null;
 let liveListeners = new Set();
 let liveReconnectTimer = null;
@@ -167,11 +171,12 @@ function ensureLiveWS() {
   liveWs.onmessage = (e) => {
     try {
       const msg = JSON.parse(e.data);
-      // HYBRID: Alert — only real Gemini CONFIRMED reaches Scanner's pushLocalAlert
+      // SITE BELL: all background status changes pass through
       if (msg.type === 'alert' || msg.alertType) {
-        if (msg.validatedStatus === 'CONFIRMED' || msg.status === 'CONFIRMED') {
+        const st = String(msg.validatedStatus || msg.newStatus || msg.status || '').toUpperCase();
+        if (['TESTING', 'CONFIRMED', 'INVALIDATED', 'EXPIRED', 'TP2_HIT'].includes(st)) {
           if (!msg.isGeminiPending && !msg.geminiError) {
-            liveListeners.forEach(fn => { try { fn({ ...msg, type: 'alert' }); } catch {} });
+            liveListeners.forEach(fn => { try { fn({ ...msg, type: 'alert', validatedStatus: st, status: st }); } catch {} });
           }
         }
         return;
@@ -192,9 +197,11 @@ function ensureLiveWS() {
         if (symbol && Number.isFinite(price)) {
           liveListeners.forEach(fn => { try { fn({ type: 'price', symbol, price, priceSource: msg.priceSource || null, time: Date.now() }); } catch {} });
         }
-        // If update is a real Gemini CONFIRMED, also forward as alert for history
-        if ((msg.validatedStatus === 'CONFIRMED' || msg.status === 'CONFIRMED') && msg.engine?.entry && !msg.engine?.isGeminiPending) {
-          liveListeners.forEach(fn => { try { fn({ ...msg.engine, type: 'alert', validatedStatus: 'CONFIRMED' }); } catch {} });
+        // If update is a real Gemini TESTING/CONFIRMED/INVALIDATED, also forward as alert for bell + Previously Confirmed
+        const ust = String(msg.validatedStatus || msg.status || msg.engine?.validatedStatus || msg.engine?.status || '').toUpperCase();
+        const eng = msg.engine || msg;
+        if (['TESTING', 'CONFIRMED', 'INVALIDATED'].includes(ust) && eng?.entry && !eng?.isGeminiPending && !eng?.geminiError) {
+          liveListeners.forEach(fn => { try { fn({ ...eng, type: 'alert', validatedStatus: ust, status: ust }); } catch {} });
         }
       }
     } catch {}

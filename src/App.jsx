@@ -161,9 +161,24 @@ export default function App() {
     };
     load(); const t = setInterval(load, 300000); return () => clearInterval(t);
   }, []);
+  // BACKGROUND ALERTS: WS alert for ANY symbol (not just selected) must:
+  // 1) pop the bell via smc-global-alert, AND
+  // 2) upsert into scannerRows so Previously Confirmed / Previously Invalidated update instantly,
+  //    without waiting for the 5-min fetchScanner poll.
   useEffect(() => {
     const stop = connectLivePrices((tick) => {
-      if (tick?.type === 'alert') { window.dispatchEvent(new CustomEvent('smc-global-alert', { detail: tick })); return; }
+      if (tick?.type === 'alert') {
+        window.dispatchEvent(new CustomEvent('smc-global-alert', { detail: tick }));
+        if (tick?.symbol) {
+          setScannerRows(prev => {
+            const idx = prev.findIndex(r => r.symbol === tick.symbol);
+            const merged = { ...(idx >= 0 ? prev[idx] : { symbol: tick.symbol }), ...tick, symbol: tick.symbol, price: tick.livePrice ?? tick.price ?? tick.currentPrice ?? (idx >= 0 ? prev[idx].price : 0), currentPrice: tick.livePrice ?? tick.price ?? tick.currentPrice ?? (idx >= 0 ? prev[idx].currentPrice : 0) };
+            if (idx >= 0) { const next = [...prev]; next[idx] = merged; return next; }
+            return [...prev, merged];
+          });
+        }
+        return;
+      }
       if (tick?.type && tick.type !== 'price') return;
       setSelected(prev => prev.symbol === tick.symbol ? { ...prev, price: tick.price } : prev);
       setScannerRows(prev => prev.map(r => r.symbol === tick.symbol ? { ...r, price: tick.price, currentPrice: tick.price } : r));
