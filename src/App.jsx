@@ -22,6 +22,10 @@ const NAV = [
   { id: 'settings', label: 'Settings', icon: Settings },
 ];
 
+// FIX: Quick Pick / Top Scanner must never disappear when scannerRows is []
+// These are always selectable — real scanner data overlays them when it arrives.
+const FALLBACK_SYMBOLS = ['XAUUSD', 'BTCUSD', 'ETHUSD', 'EURUSD', 'GBPUSD', 'USDJPY'];
+
 const DECIMALS = { XAUUSD: 2, XAGUSD: 2, BTCUSD: 0, ETHUSD: 2, EURUSD: 5, GBPUSD: 5, USDJPY: 3 };
 function fmt(symbol, price) {
   if (price === null || price === undefined || isNaN(Number(price))) return '—';
@@ -49,7 +53,6 @@ function signalSide(s) {
   if (v.includes('sell') || v.includes('bear') || v.includes('short') || v.includes('down')) return 'SHORT';
   return 'SHORT';
 }
-// Small clickable row used on Overview + Signals — no duplication
 function SignalCard({ s, onOpen }) {
   return (
     <button onClick={() => onOpen(s)} className="card p-4 text-left w-full block hover:shadow-md transition cursor-pointer group">
@@ -81,7 +84,6 @@ export default function App() {
   const [openSignal, setOpenSignal] = useState(null);
   const [signalsTab, setSignalsTab] = useState('PREVIOUSLY_CONFIRMED');
   const [search, setSearch] = useState('');
-  // Only fetch live analysis when on Live page — kills the endless loading on Overview/Scanner
   const shouldLoadLive = page === 'live';
   const { data, loading, live } = useLiveAnalysis(shouldLoadLive ? selected.symbol : null, tf);
 
@@ -89,7 +91,24 @@ export default function App() {
   const [history, setHistory] = useState([]);
   const [historyStats, setHistoryStats] = useState({});
 
-  // --- Signals derived once ---
+  // FIX: displayRows = fallback always + real rows overlay. Never empty.
+  const displayRows = useMemo(() => {
+    const bySym = new Map();
+    for (const sym of FALLBACK_SYMBOLS) {
+      bySym.set(sym, { symbol: sym, price: 0, currentPrice: 0, score20: 0, status: 'WAITING', validatedStatus: 'WAITING' });
+    }
+    for (const r of scannerRows) {
+      if (!r?.symbol) continue;
+      bySym.set(r.symbol, { ...bySym.get(r.symbol), ...r });
+    }
+    // Keep selected price fresh even on fallback rows
+    if (bySym.has(selected.symbol)) {
+      const cur = bySym.get(selected.symbol);
+      bySym.set(selected.symbol, { ...cur, price: selected.price, currentPrice: selected.price });
+    }
+    return [...bySym.values()];
+  }, [scannerRows, selected.symbol, selected.price]);
+
   const { allSignals, signalsLive, signalsPrev, signalsInv } = useMemo(() => {
     const printed = scannerRows.filter(r => (r?.validatedStatus || r?.status) === 'CONFIRMED' && r?.entry);
     const selConfirmed = data && data.status === 'CONFIRMED' && data.entry ? [data] : [];
@@ -130,7 +149,12 @@ export default function App() {
   // --- Data loads ---
   useEffect(() => {
     const load = async () => {
-      try { const res = await fetchScanner(); setScannerRows(Array.isArray(res) ? res : res?.data || []); } catch {}
+      try {
+        const res = await fetchScanner();
+        const rows = Array.isArray(res) ? res : res?.data || [];
+        // FIX: Never overwrite good rows with an empty fetch. Empty = backend hiccup, keep last good.
+        if (rows.length) setScannerRows(rows);
+      } catch {}
       try {
         const printed = await fetchSignals();
         if (printed.length) setScannerRows(prev => {
@@ -148,7 +172,7 @@ export default function App() {
 
   useEffect(() => {
     const stop = connectLivePrices((tick) => {
-      if (tick?.type === 'alert') return; // alerts handled by Scanner, never overwrite price here
+      if (tick?.type === 'alert') return;
       if (tick?.type && tick.type !== 'price') return;
       setSelected(prev => prev.symbol === tick.symbol ? { ...prev, price: tick.price } : prev);
       setScannerRows(prev => prev.map(r => r.symbol === tick.symbol ? { ...r, price: tick.price, currentPrice: tick.price } : r));
@@ -176,15 +200,15 @@ export default function App() {
   const bearCount = scannerRows.filter(r => geminiDir(r) === 'Bearish').length;
   const sentiment = bullCount > bearCount ? 'Bullish' : bearCount > bullCount ? 'Bearish' : 'Neutral';
   const stats = [
-    ['Markets Monitored', String(scannerRows.length || 6), 'Free plan', 'scanner'],
+    ['Markets Monitored', String(displayRows.length || 6), 'Free plan', 'scanner'],
     ['Active Setups', String(activeCount), activeCount ? 'Live' : 'No setup', 'scanner'],
     ['Confirmed Signals', String(confirmedCount), 'Live', 'signals'],
     ['Winning Trades', totalTrades ? `${wins} / ${totalTrades}` : '0 / 0', wrLabel, 'history'],
     ['Avg Risk : Reward', avgRR, avgRRSub, 'analytics'],
     ['Market Sentiment', sentiment, `${bullCount} Bull / ${bearCount} Bear`, 'scanner'],
   ];
-  // Overview: only top 3 scanner rows, clickable — no full table here
-  const filteredScanner = search ? scannerRows.filter(r => r.symbol.includes(search.toUpperCase())) : scannerRows;
+  // Overview: only top 3 — now from displayRows, never empty
+  const filteredScanner = search ? displayRows.filter(r => r.symbol.includes(search.toUpperCase())) : displayRows;
   const topScanner = [...filteredScanner].sort((a,b) => (b.score20 ?? b.score?.total ?? 0) - (a.score20 ?? a.score?.total ?? 0)).slice(0, 3);
   const topSignal = signalsPrev[0] || signalsLive[0] || null;
 
@@ -237,7 +261,6 @@ export default function App() {
         </header>
 
         <main className="p-3 sm:p-4 lg:p-6 max-w-[1500px] mx-auto space-y-4 sm:space-y-5">
-          {/* ===== OVERVIEW — stats + clickables only, no long scroll ===== */}
           {page === 'overview' && (
             <>
               <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
@@ -251,13 +274,11 @@ export default function App() {
               </div>
 
               <div className="grid lg:grid-cols-2 gap-4">
-                {/* Top Signal — clickable to Signals page + modal */}
                 <section className="card p-5">
                   <div className="flex justify-between items-center"><h2 className="font-serif font-semibold text-[17px]">Top Signal</h2><button onClick={() => go('signals')} className="text-[12px] font-semibold underline">All signals →</button></div>
                   {topSignal ? <div className="mt-4"><SignalCard s={topSignal} onOpen={setOpenSignal} /></div> : <p className="text-[13px] text-[#6B655A] mt-4">No CONFIRMED yet. Scanner is watching for the next setup.</p>}
                 </section>
 
-                {/* Top Scanner — clickable to Scanner / Live */}
                 <section className="card p-5">
                   <div className="flex justify-between items-center"><h2 className="font-serif font-semibold text-[17px]">Top Scanner</h2><button onClick={() => go('scanner')} className="text-[12px] font-semibold underline">Full scanner →</button></div>
                   <div className="mt-4 space-y-2">
@@ -267,25 +288,23 @@ export default function App() {
                         <span className="flex items-center gap-2 shrink-0"><span className="font-mono tabular text-[12px]">{fmt(r.symbol, r.price ?? r.currentPrice)}</span><span className="font-mono tabular text-[12px] font-semibold">{scoreLabel(r)}</span><ChevronRight size={14} className="text-[#A8A094]" /></span>
                       </button>
                     ))}
-                    {!topScanner.length && <p className="text-[13px] text-[#6B655A]">Scanning…</p>}
                   </div>
                   <button onClick={() => handleSelect(selected)} className="mt-4 w-full py-2.5 rounded-full bg-[#1A1815] text-white text-[12px] font-semibold">Open Live Analysis — {selected.symbol} →</button>
                 </section>
               </div>
 
-              {/* Quick picks — tap a symbol to go Live, no table */}
               <section className="card p-5">
                 <h2 className="font-serif font-semibold text-[17px]">Quick Pick</h2>
                 <div className="mt-3 flex flex-wrap gap-2">
-                  {scannerRows.map(r => (
+                  {displayRows.map(r => (
                     <button key={r.symbol} onClick={() => handleSelect({ symbol: r.symbol, price: r.price ?? r.currentPrice })} className={`px-4 py-2 rounded-full border text-[12px] font-semibold ${selected.symbol === r.symbol ? 'bg-[#1A1815] text-white border-[#1A1815]' : 'bg-white border-[#E8E0D3] hover:bg-[#FAF7F2]'}`}>{r.symbol} • {fmt(r.symbol, r.price ?? r.currentPrice)}</button>
                   ))}
                 </div>
+                {!scannerRows.length && <p className="text-[11px] text-[#A98A4A] mt-2">Scanner offline — showing all 6 instruments. Tap one to open Live anyway.</p>}
               </section>
             </>
           )}
 
-          {/* ===== SCANNER — only Scanner, nothing below it ===== */}
           {page === 'scanner' && (
             <>
               <div className="flex items-center justify-between"><h1 className="font-serif font-semibold text-[20px]">Market Scanner</h1><p className="text-[12px] text-[#6B655A] hidden sm:block">Tap a row → Live Analysis</p></div>
@@ -293,7 +312,6 @@ export default function App() {
             </>
           )}
 
-          {/* ===== LIVE — one symbol only: Chart + MTF/SR + Zones + Quality + SMC ===== */}
           {page === 'live' && (
             <>
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -304,7 +322,6 @@ export default function App() {
               <div className="grid lg:grid-cols-[1fr_320px] gap-4">
                 <div className="min-w-0">
                   {!liveData && loading ? <div className="card h-[360px] sm:h-[460px] flex items-center justify-center text-[#6B655A] text-[13px] px-4 text-center">Loading live candles from {selected.symbol}...</div> : <ChartPanel symbol={selected.symbol} tf={tf} analysis={liveData} />}
-                  {/* Reaction Zones — collapsible, under chart, not a separate scroll page */}
                   {liveData?.reactionZones?.length > 0 && (
                     <details className="card p-5 mt-4 group" open>
                       <summary className="flex justify-between items-center cursor-pointer list-none"><span className="font-serif font-semibold text-[15px]">Reaction Zones — Live</span>{liveData?.alertType && liveData.alertType !== 'NO ALERT' && <Badge tone={liveData.alertType.includes('BULLISH') || liveData.alertType === 'BUY SIGNAL' ? 'green' : 'amber'}>{liveData.alertType}</Badge>}</summary>
@@ -352,12 +369,10 @@ export default function App() {
                 </div>
               </div>
 
-              {/* All instruments — collapsible, not always open */}
               <details className="card p-5"><summary className="cursor-pointer font-serif font-semibold text-[15px] list-none flex justify-between">All Instruments — Engine vs Gemini <span className="text-[12px] font-sans font-medium text-[#6B655A]">Tap to expand ↓</span></summary><div className="mt-4"><QualityScoreList items={scannerRows} selected={selected.symbol} onSelect={(symbol) => { const row = scannerRows.find(r => r.symbol === symbol); setSelected({ symbol, price: row?.price ?? row?.currentPrice ?? 0 }); }} /></div></details>
             </>
           )}
 
-          {/* ===== SIGNALS — only signals ===== */}
           {page === 'signals' && (
             <>
               <div className="flex flex-wrap justify-between gap-2 items-center"><h1 className="font-serif font-semibold text-[20px]">AI Trade Signals</h1><p className="text-[12px] text-[#6B655A]">Gemini 3.5 Flash Lite (Decider)</p></div>
@@ -378,13 +393,11 @@ export default function App() {
         </main>
       </div>
 
-      {/* ===== MOBILE BOTTOM NAV — no scrolling to navigate ===== */}
       <nav className="fixed bottom-0 left-0 right-0 z-40 lg:hidden bg-white/95 backdrop-blur border-t border-[#E8E0D3] px-2 py-2 flex justify-around">
         {NAV.slice(0, 5).map(n => { const Icon = n.icon; const active = page === n.id; return <button key={n.id} onClick={() => go(n.id)} className={`flex flex-col items-center gap-0.5 px-2 py-1 rounded-xl text-[10px] font-medium ${active ? 'text-[#1A1815]' : 'text-[#A8A094]'}`}><Icon size={20} />{n.label.split(' ')[0]}</button>; })}
         <button onClick={() => setMenuOpen(true)} className="flex flex-col items-center gap-0.5 px-2 py-1 rounded-xl text-[10px] font-medium text-[#A8A094]"><Menu size={20} />More</button>
       </nav>
 
-      {/* Signal modal — shared, only place it lives */}
       {openSignal && (
         <>
           <div className="fixed inset-0 bg-black/40 z-50" onClick={() => setOpenSignal(null)} />
