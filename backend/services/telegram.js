@@ -1,19 +1,26 @@
 import axios from 'axios';
 import { getSettings } from './settings.js';
 
-function getCreds(overrideToken, overrideChatId) {
-  let token = overrideToken, chatId = overrideChatId;
-  if (!token || !chatId) {
+function getCreds(overrideToken, overrideChatId, overrideChannelId) {
+  let token = overrideToken, chatId = overrideChatId, channelId = overrideChannelId;
+  if (!token || !chatId || !channelId) {
     try {
       const s = getSettings();
       token = token || s.telegramBotToken || process.env.TELEGRAM_BOT_TOKEN;
       chatId = chatId || s.telegramChatId || process.env.TELEGRAM_CHAT_ID;
+      channelId = channelId || s.telegramChannelId || s.channelId || process.env.TELEGRAM_CHANNEL_ID;
     } catch {
       token = token || process.env.TELEGRAM_BOT_TOKEN;
       chatId = chatId || process.env.TELEGRAM_CHAT_ID;
+      channelId = channelId || process.env.TELEGRAM_CHANNEL_ID;
     }
   }
-  return { token, chatId };
+  return { token, chatId, channelId };
+}
+
+// Returns all unique targets: personal chat + channel
+function getTargets(chatId, channelId) {
+  return [...new Set([chatId, channelId].filter(Boolean).map(String))];
 }
 
 export const DECIMALS = {
@@ -55,20 +62,24 @@ export function isContradictoryConfirmed(obj) {
   return /has not reached|not reached|not in zone|outside.*zone|waiting for.*zone|has not.*zone/i.test(r);
 }
 
-export async function sendTelegram(message, overrideToken, overrideChatId) {
+export async function sendTelegram(message, overrideToken, overrideChatId, overrideChannelId) {
   if (!message) return false;
-  const { token, chatId } = getCreds(overrideToken, overrideChatId);
-  if (!token || !chatId) { console.log('[Telegram] Skipped - no token/chat_id in Settings or .env'); return false; }
-  try {
-    await axios.post(`https://api.telegram.org/bot${token}/sendMessage`, {
-      chat_id: chatId, text: message, parse_mode: 'HTML',
-    });
-    console.log('[Telegram] Sent ✅');
-    return true;
-  } catch (e) {
-    console.log('[Telegram] Failed:', e.response?.data?.description || e.message);
-    return false;
+  const { token, chatId, channelId } = getCreds(overrideToken, overrideChatId, overrideChannelId);
+  if (!token || (!chatId && !channelId)) { console.log('[Telegram] Skipped - no token/chat_id in Settings or .env'); return false; }
+  const targets = getTargets(chatId, channelId);
+  let anyOk = false;
+  for (const id of targets) {
+    try {
+      await axios.post(`https://api.telegram.org/bot${token}/sendMessage`, {
+        chat_id: id, text: message, parse_mode: 'HTML',
+      });
+      console.log(`[Telegram] Sent ✅ to ${id}`);
+      anyOk = true;
+    } catch (e) {
+      console.log(`[Telegram] Failed for ${id}:`, e.response?.data?.description || e.message);
+    }
   }
+  return anyOk;
 }
 
 export function calcProbability(r) {
@@ -149,6 +160,9 @@ export function formatWsAlert(a) {
   if (st === 'TESTING' || st === 'WAITING') return null;
   if ((a.validatedStatus === 'INVALIDATED' || a.status === 'INVALIDATED') && (a.score20 ?? 0) >= 12) return null;
   if (isContradictoryConfirmed(a)) return null;
+  // STRUCTURAL GATE: never send a WS alert for a structurally failed setup
+  if (a.structuralFailures?.length) return null;
+  if ((a.probability ?? calcProbability(a)) < 50) return null;
   const sym = normalizeSymbol(a.symbol);
   const emoji = /BUY|BULLISH/.test(t) ? '🟢' : /SELL|BEARISH/.test(t) ? '🔴' : /INVALIDATED|EXPIRED/.test(t) ? '⛔' : /APPROACHING|TESTED/.test(t) ? '👁️' : '🔔';
   if (a.validatedStatus === 'EXPIRED' || a.status === 'EXPIRED') {
@@ -191,6 +205,9 @@ export function formatSignalAlert(signal, symbol) {
   const sym = normalizeSymbol(symbol || signal.symbol);
   const validated = signal.validatedStatus || signal.status;
   if (validated !== 'CONFIRMED') return null;
+  // STRUCTURAL GATE: block any CONFIRMED that failed structure, even if gemini.js didn't downgrade it
+  if (signal.structuralFailures?.length) return null;
+  if ((signal.probability ?? calcProbability({ ...signal, symbol: sym })) < 50) return null;
   if (signal.entry == null || signal.sl == null || signal.tp1 == null) return null;
   if (isContradictoryConfirmed(signal)) return null;
   if (signal._staleConfirmed || signal._isReconfirm) {

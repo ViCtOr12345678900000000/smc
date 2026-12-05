@@ -15,12 +15,12 @@ const DEFAULTS = {
   mode: 'GOD', rulesFrozen: true, frozenAt: null,
   geminiEnabled: true,
   alertsEnabled: true,
-  // ALLOW ALL — matches backend/services/settings.js
   alertOnTesting: true,
   alertOnConfirmed: true,
   alertOnInvalidated: true,
   alertTelegram: true,
   telegramBotToken: '', telegramChatId: '',
+  telegramChannelId: '',
   frozenRules: { minRR: 2.0, minScore: 15, requireSweep: true, requireDisplacement: true, requireHTFAlignment: true, requireFreshZone: true },
 };
 
@@ -42,9 +42,9 @@ export default function SettingsPage() {
         alertTelegram: true,
         telegramBotToken: local.telegramBotToken || data.telegramBotToken || '',
         telegramChatId: local.telegramChatId || data.telegramChatId || '',
+        telegramChannelId: local.telegramChannelId || data.telegramChannelId || data.channelId || '',
         symbols: data.symbols?.length ? data.symbols : (local.symbols || DEFAULTS.symbols),
         alertsEnabled: data.alertsEnabled ?? local.alertsEnabled ?? DEFAULTS.alertsEnabled,
-        // ALLOW ALL: backend wins, local is fallback — never force Testing / Invalidated off
         alertOnTesting: data.alertOnTesting ?? local.alertOnTesting ?? DEFAULTS.alertOnTesting,
         alertOnConfirmed: data.alertOnConfirmed ?? local.alertOnConfirmed ?? DEFAULTS.alertOnConfirmed,
         alertOnInvalidated: data.alertOnInvalidated ?? local.alertOnInvalidated ?? DEFAULTS.alertOnInvalidated,
@@ -61,7 +61,6 @@ export default function SettingsPage() {
 
   const update = (patch) => {
     if (patch.alertTelegram === false) patch = { ...patch, alertTelegram: true };
-    // ALLOW ALL: do NOT force alertOnTesting / alertOnInvalidated false
     setS(prev => {
       const next = { ...prev, ...patch, alertTelegram: true };
       try { localStorage.setItem(LS_KEY, JSON.stringify(next)); } catch {}
@@ -82,11 +81,10 @@ export default function SettingsPage() {
     if (!s.symbols?.length) return setError('Pick at least 1 symbol');
     if (s.alertsEnabled && (!s.telegramBotToken || !s.telegramChatId)) return setError('Alerts are ON — paste Bot Token + Chat ID first, or turn Alerts Enabled off.');
     try {
-      // ALLOW ALL: send all 3 toggles to backend — route + service will preserve them
-      const payload = { ...s, alertTelegram: true };
+      const payload = { ...s, alertTelegram: true, telegramChannelId: (s.telegramChannelId || '').trim() };
       const r = await saveSettings(payload);
       if (r.error) throw new Error(r.error);
-      const merged = { ...payload, ...r, alertTelegram: true };
+      const merged = { ...payload, ...r, alertTelegram: true, telegramChannelId: payload.telegramChannelId };
       setS(merged);
       localStorage.setItem(LS_KEY, JSON.stringify(merged));
       setSaved(true); setTimeout(() => setSaved(false), 2000);
@@ -97,9 +95,9 @@ export default function SettingsPage() {
     if (!s.telegramBotToken || !s.telegramChatId) return setError('Paste Bot Token + Chat ID first, then Save, then Test');
     setTesting(true);
     try {
-      const r = await fetch(`${API}/api/settings/test-telegram`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ telegramBotToken: s.telegramBotToken, telegramChatId: s.telegramChatId }) }).then(x => x.json());
+      const r = await fetch(`${API}/api/settings/test-telegram`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ telegramBotToken: s.telegramBotToken, telegramChatId: s.telegramChatId, telegramChannelId: s.telegramChannelId || '' }) }).then(x => x.json());
       if (r.error) throw new Error(r.error);
-      setError(''); alert('✅ Check Telegram — test message sent!');
+      setError(''); alert(`✅ Check Telegram — test sent to ${s.telegramChannelId ? 'your chat + channel' : 'your chat'}!`);
     } catch (e) { setError(e.message); }
     setTesting(false);
   };
@@ -110,11 +108,11 @@ export default function SettingsPage() {
     try {
       const r = await fetch(`${API}/api/settings/sample-setup`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ telegramBotToken: s.telegramBotToken, telegramChatId: s.telegramChatId }),
+        body: JSON.stringify({ telegramBotToken: s.telegramBotToken, telegramChatId: s.telegramChatId, telegramChannelId: s.telegramChannelId || '' }),
       }).then(x => x.json());
       if (r.error) throw new Error(r.error);
       setError('');
-      alert(`✅ Sample sent! Entry ${r.sample.entry} • SL ${r.sample.sl} • TP1 ${r.sample.tp1} • RR ${r.sample.rr}R — check Telegram`);
+      alert(`✅ Sample sent! Entry ${r.sample.entry} • SL ${r.sample.sl} • TP1 ${r.sample.tp1} • RR ${r.sample.rr}R — check Telegram${s.telegramChannelId ? ' (chat + channel)' : ''}`);
     } catch (e) { setError(e.message); }
     setSendingSample(false);
   };
@@ -180,6 +178,9 @@ export default function SettingsPage() {
         <div className="space-y-2">
           <input placeholder="Telegram Bot Token" value={s.telegramBotToken || ''} onChange={e => update({ telegramBotToken: e.target.value })} className={inputCls} />
           <input placeholder="Telegram Chat ID" value={s.telegramChatId || ''} onChange={e => update({ telegramChatId: e.target.value })} className={inputCls} />
+          <input placeholder="Telegram Channel ID (optional) — e.g. -1004353400039" value={s.telegramChannelId || ''} onChange={e => update({ telegramChannelId: e.target.value.trim() })} className={inputCls} />
+          <p className="text-[11px] text-[#A8A094]">Channel: add your bot as Admin in the channel with Post Messages, or the channel won't receive it. Leave blank if you only want your personal chat.</p>
+          {s.telegramChannelId && <p className="text-[11px] text-[#5A7A5A]">✓ Will send to BOTH: Chat {s.telegramChatId} + Channel {s.telegramChannelId}</p>}
           <div className="flex gap-2 flex-wrap">
             <button onClick={testTelegram} className="bg-white border border-[#1A1815] px-4 py-2 rounded-full text-[12px] font-semibold">{testing ? 'Sending...' : 'Send Test Telegram'}</button>
             <button onClick={sendSampleSetup} className="bg-[#1A1815] text-white px-4 py-2 rounded-full text-[12px] font-semibold">{sendingSample ? 'Sending...' : 'Send Sample Setup'}</button>

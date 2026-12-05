@@ -9,7 +9,6 @@ router.get('/', async (req, res) => {
   catch (e) { res.status(500).json({ error: e.message }); }
 });
 
-// ALLOW ALL: only alertTelegram is forced. alertOnTesting / alertOnConfirmed / alertOnInvalidated pass through.
 router.post('/', async (req, res) => {
   try { res.json(await saveSettings({ ...(req.body || {}), alertTelegram: true })); }
   catch (e) { res.status(500).json({ error: e.message }); }
@@ -21,20 +20,18 @@ router.post('/reset', async (req, res) => {
 });
 
 router.post('/test-telegram', async (req, res) => {
-  const { telegramBotToken, telegramChatId } = req.body || {};
+  const { telegramBotToken, telegramChatId, telegramChannelId } = req.body || {};
   const settings = await getSettings();
   const token = telegramBotToken || settings.telegramBotToken;
   const chatId = telegramChatId || settings.telegramChatId;
-  if (!token || !chatId) return res.status(400).json({ error: 'Bot Token + Chat ID missing' });
+  const channelId = telegramChannelId || settings.telegramChannelId;
+  if (!token || (!chatId && !channelId)) return res.status(400).json({ error: 'Bot Token + Chat ID missing' });
   try {
-    const r = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ chat_id: chatId, text: `✅ SMC GOD MODE — Telegram test OK. Alerts active: ${[settings.alertOnTesting && 'TESTING', settings.alertOnConfirmed && 'CONFIRMED', settings.alertOnInvalidated && 'INVALIDATED'].filter(Boolean).join(' • ') || 'NONE'}` })
-    });
-    const data = await r.json();
-    if (!data.ok) throw new Error(data.description || 'Telegram failed');
-    res.json({ ok: true });
+    const text = `✅ SMC GOD MODE — Telegram test OK. Alerts active: ${[settings.alertOnTesting && 'TESTING', settings.alertOnConfirmed && 'CONFIRMED', settings.alertOnInvalidated && 'INVALIDATED'].filter(Boolean).join(' • ') || 'NONE'}`;
+    // sendTelegram now sends to BOTH chat + channel
+    const ok = await sendTelegram(text, token, chatId, channelId);
+    if (!ok) throw new Error('Telegram failed — check Bot Token / Chat ID / Channel Admin');
+    res.json({ ok: true, sentTo: [chatId, channelId].filter(Boolean) });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
@@ -43,7 +40,8 @@ async function handleSampleSetup(req, res) {
     const settings = await getSettings();
     const token = req.body?.telegramBotToken || settings.telegramBotToken;
     const chatId = req.body?.telegramChatId || settings.telegramChatId;
-    if (!token || !chatId) return res.status(400).json({ error: 'Bot Token + Chat ID missing — paste in Settings first' });
+    const channelId = req.body?.telegramChannelId || settings.telegramChannelId;
+    if (!token || (!chatId && !channelId)) return res.status(400).json({ error: 'Bot Token + Chat ID missing — paste in Settings first' });
     const symbol = 'EURUSD';
     const dec = decimalsFor(symbol);
     const minRR = settings.minRR || 2.5;
@@ -64,9 +62,9 @@ async function handleSampleSetup(req, res) {
     };
     const msg = formatSignalAlert(sample, symbol);
     if (!msg) return res.status(500).json({ error: 'Sample blocked by formatSignalAlert gate' });
-    const ok = await sendTelegram(msg, token, chatId);
-    if (!ok) return res.status(500).json({ error: 'Telegram send failed — check Bot Token / Chat ID' });
-    res.json({ ok: true, sample });
+    const ok = await sendTelegram(msg, token, chatId, channelId);
+    if (!ok) return res.status(500).json({ error: 'Telegram send failed — check Bot Token / Chat ID / Channel Admin' });
+    res.json({ ok: true, sample, sentTo: [chatId, channelId].filter(Boolean) });
   } catch (e) { res.status(500).json({ error: e.message }); }
 }
 router.post('/sample-setup', handleSampleSetup);

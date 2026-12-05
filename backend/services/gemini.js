@@ -1,8 +1,8 @@
 // backend/services/gemini.js
-// HYBRID v4: Engine proposes, Gemini disposes. Gemini = TRADER.
-// Engine calculates price/zones/structure/liquidity/score from real candles.
-// Gemini verifies on chart image + YOUR prompts, then CONFIRM / TESTING / WAITING / INVALIDATE.
-// Only Gemini can send CONFIRMED. Engine can NEVER send CONFIRMED.
+// HYBRID v4.1: Engine proposes, Gemini disposes. Gemini = TRADER.
+// NEW: Structural Gate — score can NOT override structure.
+// If SL is not beyond structure / HTF conflicts / zone is WEAK / price far from entry,
+// score is capped and CONFIRMED is forced to TESTING. This stops 16/20 + 35% CONFIRMEDs.
 
 import { renderChartImage } from './chartImage.js';
 
@@ -71,6 +71,102 @@ export function enrichZonesWithStrength(zones, candles) {
   }).filter(z => z.touches > 0).sort((a, b) => b.touches - a.touches);
 }
 
+// ===== NEW: STRUCTURAL GATE =====
+// This is the fix for BTCUSD 43918 / SL 43100 printing 16/20 CONFIRMED.
+// Score is a checklist. Structure is truth. Structure caps score.
+// Returns { score20, validatedStatus, structuralFailures[], probability }
+export function enforceStructuralGate(parsed, opts = {}) {
+  const { livePrice, symbol, htfBias, candles1H } = opts;
+  const failures = [];
+  let score = Number(parsed.score20 ?? 0);
+  const side = toSide(parsed.side || parsed.direction || parsed.finalDecision);
+  const entry = Number(parsed.entry);
+  const sl = Number(parsed.sl);
+  const tp1 = Number(parsed.tp1);
+  const live = Number(livePrice);
+
+  // 1) HTF CONFLICT — buying into bearish HTF, or selling into bullish HTF = -6, cannot CONFIRM
+  const htfText = String(htfBias || parsed.htfBias || parsed.geminiMTF?.['4H']?.direction || parsed.geminiMTF?.['4H']?.trend || '').toLowerCase();
+  const againstText = String(parsed.reasoningAgainst || parsed.aiExplanation || '').toLowerCase();
+  const htfBearish = htfText.includes('bear') || againstText.includes('htf bearish') || againstText.includes('overall bearish');
+  const htfBullish = htfText.includes('bull') || againstText.includes('htf bullish') || againstText.includes('overall bullish');
+  if ((side === 'BUY' && htfBearish) || (side === 'SELL' && htfBullish)) {
+    failures.push('HTF CONFLICT: direction fights HTF trend');
+    score -= 6;
+  }
+
+  // 2) WEAK ZONE — activeZone touches <=1 or strength WEAK = -4, cannot CONFIRM
+  const az = parsed.activeZone || (parsed.reactionZones || [])[0];
+  const azTouches = Number(az?.touches ?? az?.reactions ?? 0);
+  const azStrength = String(az?.strength || '').toUpperCase();
+  if (az && (azStrength === 'WEAK' || azTouches <= 1)) {
+    failures.push(`WEAK ZONE: activeZone ${azTouches}x / ${azStrength || 'WEAK'} — 1 touch is not structure`);
+    score -= 4;
+  }
+
+  // 3) SL NOT BEYOND STRUCTURE — SL must be BEYOND full zone + buffer, not inside noise
+  // For BUY: SL must be BELOW zone.low (not above it, not inside zone). For SELL: SL ABOVE zone.high.
+  if (az && Number.isFinite(entry) && Number.isFinite(sl)) {
+    const buf = Math.abs(Number(az.high) - Number(az.low)) * 0.1; // 10% of zone height as buffer
+    if (side === 'BUY' && sl > (Number(az.low) - buf)) {
+      failures.push(`SL NOT STRUCTURAL: BUY SL ${sl} is not below zone low ${az.low} + buffer — SL is inside noise, will be swept`);
+      score -= 6;
+    }
+    if (side === 'SELL' && sl < (Number(az.high) + buf)) {
+      failures.push(`SL NOT STRUCTURAL: SELL SL ${sl} is not above zone high ${az.high} + buffer — SL is inside noise, will be swept`);
+      score -= 6;
+    }
+  }
+
+  // 4) SL TOO CLOSE TO LIVE PRICE — if price is already at SL, trade is already invalidated
+  if (Number.isFinite(live) && Number.isFinite(sl) && Number.isFinite(entry)) {
+    const slDistPct = Math.abs(live - sl) / live;
+    const entryDistPct = Math.abs(live - entry) / live;
+    // Example that killed you: live 43182, SL 43100 = 0.19% away = already dead
+    if (slDistPct < 0.003) {
+      failures.push(`SL ALREADY AT PRICE: live ${live} is ${(slDistPct*100).toFixed(2)}% from SL ${sl} — trade already invalidated`);
+      score -= 6;
+    }
+    // 5) ENTRY FAR FROM LIVE — >0.5% away = chasing / stale
+    const maxEntryDist = symbol === 'BTCUSD' || symbol === 'ETHUSD' ? 0.01 : 0.005;
+    if (entryDistPct > maxEntryDist) {
+      failures.push(`ENTRY FAR: entry ${entry} is ${(entryDistPct*100).toFixed(2)}% from live ${live} — wait for pullback, do not chase`);
+      score -= 4;
+    }
+  }
+
+  // 6) TP INTO OPPOSING HTF ZONE — TP1 must not be inside HTF supply (for BUY) / demand (for SELL)
+  // We check reasoningAgainst for "TP blocked / TP into resistance / HTF SR blocking"
+  if (/tp.*(block|resist|supply|htf sr|opposing)|htf.*block.*tp/i.test(againstText)) {
+    failures.push('TP BLOCKED: TP1 is into opposing HTF zone / SR');
+    score -= 4;
+  }
+
+  score = Math.max(0, Math.min(20, Math.round(score)));
+
+  // Probability = honest version of score. 16/20 checklist with structural failures = low probability.
+  let prob = 35;
+  if (score >= 19) prob = 74;
+  else if (score >= 18) prob = 70;
+  else if (score >= 17) prob = 66;
+  else if (score >= 16) prob = 62;
+  else if (score >= 15) prob = 58;
+  else if (score >= 12) prob = 50;
+  else if (score >= 8) prob = 42;
+  else prob = 35;
+  if (failures.length) prob = Math.min(prob, 45);
+
+  // HARD GATE: Any structural failure = CANNOT be CONFIRMED. Ever.
+  let status = parsed.validatedStatus;
+  if (status === 'CONFIRMED' && failures.length > 0) {
+    status = 'TESTING';
+  }
+  // Extra hard gate: Probability < 50% can never be CONFIRMED
+  if (status === 'CONFIRMED' && prob < 50) status = 'TESTING';
+
+  return { score20: score, validatedStatus: status, structuralFailures: failures, probability: prob, originalScore20: Number(parsed.score20 ?? 0) };
+}
+
 async function callGemini(systemPrompt, userPrompt, chartB64 = null, model = GEMINI_MODELS[0], apiKey = null, purpose = 'signals') {
   const key = apiKey || keyFor(purpose);
   if (!key) throw new Error('GEMINI_API_KEY missing in env — add GEMINI_API_KEY_SIGNALS / GEMINI_API_KEY_SCANNER in Render > Environment');
@@ -93,18 +189,14 @@ async function callGemini(systemPrompt, userPrompt, chartB64 = null, model = GEM
   return text;
 }
 
-// === KEEP YOUR EXISTING SYSTEM_PROMPT §§1-15 EXACTLY AS YOU HAVE IT ===
-// Paste your full SYSTEM_PROMPT here, unchanged. It is Gemini's trading plan.
 const SYSTEM_PROMPT = `ADVANCED INTEGRATED SMC & PRICE ACTION TRADING INTELLIGENCE ENGINE
 ... [KEEP YOUR FULL SYSTEM_PROMPT §§1-15 HERE, DO NOT CHANGE] ...
 `;
 
-// === HYBRID: slimHints now reads engineContext ===
 function slimHints(e) {
   const eng = e.engineContext || e;
   return {
     symbol: e.symbol,
-    // ENGINE PROPOSAL — Gemini verifies on chart, does NOT blindly copy
     engineDirection: eng.direction,
     engineTrend: eng.trend,
     engineScore16: eng.score?.total,
@@ -194,6 +286,13 @@ Rules:
 - ORDER BLOCK: If ENGINE PROPOSAL > engineOrderBlocks has OB, MUST include it as reactionZone BULLISH OB / BEARISH OB with exact low/high.
 - side MUST match direction: Bullish -> BUY, Bearish -> SELL, Neutral -> null.
 - CONFIRMED ONLY if: score20 >= ${minScore20} AND RR >= ${minRR} AND entry inside HTF zone AND closed-candle confirmation AND invalidation AND no HTF SR blocking TP1 AND SMC + PA BOTH support it.
+- *** STRUCTURAL SOUNDNESS — NEW, HARD RULES. VIOLATION = NEVER CONFIRMED, MUST BE TESTING: ***
+- 1) SL MUST BE BEYOND STRUCTURE: For BUY, SL must be BELOW activeZone.low + buffer (10% of zone height). For SELL, SL must be ABOVE activeZone.high + buffer. If SL is inside the zone or inside noise, score = max 10, status = TESTING.
+- 2) HTF ALIGNMENT: If 4H trend is Bearish, you CANNOT CONFIRM a BUY. If 4H trend is Bullish, you CANNOT CONFIRM a SELL. If HTF conflicts, score = max 10, status = TESTING. Put the conflict in reasoningAgainst.
+- 3) WEAK ZONE: If activeZone touches <=1 OR strength = WEAK, score = max 10, status = TESTING. 1 touch is not structure.
+- 4) SL ALREADY AT PRICE: If live price is within 0.3% of SL, trade is already invalidated. Status = TESTING / INVALIDATED, never CONFIRMED.
+- 5) ENTRY FAR: If entry is >0.5% away from live price (1% for BTC/ETH), status = TESTING. Do not chase.
+- 6) SCORE MUST MATCH PROBABILITY: If you list strong evidence AGAINST (HTF bearish, weak zone, TP blocked), you MUST score <=12. You CANNOT print 16/20 + "HTF bearish" in the same reply. Score and reasoningAgainst must agree.
 - Return max 8 reactionZones, HIGH/MEDIUM only, sorted by touches + distance. Zones within 2% of live price (5% BTC/ETH).
 - activeZone = zone price is in / nearest to. If nowhere near any zone, activeZone = null and CANNOT be CONFIRMED (reversal/retest).
 - If NO zone is TESTING / REACTION DETECTED / CONFIRMED, validatedStatus must be WAITING / TESTING, never CONFIRMED.
@@ -259,6 +358,28 @@ Rules:
       if (parsed.entry == null || parsed.sl == null || parsed.tp1 == null) parsed.validatedStatus = 'TESTING';
     }
     if (parsed.validatedStatus === 'INVALIDATED' && (parsed.score20 ?? 0) >= 12) parsed.score20 = 0;
+
+    // ===== APPLY STRUCTURAL GATE — THIS IS THE FIX =====
+    // Runs AFTER Gemini returns, BEFORE anything is sent. Gemini cannot override this.
+    const gate = enforceStructuralGate(parsed, {
+      livePrice: live,
+      symbol: engineResult.symbol,
+      htfBias: engineResult.htfBias || engineResult.htfDirection,
+      candles1H: candles['1H'] || [],
+    });
+    if (gate.structuralFailures.length > 0) {
+      console.log(`[StructuralGate] ${engineResult.symbol} ${parsed.score20} -> ${gate.score20} | ${parsed.validatedStatus} -> ${gate.validatedStatus} | ${gate.structuralFailures.join(' | ')}`);
+      parsed.score20 = gate.score20;
+      parsed.validatedStatus = gate.validatedStatus;
+      parsed.probability = gate.probability;
+      parsed.structuralFailures = gate.structuralFailures;
+      parsed.missingConditions = [...(parsed.missingConditions || []), ...gate.structuralFailures];
+      // If gate downgraded it, it is no longer a signal — clear alert so Telegram never fires
+      if (gate.validatedStatus !== 'CONFIRMED') parsed.alertType = 'NO ALERT';
+    } else {
+      parsed.probability = gate.probability;
+    }
+
     const validatedScore16 = Math.round(((parsed.score20 ?? 0) / 20) * 16);
     const grade = (parsed.score20 ?? 0) >= 18 ? 'A+' : (parsed.score20 ?? 0) >= 15 ? 'A+' : (parsed.score20 ?? 0) >= 12 ? 'A' : (parsed.score20 ?? 0) >= 8 ? 'B' : 'C';
     const strengthCandles = candles['1H'] || candles['30m'] || candles[engineResult.entryTf] || [];
@@ -277,7 +398,6 @@ Rules:
     };
   } catch (e) {
     console.error('Gemini failed, NO fallback to engine CONFIRMED:', e.message);
-    // HYBRID FALLBACK: Engine proposal stays visible, Gemini = TESTING (pending). Never 0/20 blank, never CONFIRMED.
     const eng = engineResult?.engineContext || engineResult || {};
     const engScore16 = eng.score?.total ?? 0;
     const engScore20 = engScore16 ? Math.round((engScore16 / 16) * 20) : 0;
@@ -293,7 +413,6 @@ Rules:
       signalType: null, alertType: 'NO ALERT', alertReason: '',
       geminiMTF: null, geminiSMC: null, geminiSR: null,
       source: 'engine-hybrid + gemini-pending', geminiError: e.message,
-      // Keep engine proposal for frontend to display
       engineProposal: { score20: engScore20, score16: engScore16, direction: eng.direction, orderBlocks: eng.orderBlocks || [], entry: eng.entry, sl: eng.sl, tp1: eng.tp1, tp2: eng.tp2, rr: eng.rr, entryModel: eng.entryModel },
     };
   }
