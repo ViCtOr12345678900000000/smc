@@ -10,7 +10,8 @@ function gradeForTrade(t) {
   const s = Number(t.score ?? 0);
   if (s >= 18) return 'A+';
   if (s >= 15) return 'A';
-  return 'B';
+  if (s >= 12) return 'B';
+  return 'C';
 }
 
 function computeByGrade(trades) {
@@ -97,9 +98,9 @@ export default function BacktestPage(){
         <div className="card p-5"><h3 className="font-serif font-semibold tracking-tight">Equity Curve</h3><div className="h-[280px] mt-3"><ResponsiveContainer><AreaChart data={result.equityCurve}><CartesianGrid stroke="#E8E0D3" vertical={false}/><XAxis dataKey="day" tickFormatter={formatDay} tick={{fill:'#6B655A',fontSize:11}} axisLine={false} tickLine={false}/><YAxis tick={{fill:'#6B655A',fontSize:11}} axisLine={false} tickLine={false} width={60} domain={['auto','auto']}/><Tooltip contentStyle={{background:'#fff',border:'1px solid #E8E0D3',borderRadius:12}} formatter={(v) => [`$${Number(v).toLocaleString(undefined,{maximumFractionDigits:2})}`, 'Equity']} /><Area type="monotone" dataKey="equity" stroke="#1A1815" fill="#C6A664" fillOpacity={0.15} strokeWidth={2}/></AreaChart></ResponsiveContainer></div></div>
         {result.byGrade && (
           <div className="card p-5">
-            <h3 className="font-serif font-semibold tracking-tight">Win Rate by Grade — A+ / A / B</h3>
-            <div className="grid grid-cols-3 gap-3 mt-4">
-              {['A+', 'A', 'B'].map(g => (
+            <h3 className="font-serif font-semibold tracking-tight">Win Rate by Grade — A+ / A / B / C</h3>
+            <div className="grid grid-cols-4 gap-3 mt-4">
+              {['A+', 'A', 'B', 'C'].map(g => (
                 <div key={g} className="border border-[#E8E0D3] rounded-xl p-3 text-center">
                   <p className="font-serif font-semibold text-[18px]">{g}</p>
                   <p className="text-[12px] text-[#6B655A] mt-1">{result.byGrade[g]?.trades ?? 0} trades</p>

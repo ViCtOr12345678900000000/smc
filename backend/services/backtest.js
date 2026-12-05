@@ -3,6 +3,13 @@ import { getCandles, normalizeSymbol } from './marketData.js';
 import { getSettings } from './settings.js';
 import { runSMCEngine } from '../engine/index.js';
 
+function gradeFromScore20(s) {
+  if (s >= 18) return 'A+';
+  if (s >= 15) return 'A';
+  if (s >= 12) return 'B';
+  return 'C';
+}
+
 export async function runBacktest({ symbol, tf = '1H', limit = 2000, minScore, minRR }) {
   symbol = normalizeSymbol(symbol);
   const settings = await getSettings();
@@ -29,22 +36,48 @@ export async function runBacktest({ symbol, tf = '1H', limit = 2000, minScore, m
     try {
       engine = runSMCEngine(slice, symbol, 'Neutral', tf);
     } catch { continue; }
-    if (!engine?.entry || !engine?.sl || !engine?.tp1) continue;
+    if (!engine?.entry || !engine?.sl || !engine?.tp1 || !engine?.tp2) continue;
 
-    const score = engine.score?.total ?? 0;
-    const rr = engine.rr ?? 0;
+    // FIX #1: Engine score is 0-16, useMinScore is 0-20. Convert before comparing.
+    // Before: score 15/16 required for Min Score 15/20 -> 0 trades.
+    const score16 = engine.score?.total ?? 0;
+    const score = engine.score20 ?? Math.round((score16 / 16) * 20);
+    const grade = gradeFromScore20(score);
     if (score < useMinScore) continue;
-    if (rr < useMinRR) continue;
 
-    // Simulate outcome on FUTURE candles only (i+1 onwards) — no lookahead in decision
+    // FIX #2: Engine rr is now TP1 RR (1.5). Filter on TP2 RR, pay out on TP1 RR.
+    // Before: WIN paid +2.5R for hitting TP1 at 1.5R. After my engine fix, rr=1.5 < MinRR 2 would filter everything.
     const entry = Number(engine.entry);
     const sl = Number(engine.sl);
     const tp1 = Number(engine.tp1);
+    const tp2 = Number(engine.tp2);
     const isBuy = String(engine.direction || '').toLowerCase().includes('bull') || String(engine.direction || '').toLowerCase().includes('buy');
+    const risk = Math.abs(entry - sl);
+    if (!risk) continue;
+    const rrTP1 = Math.abs(tp1 - entry) / risk; // ~1.5, what you actually get paid
+    const rrTP2 = Math.abs(tp2 - entry) / risk; // ~2.5, what Min RR filter means
+    if (rrTP2 < useMinRR) continue;
+    const rr = rrTP1;
+
+    // Simulate outcome on FUTURE candles only (i+1 onwards) — no lookahead in decision
+    // FIX #3: Must actually fill at entry first. Before: assumed instant fill at OB mid
+    // even if price never returned there -> fake 88% WR.
     let outcome = null;
     let exitPrice = null;
+    let filled = false;
     for (let j = i + 1; j < candles.length; j++) {
       const c = candles[j];
+      if (!filled) {
+        // Check invalidation before fill: if SL hit before price ever touches entry, trade is dead
+        if (isBuy && c.low <= sl) break;
+        if (!isBuy && c.high >= sl) break;
+        // Fill check: price must touch entry
+        if (isBuy && c.low <= entry) filled = true;
+        else if (!isBuy && c.high >= entry) filled = true;
+        else continue;
+        // Same candle as fill: don't count TP/SL on the fill candle itself, start next candle
+        continue;
+      }
       if (isBuy) {
         if (c.low <= sl) { outcome = 'LOSS'; exitPrice = sl; break; }
         if (c.high >= tp1) { outcome = 'WIN'; exitPrice = tp1; break; }
@@ -53,11 +86,12 @@ export async function runBacktest({ symbol, tf = '1H', limit = 2000, minScore, m
         if (c.low <= tp1) { outcome = 'WIN'; exitPrice = tp1; break; }
       }
     }
+    if (!filled) continue; // price never came back to entry — no trade, not a win
     if (!outcome) continue; // still open at end of data — don't count
 
     const pnlR = outcome === 'WIN' ? rr : -1;
-    const risk = 50; // $50 risk per trade, same as live text
-    equity += pnlR * risk;
+    const riskDollars = 50; // $50 risk per trade, same as live text
+    equity += pnlR * riskDollars;
     if (equity > peak) peak = equity;
     const dd = peak > 0 ? ((peak - equity) / peak) * 100 : 0;
     if (dd > maxDD) maxDD = dd;
@@ -69,6 +103,7 @@ export async function runBacktest({ symbol, tf = '1H', limit = 2000, minScore, m
       entry, sl, tp1,
       rr: Number(rr.toFixed(2)),
       score,
+      grade,
       outcome,
       pnlR: Number(pnlR.toFixed(2)),
       time: candles[i]?.time || null,

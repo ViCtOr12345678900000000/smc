@@ -11,7 +11,8 @@ function gradeForTrade(t) {
   const s = Number(t.score ?? 0);
   if (s >= 18) return 'A+';
   if (s >= 15) return 'A';
-  return 'B';
+  if (s >= 12) return 'B';
+  return 'C';
 }
 
 function computeByGrade(trades) {

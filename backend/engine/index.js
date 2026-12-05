@@ -30,9 +30,13 @@ function calcATR(candles, period = 14) {
   return n ? tr / n : 0;
 }
 function gradeFrom16(s) {
-  if (s >= 13) return 'A';
+  // FIX #2: Match frontend 0-20 grades.
+  // Frontend: A+ >=18/20, A >=15/20, B >=12/20, else C
+  // Converted to 0-16 scale: A+ >=14.4, A >=12, B >=9.6
+  // Using integer thresholds: A+ >=15, A >=12, B >=10
+  if (s >= 15) return 'A+';
+  if (s >= 12) return 'A';
   if (s >= 10) return 'B';
-  if (s >= 7) return 'C';
   return 'C';
 }
 
@@ -85,7 +89,9 @@ export function runSMCEngine(candles = [], symbol = 'XAUUSD', htfBias = 'Neutral
       orderBlocks.push({ id: `OB-D-${i}`, idx: i, type: 'DEMAND', name: 'Demand OB', low: prev.low, high: prev.high, midpoint: (prev.low + prev.high) / 2, mid: (prev.low + prev.high) / 2, tf });
     }
     if (prev.close > prev.open && cur.close < cur.open && (prev.close - prev.open) < (cur.open - cur.close)) {
-      orderBlocks.push({ id: `OB-S-${i}`, type: 'SUPPLY', name: 'Supply OB', low: prev.low, high: prev.high, midpoint: (prev.low + prev.high) / 2, mid: (prev.low + prev.high) / 2, tf });
+      // FIX #1: Supply OB was missing idx — live filter used (ob.idx ?? 0) so every Supply OB
+      // was checked against almost all history and marked dead. Now matches Demand OB.
+      orderBlocks.push({ id: `OB-S-${i}`, idx: i, type: 'SUPPLY', name: 'Supply OB', low: prev.low, high: prev.high, midpoint: (prev.low + prev.high) / 2, mid: (prev.low + prev.high) / 2, tf });
     }
   }
   orderBlocks.reverse();
@@ -188,7 +194,8 @@ export function runSMCEngine(candles = [], symbol = 'XAUUSD', htfBias = 'Neutral
       const risk = entry - sl;
       tp1 = entry + risk * 1.5;
       tp2 = entry + risk * 2.5;
-      rr = 2.5;
+      // FIX #3: Was hardcoded rr = 2.5 (TP2). Now calculated from actual TP1.
+      rr = risk > 0 ? (tp1 - entry) / risk : 0;
       entryModel = liquiditySwept ? 'Sweep + OB + Displacement' : 'OB Retest + BOS';
     } else {
       entry = nearestOB.mid;
@@ -196,7 +203,8 @@ export function runSMCEngine(candles = [], symbol = 'XAUUSD', htfBias = 'Neutral
       const risk = sl - entry;
       tp1 = entry - risk * 1.5;
       tp2 = entry - risk * 2.5;
-      rr = 2.5;
+      // FIX #3: Was hardcoded rr = 2.5 (TP2). Now calculated from actual TP1.
+      rr = risk > 0 ? (entry - tp1) / risk : 0;
       entryModel = liquiditySwept ? 'Sweep + OB + Displacement' : 'OB Retest + BOS';
     }
   } else {
