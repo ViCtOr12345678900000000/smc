@@ -2,17 +2,16 @@ import { useState, useEffect } from 'react';
 import { LayoutDashboard, ScanSearch, CandlestickChart, Zap, BarChart3, History, Settings, Search, CircleDot, Check, X, AlertTriangle, Menu } from 'lucide-react';
 import Scanner from './components/Scanner';
 import ChartPanel from './components/ChartPanel';
-import QualityScore from './components/QualityScore';
+import QualityScore, { QualityScoreList } from './components/QualityScore';
 import Analytics from './components/Analytics';
 import AlertBell from './components/AlertBell';
-import BacktestPage from './pages/BacktestPage';
 import HistoryPage from './pages/HistoryPage';
 import SettingsPage from './pages/SettingsPage';
 import TradeTracker from './pages/TradeTracker';
 import { useLiveAnalysis } from './hooks/useLiveAnalysis';
 import { fetchScanner, fetchHistory, fetchSignals, connectLivePrices } from './lib/api';
 
-const NAV = [{ id: 'overview', label: 'Overview', icon: LayoutDashboard }, { id: 'scanner', label: 'Market Scanner', icon: ScanSearch }, { id: 'live', label: 'Live Analysis', icon: CandlestickChart }, { id: 'signals', label: 'Trade Signals', icon: Zap }, { id: 'backtest', label: 'Strategy Backtesting', icon: History }, { id: 'history', label: 'Trade History', icon: History }, { id: 'tracker', label: 'Trade Tracker', icon: History }, { id: 'analytics', label: 'Performance Analytics', icon: BarChart3 }, { id: 'settings', label: 'Settings', icon: Settings }];
+const NAV = [{ id: 'overview', label: 'Overview', icon: LayoutDashboard }, { id: 'scanner', label: 'Market Scanner', icon: ScanSearch }, { id: 'live', label: 'Live Analysis', icon: CandlestickChart }, { id: 'signals', label: 'Trade Signals', icon: Zap }, { id: 'history', label: 'Trade History', icon: History }, { id: 'tracker', label: 'Trade Tracker', icon: History }, { id: 'analytics', label: 'Performance Analytics', icon: BarChart3 }, { id: 'settings', label: 'Settings', icon: Settings }];
 
 const DECIMALS = { XAUUSD: 2, XAGUSD: 2, BTCUSD: 0, ETHUSD: 2, EURUSD: 5, GBPUSD: 5, USDJPY: 3 };
 function fmt(symbol, price) {
@@ -32,7 +31,6 @@ function scoreLabel(d) {
 }
 function geminiStatus(r) { return r?.validatedStatus || r?.status || 'WAITING'; }
 
-// NEW: Lifecycle — backend now sends this. Old data without it falls back to status.
 function lifecycleOf(r) {
   if (r?.lifecycle) return r.lifecycle;
   if (r?._movedToInvalidated || r?.validatedStatus === 'INVALIDATED' || r?.status === 'INVALIDATED' || r?.status === 'EXPIRED' || r?.status === 'TP2_HIT') return 'PREVIOUSLY_INVALIDATED';
@@ -40,7 +38,6 @@ function lifecycleOf(r) {
   return 'LIVE';
 }
 
-// SINGLE RULE FOR DIRECTION — fixes "everything shows SHORT"
 function signalSide(s) {
   const v = String(s?.side || s?.direction || s?.finalDecision || s?.bias || '').toLowerCase();
   if (v.includes('buy') || v.includes('bull') || v.includes('long') || v.includes('up')) return 'LONG';
@@ -54,17 +51,13 @@ export default function App() {
   const [selected, setSelected] = useState({ symbol: 'XAUUSD', price: 2648 });
   const [tf, setTf] = useState('30m');
   const [openSignal, setOpenSignal] = useState(null);
-  const [signalsTab, setSignalsTab] = useState('PREVIOUSLY_CONFIRMED'); // NEW: LIVE | PREVIOUSLY_CONFIRMED | PREVIOUSLY_INVALIDATED
+  const [signalsTab, setSignalsTab] = useState('PREVIOUSLY_CONFIRMED');
   const { data, loading, live } = useLiveAnalysis(selected.symbol, tf);
 
   const [scannerRows, setScannerRows] = useState([]);
   const [history, setHistory] = useState([]);
   const [historyStats, setHistoryStats] = useState({});
 
-  // ===== SINGLE SOURCE OF TRUTH — FIXED =====
-  // BEFORE: signals = all CONFIRMED forever -> stale BTC 51810 / XAUUSD 3744 stuck.
-  // NOW: signals split by lifecycle. CONFIRMED lives in PREVIOUSLY_CONFIRMED, NOT in LIVE.
-  // LIVE = fresh TESTING / WAITING that could become CONFIRMED next scan.
   const printedSignals = scannerRows.filter(
     (r) => (r?.validatedStatus || r?.status) === 'CONFIRMED' && r?.entry
   );
@@ -73,18 +66,13 @@ export default function App() {
     ...printedSignals,
     ...selectedConfirmed.filter((s) => !printedSignals.find((p) => p.symbol === s.symbol)),
   ];
-  // Attach lifecycle to every signal so tabs work even for old cached rows
   const allSignalsWithLifecycle = allSignals.map(s => ({ ...s, lifecycle: lifecycleOf(s) }));
   const signalsLive = allSignalsWithLifecycle.filter(s => s.lifecycle === 'LIVE');
   const signalsPrev = allSignalsWithLifecycle.filter(s => s.lifecycle === 'PREVIOUSLY_CONFIRMED');
   const signalsInv = allSignalsWithLifecycle.filter(s => s.lifecycle === 'PREVIOUSLY_INVALIDATED');
-  // Default view: Previously Confirmed is where CONFIRMED actually lives now.
-  // LIVE tab shows fresh candidates, NOT old CONFIRMED.
   const signals = signalsTab === 'LIVE' ? signalsLive : signalsTab === 'PREVIOUSLY_INVALIDATED' ? signalsInv : signalsPrev;
-  // For cached-Gemini fallback, use any CONFIRMED for selected symbol regardless of tab
   const cachedForSelected = allSignalsWithLifecycle.find((s) => s.symbol === selected.symbol);
 
-  // ===== CACHED-GEMINI FALLBACK FOR LIVE ANALYSIS =====
   const isEngineFallback =
     !!data &&
     !data.geminiMTF &&
@@ -149,9 +137,6 @@ export default function App() {
     return () => clearInterval(t);
   }, []);
 
-  // ===== INTEGRATED: LIVE PRICE — WebSocket, NO Gemini, NO fetch =====
-  // This is what makes scanner + selected price tick every second.
-  // Before this, price only moved when fetchScanner (5 min) or chart reload happened.
   useEffect(() => {
     const stop = connectLivePrices((tick) => {
       setSelected(prev => prev.symbol === tick.symbol ? { ...prev, price: tick.price } : prev);
@@ -258,7 +243,6 @@ export default function App() {
         </header>
         <main className="p-3 sm:p-4 lg:p-6 max-w-[1500px] mx-auto space-y-4 sm:space-y-5">
           {page === 'tracker' && <TradeTracker />}
-          {page === 'backtest' && <BacktestPage />}
           {page === 'history' && <HistoryPage />}
           {page === 'settings' && <SettingsPage />}
           {page === 'analytics' && <Analytics />}
@@ -330,7 +314,6 @@ export default function App() {
                     {liveData?.signalType && <p className="text-[11px] text-[#A8A094] mt-2">Signal type: {liveData.signalType} {liveData.activeZone ? `• Active zone: ${liveData.activeZone.name}` : ''}</p>}
                   </div>
                 )}
-                {/* ===== AI TRADE SIGNALS — NOW WITH LIFECYCLE TABS ===== */}
                 <h2 className="font-serif font-semibold tracking-tight text-[17px] sm:text-[18px]">AI Trade Signals — Gemini 3.5 Flash Lite (Decider)</h2>
                 <div className="flex gap-1 flex-wrap">
                   {[
@@ -413,7 +396,8 @@ export default function App() {
                 )}
               </div>
               <div className="space-y-4">
-                {liveData && <QualityScore q={liveData?.score} score20={liveData?.score20} scoreBreakdown={liveData?.scoreBreakdown} />}
+                {/* INTEGRATED: One Gemini object -> Score + Alert + Grade + 4H Bias + 1H Structure + Liquidity + Active Zone + Entry Model */}
+                {liveData && <QualityScore result={liveData} />}
                 <div className="card p-5"><h3 className="font-serif font-semibold tracking-tight text-[15px]">SMC Breakdown — {selected.symbol} {isGeminiSMC && <span className="text-[11px] text-violet-600 font-sans font-medium">• Gemini Vision</span>}</h3>
                   {isGeminiSMC ? smcData.map((group) => (
                     <div key={group.title} className="mt-5"><p className="text-[11px] uppercase tracking-wider text-[#A8A094] font-semibold">{group.title}</p><div className="mt-2.5 space-y-2">{(group.items || []).map(i => (<div key={i.label} className="flex items-center gap-2 text-[12px]">{i.ok ? <Check size={14} className="text-[#1A1815]" /> : <X size={14} className="text-[#D8CFC0]" />}<span className={i.ok ? 'text-[#1A1815]' : 'text-[#A8A094]'}>{i.label}</span></div>))}</div></div>
@@ -426,6 +410,16 @@ export default function App() {
                 </div>
               </div>
             </div>
+            {/* INTEGRATED LISTED: All other instruments — same Gemini source, same QualityScore component, click to load full */}
+            <QualityScoreList
+              items={scannerRows}
+              selected={selected.symbol}
+              onSelect={(symbol) => {
+                const row = scannerRows.find(r => r.symbol === symbol);
+                setSelected({ symbol, price: row?.price ?? row?.currentPrice ?? 0 });
+                setPage('live');
+              }}
+            />
             <Analytics />
           </>)}
           <p className="text-center text-[11px] text-[#A8A094] pb-4">SMC Intelligence v1.0.0 • Gemini 3.5 Flash Lite (Decider + Vision) • OANDA + Binance • No Yahoo</p>
