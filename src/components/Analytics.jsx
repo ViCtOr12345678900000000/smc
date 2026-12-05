@@ -6,31 +6,64 @@ export default function Analytics(){
   const [meta, setMeta] = useState(null);
   const [gradeStats, setGradeStats] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [history, setHistory] = useState([]);
+  const [selectedIdx, setSelectedIdx] = useState(0);
 
   useEffect(() => {
     try {
-      const saved = localStorage.getItem('lastBacktest');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        const eq = parsed.result?.equityCurve || [];
-        if (eq.length) {
-          setCurve(eq);
-          setMeta({ symbol: parsed.symbol, tf: parsed.tf, minScore: parsed.minScore, minRR: parsed.minRR, runAt: parsed.runAt, totalTrades: parsed.result?.totalTrades, winRate: parsed.result?.winRate, netR: parsed.result?.netR });
-        }
-        // NEW: Grade breakdown if backtest saved per-grade trades
-        if (parsed.result?.byGrade) setGradeStats(parsed.result.byGrade);
+      const histRaw = localStorage.getItem('backtestHistory');
+      const hist = histRaw ? JSON.parse(histRaw) : [];
+      // Fallback: old single-entry format
+      if (!hist.length) {
+        const saved = localStorage.getItem('lastBacktest');
+        if (saved) hist.push(JSON.parse(saved));
       }
+      setHistory(hist);
+      const entry = hist[0];
+      if (entry) applyEntry(entry);
     } catch {}
     setLoading(false);
   }, []);
+
+  const applyEntry = (entry) => {
+    const eq = entry.result?.equityCurve || [];
+    setCurve(eq);
+    setMeta({ symbol: entry.symbol, tf: entry.tf, minScore: entry.minScore, minRR: entry.minRR, runAt: entry.runAt, totalTrades: entry.result?.totalTrades, winRate: entry.result?.winRate, netR: entry.result?.netR, maxDrawdown: entry.result?.maxDrawdown, finalEquity: entry.result?.finalEquity });
+    // Grade breakdown — computed on Backtest page and saved with the run
+    if (entry.result?.byGrade) setGradeStats(entry.result.byGrade);
+    else setGradeStats(null);
+  };
+
+  const selectEntry = (idx) => {
+    setSelectedIdx(idx);
+    if (history[idx]) applyEntry(history[idx]);
+  };
 
   const totalPnl = useMemo(() => {
     if (curve.length < 2) return 0;
     return Math.round((curve[curve.length - 1].equity - curve[0].equity) * 100) / 100;
   }, [curve]);
 
+  const isIntraday = ['5m','15m','30m','1H'].includes(meta?.tf);
+  const formatDay = (v) => {
+    if (typeof v !== 'string' || !v.includes('T')) return v;
+    // Intraday: MM-DD HH:mm, Daily+: MM-DD (was MM-DD for everything, unreadable on 5m/15m)
+    return isIntraday ? `${v.slice(5,10)} ${v.slice(11,16)}` : v.slice(5,10);
+  };
+
   return (
     <div className="space-y-4">
+      {history.length > 1 && (
+        <div className="card p-4 flex flex-wrap items-center gap-2">
+          <span className="text-[12px] text-[#6B655A] font-medium">Backtest:</span>
+          <select value={selectedIdx} onChange={e => selectEntry(+e.target.value)} className="bg-[#FAF7F2] border border-[#E8E0D3] rounded-full px-3 py-2 text-[13px] outline-none focus:bg-white focus:border-[#C6A664]">
+            {history.map((h, i) => (
+              <option key={i} value={i}>{h.symbol} {h.tf} • {h.result?.totalTrades ?? 0} trades • {h.result?.netR ?? 0}R • {h.runAt?.slice(0,10)}</option>
+            ))}
+          </select>
+          <span className="text-[11px] text-[#9A948A] ml-auto">{history.length} saved runs — newest first</span>
+        </div>
+      )}
       <div className="card p-5">
         <div className="flex items-baseline justify-between gap-2">
           <h3 className="font-serif font-semibold tracking-tight text-[16px]">Equity Curve — Real Backtest</h3>
@@ -39,10 +72,18 @@ export default function Analytics(){
         <p className="text-[11px] text-[#6B655A] mt-1">
           {loading ? 'Loading...' : curve.length ? `${meta?.symbol} ${meta?.tf} • ${meta?.totalTrades} trades • ${meta?.winRate}% win • ${meta?.netR}R net • Run on ${meta?.runAt?.slice(0,10)}` : 'No backtest yet — run one on the Backtest page.'}
         </p>
+        {curve.length > 0 && meta?.maxDrawdown != null && (
+          <div className="flex flex-wrap gap-3 mt-3">
+            <span className={`text-[12px] font-medium px-3 py-1.5 rounded-full ${Number(meta.maxDrawdown) > 8 ? 'bg-rose-50 text-rose-700 border border-rose-200' : 'bg-[#FAF7F2] text-[#6B655A] border border-[#E8E0D3]'}`}>
+              Max Drawdown: {meta.maxDrawdown}% {Number(meta.maxDrawdown) > 8 ? '— over typical 8-10% propfirm limit!' : '— within typical 8-10% propfirm limit'}
+            </span>
+            {meta?.finalEquity != null && <span className="text-[12px] font-medium px-3 py-1.5 rounded-full bg-[#FAF7F2] text-[#6B655A] border border-[#E8E0D3]">Final Equity: ${Number(meta.finalEquity).toLocaleString()}</span>}
+          </div>
+        )}
         <div className="h-[280px] mt-4">
           {loading ? <div className="h-full flex items-center justify-center text-[13px] text-[#6B655A]">Loading...</div>
           : curve.length === 0 ? <div className="h-full flex flex-col items-center justify-center gap-1 text-center"><span className="text-[13px] text-[#6B655A]">No real trades yet</span><span className="text-[11px] text-[#9A948A]">Go to Backtest page → Run Backtest → Come back here.</span></div>
-          : <ResponsiveContainer><AreaChart data={curve}><CartesianGrid stroke="#E8E0D3" vertical={false} /><XAxis dataKey="day" tickFormatter={(v) => typeof v === 'string' && v.includes('T') ? v.slice(5,10) : v} tick={{fill:'#6B655A',fontSize:11}} axisLine={false} tickLine={false} /><YAxis tick={{fill:'#6B655A',fontSize:11}} axisLine={false} tickLine={false} width={60} domain={['auto','auto']} /><Tooltip contentStyle={{background:'#fff',border:'1px solid #E8E0D3',borderRadius:12,boxShadow:'0 8px 24px rgba(26,24,21,0.08)'}} formatter={(v) => [`$${Number(v).toLocaleString(undefined,{maximumFractionDigits:2})}`, 'Equity']} /><Area type="monotone" dataKey="equity" stroke="#1A1815" fill="#C6A664" fillOpacity={0.15} strokeWidth={2} /></AreaChart></ResponsiveContainer>}
+          : <ResponsiveContainer><AreaChart data={curve}><CartesianGrid stroke="#E8E0D3" vertical={false} /><XAxis dataKey="day" tickFormatter={formatDay} tick={{fill:'#6B655A',fontSize:11}} axisLine={false} tickLine={false} /><YAxis tick={{fill:'#6B655A',fontSize:11}} axisLine={false} tickLine={false} width={60} domain={['auto','auto']} /><Tooltip contentStyle={{background:'#fff',border:'1px solid #E8E0D3',borderRadius:12,boxShadow:'0 8px 24px rgba(26,24,21,0.08)'}} formatter={(v) => [`$${Number(v).toLocaleString(undefined,{maximumFractionDigits:2})}`, 'Equity']} /><Area type="monotone" dataKey="equity" stroke="#1A1815" fill="#C6A664" fillOpacity={0.15} strokeWidth={2} /></AreaChart></ResponsiveContainer>}
         </div>
         {curve.length > 0 && <p className="text-[11px] text-[#9A948A] mt-2">Source: Last backtest you ran. This is real engine data, not mock.</p>}
       </div>

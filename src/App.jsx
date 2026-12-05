@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo } from 'react';
-import { LayoutDashboard, ScanSearch, CandlestickChart, Zap, BarChart3, History, Settings, Search, CircleDot, Check, X, AlertTriangle, Menu, ChevronRight, ArrowUpRight, TrendingUp, Activity } from 'lucide-react';
+import { LayoutDashboard, ScanSearch, CandlestickChart, Zap, BarChart3, History, Settings, Search, CircleDot, Check, X, AlertTriangle, Menu, ChevronRight, ArrowUpRight, TrendingUp, Activity, FlaskConical } from 'lucide-react';
 import Scanner from './components/Scanner';
 import ChartPanel from './components/ChartPanel';
 import QualityScore, { QualityScoreList } from './components/QualityScore';
@@ -8,6 +8,7 @@ import AlertBell from './components/AlertBell';
 import HistoryPage from './pages/HistoryPage';
 import SettingsPage from './pages/SettingsPage';
 import TradeTracker from './pages/TradeTracker';
+import BacktestPage from './pages/BacktestPage';
 import { useLiveAnalysis } from './hooks/useLiveAnalysis';
 import { fetchScanner, fetchHistory, fetchSignals, connectLivePrices } from './lib/api';
 
@@ -21,11 +22,12 @@ const NAV_MANAGE = [
   { id: 'history', label: 'History', icon: History },
   { id: 'tracker', label: 'Tracker', icon: Activity },
   { id: 'analytics', label: 'Analytics', icon: BarChart3 },
+  { id: 'backtest', label: 'Backtest', icon: FlaskConical },
   { id: 'settings', label: 'Settings', icon: Settings },
 ];
 const NAV = [...NAV_TRADE, ...NAV_MANAGE];
-const FALLBACK_SYMBOLS = ['XAUUSD', 'BTCUSD', 'ETHUSD', 'EURUSD', 'GBPUSD', 'USDJPY'];
-const DECIMALS = { XAUUSD: 2, XAGUSD: 2, BTCUSD: 0, ETHUSD: 2, EURUSD: 5, GBPUSD: 5, USDJPY: 3 };
+const FALLBACK_SYMBOLS = ['XAUUSD', 'XAGUSD', 'BTCUSD', 'ETHUSD', 'EURUSD', 'GBPUSD', 'AUDUSD', 'USDJPY'];
+const DECIMALS = { XAUUSD: 2, XAGUSD: 2, BTCUSD: 0, ETHUSD: 2, EURUSD: 5, GBPUSD: 5, AUDUSD: 5, USDJPY: 3 };
 function fmt(symbol, price) {
   if (price === null || price === undefined || isNaN(Number(price))) return '—';
   return Number(price).toFixed(DECIMALS[symbol] ?? 2);
@@ -326,7 +328,7 @@ export default function App() {
                     <button key={r.symbol} onClick={() => handleSelect({ symbol: r.symbol, price: r.price ?? r.currentPrice })} className={`px-4 py-2.5 rounded-full border text-[12.5px] font-bold transition ${selected.symbol === r.symbol ? 'bg-[#1A1815] text-white border-[#1A1815] shadow' : 'bg-[#FBF9F6] border-[#EDE6D6] text-zinc-600 hover:border-[#C9A227]/40 hover:text-black'}`}>{r.symbol} • {fmt(r.symbol, r.price ?? r.currentPrice)}</button>
                   ))}
                 </div>
-                {!scannerRows.length && <p className="text-[11px] text-[#A68A2E] mt-2">Scanner offline — showing all 6 instruments. Tap one to open Live anyway.</p>}
+                {!scannerRows.length && <p className="text-[11px] text-[#A68A2E] mt-2">Scanner offline — showing all 8 instruments. Tap one to open Live anyway.</p>}
               </section>
             </>
           )}
@@ -413,6 +415,7 @@ export default function App() {
           {page === 'history' && <HistoryPage />}
           {page === 'settings' && <SettingsPage />}
           {page === 'analytics' && <Analytics />}
+          {page === 'backtest' && <BacktestPage />}
           <p className="text-center text-[11px] text-zinc-400 pb-4">SMC Intelligence v1.0.0 • Gemini 3.5 Flash Lite (Decider + Vision) • OANDA + Binance • No Yahoo</p>
         </main>
       </div>

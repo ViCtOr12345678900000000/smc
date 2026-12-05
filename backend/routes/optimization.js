@@ -2,47 +2,98 @@ import { Router } from 'express';
 import { getHistory } from '../services/history.js';
 const router = Router();
 
+// Score is sometimes an object { total, grade, label } (server.js), sometimes a plain number.
+// {total: 16} >= 13 is false in JS — without this, every trade fell into "<11 Low".
+const scoreOf = (t) => Number(t.score?.total ?? t.score20 ?? t.score ?? 0);
+
+// Real expectancy from ACTUAL R — not hardcoded 2R win / 1R loss.
+// Old formula said 50% WR = +0.5R even if real avg win was +0.9R and avg loss -1.4R (real = -0.25R, losing).
+function expectancyOf(list) {
+  if (!list.length) return 0;
+  const wins = list.filter(t => (t.pnlR || 0) > 0);
+  const losses = list.filter(t => (t.pnlR || 0) <= 0);
+  const winRate = wins.length / list.length;
+  const avgWin = wins.length ? wins.reduce((a, t) => a + (t.pnlR || 0), 0) / wins.length : 0;
+  const avgLoss = losses.length ? Math.abs(losses.reduce((a, t) => a + (t.pnlR || 0), 0) / losses.length) : 0;
+  return Math.round(((winRate * avgWin) - ((1 - winRate) * avgLoss)) * 100) / 100;
+}
+
+function profitFactorOf(list) {
+  const grossWin = list.filter(t => (t.pnlR || 0) > 0).reduce((a, t) => a + (t.pnlR || 0), 0);
+  const grossLoss = Math.abs(list.filter(t => (t.pnlR || 0) <= 0).reduce((a, t) => a + (t.pnlR || 0), 0));
+  if (!grossLoss) return grossWin > 0 ? Infinity : 0;
+  return Math.round((grossWin / grossLoss) * 100) / 100;
+}
+
+// Propfirm killer: +20R total with -18R drawdown in the middle still fails at -10%.
+// Peak-to-trough on running equity, in R.
+function maxDrawdownOf(list) {
+  let peak = 0, running = 0, maxDD = 0;
+  for (const t of list) {
+    running += (t.pnlR || 0);
+    if (running > peak) peak = running;
+    maxDD = Math.min(maxDD, running - peak);
+  }
+  return Math.round(maxDD * 100) / 100;
+}
+
 function analyze(list, keyFn) {
   const groups = {};
   for (const t of list) {
     if (t.result === 'OPEN') continue;
     const key = keyFn(t);
-    if (!groups[key]) groups[key] = { trades: 0, wins: 0, totalR: 0 };
-    groups[key].trades++; if (t.result === 'WIN') groups[key].wins++; groups[key].totalR += (t.pnlR||0);
+    if (!groups[key]) groups[key] = { trades: 0, wins: 0, totalR: 0, list: [] };
+    groups[key].trades++; if (t.result === 'WIN') groups[key].wins++; groups[key].totalR += (t.pnlR || 0); groups[key].list.push(t);
   }
   return Object.entries(groups).map(([key, v]) => ({
-    key, trades: v.trades, winRate: v.trades ? Math.round(v.wins/v.trades*1000)/10 : 0,
-    totalR: Math.round(v.totalR*100)/100, avgR: v.trades ? Math.round(v.totalR/v.trades*100)/100 : 0,
-    expectancy: v.trades ? Math.round(((v.wins/v.trades)*2 - (1-v.wins/v.trades)*1)*100)/100 : 0,
+    key, trades: v.trades, winRate: v.trades ? Math.round(v.wins / v.trades * 1000) / 10 : 0,
+    totalR: Math.round(v.totalR * 100) / 100, avgR: v.trades ? Math.round(v.totalR / v.trades * 100) / 100 : 0,
+    expectancy: expectancyOf(v.list),
+    profitFactor: profitFactorOf(v.list),
+    maxDrawdownR: maxDrawdownOf(v.list),
     verdict: v.trades < 10 ? 'Need more data (n<10)' : v.totalR > 0 ? '✅ Keep' : '❌ Drop / Tighten'
-  })).sort((a,b)=>b.totalR-a.totalR);
+  })).sort((a, b) => b.totalR - a.totalR);
 }
 
-router.get('/', (req,res)=>{
+router.get('/', (req, res) => {
   const list = getHistory();
-  const closed = list.filter(t=>t.result!=='OPEN');
+  const closed = list.filter(t => t.result !== 'OPEN');
   // Out-of-sample: First 50% = In-sample (tuning), Last 50% = Out-of-sample (validation)
   // If OOS is also profitable, system is real, not curve-fitted
-  const sorted = [...closed].sort((a,b)=>new Date(a.createdAt)-new Date(b.createdAt));
-  const mid = Math.floor(sorted.length/2);
+  const sorted = [...closed].sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt));
+  const mid = Math.floor(sorted.length / 2);
   const inSample = sorted.slice(0, mid);
   const outSample = sorted.slice(mid);
-  const calc = (arr)=>{ const wins=arr.filter(t=>t.result==='WIN').length; const totalR=arr.reduce((a,t)=>a+(t.pnlR||0),0); return { trades:arr.length, winRate: arr.length?Math.round(wins/arr.length*1000)/10:0, totalR:Math.round(totalR*100)/100, expectancy: arr.length?Math.round((wins/arr.length*2 - (1-wins/arr.length)*1)*100)/100:0 }; };
+  const calc = (arr) => {
+    const wins = arr.filter(t => t.result === 'WIN').length;
+    const totalR = arr.reduce((a, t) => a + (t.pnlR || 0), 0);
+    return {
+      trades: arr.length,
+      winRate: arr.length ? Math.round(wins / arr.length * 1000) / 10 : 0,
+      totalR: Math.round(totalR * 100) / 100,
+      expectancy: expectancyOf(arr),
+      profitFactor: profitFactorOf(arr),
+      maxDrawdownR: maxDrawdownOf(arr),
+    };
+  };
+  const oos = calc(outSample);
 
   res.json({
     totalClosed: closed.length,
     inSample: calc(inSample),
-    outOfSample: calc(outSample),
-    isRobust: outSample.length>=20 && calc(outSample).totalR>0,
+    outOfSample: oos,
+    isRobust: outSample.length >= 30 && oos.totalR > 0 && oos.profitFactor > 1.2,
     insights: [
-      { question: 'Do liquidity sweeps improve win rate?', data: analyze(closed, t=> t.marketConditions?.liquiditySwept ? 'With Sweep' : 'No Sweep') },
-      { question: 'Do 1H OBs outperform 15M OBs?', data: analyze(closed, t=> t.timeframe || '15m') },
-      { question: 'Does London outperform New York?', data: analyze(closed, t=> t.session || 'Unknown') },
-      { question: 'Are Breaker Blocks better than OBs?', data: analyze(closed, t=> t.zoneType || 'Unknown') },
-      { question: 'Does displacement matter?', data: analyze(closed, t=> t.marketConditions?.displacement ? 'With Displacement' : 'No Displacement') },
-      { question: 'Does score predict profit?', data: analyze(closed, t=> (t.score>=13?'13-14 High':t.score>=11?'11-12 Valid':'<11 Low')) },
+      { question: 'Do liquidity sweeps improve win rate?', data: analyze(closed, t => t.marketConditions?.liquiditySwept ? 'With Sweep' : 'No Sweep') },
+      { question: 'Do 1H OBs outperform 15M OBs?', data: analyze(closed, t => t.timeframe || '15m') },
+      { question: 'Does London outperform New York?', data: analyze(closed, t => t.session || 'Unknown') },
+      { question: 'Are Breaker Blocks better than OBs?', data: analyze(closed, t => t.zoneType || 'Unknown') },
+      { question: 'Does displacement matter?', data: analyze(closed, t => t.marketConditions?.displacement ? 'With Displacement' : 'No Displacement') },
+      // Frozen buckets: A+ 18+, A 15-17 — old 13-14 / 11-12 buckets put every frozen trade in one group
+      { question: 'Does score predict profit?', data: analyze(closed, t => { const s = scoreOf(t); return s >= 18 ? 'A+ (18-20)' : s >= 15 ? 'A (15-17)' : s >= 12 ? 'B (12-14)' : '<12'; }) },
+      { question: 'Does grade predict profit?', data: analyze(closed, t => t.score?.grade || (scoreOf(t) >= 18 ? 'A+' : scoreOf(t) >= 15 ? 'A' : 'B')) },
     ],
-    recommendation: closed.length < 100 ? `Need ${100-closed.length} more closed trades for reliable optimisation. Keep collecting, don't change rules yet.` : calc(outSample).totalR>0 ? 'System is robust OOS. You can consider increasing minScore to 12 for even fewer, better trades.' : 'OOS is losing. Tighten filter: require sweep + displacement + HTF alignment.'
+    recommendation: closed.length < 100 ? `Need ${100 - closed.length} more closed trades for reliable optimisation. Keep collecting, don't change rules yet.` : oos.totalR > 0 ? 'System is robust OOS. You can consider increasing minScore to 12 for even fewer, better trades.' : 'OOS is losing. Tighten filter: require sweep + displacement + HTF alignment.'
   });
 });
 export default router;
