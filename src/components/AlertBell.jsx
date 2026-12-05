@@ -10,6 +10,7 @@ export default function AlertBell({ symbol, scannerRows = [], liveData, onOpenSi
   const [open, setOpen] = useState(false);
   const [alerts, setAlerts] = useState([]);
   const [unread, setUnread] = useState(0);
+  const [expanded, setExpanded] = useState(new Set());
   const lastStatusRef = useRef(new Map()); // symbol -> status, to detect background changes
   const seenIdsRef = useRef(new Set());
 
@@ -195,6 +196,9 @@ export default function AlertBell({ symbol, scannerRows = [], liveData, onOpenSi
                 const st = String(a.validatedStatus || a.status || '').toUpperCase();
                 const isConf = st === 'CONFIRMED';
                 const isTest = st === 'TESTING';
+                const fullMsg = a.reason || 'Gemini status changed';
+                const isOpen = expanded.has(a.id);
+                const isLong = fullMsg.length > 160;
                 return (
                   <button
                     key={a.id}
@@ -207,7 +211,25 @@ export default function AlertBell({ symbol, scannerRows = [], liveData, onOpenSi
                         {isConf ? '✅ CONFIRMED' : isTest ? '👀 TESTING' : '⛔ INVALIDATED'}
                       </span>
                     </div>
-                    <p className="text-[12px] text-zinc-500 mt-1 line-clamp-2 leading-relaxed">{a.reason || 'Gemini status changed'}</p>
+                    <p className={`text-[12px] text-zinc-500 mt-1 leading-relaxed whitespace-pre-wrap break-words ${isOpen ? '' : 'line-clamp-2'}`}>{fullMsg}</p>
+                    {isLong && (
+                      <span
+                        role="button"
+                        tabIndex={0}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setExpanded(prev => {
+                            const next = new Set(prev);
+                            if (next.has(a.id)) next.delete(a.id); else next.add(a.id);
+                            return next;
+                          });
+                        }}
+                        onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') e.stopPropagation(); }}
+                        className="inline-block text-[11px] font-bold text-sky-600 hover:text-sky-700 mt-1 cursor-pointer"
+                      >
+                        {isOpen ? 'Show less ↑' : 'Read full message ↓'}
+                      </span>
+                    )}
                     <p className="text-[11px] text-zinc-400 mt-1.5 flex items-center gap-1">
                       {a.entry != null ? `Entry ${a.entry} • ` : ''}{new Date(a.time).toLocaleTimeString()} <ChevronRight size={12} />
                     </p>

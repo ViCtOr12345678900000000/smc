@@ -65,7 +65,7 @@ export default function QualityScore({ result, q, score20: score20Prop, scoreBre
       ) : (
         <div className="mt-5 space-y-3">
           <p className="text-[12px] text-zinc-500">{d.isGeminiPending ? `Gemini pending — engine found ${d.engineZones.length} zone(s). Breakdown will appear when Gemini confirms.` : `Gemini score ${total}/${max} — breakdown not returned this cycle. ${hasGeminiScore ? 'Decision still from Gemini.' : 'Waiting for Gemini.'}`}</p>
-          {d.engineZones?.length > 0 && (<div className="space-y-1">{d.engineZones.slice(0, 4).map((z, i) => (<div key={i} className="flex items-center gap-3 text-[12px]"><span className="w-[160px] text-zinc-500 truncate">{z.type || z.name || 'Zone'}</span><span className="text-[#1A1815] font-semibold">{z.low != null ? `${z.low} - ${z.high}` : z.price ?? ''}</span><span className="text-zinc-400">{z.touches != null ? `${z.touches}x` : ''} {z.strength || ''}</span></div>))}</div>)}
+          {d.engineZones?.length > 0 && (<div className="space-y-1">{d.engineZones.slice(0, 4).map((z, i) => (<div key={i} className="flex items-center gap-3 text-[12px]"><span className="w-[160px] text-zinc-500 shrink-0 break-words whitespace-normal">{z.type || z.name || 'Zone'}</span><span className="text-[#1A1815] font-semibold break-words whitespace-normal">{z.low != null ? `${z.low} - ${z.high}` : z.price ?? ''}</span><span className="text-zinc-400 break-words whitespace-normal">{z.touches != null ? `${z.touches}x` : ''} {z.strength || ''}</span></div>))}</div>)}
           {items.map(([l, v]) => (<div key={l} className="flex items-center gap-3"><span className="w-[160px] text-[12px] text-zinc-500 shrink-0">{l}</span><div className="flex-1 h-1.5 bg-[#F3EEE2] rounded-full overflow-hidden"><div className="h-full bg-gradient-to-r from-[#C9A227] to-violet-400" style={{ width: `${(v || 0) / 2 * 100}%` }} /></div><span className="text-[12px] text-[#1A1815] font-semibold w-8 text-right tabular">{v || 0}/2</span></div>))}
         </div>
       )}
@@ -75,17 +75,17 @@ export default function QualityScore({ result, q, score20: score20Prop, scoreBre
           {priceActionEvidence?.length > 0 && (<div className="bg-sky-50 border border-sky-200 rounded-2xl p-3.5"><div className="text-[12px] font-bold text-sky-700 mb-2">🕯 Price Action — WHAT</div><ul className="text-[12px] text-zinc-700 space-y-1">{priceActionEvidence.map((e, i) => <li key={i}>• {e}</li>)}</ul></div>)}
         </div>
       )}
-      {d.finalDecision && <p className="text-[12px] text-zinc-500 mt-4 italic leading-relaxed">{d.finalDecision}</p>}
-      {d.geminiError && <p className="text-[11px] text-[#A68A2E] font-medium mt-2">Gemini pending: {String(d.geminiError).slice(0, 200)}</p>}
+      {d.finalDecision && <p className="text-[12px] text-zinc-500 mt-4 italic leading-relaxed break-words whitespace-normal">{d.finalDecision}</p>}
+      {d.geminiError && <p className="text-[11px] text-[#A68A2E] font-medium mt-2 break-words whitespace-normal">Gemini pending: {String(d.geminiError).slice(0, 200)}</p>}
     </div>
   );
 }
 function Info({ label, value, sub }) {
   return (
-    <div className="bg-[#FBF9F6] border border-[#EDE6D6] rounded-2xl p-3">
-      <p className="text-[10px] uppercase tracking-[0.14em] text-zinc-400 font-bold">{label}</p>
-      <p className="text-[13px] font-bold text-[#1A1815] truncate mt-1">{value}</p>
-      {sub ? <p className="text-[11px] text-zinc-500 truncate" title={sub}>{sub}</p> : null}
+    <div className="bg-[#FBF9F6] border border-[#EDE6D6] rounded-2xl p-3 min-w-0">
+      <p className="text-[10px] uppercase tracking-[0.14em] text-zinc-400 font-bold break-words whitespace-normal">{label}</p>
+      <p className="text-[13px] font-bold text-[#1A1815] break-words whitespace-normal leading-snug mt-1">{value}</p>
+      {sub ? <p className="text-[11px] text-zinc-500 break-words whitespace-normal leading-relaxed" title={sub}>{sub}</p> : null}
     </div>
   );
 }
@@ -102,16 +102,16 @@ export function QualityScoreList({ items = [], selected, onSelect }) {
           const isSel = it.symbol === selected;
           return (
             <button key={it.symbol} onClick={() => onSelect?.(it.symbol)} className={`w-full text-left flex items-center gap-3 p-3 rounded-2xl border transition ${isSel ? 'border-[#C9A227]/50 bg-[#FEF9E7]' : 'border-[#EDE6D6] hover:bg-[#FBF9F6]'}`}>
-              <span className="w-[80px] text-[13px] font-bold text-[#1A1815]">{it.symbol}</span>
-              <span className={`w-[90px] text-[11px] font-bold ${d.alertStatus === 'CONFIRMED' ? 'text-emerald-700' : d.alertStatus === 'TESTING' ? 'text-[#A68A2E]' : 'text-zinc-500'}`}>{d.isGeminiPending ? 'TESTING*' : d.alertStatus}</span>
-              <span className="w-[50px] text-[12px] font-bold text-[#1A1815]">{total}/20</span>
+              <span className="w-[80px] text-[13px] font-bold text-[#1A1815] shrink-0 break-words whitespace-normal">{it.symbol}</span>
+              <span className={`w-[90px] text-[11px] font-bold shrink-0 break-words whitespace-normal ${d.alertStatus === 'CONFIRMED' ? 'text-emerald-700' : d.alertStatus === 'TESTING' ? 'text-[#A68A2E]' : 'text-zinc-500'}`}>{d.isGeminiPending ? 'TESTING*' : d.alertStatus}</span>
+              <span className="w-[50px] text-[12px] font-bold text-[#1A1815] shrink-0 break-words whitespace-normal">{total}/20</span>
               <div className="flex-1 h-1.5 bg-[#F3EEE2] rounded-full overflow-hidden"><div className="h-full bg-gradient-to-r from-[#C9A227] to-violet-400" style={{ width: `${total / 20 * 100}%` }} /></div>
-              <span className="w-[30px] text-[12px] font-bold text-right text-[#1A1815]">{d.grade}</span>
-              <span className="hidden md:block w-[90px] text-[11px] text-zinc-500 truncate">4H: {d.bias4H}</span>
-              <span className="hidden md:block w-[90px] text-[11px] text-zinc-500 truncate">1H: {d.structure1H}</span>
-              <span className="hidden md:block w-[90px] text-[11px] text-zinc-500 truncate">{d.liquidityLabel}</span>
-              <span className="hidden lg:block w-[110px] text-[11px] text-zinc-500 truncate">{d.activeZone ? (d.activeZone.type || d.activeZone.name) : 'No zone'}</span>
-              <span className="hidden lg:block w-[110px] text-[11px] text-zinc-500 truncate">{d.entryModel || d.engineEntryModel || '—'}</span>
+              <span className="w-[30px] text-[12px] font-bold text-right text-[#1A1815] shrink-0 break-words whitespace-normal">{d.grade}</span>
+              <span className="hidden md:block w-[90px] text-[11px] text-zinc-500 break-words whitespace-normal leading-snug">4H: {d.bias4H}</span>
+              <span className="hidden md:block w-[90px] text-[11px] text-zinc-500 break-words whitespace-normal leading-snug">1H: {d.structure1H}</span>
+              <span className="hidden md:block w-[90px] text-[11px] text-zinc-500 break-words whitespace-normal leading-snug">{d.liquidityLabel}</span>
+              <span className="hidden lg:block w-[110px] text-[11px] text-zinc-500 break-words whitespace-normal leading-snug">{d.activeZone ? (d.activeZone.type || d.activeZone.name) : 'No zone'}</span>
+              <span className="hidden lg:block w-[110px] text-[11px] text-zinc-500 break-words whitespace-normal leading-snug">{d.entryModel || d.engineEntryModel || '—'}</span>
             </button>
           );
         })}
