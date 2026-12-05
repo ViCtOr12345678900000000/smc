@@ -42,6 +42,33 @@ function toSide(v) {
   if (s.includes('sell') || s.includes('bear') || s.includes('short')) return 'SELL';
   return null;
 }
+// ===== v4.3: ORDER TYPE — computed from numbers, never trusted from Gemini =====
+// BUY + entry > live = BUY STOP (breakout)
+// BUY + entry < live = BUY LIMIT (pullback)
+// SELL + entry < live = SELL STOP (breakdown)
+// SELL + entry > live = SELL LIMIT (pullback)
+// within 0.05% = MARKET
+export function getOrderType(side, entry, live) {
+  if (!Number.isFinite(Number(entry)) || !Number.isFinite(Number(live))) return 'MARKET';
+  const diffPct = (Number(entry) - Number(live)) / Number(live);
+  if (Math.abs(diffPct) < 0.0005) return 'MARKET';
+  const s = toSide(side);
+  if (s === 'BUY' && Number(entry) > Number(live)) return 'BUY STOP';
+  if (s === 'BUY' && Number(entry) < Number(live)) return 'BUY LIMIT';
+  if (s === 'SELL' && Number(entry) < Number(live)) return 'SELL STOP';
+  if (s === 'SELL' && Number(entry) > Number(live)) return 'SELL LIMIT';
+  return 'MARKET';
+}
+export function maxEntryDistFor(orderType, symbol) {
+  const isCrypto = ['BTCUSD', 'ETHUSD'].includes(String(symbol || '').toUpperCase());
+  if (orderType === 'BUY STOP' || orderType === 'SELL STOP') return isCrypto ? 0.03 : 0.015;
+  if (orderType === 'BUY LIMIT' || orderType === 'SELL LIMIT') return isCrypto ? 0.015 : 0.008;
+  return isCrypto ? 0.01 : 0.005;
+}
+export function hardMaxEntryDistFor(symbol) {
+  const isCrypto = ['BTCUSD', 'ETHUSD'].includes(String(symbol || '').toUpperCase());
+  return isCrypto ? 0.05 : 0.02;
+}
 function htfDirectionFromStructured(parsed, engineResult) {
   // Structured only — never parse English reasoning for HTF. Range/Neutral = pass.
   const raw = parsed?.geminiMTF?.['4H']?.direction || parsed?.geminiMTF?.['4H']?.trend || parsed?.htfBias || engineResult?.htfBias || engineResult?.htfDirection || '';
@@ -145,12 +172,19 @@ export function enforceStructuralGate(parsed, opts = {}) {
       failures.push(`SL ALREADY AT PRICE: live ${live} is ${(slDistPct*100).toFixed(2)}% from SL ${sl} — trade already invalidated`);
       score -= 6;
     }
-    // 5) ENTRY FAR FROM LIVE — >0.5% away = chasing / stale
-    const maxEntryDist = symbol === 'BTCUSD' || symbol === 'ETHUSD' ? 0.01 : 0.005;
-    if (entryDistPct > maxEntryDist) {
-      failures.push(`ENTRY FAR: entry ${entry} is ${(entryDistPct*100).toFixed(2)}% from live ${live} — wait for pullback, do not chase`);
+    // 5) ENTRY FAR FROM LIVE — v4.3 SPLIT BY ORDER TYPE — stops are SUPPOSED to be far
+    const orderType = parsed.orderType || getOrderType(side, entry, live);
+    const softMax = maxEntryDistFor(orderType, symbol);
+    const hardMax = hardMaxEntryDistFor(symbol);
+    if (entryDistPct > hardMax) {
+      failures.push(`ENTRY HALLUCINATED: ${orderType} entry ${entry} is ${(entryDistPct*100).toFixed(2)}% from live ${live} — stale / fake level`);
+      score -= 6;
+    } else if (entryDistPct > softMax) {
+      failures.push(`ENTRY FAR: ${orderType} entry ${entry} is ${(entryDistPct*100).toFixed(2)}% from live ${live} — max for ${orderType} is ${(softMax*100).toFixed(1)}% — wait, do not chase`);
       score -= 4;
     }
+    // Attach orderType for downstream (signalEngine / telegram / frontend)
+    parsed.orderType = orderType;
   }
 
   // 6) TP INTO OPPOSING HTF ZONE — TP1 must not be inside HTF supply (BUY) / demand (SELL)
@@ -178,7 +212,7 @@ export function enforceStructuralGate(parsed, opts = {}) {
   if (status === 'CONFIRMED' && failures.length > 0) status = 'TESTING';
   if (status === 'CONFIRMED' && prob < 50) status = 'TESTING';
 
-  return { score20: score, validatedStatus: status, structuralFailures: failures, probability: prob, originalScore20: Number(parsed.score20 ?? 0) };
+  return { score20: score, validatedStatus: status, structuralFailures: failures, probability: prob, originalScore20: Number(parsed.score20 ?? 0), orderType: parsed.orderType };
 }
 
 async function callGemini(systemPrompt, userPrompt, chartB64 = null, model = GEMINI_MODELS[0], apiKey = null, purpose = 'signals') {
@@ -314,7 +348,7 @@ Rules:
 - 2) HTF ALIGNMENT: If 4H trend is Bearish, you CANNOT CONFIRM a BUY. If 4H trend is Bullish, you CANNOT CONFIRM a SELL. If HTF conflicts, score = max 10, status = TESTING. Put the conflict in reasoningAgainst.
 - 3) WEAK ZONE: If activeZone touches <=1 OR strength = WEAK, score = max 10, status = TESTING. 1 touch is not structure.
 - 4) SL ALREADY AT PRICE: If live price is within 0.3% of SL, trade is already invalidated. Status = TESTING / INVALIDATED, never CONFIRMED.
-- 5) ENTRY FAR: If entry is >0.5% away from live price (1% for BTC/ETH), status = TESTING. Do not chase.
+- 5) ENTRY FAR — SPLIT BY ORDER TYPE: Compute orderType from numbers: BUY+entry>live=BUY STOP, BUY+entry<live=BUY LIMIT, SELL+entry<live=SELL STOP, SELL+entry>live=SELL LIMIT. LIMIT max: 1.5% crypto / 0.8% forex. STOP max: 3% crypto / 1.5% forex. HARD KILL: 5% crypto / 2% forex = INVALIDATED for any type. Do not chase a LIMIT that is too far.
 - 6) SCORE MUST MATCH PROBABILITY: If you list strong evidence AGAINST (HTF bearish, weak zone, TP blocked), you MUST score <=12. You CANNOT print 16/20 + "HTF bearish" in the same reply. Score and reasoningAgainst must agree.
 - Return max 8 reactionZones, HIGH/MEDIUM only, sorted by touches + distance. Zones within 2% of live price (5% BTC/ETH).
 - activeZone = zone price is in / nearest to. If nowhere near any zone, activeZone = null and CANNOT be CONFIRMED (reversal/retest).
@@ -369,15 +403,18 @@ Rules:
     const rrOk = parsed.entry != null && parsed.sl != null && parsed.tp1 != null && Math.abs(parsed.entry - parsed.sl) > 0;
     if (rrOk) parsed.rr = +((Math.abs(parsed.tp1 - parsed.entry) / Math.abs(parsed.entry - parsed.sl)).toFixed(2));
     const live = opts.livePrice ?? engineResult.price;
+    // v4.3: compute orderType from numbers before any gate
+    if (live && parsed.entry != null) parsed.orderType = getOrderType(parsed.side, parsed.entry, live);
     if (live && parsed.entry != null) {
       const distPct = Math.abs(Number(parsed.entry) - Number(live)) / Number(live);
-      const maxPct = ['BTCUSD', 'ETHUSD'].includes(engineResult.symbol) ? 0.05 : 0.02;
+      const maxPct = hardMaxEntryDistFor(engineResult.symbol);
       if (distPct > maxPct) { parsed.validatedStatus = 'INVALIDATED'; parsed.missingConditions = [...(parsed.missingConditions || []), `Hallucinated entry ${parsed.entry} rejected — ${(distPct * 100).toFixed(2)}% away from live ${live}`]; parsed.entry = null; parsed.sl = null; parsed.tp1 = null; parsed.tp2 = null; parsed.rr = 0; parsed.score20 = 0; }
     }
     if (prior && parsed.validatedStatus === 'CONFIRMED' && prior.entry && parsed.entry && Math.abs(parsed.entry - prior.entry) / Math.abs(prior.entry) < 0.002 && !parsed.missingConditions?.some(m => /INVALIDATED|EXPIRED/i.test(m))) {
       parsed.entry = prior.entry; parsed.sl = prior.sl; parsed.tp1 = prior.tp1; parsed.tp2 = prior.tp2 || parsed.tp2;
       parsed.rr = +((Math.abs(parsed.tp1 - parsed.entry) / Math.abs(parsed.entry - parsed.sl)).toFixed(2));
       parsed.activeZone = prior.activeZone || parsed.activeZone;
+      if (live && parsed.entry != null) parsed.orderType = getOrderType(parsed.side, parsed.entry, live);
     }
     if (parsed.validatedStatus === 'CONFIRMED') {
       if ((parsed.score20 ?? 0) < minScore20) parsed.validatedStatus = 'TESTING';
@@ -417,10 +454,12 @@ Rules:
     } else {
       parsed.probability = gate.probability;
     }
+    if (gate.orderType) parsed.orderType = gate.orderType;
 
     return {
       ...parsed, side: parsed.side || null, validatedScore: validatedScore16, score20: parsed.score20 ?? 0, grade,
       entry: parsed.entry, sl: parsed.sl, tp1: parsed.tp1, tp2: parsed.tp2, rr: parsed.rr,
+      orderType: parsed.orderType || (live && parsed.entry != null ? getOrderType(parsed.side, parsed.entry, live) : 'MARKET'),
       reactionZones: enrichedZones, activeZone: enrichedActiveZone,
       signalType: parsed.signalType || null, alertType: parsed.alertType || 'NO ALERT', alertReason: parsed.alertReason || '',
       geminiMTF: parsed.geminiMTF || null, geminiSMC: parsed.geminiSMC || null, geminiSR: enrichedSR,
@@ -437,6 +476,7 @@ Rules:
       validatedStatus: 'TESTING', finalDecision: 'WAIT FOR CONFIRMATION',
       side: null, direction: eng.direction || engineResult.direction || 'Neutral',
       entryModel: eng.entryModel || null, entry: null, sl: null, tp1: null, tp2: null, rr: null,
+      orderType: 'MARKET',
       missingConditions: ['Gemini unavailable — waiting for Gemini trader'],
       reactionZones: eng.orderBlocks || engineResult.orderBlocks || [],
       activeZone: (eng.orderBlocks || [])[0] || null,
