@@ -26,6 +26,14 @@ export function useLiveAnalysis(symbol, tf = '30m') {
   const requestIdRef = useRef(0);
 
   useEffect(() => {
+    // INTEGRATED FIX: symbol === null means "don't load" (Signals / Overview page).
+    // Was: fetched /api/analysis/null → backend returned NO_TRADE 0/20 → overwrote real TESTING 14/20.
+    // Now: do nothing, keep last real data. App.jsx decides when to pass null.
+    if (!symbol) {
+      setLoading(false);
+      return;
+    }
+
     let mounted = true;
     const thisKey = `${symbol}-${safeTf}`;
     const hit = cache.get(thisKey);
@@ -57,6 +65,8 @@ export function useLiveAnalysis(symbol, tf = '30m') {
       .then(d => {
         if (!mounted) return;
         if (myRequestId !== requestIdRef.current) return; // stale, ignore
+        // INTEGRATED FIX: Never accept a NO_TRADE 0/20 for a null/invalid symbol as real data.
+        if (!d?.symbol || d.symbol === 'null' || d.symbol === 'undefined') return;
         cache.set(thisKey, { data: d, time: Date.now() });
         setData(d);
         setLoading(false);
