@@ -21,13 +21,12 @@ const ALLOWED = ['XAUUSD', 'BTCUSD', 'ETHUSD', 'EURUSD', 'GBPUSD', 'USDJPY'];
 const DECIMALS = { XAUUSD: 2, XAGUSD: 2, BTCUSD: 0, ETHUSD: 2, EURUSD: 5, GBPUSD: 5, USDJPY: 3 };
 const CACHE_KEY = 'smc-scanner-cache-v2';
 const ALERT_KEY = 'smc-alert-history-v2';
-const ALERT_TTL_MS = 24 * 60 * 60 * 1000; // 24h auto-wipe
+const ALERT_TTL_MS = 24 * 60 * 60 * 1000;
 
 function fmt(symbol, price) {
   if (price === null || price === undefined || isNaN(Number(price))) return '—';
   return Number(price).toFixed(DECIMALS[symbol] ?? 2);
 }
-
 function gradeFromScore20(score20) {
   const s = Number(score20 ?? 0);
   if (s >= 18) return 'A+';
@@ -36,41 +35,46 @@ function gradeFromScore20(score20) {
   if (s >= 8) return 'B';
   return 'C';
 }
-
 function pickReason(d) {
   return d?.aiExplanation || d?.alertReason || d?.reasoningFor || d?.reason || '';
 }
 
+// HYBRID: geminiSMC is ARRAY [{title, items}] — parse it, don't treat as object
+function parseSMC(d) {
+  const raw = d.geminiSMC || d.smc || {};
+  const byTitle = {};
+  if (Array.isArray(raw)) raw.forEach(s => { if (s?.title) byTitle[s.title] = s.items || []; });
+  else if (raw && typeof raw === 'object') {
+    // Old object shape fallback
+    if (raw.liquidity) byTitle['Liquidity'] = [{ label: raw.liquidity.swept || raw.liquidity.label || '', ok: !!raw.liquidity.liquiditySwept }];
+    if (raw.structure) byTitle['Market Structure'] = [{ label: raw.structure.type || raw.structure, ok: true }];
+  }
+  return byTitle;
+}
 function shortLiquidity(d) {
-  const smc = d.geminiSMC || {};
-  const swept = smc.liquiditySweep || smc.sweep || d.liquidityLabel || d.liquidity?.swept || d.liquidity?.sweep || '';
-  if (/buy/i.test(swept)) return 'Buy Sweep';
-  if (/sell/i.test(swept)) return 'Sell Sweep';
-  if (smc.sweepReversal?.isReversal) return smc.sweepReversal.type;
-  if (d.liquidity?.sweepReversal?.isReversal) return d.liquidity.sweepReversal.type;
-  if (swept && swept !== '—') return swept;
+  const byTitle = parseSMC(d);
+  const liq = byTitle['Liquidity'] || [];
+  const ok = liq.find(i => i?.ok);
+  const label = ok?.label || liq[0]?.label || d.liquidityLabel || d.liquidity?.swept || d.liquidity?.sweep || '';
+  if (/buy/i.test(label)) return 'Buy Sweep';
+  if (/sell/i.test(label)) return 'Sell Sweep';
+  if (label && label !== '—') return label;
+  const sr = d.liquidity?.sweepReversal || d.geminiSMC?.sweepReversal;
+  if (sr?.isReversal) return sr.type;
   return '—';
 }
-
 function signalSideFrom(d) {
   const v = String(d?.side || d?.direction || d?.finalDecision || d?.bias || d?.htfBias || '').toLowerCase();
   if (v.includes('buy') || v.includes('bull') || v.includes('long')) return 'LONG';
   if (v.includes('sell') || v.includes('bear') || v.includes('short')) return 'SHORT';
   return null;
 }
-
 function lifecycleOf(d) {
   if (d.lifecycle) return d.lifecycle;
-  if (d._movedToInvalidated || d.status === 'INVALIDATED' || d.status === 'EXPIRED' || d.status === 'TP2_HIT') {
-    return 'PREVIOUSLY_INVALIDATED';
-  }
-  if (d._staleConfirmed || d.status === 'CONFIRMED') {
-    return 'PREVIOUSLY_CONFIRMED';
-  }
+  if (d._movedToInvalidated || d.status === 'INVALIDATED' || d.status === 'EXPIRED' || d.status === 'TP2_HIT') return 'PREVIOUSLY_INVALIDATED';
+  if (d._staleConfirmed || d.status === 'CONFIRMED') return 'PREVIOUSLY_CONFIRMED';
   return 'LIVE';
 }
-
-// ===== localStorage 24h Alert History - survives refresh + commits =====
 function loadLocalAlerts() {
   try {
     const raw = JSON.parse(localStorage.getItem(ALERT_KEY) || '[]');
@@ -96,16 +100,26 @@ function mergeAlerts(local, remote) {
   return [...map.values()].sort((a, b) => new Date(b.savedAt || b.time) - new Date(a.savedAt || a.time)).slice(0, 100);
 }
 
-// GEMINI BOSS - zones/structure/liquidity only from Gemini, no engine fallback
+// HYBRID: Engine proposes, Gemini decides. Scanner shows engine proposal when Gemini pending, never 0/20 blank.
 function mapRow(d) {
   const mtf = d.geminiMTF || d.mtf || {};
-  const smc = d.geminiSMC || {};
-  const biasRaw = d.bias || d.htfBias || mtf['4H']?.direction || mtf['4H']?.trend || mtf['1H']?.direction || mtf.trend || d.direction || 'Neutral';
-  const side = signalSideFrom(d);
+  const byTitle = parseSMC(d);
+  const eng = d.engineProposal || {};
+  const isGeminiPending = d.source === 'engine-hybrid + gemini-pending' || d.source === 'gemini-down-hybrid' || d.source === 'gemini-off-hybrid' || !!d.geminiError;
+  const engineScore20 = eng.score20 ?? (eng.score?.total != null ? Math.round((eng.score.total / 16) * 20) : null);
+  // Gemini score wins, engine score is fallback when pending — never blank
+  const geminiScore = d.score20 ?? d.score?.total ?? null;
+  const score = isGeminiPending ? (engineScore20 ?? geminiScore ?? 0) : (geminiScore ?? 0);
+
+  const biasRaw = d.bias || d.htfBias || mtf['4H']?.direction || mtf['4H']?.trend || mtf['1H']?.direction || mtf.trend || d.direction || eng.direction || 'Neutral';
+  const side = signalSideFrom(d) || (eng.direction ? signalSideFrom({ direction: eng.direction }) : null);
   const direction = side === 'LONG' ? 'BUY' : side === 'SHORT' ? 'SELL' : d.direction;
-  const structure1H = smc.structure || smc.marketStructure || smc.trend || d.structure1H || '—';
-  const zoneObj = d.activeZone || d.reactionZones?.[0] || null;
-  const score = d.score20 ?? d.score?.total ?? 0;
+  // Structure: Gemini MTF first, then SMC array, then engine
+  const structItems = byTitle['Market Structure'] || [];
+  const structure1H = mtf['1H']?.structure || structItems.find(i => i?.ok)?.label || structItems[0]?.label || d.structure1H || d.structure?.type || '—';
+  // Zone: Gemini activeZone first, then Gemini reactionZones, then engine proposal
+  const zoneObj = d.activeZone || d.reactionZones?.[0] || eng.orderBlocks?.[0] || null;
+  const statusRaw = d.validatedStatus || d.status || 'TESTING';
   return {
     symbol: d.symbol,
     price: d.price ?? d.currentPrice,
@@ -114,10 +128,14 @@ function mapRow(d) {
     bias4H: /bull/i.test(biasRaw) ? 'UPTREND' : /bear/i.test(biasRaw) ? 'DOWNTREND' : 'NEUTRAL',
     structure1H,
     liquidity: shortLiquidity(d),
-    liquidityFull: smc.liquiditySweep || smc.sweep || d.liquidityLabel || d.liquidity?.swept || '—',
+    liquidityFull: byTitle['Liquidity']?.map(i => i.label).join(' • ') || d.liquidityLabel || d.liquidity?.swept || '—',
     zone: zoneObj ? `${zoneObj.name || zoneObj.type || 'Zone'}${zoneObj.id ? ` (${zoneObj.id})` : ''}${zoneObj.low != null ? ` ${fmt(d.symbol, zoneObj.low)}-${fmt(d.symbol, zoneObj.high)}` : ''}` : '—',
-    confirm: d.validatedStatus || d.status,
-    status: d.validatedStatus || d.status,
+    confirm: isGeminiPending ? 'TESTING*' : statusRaw,
+    status: isGeminiPending ? 'TESTING*' : statusRaw,
+    statusRaw,
+    isGeminiPending,
+    engineScore20,
+    geminiScore,
     lifecycle: lifecycleOf(d),
     lifecycleReason: pickReason(d),
     entry: d.entry ?? null,
@@ -125,9 +143,9 @@ function mapRow(d) {
     tp1: d.tp1 ?? null,
     tp2: d.tp2 ?? null,
     score,
-    scoreLabel: d.finalDecision || d.score?.label || 'Avoid',
+    scoreLabel: d.finalDecision || d.score?.label || (isGeminiPending ? 'Engine proposal — awaiting Gemini' : 'Avoid'),
     grade: gradeFromScore20(score),
-    entryModel: d.entryModel || d.entry_model || '—',
+    entryModel: d.entryModel || d.entry_model || eng.entryModel || '—',
     entryTf: d.entryTf || d.tf || '1H',
     alertType: d.alertType || 'NO ALERT',
     alertReason: pickReason(d),
@@ -196,10 +214,10 @@ export default function Scanner({ onSelect, selected }) {
     setStatus('live');
     setError('');
     setLastUpdated(new Date());
-    // CONFIRMED from Gemini -> also save to Alert History + localStorage
+    // CONFIRMED from Gemini only — engine TESTING* never goes to Alert History
     mapped.forEach(m => {
-      if (m.status === 'CONFIRMED' && m.entry) {
-        pushLocalAlert({ symbol: m.symbol, alertType: m.alertType, validatedStatus: m.status, status: m.status, livePrice: m.price, price: m.price, score20: m.score, entry: m.entry, aiExplanation: m.alertReason, alertReason: m.alertReason });
+      if (m.statusRaw === 'CONFIRMED' && m.entry && !m.isGeminiPending) {
+        pushLocalAlert({ symbol: m.symbol, alertType: m.alertType, validatedStatus: m.statusRaw, status: m.statusRaw, livePrice: m.price, price: m.price, score20: m.score, entry: m.entry, aiExplanation: m.alertReason, alertReason: m.alertReason });
       }
     });
     return true;
@@ -280,7 +298,7 @@ export default function Scanner({ onSelect, selected }) {
   });
 
   const filtered = byTab.filter(r => {
-    return r.symbol.includes(query.toUpperCase()) && (filter === 'All' || r.status === filter);
+    return r.symbol.includes(query.toUpperCase()) && (filter === 'All' || r.status === filter || (filter === 'TESTING' && r.statusRaw === 'TESTING'));
   });
 
   const busy = refreshing || updating || forceScanning;
@@ -295,7 +313,7 @@ export default function Scanner({ onSelect, selected }) {
   ];
 
   const statusFilters = ['All', 'CONFIRMED', 'TESTING', 'WAITING', 'INVALIDATED', 'NO_TRADE'];
-  const tableHeaders = ['Instrument', 'Price', '4H Bias', '1H Structure', 'Liquidity', 'Active Zone (Gemini)', 'Entry Model', 'Alert (Gemini)', 'Status (Gemini)', 'Grade', 'Score /20'];
+  const tableHeaders = ['Instrument', 'Price', '4H Bias', '1H Structure', 'Liquidity', 'Active Zone', 'Entry Model', 'Alert', 'Status', 'Grade', 'Score /20'];
 
   function alertTone(t) {
     if (t === 'BUY SIGNAL' || t?.includes('BULLISH')) return 'green';
@@ -303,14 +321,12 @@ export default function Scanner({ onSelect, selected }) {
     if (t === 'NO ALERT') return 'gray';
     return 'amber';
   }
-
   function statusTone(s) {
     if (s === 'CONFIRMED') return 'green';
-    if (s === 'TESTING') return 'amber';
+    if (s === 'TESTING' || s === 'TESTING*') return 'amber';
     if (s === 'INVALIDATED') return 'red';
     return 'gray';
   }
-
   function gradeTone(g) {
     if (g === 'A+' || g === 'A') return 'green';
     if (g === 'B') return 'amber';
@@ -322,7 +338,7 @@ export default function Scanner({ onSelect, selected }) {
       <div className="flex flex-wrap items-center gap-3 px-5 py-4 border-b border-[#E8E0D3]">
         <h2 className="font-serif font-semibold tracking-tight text-[16px]">Market Scanner</h2>
         <span className={`text-[11px] px-3 py-1 rounded-full border font-semibold ${status === 'live' ? 'bg-[#5A7A5A]/10 text-[#5A7A5A] border-[#5A7A5A]/20' : 'bg-[#8E3B3B]/10 text-[#8E3B3B] border-[#8E3B3B]/20'}`}>
-          {status === 'live' ? `● LIVE • Gemini Decider${busy ? ' • Updating…' : ''}` : '○ OFFLINE • Backend not reachable - showing localStorage (24h)'}
+          {status === 'live' ? `● LIVE • Engine proposes, Gemini decides${busy ? ' • Updating…' : ''}` : '○ OFFLINE • Backend not reachable - showing localStorage (24h)'}
         </span>
         <button onClick={() => load(false)} disabled={busy} className="px-3 py-1.5 rounded-full bg-[#1A1815] text-white text-[12px] font-semibold disabled:opacity-50 flex items-center gap-1.5">
           <span className={refreshing ? 'animate-spin inline-block' : 'inline-block'}>↻</span>
@@ -353,7 +369,7 @@ export default function Scanner({ onSelect, selected }) {
       </div>
 
       <div className="px-5 pt-2 pb-1 text-[11px] text-[#A8A094]">
-        {tab === 'LIVE' && 'Only fresh setups. Once CONFIRMED, a signal leaves here so scanner can find the next setup for the same symbol.'}
+        {tab === 'LIVE' && 'Engine proposes zones/score, Gemini decides CONFIRMED / TESTING / WAITING / INVALIDATED. TESTING* = engine proposal, Gemini pending.'}
         {tab === 'PREVIOUSLY_CONFIRMED' && 'Old CONFIRMED signals being tracked for TP1 / TP2 / SL. They do NOT block Live scanner.'}
         {tab === 'PREVIOUSLY_INVALIDATED' && 'SL hit / TP2 hit / Expired. History only.'}
       </div>
@@ -361,9 +377,7 @@ export default function Scanner({ onSelect, selected }) {
       {error && rows.length > 0 && (
         <div className="mx-5 mt-3 p-2 bg-[#8E3B3B]/10 border border-[#8E3B3B]/20 rounded-xl text-[12px] text-[#8E3B3B] flex items-center justify-between">
           <span>{error}</span>
-          <button onClick={() => load(false)} className="font-semibold underline whitespace-nowrap ml-2">
-            Try again ↻
-          </button>
+          <button onClick={() => load(false)} className="font-semibold underline whitespace-nowrap ml-2">Try again ↻</button>
         </div>
       )}
 
@@ -372,60 +386,24 @@ export default function Scanner({ onSelect, selected }) {
           <thead>
             <tr className="text-left text-[#A8A094] border-b border-[#E8E0D3] bg-[#FAF7F2]">
               {tableHeaders.map(h => (
-                <th key={h} className="px-5 py-3 font-semibold uppercase tracking-wider text-[11px] whitespace-nowrap">
-                  {h}
-                </th>
+                <th key={h} className="px-5 py-3 font-semibold uppercase tracking-wider text-[11px] whitespace-nowrap">{h}</th>
               ))}
             </tr>
           </thead>
           <tbody>
             {filtered.map(m => (
-              <tr
-                key={m.symbol}
-                onClick={() => onSelect(m)}
-                className={`border-b border-[#E8E0D3] hover:bg-[#FAF7F2] cursor-pointer ${selected?.symbol === m.symbol ? 'bg-[#FAF7F2]' : ''}`}
-              >
-                <td className="px-5 py-4 font-serif font-semibold tracking-tight whitespace-nowrap">
-                  {m.symbol}
-                </td>
-                <td className="px-5 py-4 font-mono tabular font-semibold whitespace-nowrap">
-                  {fmt(m.symbol, m.price)}
-                </td>
-                <td className="px-5 py-4">
-                  <Badge tone={m.bias4H === 'UPTREND' ? 'green' : m.bias4H === 'DOWNTREND' ? 'red' : 'gray'}>
-                    {m.bias4H}
-                  </Badge>
-                </td>
-                <td className="px-5 py-4 text-[#6B655A] whitespace-nowrap">
-                  {m.structure1H}
-                </td>
-                <td className="px-5 py-4 text-[#6B655A] whitespace-nowrap" title={m.liquidityFull}>
-                  {m.liquidity}
-                </td>
-                <td className="px-5 py-4 text-[#6B655A] whitespace-nowrap">
-                  {m.zone}
-                </td>
-                <td className="px-5 py-4 text-[#6B655A] max-w-[160px] truncate" title={m.entryModel}>
-                  {m.entryModel}
-                </td>
-                <td className="px-5 py-4 whitespace-nowrap" title={m.alertReason}>
-                  <Badge tone={alertTone(m.alertType)}>
-                    {m.alertType}
-                  </Badge>
-                </td>
-                <td className="px-5 py-4">
-                  <Badge tone={statusTone(m.status)}>
-                    {m.status}
-                  </Badge>
-                </td>
-                <td className="px-5 py-4">
-                  <Badge tone={gradeTone(m.grade)}>
-                    {m.grade}
-                  </Badge>
-                </td>
-                <td className="px-5 py-4 font-mono font-semibold tabular whitespace-nowrap">
-                  {m.score}/20
-                </td>
+              <tr key={m.symbol} onClick={() => onSelect(m)} className={`border-b border-[#E8E0D3] hover:bg-[#FAF7F2] cursor-pointer ${selected?.symbol === m.symbol ? 'bg-[#FAF7F2]' : ''}`}>
+                <td className="px-5 py-4 font-serif font-semibold tracking-tight whitespace-nowrap">{m.symbol}</td>
+                <td className="px-5 py-4 font-mono tabular font-semibold whitespace-nowrap">{fmt(m.symbol, m.price)}</td>
+                <td className="px-5 py-4"><Badge tone={m.bias4H === 'UPTREND' ? 'green' : m.bias4H === 'DOWNTREND' ? 'red' : 'gray'}>{m.bias4H}</Badge></td>
+                <td className="px-5 py-4 text-[#6B655A] whitespace-nowrap">{m.structure1H}</td>
+                <td className="px-5 py-4 text-[#6B655A] whitespace-nowrap" title={m.liquidityFull}>{m.liquidity}</td>
+                <td className="px-5 py-4 text-[#6B655A] whitespace-nowrap" title={m.isGeminiPending ? 'Engine proposal — Gemini pending' : m.zone}>{m.zone}{m.isGeminiPending ? ' *' : ''}</td>
+                <td className="px-5 py-4 text-[#6B655A] max-w-[160px] truncate" title={m.entryModel}>{m.entryModel}</td>
+                <td className="px-5 py-4 whitespace-nowrap" title={m.alertReason}><Badge tone={alertTone(m.alertType)}>{m.alertType}</Badge></td>
+                <td className="px-5 py-4"><Badge tone={statusTone(m.status)}>{m.status}</Badge></td>
+                <td className="px-5 py-4"><Badge tone={gradeTone(m.grade)}>{m.grade}</Badge></td>
+                <td className="px-5 py-4 font-mono font-semibold tabular whitespace-nowrap" title={m.isGeminiPending ? `Engine proposal ${m.engineScore20}/20 — waiting for Gemini` : `Gemini ${m.score}/20`}>{m.score}/20{m.isGeminiPending ? ' *' : ''}</td>
               </tr>
             ))}
           </tbody>
@@ -434,21 +412,13 @@ export default function Scanner({ onSelect, selected }) {
 
       {filtered.length === 0 && (
         <div className="p-8 text-center text-[#6B655A] text-[13px]">
-          {tab === 'LIVE' && filter === 'CONFIRMED'
-            ? 'No CONFIRMED in Live — CONFIRMED moves to Previously Confirmed tab. Live is for fresh setups.'
-            : tab === 'LIVE'
-              ? 'No valid setup currently in Live. Monitoring for fresh confirmation.'
-              : tab === 'PREVIOUSLY_CONFIRMED'
-                ? 'No Previously Confirmed yet.'
-                : 'No Previously Invalidated yet.'}
+          {tab === 'LIVE' && filter === 'CONFIRMED' ? 'No CONFIRMED in Live — CONFIRMED moves to Previously Confirmed tab. Live is for fresh setups.' : tab === 'LIVE' ? 'No valid setup currently in Live. Monitoring for fresh confirmation.' : tab === 'PREVIOUSLY_CONFIRMED' ? 'No Previously Confirmed yet.' : 'No Previously Invalidated yet.'}
         </div>
       )}
 
       <div className="px-5 py-4 border-t border-[#E8E0D3]">
         <div className="flex items-center justify-between mb-2">
-          <div className="text-[12px] font-semibold text-[#6B655A]">
-            📩 Alert History — Gemini setups, localStorage 24h (survives refresh)
-          </div>
+          <div className="text-[12px] font-semibold text-[#6B655A]">📩 Alert History — Gemini setups, localStorage 24h (survives refresh)</div>
           <div className="flex gap-2">
             <button onClick={loadAlertHistory} className="text-[11px] font-semibold underline text-[#6B655A]">Refresh history ↻</button>
             <button onClick={() => { localStorage.removeItem(ALERT_KEY); setAlertHistory([]); }} className="text-[11px] font-semibold underline text-[#8E3B3B]">Clear</button>
@@ -460,19 +430,8 @@ export default function Scanner({ onSelect, selected }) {
           <div className="space-y-1">
             {alertHistory.slice(0, 20).map((a, i) => (
               <div key={`${a.symbol}-${a.savedAt || a.time}-${i}`} className="text-[12px] text-[#6B655A] flex justify-between gap-3" title={pickReason(a)}>
-                <span>
-                  <b className="text-[#1A1815]">{a.symbol}</b>
-                  {' → '}
-                  {a.alertType}
-                  {' @ '}
-                  {fmt(a.symbol, a.livePrice ?? a.price)}
-                  {a.score20 ? ` • ${a.score20}/20` : ''}
-                  {a.isSample ? ' • 🧪 SAMPLE' : ''}
-                  {a.validatedStatus || a.status ? ` • ${a.validatedStatus || a.status}` : ''}
-                </span>
-                <span className="text-[#A8A094] whitespace-nowrap">
-                  {new Date(a.savedAt || a.time).toLocaleString()}
-                </span>
+                <span><b className="text-[#1A1815]">{a.symbol}</b>{' → '}{a.alertType}{' @ '}{fmt(a.symbol, a.livePrice ?? a.price)}{a.score20 ? ` • ${a.score20}/20` : ''}{a.isSample ? ' • 🧪 SAMPLE' : ''}{a.validatedStatus || a.status ? ` • ${a.validatedStatus || a.status}` : ''}</span>
+                <span className="text-[#A8A094] whitespace-nowrap">{new Date(a.savedAt || a.time).toLocaleString()}</span>
               </div>
             ))}
           </div>
