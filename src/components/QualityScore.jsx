@@ -1,3 +1,11 @@
+function gradeFromScore20(s) {
+  const n = Number(s ?? 0);
+  if (n >= 18) return 'A+';
+  if (n >= 15) return 'A';
+  if (n >= 12) return 'B';
+  return 'C';
+}
+
 export function deriveFromGemini(result = {}) {
   const ai = result.ai || result.gemini || result;
   const smcRaw = ai.geminiSMC || ai.smc || result.geminiSMC || {};
@@ -12,8 +20,12 @@ export function deriveFromGemini(result = {}) {
   const engineScore20 = eng.score20 ?? (eng.score?.total != null ? Math.round((eng.score.total / 16) * 20) : null) ?? (eng.score16 != null ? Math.round((eng.score16 / 16) * 20) : null);
   const engineZones = eng.orderBlocks || eng.reactionZones || [];
   const isGeminiPending = result.source === 'engine-hybrid + gemini-pending' || result.source === 'gemini-down-hybrid' || result.source === 'gemini-off-hybrid' || !!result.geminiError;
+  // FIX: Never trust ai.grade / result.grade. Gemini said B for 3/20.
+  // Grade is always recomputed from the Gemini score20 number.
+  const score20 = ai.score20 ?? result.score20 ?? null;
+  const grade = score20 != null ? gradeFromScore20(score20) : 'C';
   return {
-    score20: ai.score20 ?? result.score20 ?? null, scoreBreakdown: ai.scoreBreakdown ?? result.scoreBreakdown ?? null, grade: ai.grade ?? result.grade ?? 'C',
+    score20, scoreBreakdown: ai.scoreBreakdown ?? result.scoreBreakdown ?? null, grade,
     engineScore20, engineDirection: eng.direction || null, engineZones, engineEntryModel: eng.entryModel || null, isGeminiPending, geminiError: result.geminiError || ai.geminiError || null, source: result.source || ai.source || '',
     alertStatus: ai.validatedStatus ?? result.validatedStatus ?? result.status ?? 'WAITING', alertType: ai.alertType ?? result.alertType ?? 'NO ALERT',
     alertReason: ai.alertReason ?? ai.finalDecision ?? result.alertReason ?? result.aiExplanation ?? '',
@@ -34,6 +46,9 @@ export default function QualityScore({ result, q, score20: score20Prop, scoreBre
   const items = breakdown ? [['HTF context', breakdown.htfContext], ['S/R location', breakdown.srLocation], ['Market structure', breakdown.structure], ['Liquidity positioning', breakdown.liquidity], ['OB / Breaker / FVG', breakdown.obFvg], ['Displacement', breakdown.displacement], ['Candle confirmation', breakdown.candleConfirmation], ['LTF confirmation', breakdown.ltfConfirmation], ['Target space', breakdown.targetSpace], ['RR quality', breakdown.rrQuality]] : [['Location quality', q?.location], ['Rejection', q?.rejection], ['Displacement', q?.displacement], ['Liquidity confirmation', q?.liquidity], ['Lower-TF control', q?.ltf], ['Higher-TF alignment', q?.htf], ['Room to target', q?.room], ['SR Confluence', q?.sr]];
   const max = hasGeminiScore ? 20 : 16; const breakdownSum = breakdown ? items.reduce((a, [, v]) => a + (Number(v) || 0), 0) : null;
   const total = d.isGeminiPending ? (d.engineScore20 ?? score20 ?? breakdownSum ?? q?.total ?? 0) : (score20 ?? breakdownSum ?? q?.total ?? items.reduce((a, [, v]) => a + (v || 0), 0));
+  // FIX: Grade displayed must follow the displayed total, not d.grade from stale ai.grade.
+  // If Gemini is pending, grade follows engine proposal total. Otherwise Gemini total.
+  const displayGrade = gradeFromScore20(total);
   const label = max === 20 ? total >= 18 ? 'Exceptional' : total >= 15 ? 'Strong' : total >= 12 ? 'Moderate — needs more evidence' : total >= 8 ? 'Developing / Wait' : 'Weak / Avoid' : total >= 15 ? 'High-quality setup' : total >= 13 ? 'Valid setup' : total >= 11 ? 'Developing' : total >= 7 ? 'Not ready' : 'Avoid';
   const isGood = max === 20 ? total >= 15 : total >= 13;
   if (!result && !q && !breakdown && score20 == null && d.engineScore20 == null) return null;
@@ -52,7 +67,7 @@ export default function QualityScore({ result, q, score20: score20Prop, scoreBre
       </div>
       <div className="grid grid-cols-2 md:grid-cols-4 gap-2 mt-4">
         <Info label="Alert Status — Gemini" value={d.alertStatus} sub={d.alertType} />
-        <Info label="Grade — Gemini" value={d.grade} sub={`${total}/${max} ${label}`} />
+        <Info label="Grade — Gemini" value={displayGrade} sub={`${total}/${max} ${label}`} />
         <Info label="4H Bias" value={d.bias4H} sub={d.structure1HDetail?.trend || ''} />
         <Info label="1H Structure" value={d.structure1H} sub={d.finalDecision ? '' : ''} />
         <Info label="Liquidity" value={d.liquidityLabel} sub={d.liquiditySub} />
@@ -99,6 +114,7 @@ export function QualityScoreList({ items = [], selected, onSelect }) {
         {items.map((it) => {
           const d = deriveFromGemini(it);
           const total = d.isGeminiPending ? (d.engineScore20 ?? d.score20 ?? 0) : (d.score20 ?? 0);
+          const listGrade = gradeFromScore20(total);
           const isSel = it.symbol === selected;
           return (
             <button key={it.symbol} onClick={() => onSelect?.(it.symbol)} className={`w-full text-left flex items-center gap-3 p-3 rounded-2xl border transition ${isSel ? 'border-[#C9A227]/50 bg-[#FEF9E7]' : 'border-[#EDE6D6] hover:bg-[#FBF9F6]'}`}>
@@ -106,7 +122,7 @@ export function QualityScoreList({ items = [], selected, onSelect }) {
               <span className={`w-[90px] text-[11px] font-bold shrink-0 break-words whitespace-normal ${d.alertStatus === 'CONFIRMED' ? 'text-emerald-700' : d.alertStatus === 'TESTING' ? 'text-[#A68A2E]' : 'text-zinc-500'}`}>{d.isGeminiPending ? 'TESTING*' : d.alertStatus}</span>
               <span className="w-[50px] text-[12px] font-bold text-[#1A1815] shrink-0 break-words whitespace-normal">{total}/20</span>
               <div className="flex-1 h-1.5 bg-[#F3EEE2] rounded-full overflow-hidden"><div className="h-full bg-gradient-to-r from-[#C9A227] to-violet-400" style={{ width: `${total / 20 * 100}%` }} /></div>
-              <span className="w-[30px] text-[12px] font-bold text-right text-[#1A1815] shrink-0 break-words whitespace-normal">{d.grade}</span>
+              <span className="w-[30px] text-[12px] font-bold text-right text-[#1A1815] shrink-0 break-words whitespace-normal">{listGrade}</span>
               <span className="hidden md:block w-[90px] text-[11px] text-zinc-500 break-words whitespace-normal leading-snug">4H: {d.bias4H}</span>
               <span className="hidden md:block w-[90px] text-[11px] text-zinc-500 break-words whitespace-normal leading-snug">1H: {d.structure1H}</span>
               <span className="hidden md:block w-[90px] text-[11px] text-zinc-500 break-words whitespace-normal leading-snug">{d.liquidityLabel}</span>
