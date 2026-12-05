@@ -43,6 +43,35 @@ function toSide(v) {
   if (s.includes('sell') || s.includes('bear') || s.includes('short')) return 'SELL';
   return null;
 }
+
+// ===== v4.3: ORDER TYPE — computed from numbers, never trusted from Gemini =====
+// BUY + entry > live = BUY STOP (breakout)
+// BUY + entry < live = BUY LIMIT (pullback)
+// SELL + entry < live = SELL STOP (breakdown)
+// SELL + entry > live = SELL LIMIT (pullback)
+// within 0.05% = MARKET
+export function getOrderType(side, entry, live) {
+  if (!Number.isFinite(Number(entry)) || !Number.isFinite(Number(live))) return 'MARKET';
+  const diffPct = (Number(entry) - Number(live)) / Number(live);
+  if (Math.abs(diffPct) < 0.0005) return 'MARKET';
+  const s = toSide(side);
+  if (s === 'BUY' && Number(entry) > Number(live)) return 'BUY STOP';
+  if (s === 'BUY' && Number(entry) < Number(live)) return 'BUY LIMIT';
+  if (s === 'SELL' && Number(entry) < Number(live)) return 'SELL STOP';
+  if (s === 'SELL' && Number(entry) > Number(live)) return 'SELL LIMIT';
+  return 'MARKET';
+}
+export function maxEntryDistFor(orderType, symbol) {
+  const isCrypto = ['BTCUSD', 'ETHUSD'].includes(String(symbol || '').toUpperCase());
+  if (orderType === 'BUY STOP' || orderType === 'SELL STOP') return isCrypto ? 0.03 : 0.015;
+  if (orderType === 'BUY LIMIT' || orderType === 'SELL LIMIT') return isCrypto ? 0.015 : 0.008;
+  return isCrypto ? 0.01 : 0.005;
+}
+export function hardMaxEntryDistFor(symbol) {
+  const isCrypto = ['BTCUSD', 'ETHUSD'].includes(String(symbol || '').toUpperCase());
+  return isCrypto ? 0.05 : 0.02;
+}
+
 function calcATR(candles, period = 14) {
   if (!candles?.length) return 0;
   let trSum = 0, count = 0;
@@ -93,10 +122,14 @@ function validateGeminiNumbers(ai, currentPrice, sym, minRR) {
     // SL already at price = trade already dead
     if (Number.isFinite(live) && Math.abs(live - sl) / live < 0.003) failures.push(`SL already at price: live ${live} is within 0.3% of SL ${sl}`);
     // Entry far from live = chasing / stale — hard gate, not just warning
+    // v4.3: SPLIT BY ORDER TYPE — stops are SUPPOSED to be far
     if (Number.isFinite(live)) {
       const distPct = Math.abs(entry - live) / live;
-      const maxPct = isCrypto ? 0.01 : 0.005;
-      if (distPct > maxPct) failures.push(`ENTRY FAR: entry ${entry} is ${(distPct * 100).toFixed(2)}% from live ${live} — wait for pullback, do not chase`);
+      const orderType = ai.orderType || getOrderType(side, entry, live);
+      const softMax = maxEntryDistFor(orderType, sym);
+      const hardMax = hardMaxEntryDistFor(sym);
+      if (distPct > hardMax) failures.push(`ENTRY HALLUCINATED: ${orderType} entry ${entry} is ${(distPct * 100).toFixed(2)}% from live ${live} — stale / fake level`);
+      else if (distPct > softMax) failures.push(`ENTRY FAR: ${orderType} entry ${entry} is ${(distPct * 100).toFixed(2)}% from live ${live} — max for ${orderType} is ${(softMax * 100).toFixed(1)}% — wait, do not chase`);
     }
   }
   return failures;
@@ -116,6 +149,7 @@ function geminiDownSignal(sym, currentPrice, dec, reason, eng = null, extras = {
     confidence: 0, status: 'TESTING', validatedStatus: 'TESTING', lifecycle: 'LIVE',
     grade: 'C', score20: engScore20, score: { total: engScore20, grade: gradeFromScore20(engScore20), label: 'Engine proposal — awaiting Gemini' },
     entry: eng?.entry ?? null, sl: eng?.sl ?? null, stopLoss: eng?.sl ?? null, tp1: eng?.tp1 ?? null, takeProfit: eng?.tp1 ?? null, tp2: eng?.tp2 ?? null, rr: eng?.rr ?? 0,
+    orderType: eng?.entry != null ? getOrderType(eng?.direction, eng.entry, currentPrice) : 'MARKET',
     reason, aiExplanation: reason, reasoningFor: null, reasoningAgainst: null, missingConditions: [reason],
     smcEvidence: [], priceActionEvidence: [], entryModel: eng?.entryModel || null, finalDecision: 'WAIT FOR CONFIRMATION', invalidation: null,
     reactionZones: eng?.orderBlocks || [],
@@ -252,6 +286,8 @@ async function _generateSignal(symbol, tf = '1H', opts = {}) {
   // If Gemini's numbers are impossible, it cannot be CONFIRMED — force TESTING.
   const minRR = settings.minRR ?? 2.0;
   const minScore20 = settings.minScore20 ?? 15;
+  // v4.3: compute orderType from numbers before validation, so ENTRY FAR uses it
+  ai.orderType = ai.orderType || getOrderType(ai.side || ai.direction || ai.finalDecision, ai.entry, currentPrice);
   const numberFailures = validateGeminiNumbers(ai, currentPrice, sym, minRR);
   if (numberFailures.length) {
     console.log(`[NumberGate] ${sym} ${ai.validatedStatus} -> TESTING | ${numberFailures.join(' | ')}`);
@@ -265,7 +301,7 @@ async function _generateSignal(symbol, tf = '1H', opts = {}) {
   if (ai.entry != null && currentPrice) {
     const distPct = Math.abs(Number(ai.entry) - Number(currentPrice)) / Number(currentPrice);
     geminiEntryDistPct = +(distPct * 100).toFixed(2);
-    const maxPct = ['BTCUSD', 'ETHUSD'].includes(sym) ? 0.05 : 0.02;
+    const maxPct = hardMaxEntryDistFor(sym);
     if (distPct > maxPct) {
       geminiEntryFar = true;
       console.log(`⚠️ Gemini entry far ${sym}: live ${currentPrice}, entry ${ai.entry} (${geminiEntryDistPct}% away) - forced to TESTING by NumberGate`);
@@ -291,6 +327,7 @@ async function _generateSignal(symbol, tf = '1H', opts = {}) {
     validatedScore: ai.validatedScore ?? Math.round(((ai.score20 ?? 0) / 20) * 16),
     score: { total: ai.score20 ?? 0, grade: finalGrade, label: ai.finalDecision || '' },
     entry: ai.entry ?? null, sl: ai.sl ?? null, stopLoss: ai.sl ?? null, tp1: ai.tp1 ?? null, takeProfit: ai.tp1 ?? null, tp2: ai.tp2 ?? null, rr: ai.rr ?? 0,
+    orderType: ai.orderType || getOrderType(side, ai.entry, currentPrice),
     reason: ai.aiExplanation || ai.reasoningFor || 'Gemini decided.', aiExplanation: ai.aiExplanation || '',
     reasoningFor: ai.reasoningFor || null, reasoningAgainst: ai.reasoningAgainst || null,
     smcEvidence: ai.smcEvidence || [], priceActionEvidence: ai.priceActionEvidence || [], missingConditions: missingConditions,
