@@ -1,4 +1,6 @@
-// services/history.js - NO SUPABASE, in-memory. Same fields as before, Gemini Boss compatible.
+// services/history.js - NO SUPABASE, in-memory. Same fields as before, HYBRID compatible.
+// RULE: Only Gemini CONFIRMED becomes a trade. Engine TESTING* / pending NEVER becomes a trade.
+// engineProposal is preserved for audit, never used as the trade itself.
 let _trades = [];
 
 function normalizeDirection(v) {
@@ -8,10 +10,17 @@ function normalizeDirection(v) {
   if (['bearish', 'sell', 'short', 'down', 'downtrend'].includes(s)) return 'SELL';
   return v;
 }
+function isGeminiConfirmed(t) {
+  if (!t || typeof t !== 'object') return false;
+  if (t.isGeminiPending || t.geminiError) return false;
+  const st = t.validatedStatus || t.status;
+  return st === 'CONFIRMED' && t.entry != null;
+}
 
 function normalizeRow(t) {
   const d = t.details || t;
   const row = { ...d, id: t.id || d.id };
+  // HYBRID: preserve proposal + pending flag through every read
   if (row.score20 != null) return { ...row, direction: normalizeDirection(row.direction), score: { ...(typeof row.score === 'object' ? row.score : {}), total: row.score20 } };
   const raw = typeof row.score === 'number' ? row.score : row.score?.total ?? row.validatedScore ?? 0;
   const score20 = raw > 16 ? Math.round(raw) : Math.round((raw / 16) * 20);
@@ -25,12 +34,20 @@ export function getSession(date = new Date()) {
   if (h >= 17 && h < 22) return 'New York';
   return 'Asia';
 }
-
 export async function getHistory() {
   return _trades.map(normalizeRow);
 }
 
 export async function addTrade(trade, opts = {}) {
+  // HYBRID GUARD: Engine proposal / pending can NEVER create a history trade.
+  // Only exception is explicit manual restore via routes/history POST with force:true + isSample, or a test-setup sample.
+  if (!opts.force && !isGeminiConfirmed(trade)) {
+    // Allow SAMPLE trades (test-setup) — they are marked isSample and are Gemini CONFIRMED samples
+    if (!trade?.isSample) {
+      console.log(`[HISTORY BLOCKED] ${trade?.symbol} not Gemini CONFIRMED (status=${trade?.status}/${trade?.validatedStatus}, pending=${trade?.isGeminiPending}) — engine proposal not saved`);
+      return null;
+    }
+  }
   const list = await getHistory();
   const direction = normalizeDirection(trade.direction);
   const today = new Date().toISOString().slice(0, 10);
@@ -47,10 +64,12 @@ export async function addTrade(trade, opts = {}) {
   }
 
   const resolvedScore20 = trade.score20 ?? (typeof trade.score === 'number' ? trade.score : trade.score?.total) ?? 0;
+  // HYBRID: engine score is NOT the trade score. Trade score is always Gemini score20.
+  // Keep engineProposal for audit only.
   const entry = {
     id: trade.id || `${trade.symbol}-${Date.now()}`,
     symbol: trade.symbol,
-    setupType: trade.structure?.type || trade.entryModel || 'Unknown',
+    setupType: trade.structure?.type || (typeof trade.structure === 'string' ? trade.structure : null) || trade.entryModel || 'Unknown',
     zoneType: trade.orderBlocks?.[0]?.type || trade.breakers?.[0]?.type || trade.activeZone?.type || 'Unknown',
     timeframe: trade.tf || trade.entryTf || '1H',
     setupTf: trade.setupTf || null,
@@ -62,7 +81,7 @@ export async function addTrade(trade, opts = {}) {
       trend: trade.trend,
       htfBias: trade.htfBias || trade.bias || 'Unknown',
       liquiditySwept: trade.liquidity?.liquiditySwept || false,
-      sweepType: trade.liquidity?.swept || 'None',
+      sweepType: trade.liquidity?.swept || trade.liquidityLabel || 'None',
       displacement: trade.displacement?.isDisplacement || false,
       displacementRatio: trade.displacement?.bodyRatio || 0,
       hasFVG: (trade.fvgs?.length || 0) > 0,
@@ -89,8 +108,16 @@ export async function addTrade(trade, opts = {}) {
     alertReason: trade.alertReason || '',
     source: trade.source || '',
     status: trade.status,
+    validatedStatus: trade.validatedStatus || trade.status,
     explanation: trade.aiExplanation || trade.explanation,
     aiExplanation: trade.aiExplanation || trade.explanation || '',
+    // HYBRID: audit fields — preserved, never used to reopen / resend
+    engineProposal: trade.engineProposal || null,
+    engineScore20: trade.engineProposal?.score20 ?? trade.engineScore20 ?? null,
+    isGeminiPending: false,
+    geminiError: null,
+    isSample: trade.isSample || false,
+    confirmedAt: trade.confirmedAt || new Date().toISOString(),
     createdAt: new Date().toISOString(),
     result: 'OPEN', exitPrice: null, pnlR: null, rrAchieved: null, beAt: null
   };
@@ -114,12 +141,10 @@ export async function updateTradeResult(id, result, exitPrice, pnlR, opts = {}) 
   }
   return t;
 }
-
 export async function deleteTrade(id) {
   _trades = _trades.filter(t => t.id !== id);
   return await getHistory();
 }
-
 export async function deleteDuplicates() {
   const list = await getHistory();
   const seen = new Set(); const clean = [];
@@ -132,17 +157,14 @@ export async function deleteDuplicates() {
   _trades = clean;
   return { removed, trades: clean };
 }
-
 export async function getTradesToday(symbol) {
   const today = new Date().toISOString().slice(0, 10);
   return (await getHistory()).filter(t => t.symbol === symbol && t.createdAt?.startsWith(today) && t.result !== 'CANCELLED');
 }
-
 export async function getTradesForZone(symbol, zoneKey) {
   if (!zoneKey) return [];
   return (await getHistory()).filter(t => t.symbol === symbol && t.zoneKey === zoneKey && t.result !== 'CANCELLED');
 }
-
 export async function getStats() {
   const list = await getHistory();
   const closed = list.filter(t => ['WIN', 'LOSS'].includes(t.result));
