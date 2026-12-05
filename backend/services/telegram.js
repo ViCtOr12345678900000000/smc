@@ -152,6 +152,25 @@ function sharedLines(a) {
   return { lines, prob, side, live, zone, distPct, gap };
 }
 
+// ===== NEW: SITE ALERT ONLY — allows TESTING + CONFIRMED + INVALIDATED =====
+// Site bell must show TESTING. Telegram blocking stays in formatWsAlert() below.
+export function formatSiteAlert(a) {
+  const t = a.alertType || a.validatedStatus || a.status || 'ALERT';
+  if (!t || t === 'NO ALERT') return null;
+  if (isContradictoryConfirmed(a)) return null;
+  const sym = normalizeSymbol(a.symbol);
+  const st = String(a.validatedStatus || a.status || '').toUpperCase();
+  const emoji = /BUY|BULLISH/.test(t) ? '🟢' : /SELL|BEARISH/.test(t) ? '🔴' : /INVALIDATED|EXPIRED/.test(t) ? '⛔' : /TESTING/.test(st) ? '👀' : /APPROACHING|TESTED/.test(t) ? '👁️' : '🔔';
+  const { lines, prob } = sharedLines(a);
+  return `<b>${emoji} ${sym} — ${t} — ${prob}% Probability</b>\n\n` +
+    `<b>Status:</b> ${a.validatedStatus || a.status || '—'}</b>\n` +
+    `<b>Zone:</b> ${a.activeZone?.name || a.activeZone?.type || '—'}\n` +
+    lines.join('\n') + `\n` +
+    `<b>Reason:</b> ${pickReason(a)}\n` +
+    `${a.structuralFailures?.length ? `\n<b>Structural:</b> ${a.structuralFailures.join(' | ')}\n` : ''}` +
+    `\n<i>SMC Intelligence • ${new Date().toLocaleString()}</i>`;
+}
+
 // HYBRID: WS alerts NEVER fire for TESTING / WAITING. Only CONFIRMED / INVALIDATED / EXPIRED.
 export function formatWsAlert(a) {
   const t = a.alertType || a.validatedStatus || a.status || 'ALERT';
@@ -281,4 +300,4 @@ export async function sendTradeAlert(signal) {
 }
 
 export const formatAlert = formatSignalAlert;
-export default { sendTelegram, formatSignalAlert, formatAlert, formatWsAlert, sendWsAlert, wsAlertKey, sendTradeAlert, sendInvalidatedAlert, fmt, decimalsFor, calcProbability, buildEntryZone, normalizeSymbol, toSide, pickReason, gradeFromScore20, isContradictoryConfirmed };
+export default { sendTelegram, formatSignalAlert, formatAlert, formatWsAlert, formatSiteAlert, sendWsAlert, wsAlertKey, sendTradeAlert, sendInvalidatedAlert, fmt, decimalsFor, calcProbability, buildEntryZone, normalizeSymbol, toSide, pickReason, gradeFromScore20, isContradictoryConfirmed };
