@@ -1,4 +1,4 @@
-import { useEffect, useState, useRef } from 'react';
+import { useEffect, useState, useRef, useMemo } from 'react';
 import { Bell, X, CheckCheck } from 'lucide-react';
 import { WS_URL, fetchTestSetup } from '../lib/api';
 
@@ -33,8 +33,12 @@ function timeAgo(t) {
   if (d < 86400000) return `${Math.floor(d/3600000)}h ago`;
   return `${Math.floor(d/86400000)}d ago`;
 }
+// Live = what Bell shows. Engine proposals never alert.
+function isRealGemini(r) {
+  return !r?.isGeminiPending && r?.source !== 'engine-hybrid + gemini-pending' && r?.zoneSource !== 'ENGINE-PROPOSAL';
+}
 
-export default function AlertBell({ symbol, onOpenSignal }) {
+export default function AlertBell({ symbol, scannerRows = [], liveData = null, onOpenSignal }) {
   const [alerts, setAlerts] = useState([]);
   const [open, setOpen] = useState(false);
   const [sending, setSending] = useState(false);
@@ -74,6 +78,47 @@ export default function AlertBell({ symbol, onOpenSignal }) {
     window.addEventListener('smc-global-alert', h);
     return () => window.removeEventListener('smc-global-alert', h);
   }, []);
+  // NEW: Live background scan -> Bell. This is the fix for "TESTING/CONFIRMED happening in background but not coming in site alert".
+  // scannerRows is updated by App.jsx every 5 mins for ALL 6 instruments, not just the open one.
+  // We convert each TESTING / CONFIRMED row into the SAME alert shape the WebSocket uses, so dedupe + toast + badges all work.
+  // We track prev status per symbol so we only alert on CHANGE (WAITING -> TESTING -> CONFIRMED -> INVALIDATED), not every poll.
+  const prevLiveStatus = useRef({});
+  useEffect(() => {
+    if (!scannerRows?.length) return;
+    for (const r of scannerRows) {
+      if (!r?.symbol || !isRealGemini(r)) continue;
+      const st = String(r.validatedStatus || r.status || '').toUpperCase();
+      if (!['TESTING', 'CONFIRMED', 'INVALIDATED'].includes(st)) continue;
+      // Only alert when status actually changed for this symbol
+      if (prevLiveStatus.current[r.symbol] === st) continue;
+      const prev = prevLiveStatus.current[r.symbol];
+      prevLiveStatus.current[r.symbol] = st;
+      if (!prev) {
+        // First time we see this symbol in this session — don't spam old rows, only alert if it's CONFIRMED
+        if (st !== 'CONFIRMED') continue;
+      }
+      addAlert({
+        symbol: r.symbol,
+        alertType: st === 'CONFIRMED' ? 'BUY SIGNAL' : st === 'INVALIDATED' ? 'INVALIDATED' : 'ZONE TESTED',
+        status: st,
+        validatedStatus: st,
+        prevStatus: prev || 'WAITING',
+        newStatus: st,
+        alertReason: r.aiExplanation || r.explanation || r.reasoningFor || r.reason || '',
+        aiExplanation: r.aiExplanation || r.explanation || '',
+        reason: r.reason || r.aiExplanation || '',
+        side: r.side || r.direction,
+        direction: r.direction || r.side,
+        entry: r.entry, sl: r.sl, tp1: r.tp1, tp2: r.tp2, rr: r.rr,
+        score20: r.score20 ?? r.score?.total ?? null,
+        activeZone: r.activeZone || null,
+        signalType: r.signalType || null,
+        time: Date.now(),
+        source: 'live-scanner',
+      });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scannerRows]);
   useEffect(() => {
     let ws; let retry;
     const connect = () => {
@@ -133,7 +178,17 @@ export default function AlertBell({ symbol, onOpenSignal }) {
                 ))}
               </div>
               {filtered.length === 0 ? (
-                <p className="p-4 text-[12px] text-zinc-500 leading-relaxed">No alerts yet. Alerts appear when Gemini changes status — TESTING → CONFIRMED → INVALIDATED — on ANY instrument.</p>
+                <div className="p-4">
+                  <p className="text-[12px] text-zinc-500 leading-relaxed">No alerts yet. Alerts appear when Gemini changes status — TESTING → CONFIRMED → INVALIDATED — on ANY instrument.</p>
+                  {liveData && (
+                    <div className="mt-3 p-3 bg-[#FBF9F6] border border-[#EDE6D6] rounded-2xl">
+                      <p className="text-[12px] font-bold text-[#1A1815]">Live — still scanning</p>
+                      <p className="text-[11.5px] text-zinc-600 mt-1 leading-relaxed">{liveData.reason || liveData.aiExplanation || 'Gemini scans the chart image + candles every cycle. Engine is hints only — it cannot CONFIRM.'}</p>
+                      {liveData?.missingConditions?.length > 0 && <p className="text-[11px] text-zinc-400 mt-1.5">Missing: {liveData.missingConditions.slice(0, 2).join(' • ')}</p>}
+                      <p className="text-[11px] text-zinc-400 mt-1.5 tabular">Status: {liveData.status || '—'} • Score: {liveData.score20 ?? liveData.score?.total ?? '—'}/20 • {liveData.finalDecision || ''}</p>
+                    </div>
+                  )}
+                </div>
               ) : filtered.map((a, i) => {
                 const status = statusOf(a);
                 const badge = statusBadge(status);

@@ -50,6 +50,24 @@ function lifecycleOf(r) {
   if ((r?.validatedStatus || r?.status) === 'CONFIRMED' && r?.entry) return 'PREVIOUSLY_CONFIRMED';
   return 'LIVE';
 }
+// Real session from clock, not hardcoded London. Forex sessions in UTC:
+// Sydney 22-07, Tokyo 00-09, London 07-16, New York 12-21
+function getSession(now = new Date()) {
+  const h = now.getUTCHours() + now.getUTCMinutes() / 60;
+  const inRange = (s, e) => s < e ? (h >= s && h < e) : (h >= s || h < e);
+  const sydney = inRange(22, 7);
+  const tokyo = inRange(0, 9);
+  const london = inRange(7, 16);
+  const ny = inRange(12, 21);
+  if (london && ny) return { label: 'London + New York Overlap', live: true };
+  if (tokyo && london) return { label: 'Tokyo + London Overlap', live: true };
+  if (sydney && tokyo) return { label: 'Sydney + Tokyo Overlap', live: true };
+  if (london) return { label: 'London Session', live: true };
+  if (ny) return { label: 'New York Session', live: true };
+  if (tokyo) return { label: 'Tokyo Session', live: true };
+  if (sydney) return { label: 'Sydney Session', live: true };
+  return { label: 'Off Hours', live: false };
+}
 function signalSide(s) {
   const v = String(s?.side || s?.direction || s?.finalDecision || s?.bias || '').toLowerCase();
   if (v.includes('buy') || v.includes('bull') || v.includes('long') || v.includes('up')) return 'LONG';
@@ -88,6 +106,9 @@ export default function App() {
   const [openSignal, setOpenSignal] = useState(null);
   const [signalsTab, setSignalsTab] = useState('PREVIOUSLY_CONFIRMED');
   const [search, setSearch] = useState('');
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => { const t = setInterval(() => setNow(new Date()), 60000); return () => clearInterval(t); }, []);
+  const session = getSession(now);
   const shouldLoadLive = page === 'live';
   const { data, loading, live } = useLiveAnalysis(shouldLoadLive ? selected.symbol : null, tf);
   const [scannerRows, setScannerRows] = useState([]);
@@ -108,7 +129,6 @@ export default function App() {
     const selConfirmed = data && data.status === 'CONFIRMED' && data.entry ? [data] : [];
     const prevAll = [...printed, ...selConfirmed.filter(s => !printed.find(p => p.symbol === s.symbol))].map(s => ({ ...s, lifecycle: 'PREVIOUSLY_CONFIRMED' }));
     const liveAll = scannerRows.filter(r => r?.symbol && r?.entry != null && (r?.validatedStatus || r?.status) !== 'CONFIRMED').map(s => ({ ...s, lifecycle: 'LIVE' }));
-    // Dedupe: if same symbol+entry is in both, keep it only in Previously Confirmed
     const liveFiltered = liveAll.filter(l => !prevAll.find(p => p.symbol === l.symbol && String(p.entry) === String(l.entry)));
     const invAll = scannerRows.filter(r => (r?.validatedStatus || r?.status) === 'INVALIDATED' || r?.status === 'EXPIRED' || r?.status === 'TP2_HIT').map(s => ({ ...s, lifecycle: 'PREVIOUSLY_INVALIDATED' }));
     const all = [...prevAll, ...liveFiltered, ...invAll.filter(i => !prevAll.find(p => p.symbol === i.symbol && String(p.entry) === String(i.entry)))];
@@ -218,10 +238,10 @@ export default function App() {
             <input value={search} onChange={e => { setSearch(e.target.value); if (e.target.value && page !== 'scanner') setPage('scanner'); }} placeholder="Search markets..." className="bg-transparent outline-none text-[13.5px] w-full placeholder:text-zinc-400 text-[#1A1815]" />
           </div>
           <div className="hidden md:flex items-center gap-2 text-[12px]">
-            <span className="px-3 py-1.5 bg-gradient-to-r from-[#C9A227] to-[#E7C95C] text-white rounded-full font-bold whitespace-nowrap shadow">London Session</span>
+            <span className="px-3 py-1.5 bg-gradient-to-r from-[#C9A227] to-[#E7C95C] text-white rounded-full font-bold whitespace-nowrap shadow">{session.label}</span>
             <span className={`flex items-center gap-2 px-3 py-1.5 rounded-full border font-semibold whitespace-nowrap ${live ? 'bg-white border-[#EDE6D6] text-[#1A1815]' : 'bg-[#FEF9E7] border-[#F3D97A]/50 text-[#8A6D1B]'}`}><span className="w-2 h-2 bg-emerald-500 rounded-full animate-pulse" />{live ? 'Live • OANDA + Binance' : 'Mock Feed'}</span>
           </div>
-          <div className="ml-auto shrink-0"><AlertBell symbol={selected.symbol} onOpenSignal={(a) => { setSelected({ symbol: a.symbol, price: a.entry || a.price || selected.price }); setOpenSignal(null); setPage('live'); window.scrollTo({ top: 0 }); }} /></div>
+          <div className="ml-auto shrink-0"><AlertBell symbol={selected.symbol} scannerRows={scannerRows} liveData={liveData} onOpenSignal={(a) => { setSelected({ symbol: a.symbol, price: a.entry || a.price || selected.price }); setOpenSignal(null); setPage('live'); window.scrollTo({ top: 0 }); }} /></div>
           <div className="w-9 h-9 shrink-0 rounded-full bg-gradient-to-br from-sky-400 to-violet-400 flex items-center justify-center text-white text-[13px] font-bold">V</div>
         </header>
         <main className="p-3 sm:p-4 lg:p-6 max-w-[1480px] mx-auto space-y-5">
