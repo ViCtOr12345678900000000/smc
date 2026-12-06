@@ -12,6 +12,19 @@ function gradeFromScore20(s) {
 
 export async function runBacktest({ symbol, tf = '1H', limit = 2000, minScore, minRR }) {
   symbol = normalizeSymbol(symbol);
+
+  // OPTION A: Only valid setup TFs allowed. 5m/15m/30m are not entry TFs.
+  // They are confirmation TFs only — live and backtest must match.
+  const ALLOWED_TFS = ['1H', '4H', '1D', '1W'];
+  if (!ALLOWED_TFS.includes(tf)) {
+    return {
+      symbol, tf, totalTrades: 0, winRate: 0, netR: 0,
+      finalEquity: 5000, maxDrawdown: 0, equityCurve: [], trades: [],
+      settingsUsed: { minScore: minScore ?? 15, minRR: minRR ?? 2, frozen: false },
+      error: `${tf} is not a setup TF. Use 1H, 4H, 1D or 1W. 5m/15m/30m are confirmation TFs only.`
+    };
+  }
+
   const settings = await getSettings();
 
   // FROZEN rules win — frontend values ignored when frozen, same as live
