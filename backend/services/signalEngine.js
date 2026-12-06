@@ -9,17 +9,10 @@ import { runReactionZoneEngine } from '../engine/reactionZone.js';
 import { runRegimeEngine } from '../engine/regime.js';
 import { runBreakoutEngine } from '../engine/breakout.js';
 import { calcATR as calcATREngine } from '../engine/zones.js';
-// HYBRID: Engine proposes, Gemini decides. Engine = terminal, Gemini = trader.
-// Engine calculates price/zones/structure/liquidity/score from real candles.
-// Gemini verifies on chart + prompts, then CONFIRM / TESTING / WAITING / INVALIDATE.
-// Only Gemini CONFIRMED sends. Engine can NEVER send CONFIRMED.
 import * as EngineModule from '../engine/index.js';
 const runSMCEngine = EngineModule.runSMCEngine || EngineModule.default || EngineModule.runEngine || EngineModule.runSMC || null;
 
 function gradeFromScore20(s) {
-  // FIX: Never trust ai.grade from Gemini. Gemini said B for 7/20.
-  // Single source of truth, same as backtest + frontend + engine:
-  // A+ >=18, A >=15, B >=12, else C
   const n = Number(s ?? 0);
   if (n >= 18) return 'A+';
   if (n >= 15) return 'A';
@@ -44,12 +37,6 @@ function toSide(v) {
   return null;
 }
 
-// ===== v4.3: ORDER TYPE — computed from numbers, never trusted from Gemini =====
-// BUY + entry > live = BUY STOP (breakout)
-// BUY + entry < live = BUY LIMIT (pullback)
-// SELL + entry < live = SELL STOP (breakdown)
-// SELL + entry > live = SELL LIMIT (pullback)
-// within 0.05% = MARKET
 export function getOrderType(side, entry, live) {
   if (!Number.isFinite(Number(entry)) || !Number.isFinite(Number(live))) return 'MARKET';
   const diffPct = (Number(entry) - Number(live)) / Number(live);
@@ -91,15 +78,11 @@ function parseSMC(geminiSMC) {
   return byTitle;
 }
 
-// ===== NEW: VALIDATE GEMINI NUMBERS BEFORE ANY CONFIRMED CAN LEAVE HERE =====
-// Gemini is a language model — it can return BUY with TP1 < entry, RR 0.4, SL inside the zone.
-// Previously we only warned on far entry and kept the setup. Now invalid numbers force TESTING.
 function validateGeminiNumbers(ai, currentPrice, sym, minRR) {
   const failures = [];
   const side = toSide(ai.side || ai.direction || ai.finalDecision);
   const entry = Number(ai.entry), sl = Number(ai.sl), tp1 = Number(ai.tp1), tp2 = Number(ai.tp2);
   const live = Number(currentPrice);
-  const isCrypto = ['BTCUSD', 'ETHUSD'].includes(sym);
 
   if (!side) failures.push('No side / direction from Gemini');
   if (!Number.isFinite(entry) || !Number.isFinite(sl) || !Number.isFinite(tp1)) {
@@ -119,10 +102,7 @@ function validateGeminiNumbers(ai, currentPrice, sym, minRR) {
     const rr = Math.abs(tp1 - entry) / Math.abs(entry - sl);
     if (Number.isFinite(rr) && rr < minRR) failures.push(`RR ${rr.toFixed(2)}R < minRR ${minRR} — not a valid setup`);
     if (Number.isFinite(rr) && rr > 10) failures.push(`RR ${rr.toFixed(2)}R unrealistic — Gemini hallucinated TP`);
-    // SL already at price = trade already dead
     if (Number.isFinite(live) && Math.abs(live - sl) / live < 0.003) failures.push(`SL already at price: live ${live} is within 0.3% of SL ${sl}`);
-    // Entry far from live = chasing / stale — hard gate, not just warning
-    // v4.3: SPLIT BY ORDER TYPE — stops are SUPPOSED to be far
     if (Number.isFinite(live)) {
       const distPct = Math.abs(entry - live) / live;
       const orderType = ai.orderType || getOrderType(side, entry, live);
@@ -136,7 +116,8 @@ function validateGeminiNumbers(ai, currentPrice, sym, minRR) {
 }
 
 function geminiDownSignal(sym, currentPrice, dec, reason, eng = null, extras = {}) {
-  const engScore20 = eng?.score?.total ? Math.round((eng.score.total / 16) * 20) : (eng?.score20 ?? 0);
+  // INTEGRATED FIX: was Math.round((total / 16) * 20) — engine is native /20. That inflated 12/20 to 15/20.
+  const engScore20 = eng?.score?.total ?? eng?.score20 ?? 0;
   const engineProposal = eng ? {
     score20: engScore20,
     direction: eng.direction || null,
@@ -167,16 +148,13 @@ function geminiDownSignal(sym, currentPrice, dec, reason, eng = null, extras = {
   };
 }
 
-// NEW: In-flight dedupe — scanner + tick + API calling same symbol at same second
-// previously fired 3x Gemini calls and burned quota into 429/503.
 const inflight = new Map();
 const CACHE_TTL_MS = 60 * 1000;
-const lastResultCache = new Map(); // sym -> { at, result }
+const lastResultCache = new Map();
 
 export async function generateSignal(symbol, tf = '1H', opts = {}) {
   const sym = symbol.toUpperCase();
   const purpose = opts.geminiPurpose || opts.geminiKeyPurpose || 'scanner';
-  // Cache: same symbol + purpose within 60s reuses last result — prevents quota burn
   if (!opts.forceRefresh) {
     const cached = lastResultCache.get(`${sym}-${purpose}`);
     if (cached && Date.now() - cached.at < CACHE_TTL_MS) return cached.result;
@@ -206,13 +184,15 @@ async function _generateSignal(symbol, tf = '1H', opts = {}) {
   if (!m30?.length || !h1?.length || !h4?.length) throw new Error(`No candles for ${sym}`);
   const currentPrice = livePriceOverride ?? m30[m30.length - 1].close;
   const dec = decimalsFor(sym);
-  // PREVIOUSLY CONFIRMED FLOW: old CONFIRMED does NOT block Live.
-  // Only if old trade is dead (INVALIDATED/CLOSED) do we return it as invalidated.
-  // If it's still CONFIRMED tracking TP1/TP2/SL, we fall through and keep generating a NEW Live setup below.
   if (priorConfirmed?.entry) {
     const life = updateLifecycle(priorConfirmed, currentPrice);
     if (life.lifecycle === 'PREVIOUSLY_INVALIDATED' || life.lifecycle === 'CLOSED') {
       return { ...priorConfirmed, side: toSide(priorConfirmed.side || priorConfirmed.direction), direction: toSide(priorConfirmed.side || priorConfirmed.direction), status: life.status, validatedStatus: life.status, lifecycle: 'PREVIOUSLY_INVALIDATED', reason: life.reason, aiExplanation: life.reason, currentPrice: +currentPrice.toFixed(dec), price: +currentPrice.toFixed(dec), timestamp: new Date().toISOString(), live: false, _movedToInvalidated: true };
+    }
+    // INTEGRATED: if priorConfirmed is PENDING_*, keep it PENDING — do NOT fall through and overwrite it with a fresh TESTING/CONFIRMED.
+    // This is where PENDING_* is born / survives. Before, updateLifecycle PENDING was discarded here.
+    if (String(life.status || '').toUpperCase().startsWith('PENDING_')) {
+      return { ...priorConfirmed, side: toSide(priorConfirmed.side || priorConfirmed.direction), direction: toSide(priorConfirmed.side || priorConfirmed.direction), status: life.status, validatedStatus: life.status, lifecycle: 'LIVE', reason: life.reason, aiExplanation: life.reason, currentPrice: +currentPrice.toFixed(dec), price: +currentPrice.toFixed(dec), timestamp: new Date().toISOString(), live: true, isPending: true };
     }
   }
   const atr = calcATR(h1, 14);
@@ -233,7 +213,8 @@ async function _generateSignal(symbol, tf = '1H', opts = {}) {
     breakout = runBreakoutEngine({ candles: h1, srZonesHTF: [...(staticSR?.weekly || []), ...(staticSR?.daily || [])] });
   } catch {}
   const engineProposal = eng ? {
-    score20: eng?.score?.total ? Math.round((eng.score.total / 16) * 20) : 0,
+    // INTEGRATED FIX: was Math.round((total / 16) * 20) — native /20 now.
+    score20: eng?.score?.total ?? eng?.score20 ?? 0,
     direction: eng.direction || null, orderBlocks: eng.orderBlocks || [],
     entry: eng.entry ?? null, sl: eng.sl ?? null, tp1: eng.tp1 ?? null, tp2: eng.tp2 ?? null, rr: eng.rr ?? null,
     entryModel: eng.entryModel || null, structure: eng.structure || null, liquidity: eng.liquidity || null,
@@ -281,12 +262,8 @@ async function _generateSignal(symbol, tf = '1H', opts = {}) {
     console.log(`Gemini exhausted for ${sym} [${purpose}] - engine proposal, waiting`);
     return geminiDownSignal(sym, currentPrice, dec, `Gemini quota / overloaded (503/429): ${ai?.geminiError || '429/404/503'}. Engine proposal visible, waiting for Gemini.`, eng, { staticSR, priceAction, reactionZone, regime, breakout });
   }
-  // ===== NEW: HARD NUMBER VALIDATION — runs BEFORE any CONFIRMED leaves here =====
-  // gemini.js already ran its Structural Gate. This is the second gate: pure math.
-  // If Gemini's numbers are impossible, it cannot be CONFIRMED — force TESTING.
   const minRR = settings.minRR ?? 2.0;
   const minScore20 = settings.minScore20 ?? 15;
-  // v4.3: compute orderType from numbers before validation, so ENTRY FAR uses it
   ai.orderType = ai.orderType || getOrderType(ai.side || ai.direction || ai.finalDecision, ai.entry, currentPrice);
   const numberFailures = validateGeminiNumbers(ai, currentPrice, sym, minRR);
   if (numberFailures.length) {
@@ -294,7 +271,6 @@ async function _generateSignal(symbol, tf = '1H', opts = {}) {
     ai.validatedStatus = 'TESTING';
     ai.alertType = 'NO ALERT';
     ai.missingConditions = [...(ai.missingConditions || []), ...numberFailures];
-    // Keep score but cap it — a setup with impossible numbers is not a 16/20
     if ((ai.score20 ?? 0) > 12) ai.score20 = 12;
   }
   let geminiEntryFar = false, geminiEntryDistPct = null;
@@ -317,14 +293,17 @@ async function _generateSignal(symbol, tf = '1H', opts = {}) {
   const liqItems = byTitle['Liquidity'] || [];
   const structItems = byTitle['Market Structure'] || [];
   const missingConditions = ai.missingConditions || [];
-  // FIX: Recompute grade from score AFTER NumberGate cap. ai.grade is ignored.
   const finalGrade = gradeFromScore20(ai.score20 ?? 0);
   const signal = {
     symbol: sym, side, direction, bias: ai.direction || 'Neutral', confidence,
     status: validatedStatus, validatedStatus,
-    lifecycle: validatedStatus === 'CONFIRMED' ? 'PREVIOUSLY_CONFIRMED' : validatedStatus === 'INVALIDATED' || validatedStatus === 'EXPIRED' || validatedStatus === 'TP2_HIT' ? 'PREVIOUSLY_INVALIDATED' : 'LIVE',
+    // INTEGRATED FIX: was CONFIRMED => PREVIOUSLY_CONFIRMED, INVALIDATED => PREVIOUSLY_INVALIDATED at birth.
+    // Scanner obeys d.lifecycle, so fresh CONFIRMED was moved out of Live on arrival. Now fresh = LIVE always.
+    // Only server.js tracker (via _movedTo* / _stale*) or updateLifecycle on a dead priorConfirmed moves it to Previously.
+    lifecycle: 'LIVE',
     grade: finalGrade, score20: ai.score20 ?? 0, scoreBreakdown: ai.scoreBreakdown || null,
-    validatedScore: ai.validatedScore ?? Math.round(((ai.score20 ?? 0) / 20) * 16),
+    // INTEGRATED FIX: was Math.round(score20/20*16) — /16 scale leaked into a /20 system. Now native /20.
+    validatedScore: ai.validatedScore ?? (ai.score20 ?? 0),
     score: { total: ai.score20 ?? 0, grade: finalGrade, label: ai.finalDecision || '' },
     entry: ai.entry ?? null, sl: ai.sl ?? null, stopLoss: ai.sl ?? null, tp1: ai.tp1 ?? null, takeProfit: ai.tp1 ?? null, tp2: ai.tp2 ?? null, rr: ai.rr ?? 0,
     orderType: ai.orderType || getOrderType(side, ai.entry, currentPrice),
@@ -344,7 +323,9 @@ async function _generateSignal(symbol, tf = '1H', opts = {}) {
     geminiMTF: ai.geminiMTF || null, geminiSMC: ai.geminiSMC || null, geminiSR: ai.geminiSR || null, mtf: ai.geminiMTF || null,
     geminiEntryFar, geminiEntryDistPct,
     currentPrice: +currentPrice.toFixed(dec), price: +currentPrice.toFixed(dec),
-    timestamp: new Date().toISOString(), source: ai.source || 'gemini-trader-hybrid', geminiError: ai.geminiError || null, geminiModel: ai._usedModel || null, live: validatedStatus !== 'CONFIRMED',
+    timestamp: new Date().toISOString(), source: ai.source || 'gemini-trader-hybrid', geminiError: ai.geminiError || null, geminiModel: ai._usedModel || null,
+    // INTEGRATED FIX: was live: validatedStatus !== 'CONFIRMED' — CONFIRMED was marked not-live at birth. Now fresh = live.
+    live: true,
     engineProposal, staticSR, priceAction, reactionZone, regime, breakout,
     isGeminiPending: false,
   };
