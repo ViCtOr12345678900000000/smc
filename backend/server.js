@@ -316,7 +316,9 @@ async function applyConfirmedMemory(symbol, decided) {
 async function buildEngineProposal(symbol) {
   try {
     if (typeof runSMCEngine !== 'function') return null;
-    const c = await getCandles(symbol, '1H', 120);
+    // v4.7 INTEGRATED: was getCandles(symbol, '1H', 120) — 5 days only, engine couldn't see HTF structure either.
+    // Now 500 = ~20 days on 1H, matches signalEngine 1H 800 scale.
+    const c = await getCandles(symbol, '1H', 500);
     if (!c?.length) return null;
     const eng = runSMCEngine(c, symbol, 'Neutral', '1H');
     if (!eng) return null;
@@ -461,8 +463,12 @@ app.get('/api/signal/:symbol', async (req, res) => {
 
 app.get('/api/candles/:symbol', async (req, res) => {
   try {
+    // v4.7 INTEGRATED — THE WALL: was `getCandles(symbol, tf, 100)` — hardcoded 100, ignored ?limit= from ChartPanel.
+    // 100 x 30m = 2 days. That's why scrolling left hit empty black after 2 swipes.
+    // Now honours ?limit= / ?count= from ChartPanel (1000), defaults to 1000, clamped to OANDA max 5000.
     const { tf = '15m' } = req.query;
-    const candles = await getCandles(normalizeSymbol(req.params.symbol), tf, 100);
+    const limit = Math.max(1, Math.min(Number(req.query.limit || req.query.count || 1000) || 1000, 5000));
+    const candles = await getCandles(normalizeSymbol(req.params.symbol), tf, limit);
     res.json(candles);
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
@@ -470,7 +476,9 @@ app.get('/api/chart/:symbol', async (req, res) => {
   try {
     const symbol = normalizeSymbol(req.params.symbol);
     const tf = req.query.tf || '1H';
-    const candles = await getCandles(symbol, tf, 100);
+    // v4.7 INTEGRATED: was getCandles(symbol, tf, 100) — Gemini Vision only saw 100 candles (2 days on 30m).
+    // Now 500 = ~10 days on 30m / ~20 days on 1H, so Vision can see sweep + structure + displacement.
+    const candles = await getCandles(symbol, tf, 500);
     if (!candles.length) return res.status(404).send('No candles');
     const live = livePrices.get(symbol);
     if (live && candles.length) candles[candles.length - 1] = { ...candles[candles.length - 1], close: live };
@@ -548,7 +556,9 @@ async function runGeminiFor(symbol, tf = '1H') {
     const decided = await applyConfirmedMemory(symbol, normalizeSide({ ...decidedRaw, brokerPrice: brokerPrice || decidedRaw.brokerPrice || null }));
     decided.currentPrice = live ?? decided.currentPrice ?? decided.price;
     decided.price = decided.currentPrice;
-    const candles = await getCandles(symbol, tf, 100);
+    // v4.7 INTEGRATED: was getCandles(symbol, tf, 100) — tick payload only sent 100 candles to frontend.
+    // Now 500, so live tick updates don't clip the chart back to 2 days.
+    const candles = await getCandles(symbol, tf, 500);
     if (!decided.isGeminiPending && !decided.geminiError) {
       await handleStatusChange(decided, live ?? decided.currentPrice, brokerPrice);
     }
