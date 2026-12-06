@@ -71,6 +71,20 @@ const livePriceSources = new Map();
 const lastTickRun = new Map();
 const TICK_THROTTLE = 120000;
 
+// INTEGRATED: settings cache for hot paths. getSettings() reads settings.json from disk every call.
+// onPriceTick fires on every price tick — without this, every tick = a file read.
+// 30s cache is safe: Settings saves go through routes/settings.js, and signalEngine calls getSettings() fresh
+// (not this cache) for the actual Gemini decision, so a toggle is never stale for a decision.
+let _settingsCache = null;
+let _settingsCacheAt = 0;
+const SETTINGS_CACHE_TTL = 30000;
+async function getSettingsCached() {
+  if (_settingsCache && Date.now() - _settingsCacheAt < SETTINGS_CACHE_TTL) return _settingsCache;
+  const s = await getSettings();
+  _settingsCache = s; _settingsCacheAt = Date.now();
+  return s;
+}
+
 const lastStatus = new Map(Object.entries(_persisted.lastStatus || {}).map(([k, v]) => [k, typeof v === 'string' ? { status: v, entry: null, sl: null, at: 0 } : v]));
 const ALERT_COOLDOWN_MS = 15 * 60 * 1000;
 const lastAlertAt = new Map();
@@ -378,8 +392,6 @@ app.get('/api/scanner', async (req, res) => {
           console.error(`Scanner ${symbol}:`, e.message);
           const prev = lastConfirmed.get(symbol);
           if (prev && isStillValidConfirmed(prev, livePrices.get(symbol))) {
-            // FIXED LINE: was _staleConfirmed: true — that moved a still-valid CONFIRMED to Previously Confirmed.
-            // Scanner no longer reads _staleConfirmed, and this fallback is explicitly LIVE + CONFIRMED.
             results.push({ ...normalizeSide({ ...prev.signal }), currentPrice: livePrices.get(symbol), validatedStatus: prev.signal.validatedStatus || prev.signal.status || 'CONFIRMED', status: prev.signal.status || 'CONFIRMED', lifecycle: 'LIVE' });
           } else {
             const eng = await buildEngineProposal(symbol);
@@ -542,7 +554,9 @@ onPriceTick(({ symbol, price, source }) => {
     try { c.ws.send(JSON.stringify({ type: 'price', symbol, price, priceSource: source || null, time: Date.now() })); } catch {}
   }
   (async () => {
-    const settings = await getSettings();
+    // INTEGRATED: was await getSettings() on every tick (file read per tick). Now 30s cached.
+    // Decision paths (signalEngine / handleStatusChange) still call fresh getSettings(), so toggles are never stale for a decision.
+    const settings = await getSettingsCached();
     if (!settings.symbols.map(normalizeSymbol).includes(symbol)) return;
     const now = Date.now();
     const last = lastTickRun.get(symbol) || 0;
@@ -558,6 +572,9 @@ setInterval(async () => {
     const settings = await getSettings();
     console.log('🔄 Background scan (Hybrid: Engine proposes, Gemini decides):', settings.symbols.join(', '));
     for (const raw of settings.symbols) { await runGeminiFor(normalizeSymbol(raw), '1H'); await new Promise(r => setTimeout(r, 8000)); }
+    // INTEGRATED: was scannerCacheTime = 0 only — /api/scanner/last still served old Gemini-OFF rows.
+    // Now clear the cache itself so the next /api/scanner fetch rebuilds fresh.
+    scannerCache = null;
     scannerCacheTime = 0;
   } catch (e) { console.error('Background scan error:', e.message); }
 }, 1800000);
