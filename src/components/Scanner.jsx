@@ -12,11 +12,13 @@ function Badge({ children, tone }) {
 }
 const ALLOWED = ['XAUUSD', 'XAGUSD', 'BTCUSD', 'ETHUSD', 'GBPUSD', 'EURUSD', 'AUDUSD', 'USDJPY'];
 const DECIMALS = { XAUUSD: 2, XAGUSD: 2, BTCUSD: 0, ETHUSD: 2, EURUSD: 5, GBPUSD: 5, AUDUSD: 5, USDJPY: 3 };
-const CACHE_KEY = 'smc-scanner-cache-v3'; const ALERT_KEY = 'smc-alert-history-v2'; const ALERT_TTL_MS = 24 * 60 * 60 * 1000;
+// UPGRADED: was v3 — v3 cache holds old 6-symbol / Gemini-OFF rows. v4 forces every browser to drop it.
+const CACHE_KEY = 'smc-scanner-cache-v4'; const ALERT_KEY = 'smc-alert-history-v2'; const ALERT_TTL_MS = 24 * 60 * 60 * 1000;
 function fmt(symbol, price) { if (price === null || price === undefined || isNaN(Number(price))) return '—'; return Number(price).toFixed(DECIMALS[symbol] ?? 2); }
 function gradeFromScore20(score20) { const s = Number(score20 ?? 0); if (s >= 18) return 'A+'; if (s >= 15) return 'A'; if (s >= 12) return 'B'; return 'C'; }
 function pickReason(d) { return d?.aiExplanation || d?.alertReason || d?.reasoningFor || d?.reason || ''; }
 function isPendingStatus(st) { return String(st || '').toUpperCase().startsWith('PENDING_'); }
+function isGeminiOffReason(d) { return /gemini\s+off/i.test(pickReason(d) || ''); }
 function parseSMC(d) {
   const raw = d.geminiSMC || d.smc || {}; const byTitle = {};
   if (Array.isArray(raw)) raw.forEach(s => { if (s?.title) byTitle[s.title] = s.items || []; });
@@ -33,9 +35,6 @@ function signalSideFrom(d) {
   const v = String(d?.side || d?.direction || d?.finalDecision || d?.bias || d?.htfBias || '').toLowerCase();
   if (v.includes('buy') || v.includes('bull') || v.includes('long')) return 'LONG'; if (v.includes('sell') || v.includes('bear') || v.includes('short')) return 'SHORT'; return null;
 }
-// INTEGRATED FIX: backend lifecycle wins. _staleConfirmed branch REMOVED — server no longer sets it on a live trade,
-// and the one server error-fallback that still sets it was a still-valid CONFIRMED that belongs in Live.
-// CLOSED (TP2_HIT) now maps to PREVIOUSLY_INVALIDATED — before it matched no tab and the row vanished.
 function lifecycleOf(d) {
   const st = String(d.validatedStatus || d.status || '').toUpperCase();
   if (isPendingStatus(st)) return 'LIVE';
@@ -56,6 +55,8 @@ function mergeAlerts(local, remote) {
 function mapRow(d) {
   const mtf = d.geminiMTF || d.mtf || {}; const byTitle = parseSMC(d); const eng = d.engineProposal || {};
   const isGeminiPending = d.source === 'engine-hybrid + gemini-pending' || d.source === 'gemini-down-hybrid' || d.source === 'gemini-off-hybrid' || !!d.geminiError;
+  // UPGRADED: distinguish Gemini OFF (setting) from Gemini pending (quota/down) — reason text is the signal from signalEngine.
+  const isGeminiOff = isGeminiOffReason(d);
   const engineScore20 = eng.score20 ?? eng.score?.total ?? null;
   const geminiScore = d.score20 ?? d.score?.total ?? null; const score = isGeminiPending ? (engineScore20 ?? geminiScore ?? 0) : (geminiScore ?? 0);
   const biasRaw = d.bias || d.htfBias || mtf['4H']?.direction || mtf['4H']?.trend || mtf['1H']?.direction || mtf.trend || d.direction || eng.direction || 'Neutral';
@@ -66,16 +67,32 @@ function mapRow(d) {
   const zoneObj = d.activeZone || d.reactionZones?.[0] || eng.orderBlocks?.[0] || null; const statusRaw = d.validatedStatus || d.status || 'TESTING';
   const isPending = isPendingStatus(statusRaw) || !!d.isPending;
   const displayStatus = isPending ? String(statusRaw).toUpperCase() : (isGeminiPending ? 'TESTING*' : statusRaw);
-  // INTEGRATED: expose validatedStatus on the row itself — ChartPanel reads analysis.validatedStatus, and m.engine already had it,
-  // but the row did not. Now both agree. Also pass lifecycleReason through so the detail view can show why it moved.
-  return { symbol: d.symbol, price: d.price ?? d.currentPrice, side, direction, bias4H: /bull/i.test(biasRaw) ? 'UPTREND' : /bear/i.test(biasRaw) ? 'DOWNTREND' : 'NEUTRAL', structure1H, liquidity: shortLiquidity(d), liquidityFull: byTitle['Liquidity']?.map(i => i.label).join(' • ') || d.liquidityLabel || d.liquidity?.swept || '—', zone: zoneObj ? `${zoneObj.name || zoneObj.type || 'Zone'}${zoneObj.id ? ` (${zoneObj.id})` : ''}${zoneObj.low != null ? ` ${fmt(d.symbol, zoneObj.low)}-${fmt(d.symbol, zoneObj.high)}` : ''}` : '—', confirm: isPending ? displayStatus : (isGeminiPending ? 'TESTING*' : statusRaw), status: displayStatus, statusRaw, validatedStatus: String(statusRaw).toUpperCase(), isPending, isGeminiPending, engineScore20, geminiScore, lifecycle: lifecycleOf(d), lifecycleReason: pickReason(d), entry: d.entry ?? null, sl: d.sl ?? null, tp1: d.tp1 ?? null, tp2: d.tp2 ?? null, score, scoreLabel: d.finalDecision || d.score?.label || (isGeminiPending ? 'Engine proposal — awaiting Gemini' : 'Avoid'), grade: gradeFromScore20(score), entryModel: d.entryModel || d.entry_model || eng.entryModel || '—', entryTf: d.entryTf || d.tf || '1H', alertType: d.alertType || 'NO ALERT', alertReason: pickReason(d), signalType: d.signalType || '', source: d.source || '', geminiEntryFar: d.geminiEntryFar || false, geminiEntryDistPct: d.geminiEntryDistPct ?? null, engine: { ...d, side, direction, validatedStatus: String(statusRaw).toUpperCase(), lifecycle: lifecycleOf(d) } };
+  return { symbol: d.symbol, price: d.price ?? d.currentPrice, side, direction, bias4H: /bull/i.test(biasRaw) ? 'UPTREND' : /bear/i.test(biasRaw) ? 'DOWNTREND' : 'NEUTRAL', structure1H, liquidity: shortLiquidity(d), liquidityFull: byTitle['Liquidity']?.map(i => i.label).join(' • ') || d.liquidityLabel || d.liquidity?.swept || '—', zone: zoneObj ? `${zoneObj.name || zoneObj.type || 'Zone'}${zoneObj.id ? ` (${zoneObj.id})` : ''}${zoneObj.low != null ? ` ${fmt(d.symbol, zoneObj.low)}-${fmt(d.symbol, zoneObj.high)}` : ''}` : '—', confirm: isPending ? displayStatus : (isGeminiPending ? 'TESTING*' : statusRaw), status: displayStatus, statusRaw, validatedStatus: String(statusRaw).toUpperCase(), isPending, isGeminiPending, isGeminiOff, engineScore20, geminiScore, lifecycle: lifecycleOf(d), lifecycleReason: pickReason(d), entry: d.entry ?? null, sl: d.sl ?? null, tp1: d.tp1 ?? null, tp2: d.tp2 ?? null, score, scoreLabel: d.finalDecision || d.score?.label || (isGeminiPending ? 'Engine proposal — awaiting Gemini' : 'Avoid'), grade: gradeFromScore20(score), entryModel: d.entryModel || d.entry_model || eng.entryModel || '—', entryTf: d.entryTf || d.tf || '1H', alertType: d.alertType || 'NO ALERT', alertReason: pickReason(d), signalType: d.signalType || '', source: d.source || '', geminiEntryFar: d.geminiEntryFar || false, geminiEntryDistPct: d.geminiEntryDistPct ?? null, engine: { ...d, side, direction, validatedStatus: String(statusRaw).toUpperCase(), lifecycle: lifecycleOf(d) } };
 }
 export default function Scanner({ onSelect, selected }) {
   const [rows, setRows] = useState(() => { try { return JSON.parse(localStorage.getItem(CACHE_KEY) || '[]'); } catch { return []; } });
   const [alertHistory, setAlertHistory] = useState(() => loadLocalAlerts());
   const [status, setStatus] = useState('live'); const [updating, setUpdating] = useState(false); const [refreshing, setRefreshing] = useState(false); const [forceScanning, setForceScanning] = useState(false);
+  // UPGRADED: Gemini settings status from GET /api/settings/status — drives the banner below.
+  const [geminiStatus, setGeminiStatus] = useState(null); const [geminiFixing, setGeminiFixing] = useState(false);
   const [lastUpdated, setLastUpdated] = useState(null); const [error, setError] = useState(''); const [query, setQuery] = useState(''); const [filter, setFilter] = useState('All'); const [tab, setTab] = useState('LIVE');
   const rowsRef = useRef(rows); rowsRef.current = rows; const mountedRef = useRef(true); const loadRef = useRef(false);
+  const loadGeminiStatus = useCallback(async () => {
+    try {
+      const r = await fetch(`${API}/api/settings/status`);
+      const d = await r.json();
+      if (mountedRef.current && d && typeof d.geminiEnabled === 'boolean') setGeminiStatus(d);
+    } catch {}
+  }, []);
+  const turnGeminiOn = useCallback(async () => {
+    setGeminiFixing(true);
+    try {
+      const r = await fetch(`${API}/api/settings/gemini-on`, { method: 'POST' });
+      if (r.ok) await loadGeminiStatus();
+      // Force a fresh scan right after turning it on — otherwise rows still show the old Gemini-OFF TESTING* until the next poll.
+      await load(true);
+    } catch {} finally { if (mountedRef.current) setGeminiFixing(false); }
+  }, [loadGeminiStatus]);
   const loadAlertHistory = useCallback(async () => {
     const local = loadLocalAlerts(); if (mountedRef.current && local.length) setAlertHistory(local);
     try { const r = await fetch(`${API}/api/alerts/history`); const d = await r.json(); if (!mountedRef.current) return; if (Array.isArray(d?.data)) { const merged = mergeAlerts(local, d.data); setAlertHistory(merged); saveLocalAlerts(merged); } } catch {}
@@ -87,6 +104,9 @@ export default function Scanner({ onSelect, selected }) {
     const mapped = filteredData.map(mapRow); setRows(mapped);
     try { localStorage.setItem(CACHE_KEY, JSON.stringify(mapped)); } catch {}
     setStatus('live'); setError(''); setLastUpdated(new Date());
+    // UPGRADED: if every row says Gemini OFF, the banner (from /api/settings/status) and the rows agree.
+    // If the settings endpoint is unreachable, fall back to the rows themselves.
+    if (mapped.length && mapped.every(m => m.isGeminiOff)) setGeminiStatus(prev => prev ?? { geminiEnabled: false, hasGeminiKey: true, symbolCount: mapped.length });
     mapped.forEach(m => {
       const st = String(m.statusRaw || '').toUpperCase();
       if ((st === 'CONFIRMED' || st === 'INVALIDATED' || isPendingStatus(st)) && m.entry && !m.isGeminiPending) {
@@ -98,26 +118,23 @@ export default function Scanner({ onSelect, selected }) {
   const load = useCallback(async (force = false) => {
     if (loadRef.current) return; loadRef.current = true;
     if (force) setForceScanning(true); else if (!rowsRef.current.length) setUpdating(true); else setRefreshing(true);
-    try { const res = await fetchScanner(force); const data = Array.isArray(res) ? res : res?.data; if (!mountedRef.current) return; if (data?.length) applyData(data); await loadAlertHistory(); }
+    try { const res = await fetchScanner(force); const data = Array.isArray(res) ? res : res?.data; if (!mountedRef.current) return; if (data?.length) applyData(data); await loadAlertHistory(); await loadGeminiStatus(); }
     catch (e) { if (!mountedRef.current) return; console.error('Scanner fetch failed:', e.message); if (!rowsRef.current.length) { setStatus('offline'); setError(e.message); } else { setError(e.message); } }
     finally { loadRef.current = false; if (mountedRef.current) { setUpdating(false); setRefreshing(false); setForceScanning(false); } }
-  }, [applyData, loadAlertHistory]);
+  }, [applyData, loadAlertHistory, loadGeminiStatus]);
   useEffect(() => {
-    mountedRef.current = true; try { localStorage.removeItem('smc-scanner-cache-v1'); localStorage.removeItem('smc-scanner-cache-v2'); } catch {}
+    mountedRef.current = true; try { localStorage.removeItem('smc-scanner-cache-v1'); localStorage.removeItem('smc-scanner-cache-v2'); localStorage.removeItem('smc-scanner-cache-v3'); } catch {}
     fetch(`${API}/api/scanner/last`).then(r => r.json()).then(d => { if (mountedRef.current && d.data?.length) applyData(d.data); }).catch(() => {});
-    loadAlertHistory(); load(false);
+    loadAlertHistory(); loadGeminiStatus(); load(false);
     const h = setInterval(() => loadAlertHistory(), 15000); const t = setInterval(() => load(false), 60000);
     return () => { mountedRef.current = false; clearInterval(t); clearInterval(h); };
-  }, [load, applyData, loadAlertHistory]);
+  }, [load, applyData, loadAlertHistory, loadGeminiStatus]);
   useEffect(() => {
     const stop = connectLivePrices((tick) => {
       if (tick?.type === 'alert' || tick?.alertType) {
         pushLocalAlert(tick);
         const tickSt = String(tick.validatedStatus || tick.newStatus || tick.status || '').toUpperCase();
         if (isPendingStatus(tickSt)) {
-          // INTEGRATED FIX: was only updating status — lifecycle stayed PREVIOUSLY_CONFIRMED, so PENDING stayed in the wrong tab.
-          // PENDING is LIVE by definition, so the row moves back to Live and shows ⏳ there.
-          // Also sync validatedStatus + lifecycle on the engine object, so ChartPanel (which reads validatedStatus) agrees.
           setRows(prev => prev.map(r => r.symbol === tick.symbol ? { ...r, status: tickSt, statusRaw: tickSt, validatedStatus: tickSt, confirm: tickSt, isPending: true, lifecycle: 'LIVE', price: tick.livePrice ?? tick.price ?? r.price, engine: { ...r.engine, status: tickSt, validatedStatus: tickSt, lifecycle: 'LIVE', isPending: true } } : r));
         }
         return;
@@ -137,6 +154,8 @@ export default function Scanner({ onSelect, selected }) {
   function alertTone(t) { if (t === 'BUY SIGNAL' || t?.includes('BULLISH')) return 'green'; if (t === 'SELL SIGNAL' || t?.includes('BEARISH')) return 'red'; if (t === 'NO ALERT') return 'gray'; return 'amber'; }
   function statusTone(s) { if (s === 'CONFIRMED') return 'green'; if (isPendingStatus(s)) return 'amber'; if (s === 'TESTING' || s === 'TESTING*') return 'amber'; if (s === 'INVALIDATED') return 'red'; return 'gray'; }
   function gradeTone(g) { if (g === 'A+' || g === 'A') return 'green'; if (g === 'B') return 'amber'; return 'gray'; }
+  const geminiOff = geminiStatus && geminiStatus.geminiEnabled === false;
+  const geminiNoKey = geminiStatus && geminiStatus.geminiEnabled !== false && geminiStatus.hasGeminiKey === false;
   return (
     <section className="bg-white border border-[#EDE6D6] rounded-[24px] overflow-hidden shadow-[0_4px_24px_rgba(0,0,0,0.04)]">
       <div className="h-[3px] bg-gradient-to-r from-[#C9A227] via-sky-400 to-violet-400" />
@@ -152,6 +171,19 @@ export default function Scanner({ onSelect, selected }) {
           {statusFilters.map(f => (<button key={f} onClick={() => setFilter(f)} className={`px-3 py-1.5 text-[12px] font-bold rounded-full whitespace-nowrap transition ${filter === f ? 'bg-[#1A1815] text-white shadow' : 'text-zinc-500 hover:text-black'}`}>{f}</button>))}
         </div>
       </div>
+      {/* UPGRADED: Gemini status banner — was invisible before. Scanner only showed TESTING* rows, never WHY. */}
+      {geminiOff && (
+        <div className="mx-5 mt-3 p-3 bg-rose-50 border border-rose-200 rounded-2xl text-[12px] text-rose-700 flex items-center justify-between gap-3 flex-wrap">
+          <span><b>Gemini OFF</b> — Engine is proposing, but Gemini (the decider) is switched off in Settings. No CONFIRMED can happen until it’s back on.</span>
+          <button onClick={turnGeminiOn} disabled={geminiFixing || busy} className="px-3.5 py-2 rounded-full bg-[#1A1815] text-white text-[12px] font-bold disabled:opacity-50 whitespace-nowrap">{geminiFixing ? 'Turning on…' : 'Turn Gemini ON →'}</button>
+        </div>
+      )}
+      {geminiNoKey && (
+        <div className="mx-5 mt-3 p-3 bg-[#FEF9E7] border border-[#F3D97A]/60 rounded-2xl text-[12px] text-[#8A6D1B] flex items-center justify-between gap-3 flex-wrap">
+          <span><b>No Gemini API key</b> — Gemini is ON in Settings, but the backend has no <code>GEMINI_API_KEY</code>. Add it in Render → Environment → restart backend.</span>
+          <button onClick={loadGeminiStatus} className="font-bold underline whitespace-nowrap">Recheck</button>
+        </div>
+      )}
       <div className="flex gap-1.5 px-5 pt-3 flex-wrap">
         {tabs.map(t => (<button key={t.key} onClick={() => setTab(t.key)} className={`px-3.5 py-1.5 text-[12px] font-bold rounded-full border whitespace-nowrap transition ${tab === t.key ? 'bg-[#1A1815] text-white border-[#1A1815] shadow' : 'bg-[#FBF9F6] text-zinc-500 border-[#EDE6D6] hover:text-black'}`}>{t.label}</button>))}
       </div>
