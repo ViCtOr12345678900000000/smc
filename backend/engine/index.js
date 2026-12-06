@@ -29,7 +29,6 @@ function calcATR(candles, period = 14) {
   }
   return n ? tr / n : 0;
 }
-// FIXED: was gradeFrom16() with conversion hack. Now native /20 — matches frontend, scoring.js, gemini.js.
 function gradeFrom20(s) {
   if (s >= 18) return 'A+';
   if (s >= 15) return 'A';
@@ -61,11 +60,10 @@ export function runSMCEngine(candles = [], symbol = 'XAUUSD', htfBias = 'Neutral
   const hi = swingHigh(priorCandles, 30);
   const lo = swingLow(priorCandles, 30);
 
-  // --- Structure: REAL swing break, not price vs midpoint ---
-  // BOS_UP = last close broke above prior swing high. BOS_DOWN = broke below prior swing low.
-  // Old code: price > mid + 3 green candles = BOS. That fires on every mid-range drift.
-  const prevHi = swingHigh(candles.slice(0, -30), 30);
-  const prevLo = swingLow(candles.slice(0, -30), 30);
+  // INTEGRATED FIX: was prevHi/prevLo from candles.slice(0, -30) — a swing 30+ candles ago, not the prior swing.
+  // Now prior swing = swing before hi/lo, from the same 30-candle window, excluding hi/lo themselves.
+  const prevHi = swingHigh(priorCandles.filter((_, i) => i !== hi.idx), 30);
+  const prevLo = swingLow(priorCandles.filter((_, i) => i !== lo.idx), 30);
   let direction = 'Neutral';
   let trend = 'Neutral';
   let structureType = 'RANGE';
@@ -73,17 +71,16 @@ export function runSMCEngine(candles = [], symbol = 'XAUUSD', htfBias = 'Neutral
   else if (price < lo.price && lo.price < prevLo.price) { direction = 'Bearish'; trend = 'Bearish'; structureType = 'BOS_DOWN'; }
   else if (price > hi.price) { direction = 'Bullish'; trend = 'Bullish'; structureType = 'BOS_UP'; }
   else if (price < lo.price) { direction = 'Bearish'; trend = 'Bearish'; structureType = 'BOS_DOWN'; }
-  else if (htfBias === 'Bullish' || htfBias === 'BUY') { direction = 'Bullish'; trend = 'Bullish'; }
-  else if (htfBias === 'Bearish' || htfBias === 'SELL') { direction = 'Bearish'; trend = 'Bearish'; }
+  // INTEGRATED FIX: was else if (htfBias === 'Bullish') direction = 'Bullish' — HTF bias became a fake BOS.
+  // No BOS = Neutral, even if HTF is Bullish. HTF only scores +3 when a real BOS agrees with it. Gemini decides.
 
-  // --- Order Blocks: engulfing + displacement, not just engulfing ---
   const orderBlocks = [];
   for (let i = Math.max(1, candles.length - 30); i < candles.length; i++) {
     const prev = candles[i - 1];
     const cur = candles[i];
     const prevBody = Math.abs(prev.close - prev.open);
     const curBody = Math.abs(cur.close - cur.open);
-    const isDisplaced = curBody > atr * 0.7; // FIXED: was any engulfing = OB. Now needs displacement body.
+    const isDisplaced = curBody > atr * 0.7;
     if (prev.close < prev.open && cur.close > cur.open && curBody > prevBody && isDisplaced) {
       orderBlocks.push({ id: `OB-D-${i}`, idx: i, type: 'DEMAND', name: 'Demand OB', low: prev.low, high: prev.high, midpoint: (prev.low + prev.high) / 2, mid: (prev.low + prev.high) / 2, tf });
     }
@@ -93,7 +90,6 @@ export function runSMCEngine(candles = [], symbol = 'XAUUSD', htfBias = 'Neutral
   }
   orderBlocks.reverse();
 
-  // --- FVGs: 3-candle gap ---
   const fvgs = [];
   for (let i = 2; i < candles.length; i++) {
     const a = candles[i - 2], b = candles[i - 1], c = candles[i];
@@ -101,30 +97,27 @@ export function runSMCEngine(candles = [], symbol = 'XAUUSD', htfBias = 'Neutral
     if (c.high < a.low) fvgs.push({ type: 'BEARISH_FVG', low: c.high, high: a.low, mid: (a.low + c.high) / 2, idx: i, tf });
   }
 
-  // --- Filter dead zones BEFORE scoring / entry ---
   const liveOBs = orderBlocks.filter(ob => {
     const after = candles.slice((ob.idx ?? 0) + 1);
     if (ob.type === 'DEMAND') return !after.some(c => c.close < ob.low);
     if (ob.type === 'SUPPLY') return !after.some(c => c.close > ob.high);
     return true;
   });
+  // INTEGRATED FIX: was after.some(close inside [low, high]) = mitigated — killed the FVG being retested.
+  // Now mitigated = close THROUGH the far side only. Close inside = retest, FVG stays live.
   const liveFVGs = fvgs.filter(f => {
     const after = candles.slice((f.idx ?? 0) + 1);
-    return !after.some(c => c.close >= f.low && c.close <= f.high);
+    if (f.type === 'BULLISH_FVG') return !after.some(c => c.close < f.low);
+    if (f.type === 'BEARISH_FVG') return !after.some(c => c.close > f.high);
+    return true;
   });
 
-  // --- Liquidity sweep ---
-  // FIXED: labels were backwards + breakout counted as sweep.
-  // Wick above high + close back = Buy-side sweep (buys trapped) -> bearish. Wick below low + close back = Sell-side sweep -> bullish.
-  // Close THROUGH high/low = breakout, NOT a sweep.
   let swept = null, liquiditySwept = false;
   const lastWickHigh = last.high > hi.price && last.close < hi.price;
   const lastWickLow = last.low < lo.price && last.close > lo.price;
   if (lastWickHigh) { swept = 'Buy-side Sweep'; liquiditySwept = true; }
   else if (lastWickLow) { swept = 'Sell-side Sweep'; liquiditySwept = true; }
 
-  // --- Displacement: body vs ATR, not body vs range ---
-  // FIXED: was body/range > 0.6. A doji with tiny range scored 0.9. Now body > 1.5x avg body + strong close.
   const bodies = candles.slice(-20).map(c => Math.abs(c.close - c.open));
   const avgBody = bodies.reduce((a, b) => a + b, 0) / Math.max(1, bodies.length);
   const lastBody = Math.abs(last.close - last.open);
@@ -133,15 +126,12 @@ export function runSMCEngine(candles = [], symbol = 'XAUUSD', htfBias = 'Neutral
   const strongClose = direction === 'Bullish' ? closePos >= 0.8 : direction === 'Bearish' ? closePos <= 0.2 : false;
   const isDisplacement = bodyRatio >= 1.5 && strongClose && lastBody > atr * 0.7;
 
-  // --- SCORING (0-20) — Native, no conversion ---
-  // Structure 4 + Liquidity 4 + Displacement 3 + OB 4 + FVG 2 + HTF 3 = 20. Matches scoring.js weights.
   let score = 0;
   const breakdown = {};
   if (structureType === 'BOS_UP' || structureType === 'BOS_DOWN') { score += 4; breakdown.structure = 4; }
   else if (direction !== 'Neutral') { score += 1; breakdown.structure = 1; }
   else breakdown.structure = 0;
   if (liquiditySwept) {
-    // Sweep must AGREE with direction: Sell-side sweep (wick below) -> bullish, Buy-side sweep -> bearish.
     const sweepBull = /sell-side/i.test(swept);
     const sweepBear = /buy-side/i.test(swept);
     if ((direction === 'Bullish' && sweepBull) || (direction === 'Bearish' && sweepBear)) { score += 4; breakdown.liquidity = 4; }
@@ -173,16 +163,14 @@ export function runSMCEngine(candles = [], symbol = 'XAUUSD', htfBias = 'Neutral
   score = Math.max(0, Math.min(20, score));
   const grade = gradeFrom20(score);
 
-  // --- ENTRY / SL / TP — Engine proposes, Gemini decides ---
   let entry = null, sl = null, tp1 = null, tp2 = null, rr = 0, entryModel = null, activeZone = null;
-  // FIXED: was score >= 7/16 (= 8.75/20). Now score >= 12/20 — same B threshold as everywhere else.
   if (direction !== 'Neutral' && nearestOB && score >= 12) {
     activeZone = nearestOB;
     if (direction === 'Bullish') {
       entry = nearestOB.mid;
       sl = nearestOB.low - (atr * 0.2);
       const risk = entry - sl;
-      tp1 = entry + risk * 2; // FIXED: was 1.5R. TP1 must be >= 2R to pass determineStatus rr >= 2.
+      tp1 = entry + risk * 2;
       tp2 = entry + risk * 3;
       rr = risk > 0 ? (tp1 - entry) / risk : 0;
       entryModel = liquiditySwept ? 'Sweep + OB + Displacement' : 'OB Retest + BOS';
@@ -229,8 +217,6 @@ export function runSMCEngine(candles = [], symbol = 'XAUUSD', htfBias = 'Neutral
     zoneSource: 'ENGINE-PROPOSAL',
     displacement: { isDisplacement, bodyRatio: +bodyRatio.toFixed(2) },
     atr,
-    // FIXED: was returning full candles array — heavy + leaks into Gemini prompt. Caller already has candles.
-    // If a caller needs it, it has it. Remove to keep payload light.
   };
 }
 export default runSMCEngine;
