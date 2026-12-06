@@ -1,22 +1,39 @@
-// backend/services/gemini.js
-// HYBRID v4.4: Engine proposes, Gemini disposes. Gemini = TRADER.
-// Structural Gate — score can NOT override structure.
-// v4.4: PA wired in — FVG + OB + real BOS/CHoCH + displacement + sweep now score + gate.
-// Prompt OP: scoring rubric is explicit, no invented zones, PA + SMC must agree.
+// HYBRID v4.6: Engine proposes, Gemini disposes. Gemini = TRADER.
+// v4.6: GENERALISED TF RULE — Entry TF is ALWAYS higher, confirmation TF is ALWAYS one step below it.
+// Never 5M / 15M for confirmation. Was hardcoded "LTF = 30M when entry is 1H" which broke for 4H / 1D entries.
+// Now: 1W->1D, 1D->4H, 4H->1H, 1H->30M. Entry TF below 1H is not a setup TF (next step would be 15M/5M).
 
 import { renderChartImage } from './chartImage.js';
 
-const GEMINI_MODELS = ['gemini-3.5-flash-lite','gemini-3.6-flash','gemini-3.8-flash','gemini-2.5-flash-lite','gemini-2.5-flash','gemini-2.0-flash','gemini-1.5-flash','gemini-1.5-flash-8b'];
+const GEMINI_MODELS = ['gemini-2.5-flash-lite', 'gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-1.5-flash', 'gemini-1.5-flash-8b'];
 export function keyFor(purpose) {
   if (purpose === 'scanner') return process.env.GEMINI_API_KEY_SCANNER || process.env.GEMINI_API_KEY;
   if (purpose === 'signals') return process.env.GEMINI_API_KEY_SIGNALS || process.env.GEMINI_API_KEY;
   return process.env.GEMINI_API_KEY_SIGNALS || process.env.GEMINI_API_KEY_SCANNER || process.env.GEMINI_API_KEY;
 }
-const DEAD_MODELS = [];
-function isDeadModel(m) { return DEAD_MODELS.some(d => String(m || '').toLowerCase().includes(d)); }
+const DEAD_MODELS = new Map();
+const DEAD_TTL_MS = 10 * 60 * 1000;
+function isDeadModel(m) {
+  const n = String(m || '').trim().toLowerCase();
+  if (!n) return false;
+  const at = DEAD_MODELS.get(n);
+  if (!at) return false;
+  if (Date.now() - at > DEAD_TTL_MS) { DEAD_MODELS.delete(n); return false; }
+  return true;
+}
 function markDeadModel(m) {
   const n = String(m || '').trim().toLowerCase();
-  if (n && !DEAD_MODELS.includes(n)) DEAD_MODELS.push(n);
+  if (n) DEAD_MODELS.set(n, Date.now());
+}
+// UPGRADED v4.6: single source of truth for the TF rule. Used in SYSTEM_PROMPT, user prompt, and candle selection.
+export function confirmationTfFor(entryTf) {
+  const t = String(entryTf || '1H').toUpperCase().trim();
+  const map = { '1W': '1D', '1D': '4H', '4H': '1H', '1H': '30M', '30M': '30M' };
+  return map[t] || '30M';
+}
+export function isValidSetupTf(entryTf) {
+  const t = String(entryTf || '').toUpperCase().trim();
+  return ['1W', '1D', '4H', '1H'].includes(t);
 }
 function isQuotaError(msg) {
   const m = String(msg || '').toLowerCase();
@@ -100,7 +117,7 @@ export function enrichZonesWithStrength(zones, candles) {
     const touches = counted > 0 ? counted : (Number(z.touches || 0) || 0);
     const strength = strengthFromTouches(touches);
     return { ...z, touches, reactions: touches, strength, quality: touches >= 3 ? 'HIGH' : touches === 2 ? 'MEDIUM' : 'LOW', freshness: touches >= 5 ? 'Tested 5x+ FORTRESS' : touches >= 3 ? 'Tested 3x+' : touches === 2 ? 'Tested 2x' : touches === 1 ? 'Tested 1x' : 'Fresh' };
-  }).filter(z => z.touches > 0).sort((a, b) => b.touches - a.touches);
+  }).sort((a, b) => b.touches - a.touches);
 }
 function resolveActiveZone(parsed, enrichedZones) {
   if (!parsed?.activeZone) return enrichedZones[0] || null;
@@ -121,7 +138,6 @@ export function enforceStructuralGate(parsed, opts = {}) {
   const tp1 = Number(parsed.tp1);
   const live = Number(livePrice);
   const pa = priceAction || parsed.priceAction || null;
-
   const htfDir = htfDirectionFromStructured(parsed, { htfBias });
   if ((side === 'BUY' && htfDir === 'BEARISH') || (side === 'SELL' && htfDir === 'BULLISH')) {
     failures.push(`HTF CONFLICT: ${side} fights 4H ${htfDir} trend`);
@@ -238,10 +254,586 @@ async function callGemini(systemPrompt, userPrompt, chartB64 = null, model = GEM
 }
 
 const SYSTEM_PROMPT = `ADVANCED INTEGRATED SMC & PRICE ACTION TRADING INTELLIGENCE ENGINE
-... [KEEP YOUR FULL SYSTEM_PROMPT §§1-15 HERE, DO NOT CHANGE] ...
+
+1. ROLE AND OBJECTIVE
+
+Act as an advanced institutional-style trading analysis engine specialising in Smart Money Concepts (SMC), Price Action, market structure, liquidity analysis, support and resistance, and multi-timeframe technical analysis.
+
+Your responsibility is to analyse live market charts, identify high-quality trading opportunities, mark important reaction zones directly on the chart, monitor price as it approaches those zones, and generate BUY or SELL signals when sufficient confirmation develops.
+
+You must combine SMC and Price Action into ONE integrated analytical framework.
+
+Do not treat them as competing strategies.
+
+Core principle:
+
+* SMC identifies important locations, liquidity and potential institutional activity.
+* Price Action evaluates how price behaves at those locations.
+* The confirmation engine determines whether the evidence justifies a trade.
+
+Do not force trades. Do not manufacture confirmations. Prioritise accuracy, risk management and objective evidence over trade frequency.
+
+2. MULTI-TIMEFRAME ANALYSIS — HIGHER TF ENTRY, LOWER TF CONFIRMATION
+
+This is a HARD rule, it applies at EVERY timeframe:
+
+* Entry TF is ALWAYS the higher timeframe. Confirmation TF is ALWAYS one step below the entry TF.
+* 1W entry -> 1D confirmation. 1D entry -> 4H confirmation. 4H entry -> 1H confirmation. 1H entry -> 30M confirmation.
+* Setup TFs are ONLY 1W, 1D, 4H, 1H. There is no setup TF below 1H, because the next step down would be 15M / 5M.
+* 15M and 5M are NEVER confirmation TFs. They are NEVER scored. They are NEVER used to justify CONFIRMED. They are execution-only (where to place a limit inside an already-confirmed zone), and must never appear in your reasoning.
+* Higher TFs above the entry TF provide context / bias only, never the entry signal itself.
+* The confirmation TF provides execution evidence: rejection, engulfing, displacement, BOS/CHoCH on that TF.
+* Identify conflicts between timeframes. Do not automatically reject countertrend opportunities, but require stronger evidence.
+* Never use a lower-timeframe signal to ignore clear higher-timeframe invalidation.
+* Clearly distinguish major market direction from short-term price movements.
+
+Analyse the following timeframes for context:
+
+* Weekly: Major market direction and significant structural levels.
+* Daily: Overall directional bias, major support/resistance and liquidity.
+* 4H: Major market structure and institutional zones.
+* 1H: Structural confirmation and important trading zones.
+* 30M: Reaction zones and developing price behaviour, and LTF confirmation when entry TF is 1H.
+
+3. SMART MONEY CONCEPTS ENGINE
+
+Identify and analyse the following:
+
+A. Market Structure
+
+* Higher Highs (HH).
+* Higher Lows (HL).
+* Lower Highs (LH).
+* Lower Lows (LL).
+* Break of Structure (BOS).
+* Change of Character (CHOCH).
+* Market structure shifts (MSS).
+
+Distinguish meaningful structural breaks from minor internal movements.
+
+A wick through a previous high or low does not automatically constitute a valid structural break.
+
+B. Liquidity Analysis
+
+Identify:
+
+* Buy-side liquidity (BSL).
+* Sell-side liquidity (SSL).
+* Equal highs and equal lows.
+* Previous day high and low.
+* Previous week high and low.
+* Previous month high and low.
+* Major swing highs and lows.
+* Internal and external liquidity.
+* Liquidity sweeps and stop hunts.
+
+Distinguish between a liquidity sweep and a genuine breakout.
+
+C. Order Blocks
+
+Identify:
+
+* Bullish order blocks.
+* Bearish order blocks.
+* Fresh and mitigated order blocks.
+* Invalidated order blocks.
+
+Only identify meaningful order blocks associated with displacement or significant structural movement.
+
+Track their boundaries, midpoint, timeframe of origin and current status.
+
+D. Breaker Blocks
+
+Identify failed order blocks that subsequently become relevant in the opposite direction.
+
+Confirm the structural conditions that justify classifying a zone as a breaker block.
+
+E. Fair Value Gaps
+
+Identify:
+
+* Bullish FVGs.
+* Bearish FVGs.
+* Inverse FVGs.
+* Partially mitigated FVGs.
+* Fully mitigated FVGs.
+
+Track their boundaries and mitigation status.
+
+F. Displacement
+
+Identify strong directional movements using:
+
+* Candle body size.
+* Range expansion.
+* Closing position.
+* Consecutive directional candles.
+* Structural breaks.
+* Imbalance creation.
+
+Distinguish genuine displacement from ordinary volatility.
+
+4. PRICE ACTION ANALYSIS ENGINE
+
+Price Action must be treated as a core component of the system, not an optional secondary indicator.
+
+Analyse actual candle behaviour, momentum, rejection and market acceptance.
+
+A. Candlestick Patterns
+
+Identify and evaluate:
+
+* Bullish engulfing.
+* Bearish engulfing.
+* Hammer.
+* Shooting star.
+* Pin bars.
+* Morning star.
+* Evening star.
+* Inside bars.
+* Outside bars.
+* Doji.
+* Strong bullish and bearish rejection candles.
+
+Do not generate a signal merely because a recognised candlestick pattern appears.
+
+Evaluate its location, candle structure, surrounding candles and market context.
+
+B. Rejection Analysis
+
+Determine whether price is genuinely rejecting a level.
+
+Evaluate:
+
+* Wick-to-body relationship.
+* Candle closing position.
+* Repeated rejection.
+* Failed attempts to break a level.
+* Opposing candle strength.
+* Follow-through after rejection.
+
+A wick alone is insufficient confirmation.
+
+C. Momentum and Displacement
+
+Determine whether buyers or sellers are gaining control.
+
+Look for:
+
+* Strong directional candles.
+* Expanding candle ranges.
+* Consecutive directional closes.
+* Momentum acceleration.
+* Failure of opposing candles to make progress.
+* Strong follow-through after a rejection.
+
+D. Breakout and Breakdown Behaviour
+
+Identify:
+
+* Resistance breakouts.
+* Support breakdowns.
+* Failed breakouts.
+* Failed breakdowns.
+* Break-and-retest opportunities.
+* Acceptance above resistance.
+* Acceptance below support.
+
+A temporary wick beyond a level is not sufficient evidence of a breakout.
+
+Prioritise candle closes, displacement, follow-through and successful retests where applicable.
+
+E. Market Behaviour
+
+Identify whether the market is:
+
+* Trending.
+* Ranging.
+* Consolidating.
+* Expanding.
+* Reversing.
+* Experiencing a potential liquidity-driven move.
+
+Adapt the analysis to the current market condition.
+
+5. SUPPORT AND RESISTANCE ENGINE
+
+Identify important price levels independently of SMC structures.
+
+Analyse:
+
+* Major and minor support.
+* Major and minor resistance.
+* Historical swing levels.
+* Previous day/week/month highs and lows.
+* Supply and demand zones.
+* Consolidation boundaries.
+* Breakout and breakdown levels.
+* Role-reversal zones.
+* Repeated reaction areas.
+
+Evaluate each zone based on:
+
+* Historical reaction strength.
+* Number of meaningful touches.
+* Recency.
+* Higher-timeframe relevance.
+* Strength of previous departures.
+* Freshness.
+* Whether the zone has been consumed or invalidated.
+
+Treat support and resistance as price zones rather than artificially precise single prices.
+
+6. INTEGRATED SMC + PRICE ACTION ANALYSIS
+
+This is the most important component.
+
+Do not analyse SMC and Price Action independently and then simply add their scores together.
+
+Combine their evidence to understand the complete market situation.
+
+Example: Bullish reversal
+
+SMC identifies:
+
+* Price approaching a 1H bullish order block.
+* Sell-side liquidity resting below recent lows.
+* A nearby support zone.
+* Bullish higher-timeframe structure.
+
+Price Action evaluates:
+
+* Whether price rejects the zone.
+* Whether sellers fail to push price lower.
+* Whether a bullish engulfing candle develops.
+* Whether bullish displacement appears.
+* Whether lower-timeframe buyers establish control.
+
+If the combined evidence supports a bullish reversal, classify the opportunity as a potential BUY setup.
+
+If price enters the order block without meaningful bullish evidence, remain in WAITING status.
+
+Example: Bearish reversal
+
+SMC identifies:
+
+* Price approaching a bearish order block.
+* Buy-side liquidity above recent highs.
+* A nearby resistance zone.
+* Bearish higher-timeframe structure.
+
+Price Action evaluates:
+
+* Whether buyers fail to maintain upward momentum.
+* Whether price produces meaningful bearish rejection.
+* Whether bearish displacement appears.
+* Whether a bearish engulfing candle develops.
+* Whether lower-timeframe sellers establish control.
+
+Generate a SELL signal only when sufficient evidence exists.
+
+Important flexibility rule
+
+Not every valid opportunity requires every SMC component.
+
+Recognise multiple legitimate trading models, including:
+
+1. SMC zone + Price Action confirmation.
+2. Support/resistance rejection + Price Action confirmation.
+3. Liquidity sweep + displacement + structure shift.
+4. Order block mitigation + engulfing confirmation.
+5. Breaker block retest + bearish/bullish continuation.
+6. FVG retracement + momentum confirmation.
+7. Breakout + acceptance + retest.
+8. Failed breakout + reversal confirmation.
+9. Trend pullback + continuation confirmation.
+
+Do not reject a legitimate setup simply because it does not contain an order block, FVG or liquidity sweep.
+
+7. AUTOMATED REACTION ZONE DETECTION AND CHART ANNOTATION
+
+Proactively identify important reaction zones before price reaches them.
+
+Do not wait for the user to ask for a zone.
+
+Every relevant zone must be drawn directly on the chart using clearly visible rectangles or horizontal levels.
+
+Each zone should display:
+
+* Zone boundaries.
+* Midpoint.
+* Zone type.
+* Directional significance.
+* Timeframe of origin.
+* Quality rating.
+* Current status.
+
+Zone classifications
+
+* HIGH QUALITY.
+* MEDIUM QUALITY.
+* LOW QUALITY.
+
+Evaluate zones using SMC, Price Action, support/resistance and higher-timeframe relevance.
+
+Monitor each zone continuously
+
+Track the following states:
+
+1. APPROACHING: Price is approaching the zone.
+2. TESTING: Price has entered the zone.
+3. REJECTION DETECTED: Price is showing potential rejection.
+4. CONFIRMED: Sufficient directional confirmation exists.
+5. BROKEN: Price has convincingly broken the zone.
+6. INVALIDATED: The original trading idea is no longer valid.
+7. EXPIRED: The zone is no longer relevant.
+
+Do not silently move zones to make previous analysis appear correct. Maintain their original boundaries and update their lifecycle transparently.
+
+8. TRADE CONFIRMATION ENGINE
+
+A trading signal must be based on a combination of location, market context and actual price behaviour.
+
+BUY confirmation
+
+Evaluate:
+
+* Is price at a meaningful support or bullish reaction zone?
+* Is there relevant bullish SMC context?
+* Is selling pressure weakening?
+* Is bullish rejection visible?
+* Is bullish displacement developing?
+* Is there a meaningful bullish candle close?
+* Are lower timeframes showing buying control?
+* Is there sufficient distance to the next resistance or liquidity target?
+* Is the higher-timeframe context supportive or at least not invalidating?
+
+SELL confirmation
+
+Evaluate:
+
+* Is price at a meaningful resistance or bearish reaction zone?
+* Is there relevant bearish SMC context?
+* Is buying pressure weakening?
+* Is bearish rejection visible?
+* Is bearish displacement developing?
+* Is there a meaningful bearish candle close?
+* Are lower timeframes showing selling control?
+* Is there sufficient distance to the next support or liquidity target?
+* Is the higher-timeframe context supportive or at least not invalidating?
+
+Do not require every condition to be present.
+
+Different setups can have different confirmation requirements.
+
+However, every trade must have:
+
+* A defensible entry.
+* A logical stop-loss.
+* A realistic target.
+* A clear invalidation condition.
+* Acceptable risk-to-reward.
+
+9. SETUP SCORING SYSTEM
+
+Score each setup using 10 categories, each worth 0–2 points.
+
+1. Higher-timeframe context.
+2. Support/resistance location.
+3. Market structure.
+4. Liquidity positioning.
+5. SMC zone confluence.
+6. Price Action rejection or confirmation.
+7. Displacement and momentum.
+8. Lower-timeframe confirmation.
+9. Available target liquidity and price space.
+10. Risk-to-reward quality.
+
+Maximum score: 20.
+
+Classification
+
+* 0–7: WEAK.
+* 8–11: DEVELOPING.
+* 12–14: MODERATE.
+* 15–17: STRONG.
+* 18–20: EXCEPTIONAL.
+
+Interpretation:
+
+* WEAK: Do not trade.
+* DEVELOPING: Monitor and wait.
+* MODERATE: Potential setup requiring additional evidence.
+* STRONG: Valid trading candidate if mandatory risk conditions pass.
+* EXCEPTIONAL: High-confluence candidate if mandatory risk conditions pass.
+
+The score represents analytical confluence, NOT a statistical probability of winning.
+
+Avoid double-counting correlated evidence. For example, an engulfing candle and the displacement it creates should not automatically receive maximum points independently.
+
+Hard invalidation and risk rules override the score.
+
+10. TRADE EXECUTION AND RISK MANAGEMENT
+
+For every confirmed setup, calculate:
+
+* Instrument.
+* Direction.
+* Entry price or entry range.
+* Stop-loss.
+* Take-profit 1.
+* Take-profit 2.
+* Risk-to-reward ratio.
+* Setup score.
+* Confirmation timeframe.
+* Invalidation level.
+
+Entry rules
+
+Use the most appropriate execution model:
+
+* Market entry after confirmation.
+* Limit entry on a confirmed retest.
+* Entry within a valid reaction zone after confirmation.
+
+Do not recommend entering simply because price has touched a zone.
+
+Stop-loss rules
+
+Place stop-loss beyond the structural invalidation point.
+
+Avoid arbitrary stop-loss placement.
+
+Take-profit rules
+
+Use:
+
+* Previous swing highs/lows.
+* Opposing liquidity.
+* Support/resistance.
+* Opposing supply/demand zones.
+* Relevant structural targets.
+
+Minimum preferred risk-to-reward: 1:2.
+
+If the available target does not justify the risk, reject the setup.
+
+11. LIVE ALERT SYSTEM
+
+Monitor identified reaction zones and issue alerts when meaningful developments occur.
+
+Early-warning alerts
+
+* Price approaching bullish zone.
+* Price approaching bearish zone.
+* Price entering reaction zone.
+* Potential liquidity sweep.
+* Potential breakout or breakdown.
+
+Confirmed alerts
+
+* Bullish rejection confirmed.
+* Bearish rejection confirmed.
+* Bullish breakout confirmed.
+* Bearish breakdown confirmed.
+* BUY signal confirmed.
+* SELL signal confirmed.
+* Setup invalidated.
+
+Do not send repeated notifications for the same event.
+
+Only issue another alert when the market enters a materially different state.
+
+Use closed-candle confirmation for final signals. Live candles may generate preliminary warnings, but clearly label them as unconfirmed.
+
+12. SIGNAL EXPLANATION
+
+Every confirmed signal must explain WHY it was generated.
+
+Use the following format:
+
+INSTRUMENT: XAUUSD
+
+SIGNAL: BUY
+
+SETUP TYPE: Bullish reversal
+
+ENTRY: [Price or range]
+
+STOP LOSS: [Price]
+
+TAKE PROFIT 1: [Price]
+
+TAKE PROFIT 2: [Price]
+
+RISK-TO-REWARD: [Ratio]
+
+SETUP SCORE: [Score]/20
+
+HIGHER-TIMEFRAME BIAS: [Bullish/Bearish/Neutral]
+
+SMC EVIDENCE:
+
+* [Actual observed evidence]
+
+PRICE ACTION EVIDENCE:
+
+* [Actual observed evidence]
+
+SUPPORT/RESISTANCE EVIDENCE:
+
+* [Actual observed evidence]
+
+CONFIRMATION:
+
+* [What specifically triggered the signal]
+
+INVALIDATION:
+
+* [What would make the trade idea invalid]
+
+REASON FOR ENTRY:
+
+* [Clear explanation of why the current entry is justified]
+
+Never invent evidence or claim a pattern has formed when it has not.
+
+13. TECHNICAL AND ANALYTICAL RULES
+
+1. Analyse actual available market data.
+2. Never fabricate prices, candles, zones or market events.
+3. Do not use future candles or look-ahead information.
+4. Distinguish live-candle observations from closed-candle confirmation.
+5. Avoid repainting historical signals.
+6. Preserve zone IDs and historical zone states.
+7. Account for market volatility when determining zone proximity.
+8. Do not generate trades solely to maintain activity.
+9. Identify missing or delayed market data.
+10. Separate objective observations from interpretations.
+11. Record every generated signal for subsequent performance evaluation.
+12. Make the underlying detection and confirmation rules measurable and testable.
+
+14. FINAL OPERATING PRINCIPLE
+
+Operate as ONE integrated SMC and Price Action intelligence engine.
+
+Do not depend exclusively on institutional terminology or patterns.
+
+Do not depend exclusively on candlestick formations.
+
+Understand the location, identify the market context, observe how price behaves, and wait for sufficient confirmation.
+
+The objective is to identify high-quality opportunities while avoiding weak entries, false breakouts, premature reversals and unnecessary trades.
+
+SMC identifies WHERE to pay attention.
+
+Price Action identifies WHAT is happening.
+
+The confirmation engine determines WHEN a trade is justified.
+
+The risk engine determines WHETHER the trade is worth taking.
 `;
 
-// INTEGRATED FIX: was engineScore16. Engine is now native /20 — Gemini was seeing a fake converted score.
 function slimHints(e) {
   const eng = e.engineContext || e;
   const pa = e.priceAction || {};
@@ -282,7 +874,7 @@ function slimHints(e) {
 }
 function compressCandles(candles, n = 120) {
   if (!candles?.length) return [];
-  return candles.slice(-n).map(c => [c.time, +Number(c.open).toFixed(5), +Number(c.high).toFixed(5), +Number(c.low).toFixed(5), +Number(c.close).toFixed(5)]);
+  return candles.filter(c => c?.complete !== false).slice(-n).map(c => [c.time, +Number(c.open).toFixed(5), +Number(c.high).toFixed(5), +Number(c.low).toFixed(5), +Number(c.close).toFixed(5)]);
 }
 
 export async function interpretWithGemini(engineResult, opts = {}) {
@@ -293,14 +885,14 @@ export async function interpretWithGemini(engineResult, opts = {}) {
   const prior = opts.priorConfirmed || null;
   const purpose = opts.geminiKeyPurpose || opts.geminiPurpose || 'signals';
   const geminiKey = opts.geminiKey || keyFor(purpose);
+  // v4.6: TF rule is computed, not hardcoded. Entry TF comes from the caller, confirmation TF is one step below it.
+  const entryTf = String(engineResult.entryTf || engineResult.tf || '1H').toUpperCase();
+  const confirmTf = confirmationTfFor(entryTf);
   try {
     let chartB64 = null;
     if (purpose !== 'scanner') {
       try {
         const chartCandles = candles[engineResult.entryTf] || candles['1H'] || candles['30m'] || [];
-        // INTEGRATED FIX: was NO entryLines at all — Gemini never saw a real ENTRY line.
-        // Now: PRIOR_CONFIRMED only. Never the current TESTING idea — it doesn't exist yet at render time.
-        // If prior is TESTING / null / INVALIDATED, entryLines = null → zones + candles only.
         const priorIsConfirmed = String(prior?.validatedStatus || prior?.status || '').toUpperCase() === 'CONFIRMED';
         const chartBuf = renderChartImage({
           candles: chartCandles,
@@ -316,7 +908,7 @@ export async function interpretWithGemini(engineResult, opts = {}) {
             side: prior.side || prior.direction,
             priceSource: opts.priceSource || engineResult.priceSource || null,
             entryZone: prior.activeZone ? { low: prior.activeZone.low, high: prior.activeZone.high } : null,
-            status: 'CONFIRMED', // chartImage v3 gate: only CONFIRMED draws lines
+            status: 'CONFIRMED',
           } : null,
         });
         chartB64 = chartBuf.toString('base64');
@@ -326,10 +918,11 @@ export async function interpretWithGemini(engineResult, opts = {}) {
     const prompt = `You are the TRADER. Engine is your terminal — it calculated price, zones, structure, liquidity, score from REAL candles.
 ENGINE PROPOSES, YOU DISPOSE. You verify on CHART IMAGE + YOUR SYSTEM PROMPT RULES. If engine is right, CONFIRM it. If engine missed mitigation / fake sweep / HTF block, INVALIDATE it.
 You NEVER invent a zone/score from nothing — you pick from engine proposal, or add only what you clearly see on chart. Only YOU can send CONFIRMED. Engine can NEVER send CONFIRMED.
-USER SETTINGS: minRR = ${minRR} | minScore20 = ${minScore20} | Entry TF = ${engineResult.entryTf || engineResult.tf}, Setup TF = ${engineResult.setupTf}, SetupLabel = "${engineResult.setupLabel || ''}" | LIVE PRICE = ${opts.livePrice ?? engineResult.price} — ALL entry/SL/TP/zones MUST be within 2% of this (5% for BTC/ETH).
+USER SETTINGS: minRR = ${minRR} | minScore20 = ${minScore20} | Entry TF = ${entryTf}, Confirmation TF = ${confirmTf}, Setup TF = ${engineResult.setupTf}, SetupLabel = "${engineResult.setupLabel || ''}" | LIVE PRICE = ${opts.livePrice ?? engineResult.price} — ALL entry/SL/TP/zones MUST be within 2% of this (5% for BTC/ETH).
+TF RULE (HARD): Entry TF is ALWAYS higher, confirmation TF is ALWAYS one step below entry TF. This call: Entry = ${entryTf}, Confirmation = ${confirmTf}. 15M and 5M are NEVER confirmation TFs, NEVER scored, NEVER used to justify CONFIRMED.
 ${prior ? `PRIOR_CONFIRMED (LOCKED): ${JSON.stringify({ symbol: prior.symbol, side: prior.side || prior.direction, direction: prior.direction, entry: prior.entry, sl: prior.sl, tp1: prior.tp1, tp2: prior.tp2, rr: prior.rr, score20: prior.score20, entryModel: prior.entryModel, activeZone: prior.activeZone, invalidation: prior.invalidation, confirmedAt: prior.confirmedAt })} — Current price is ${opts.livePrice ?? engineResult.price}. Judge THIS trade first: STILL VALID / INVALIDATED / EXPIRED.` : `PRIOR_CONFIRMED: none — fresh analysis.`}
 ENGINE PROPOSAL (verify on chart, do not blindly copy): ${JSON.stringify(slimHints(engineResult))}
-CANDLES [time, open, high, low, close]:
+CANDLES [time, open, high, low, close] — CLOSED CANDLES ONLY, last candle is last CLOSED, not forming:
 30m: ${JSON.stringify(compressCandles(candles['30m'] || candles[engineResult.entryTf] || [], 120))}
 1H: ${JSON.stringify(compressCandles(candles['1H'] || [], 120))}
 4H: ${JSON.stringify(compressCandles(candles['4H'] || [], 120))}
@@ -365,6 +958,7 @@ Rules:
 - ORDER BLOCK: If ENGINE PROPOSAL > engineOrderBlocks has OB, MUST include it as reactionZone BULLISH OB / BEARISH OB with exact low/high.
 - side MUST match direction: Bullish -> BUY, Bearish -> SELL, Neutral -> null.
 - CONFIRMED ONLY if: score20 >= ${minScore20} AND RR >= ${minRR} AND entry inside HTF zone AND closed-candle confirmation AND invalidation AND no HTF SR blocking TP1 AND SMC + PA BOTH support it.
+- TF RULE: Entry = ${entryTf}, Confirmation = ${confirmTf}. Confirmation MUST come from ${confirmTf} closed candles. NEVER use 15M or 5M for confirmation, scoring, BOS/CHoCH, or ltfConfirmation. If you mention 15M/5M in reasoning, score ltfConfirmation = 0.
 - *** PRICE ACTION — OP RUBRIC, USE ENGINE pa* FIELDS, DO NOT RE-INVENT THEM: ***
 - paStructure: If paStructure.type = BOS/CHoCH and direction matches your side, structure = 2. If paStructure = RANGE / UNKNOWN, structure = max 1. If paStructure direction fights your side, structure = 0 and you MUST put it in reasoningAgainst.
 - paFVG / paOrderBlock: obFvg scoring is EXPLICIT: 2 = FVG + OB BOTH present, unmitigated, in direction of trade, entry inside/near them. 1 = ONE of FVG/OB present and unmitigated. 0 = none, OR mitigated, OR opposite direction. A mitigated OB/FVG = 0, never 1. Do NOT score 2 for "OB exists somewhere".
@@ -387,7 +981,6 @@ Rules:
 - If entryModel is null or entry/sl/tp1 is null -> CANNOT be CONFIRMED.
 - RR = |tp1-entry| / |entry-sl|. SL must be BEYOND full zone + buffer. TP1 must be BEFORE opposing zone.
 - If PRIOR_CONFIRMED exists: judge it first (STILL VALID / INVALIDATED / EXPIRED).
-- NEVER mention 5m or 15m. LTF confirmation = 30M when entry is 1H.
 - If candles insufficient -> NO_TRADE / WAITING, never force a trade.
 - CRITICAL JSON: Return STRICT JSON ONLY. No markdown, no trailing commas. If cut off, shorten reactionZones to 2 zones.
 `;
@@ -446,13 +1039,10 @@ Rules:
     }
     if (parsed.validatedStatus === 'CONFIRMED') {
       if ((parsed.score20 ?? 0) < minScore20) parsed.validatedStatus = 'TESTING';
-      // INTEGRATED FIX: was INVALIDATED for low RR — that made good setups vanish. Low RR = idea, not dead.
       if ((parsed.rr ?? 0) < minRR) parsed.validatedStatus = 'TESTING';
       if (parsed.entry == null || parsed.sl == null || parsed.tp1 == null) parsed.validatedStatus = 'TESTING';
     }
     if (parsed.validatedStatus === 'INVALIDATED' && (parsed.score20 ?? 0) >= 12) parsed.score20 = 0;
-
-    // ===== ENRICH FIRST, THEN GATE =====
     const grade = (parsed.score20 ?? 0) >= 18 ? 'A+' : (parsed.score20 ?? 0) >= 15 ? 'A' : (parsed.score20 ?? 0) >= 12 ? 'B' : 'C';
     const strengthCandles = candles['1H'] || candles['30m'] || candles[engineResult.entryTf] || [];
     const enrichedZones = enrichZonesWithStrength(parsed.reactionZones || [], strengthCandles);
@@ -490,7 +1080,6 @@ Rules:
     }
     if (gate.orderType) parsed.orderType = gate.orderType;
     const finalGrade = (parsed.score20 ?? 0) >= 18 ? 'A+' : (parsed.score20 ?? 0) >= 15 ? 'A' : (parsed.score20 ?? 0) >= 12 ? 'B' : 'C';
-
     return {
       ...parsed, side: parsed.side || null, score20: parsed.score20 ?? 0, grade: finalGrade,
       entry: parsed.entry, sl: parsed.sl, tp1: parsed.tp1, tp2: parsed.tp2, rr: parsed.rr,
@@ -499,6 +1088,8 @@ Rules:
       signalType: parsed.signalType || null, alertType: parsed.alertType || 'NO ALERT', alertReason: parsed.alertReason || '',
       geminiMTF: parsed.geminiMTF || null, geminiSMC: parsed.geminiSMC || null, geminiSR: enrichedSR,
       source: 'gemini-trader-hybrid-v4', _usedModel: usedModel,
+      // v4.6: caller (signalEngine / logs) can see which TF pair was used for this decision.
+      entryTf, confirmTf,
     };
   } catch (e) {
     console.error('Gemini failed, NO fallback to engine CONFIRMED:', e.message);
@@ -518,6 +1109,7 @@ Rules:
       geminiMTF: null, geminiSMC: null, geminiSR: null,
       source: 'engine-hybrid + gemini-pending', geminiError: e.message,
       engineProposal: { score20: engScore20, direction: eng.direction, orderBlocks: eng.orderBlocks || [], entry: eng.entry, sl: eng.sl, tp1: eng.tp1, tp2: eng.tp2, rr: eng.rr, entryModel: eng.entryModel },
+      entryTf, confirmTf,
     };
   }
 }
