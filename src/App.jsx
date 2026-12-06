@@ -48,11 +48,15 @@ function scoreLabel(d) { if (d?.score20 != null) return `${d.score20}/20`; if (d
 function geminiStatus(r) { return r?.validatedStatus || r?.status || 'WAITING'; }
 function isPendingStatus(v) { return String(v?.validatedStatus || v?.status || v || '').toUpperCase().startsWith('PENDING_'); }
 function isConfirmedStatus(v) { return String(v?.validatedStatus || v?.status || '').toUpperCase() === 'CONFIRMED'; }
+// INTEGRATED FIX: was CONFIRMED + entry => PREVIOUSLY_CONFIRMED. Fresh CONFIRMED is LIVE everywhere — Scanner, ChartPanel, signalLifecycle, signalEngine all agree.
+// Previously Confirmed is ONLY TP1_HIT now (TP1 closed, tracking TP2). CLOSED (TP2_HIT) maps to Previously Invalidated, not to a tab that doesn't exist.
 function lifecycleOf(r) {
   if (isPendingStatus(r)) return 'LIVE';
+  const st = String(r?.validatedStatus || r?.status || '').toUpperCase();
+  if (r?._movedToInvalidated || st === 'INVALIDATED' || st === 'EXPIRED' || st === 'TP2_HIT') return 'PREVIOUSLY_INVALIDATED';
+  if (r?.lifecycle === 'CLOSED') return 'PREVIOUSLY_INVALIDATED';
+  if (st === 'TP1_HIT') return 'PREVIOUSLY_CONFIRMED';
   if (r?.lifecycle) return r.lifecycle;
-  if (r?._movedToInvalidated || r?.validatedStatus === 'INVALIDATED' || r?.status === 'INVALIDATED' || r?.status === 'EXPIRED' || r?.status === 'TP2_HIT') return 'PREVIOUSLY_INVALIDATED';
-  if ((r?.validatedStatus || r?.status) === 'CONFIRMED' && r?.entry) return 'PREVIOUSLY_CONFIRMED';
   return 'LIVE';
 }
 function getSession(now = new Date()) {
@@ -90,7 +94,6 @@ function SignalCard({ s, onOpen }) {
   const isShort = side === 'SHORT';
   const st = String(s.validatedStatus || s.status || '').toUpperCase();
   const isPending = isPendingStatus(s) || !!s.isPending;
-  // INTEGRATED FIX: SignalCard is CONFIRMED-only now. If a TESTING row ever reaches here, don't render Entry/SL/TP.
   if (!isConfirmedStatus(s) && !isPending) return null;
   return (
     <button onClick={() => onOpen(s)} className={`w-full text-left bg-white border rounded-[22px] p-5 hover:border-[#C9A227]/40 hover:shadow-[0_8px_30px_rgba(201,162,39,0.10)] transition cursor-pointer group ${isPending ? 'border-amber-300 border-l-4 border-l-amber-400' : 'border-[#EDE6D6]'}`}>
@@ -119,7 +122,8 @@ export default function App() {
   const [selected, setSelected] = useState({ symbol: 'XAUUSD', price: 2648 });
   const [tf, setTf] = useState('30m');
   const [openSignal, setOpenSignal] = useState(null);
-  const [signalsTab, setSignalsTab] = useState('PREVIOUSLY_CONFIRMED');
+  // INTEGRATED FIX: was 'PREVIOUSLY_CONFIRMED' — you landed on history, not Live. Now Live is default, matching Scanner.
+  const [signalsTab, setSignalsTab] = useState('LIVE');
   const [search, setSearch] = useState('');
   const [now, setNow] = useState(() => new Date());
   useEffect(() => { const t = setInterval(() => setNow(new Date()), 60000); return () => clearInterval(t); }, []);
@@ -136,31 +140,31 @@ export default function App() {
     if (bySym.has(selected.symbol)) { const cur = bySym.get(selected.symbol); bySym.set(selected.symbol, { ...cur, price: selected.price, currentPrice: selected.price }); }
     return [...bySym.values()];
   }, [scannerRows, selected.symbol, selected.price]);
-  // INTEGRATED FIX: was prevAll = entry != null && not INVALIDATED (so TESTING showed as Confirmed cards).
-  // Now: Previously Confirmed = CONFIRMED only. TESTING goes to Live (scanning text only, no Entry card).
-  // PENDING stays in Live, never overwrites CONFIRMED.
+  // INTEGRATED FIX: tabs were inverted vs Scanner — CONFIRMED lived in Previously Confirmed, Live was TESTING-only.
+  // Now: Live = CONFIRMED + PENDING + TESTING (same as Scanner Live tab). Previously Confirmed = TP1_HIT only (TP1 closed, tracking TP2).
+  // Previously Invalidated = INVALIDATED / EXPIRED / TP2_HIT on validatedStatus OR status.
   const { allSignals, signalsLive, signalsPrev, signalsInv } = useMemo(() => {
-    const prevAll = scannerRows
-      .filter(r => r?.symbol && r?.entry != null && !isPendingStatus(r) && isConfirmedStatus(r))
-      .map(s => ({ ...s, lifecycle: 'PREVIOUSLY_CONFIRMED', isPending: false }));
-    if (data && data.entry != null && !isPendingStatus(data) && isConfirmedStatus(data) && !prevAll.find(p => p.symbol === data.symbol && String(p.entry) === String(data.entry))) {
-      prevAll.push({ ...data, lifecycle: 'PREVIOUSLY_CONFIRMED', isPending: false });
-    }
-    const liveFiltered = scannerRows
-      .filter(r => isPendingStatus(r) || String(r?.validatedStatus || r?.status || '').toUpperCase() === 'TESTING')
+    const liveAll = scannerRows
+      .filter(r => r?.symbol && (isConfirmedStatus(r) || isPendingStatus(r) || String(r?.validatedStatus || r?.status || '').toUpperCase() === 'TESTING'))
       .map(s => ({ ...s, lifecycle: 'LIVE', isPending: isPendingStatus(s) }));
+    if (data && data.entry != null && !isPendingStatus(data) && isConfirmedStatus(data) && !liveAll.find(p => p.symbol === data.symbol && String(p.entry) === String(data.entry))) {
+      liveAll.push({ ...data, lifecycle: 'LIVE', isPending: false });
+    }
+    const prevAll = scannerRows
+      .filter(r => r?.symbol && r?.entry != null && String(r?.validatedStatus || r?.status || '').toUpperCase() === 'TP1_HIT')
+      .map(s => ({ ...s, lifecycle: 'PREVIOUSLY_CONFIRMED', isPending: false }));
     const invAll = scannerRows
-      .filter(r => (r?.validatedStatus || r?.status) === 'INVALIDATED' || r?.status === 'EXPIRED' || r?.status === 'TP2_HIT')
+      .filter(r => ['INVALIDATED', 'EXPIRED', 'TP2_HIT'].includes(String(r?.validatedStatus || r?.status || '').toUpperCase()))
       .map(s => ({ ...s, lifecycle: 'PREVIOUSLY_INVALIDATED', isPending: false }));
-    const all = [...prevAll, ...liveFiltered, ...invAll];
-    return { allSignals: all, signalsLive: liveFiltered, signalsPrev: prevAll, signalsInv: invAll };
+    const all = [...liveAll, ...prevAll, ...invAll];
+    return { allSignals: all, signalsLive: liveAll, signalsPrev: prevAll, signalsInv: invAll };
   }, [scannerRows, data]);
   const signals = signalsTab === 'LIVE' ? signalsLive : signalsTab === 'PREVIOUSLY_INVALIDATED' ? signalsInv : signalsPrev;
   const cachedForSelected = allSignals.find(s => s.symbol === selected.symbol && !isPendingStatus(s));
   const isEngineFallback = !!data && !data.geminiMTF && !data.geminiSR?.length && !data.geminiSMC?.length;
   const liveData = (isEngineFallback && cachedForSelected) ? { ...data, geminiMTF: cachedForSelected.geminiMTF ?? cachedForSelected.mtf ?? data.geminiMTF, geminiSR: cachedForSelected.geminiSR ?? cachedForSelected.supportResistance ?? cachedForSelected.levels ?? data.geminiSR, geminiSMC: cachedForSelected.geminiSMC ?? cachedForSelected.smc ?? data.geminiSMC, score20: cachedForSelected.score20 ?? data.score20, score: cachedForSelected.score ?? data.score, scoreBreakdown: cachedForSelected.scoreBreakdown ?? data.scoreBreakdown, aiExplanation: cachedForSelected.aiExplanation ?? cachedForSelected.explanation ?? data.aiExplanation, reasoningFor: cachedForSelected.reasoningFor ?? data.reasoningFor, reasoningAgainst: cachedForSelected.reasoningAgainst ?? data.reasoningAgainst, finalDecision: cachedForSelected.finalDecision ?? data.finalDecision, entryModel: cachedForSelected.entryModel ?? data.entryModel, missingConditions: cachedForSelected.missingConditions ?? data.missingConditions, source: 'cached-gemini (live at quota)' } : data;
-  // INTEGRATED FIX: was CONFIRMED || TESTING. Now CONFIRMED only — TESTING ideas don't get SR Block / Confluence banners.
-  const isLegit = liveData?.status === 'CONFIRMED';
+  // INTEGRATED FIX: was liveData?.status === 'CONFIRMED'. Now validatedStatus wins, matching ChartPanel.
+  const isLegit = isConfirmedStatus(liveData);
   const mtfData = liveData?.geminiMTF || liveData?.mtf || null;
   const isGeminiMTF = !!liveData?.geminiMTF;
   const srData = liveData?.geminiSR || null;
@@ -168,7 +172,7 @@ export default function App() {
   const smcData = liveData?.geminiSMC || null;
   const isGeminiSMC = !!liveData?.geminiSMC?.length;
   const isVision = liveData?.source === 'gemini-decider-vision' || liveData?.source === 'cached-gemini (live at quota)' || isGeminiMTF || isGeminiSR || isGeminiSMC;
-  const showTesting = liveData && (liveData.status === 'TESTING' || (liveData.status === 'WAITING' && (liveData.score20 ?? liveData.score?.total ?? 0) >= 12));
+  const showTesting = liveData && (String(liveData.validatedStatus || liveData.status || '').toUpperCase() === 'TESTING' || (String(liveData.validatedStatus || liveData.status || '').toUpperCase() === 'WAITING' && (liveData.score20 ?? liveData.score?.total ?? 0) >= 12));
   useEffect(() => {
     const load = async () => {
       try { const res = await fetchScanner(); const rows = Array.isArray(res) ? res : res?.data || []; if (rows.length) setScannerRows(rows); } catch {}
@@ -187,12 +191,14 @@ export default function App() {
             const tickSt = String(tick.validatedStatus || tick.newStatus || tick.status || '').toUpperCase();
             const tickIsPending = isPendingStatus(tickSt) || !!tick.isPending;
             if (tickIsPending) {
-              if (idx < 0) return [...prev, { symbol: tick.symbol, isPending: true, pendingStatus: tickSt, price: tick.livePrice ?? tick.price ?? tick.currentPrice ?? 0, currentPrice: tick.livePrice ?? tick.price ?? tick.currentPrice ?? 0 }];
+              // INTEGRATED FIX: was only pendingStatus + isPending — validatedStatus/status stayed old, so isPendingStatus(r) returned false
+              // and the row never entered PENDING filters. Now the row IS PENDING, with lifecycle LIVE.
+              if (idx < 0) return [...prev, { symbol: tick.symbol, status: tickSt, validatedStatus: tickSt, isPending: true, pendingStatus: tickSt, lifecycle: 'LIVE', price: tick.livePrice ?? tick.price ?? tick.currentPrice ?? 0, currentPrice: tick.livePrice ?? tick.price ?? tick.currentPrice ?? 0 }];
               const next = [...prev];
-              next[idx] = { ...prev[idx], isPending: true, pendingStatus: tickSt, price: tick.livePrice ?? tick.price ?? tick.currentPrice ?? prev[idx].price, currentPrice: tick.livePrice ?? tick.price ?? tick.currentPrice ?? prev[idx].currentPrice };
+              next[idx] = { ...prev[idx], status: tickSt, validatedStatus: tickSt, isPending: true, pendingStatus: tickSt, lifecycle: 'LIVE', price: tick.livePrice ?? tick.price ?? tick.currentPrice ?? prev[idx].price, currentPrice: tick.livePrice ?? tick.price ?? tick.currentPrice ?? prev[idx].currentPrice };
               return next;
             }
-            const merged = { ...(idx >= 0 ? prev[idx] : { symbol: tick.symbol }), ...tick, symbol: tick.symbol, isPending: false, pendingStatus: null, price: tick.livePrice ?? tick.price ?? tick.currentPrice ?? (idx >= 0 ? prev[idx].price : 0), currentPrice: tick.livePrice ?? tick.price ?? tick.currentPrice ?? (idx >= 0 ? prev[idx].currentPrice : 0) };
+            const merged = { ...(idx >= 0 ? prev[idx] : { symbol: tick.symbol }), ...tick, symbol: tick.symbol, validatedStatus: tickSt, status: tickSt, lifecycle: lifecycleOf({ ...tick, validatedStatus: tickSt, status: tickSt }), isPending: false, pendingStatus: null, price: tick.livePrice ?? tick.price ?? tick.currentPrice ?? (idx >= 0 ? prev[idx].price : 0), currentPrice: tick.livePrice ?? tick.price ?? tick.currentPrice ?? (idx >= 0 ? prev[idx].currentPrice : 0) };
             if (idx >= 0) { const next = [...prev]; next[idx] = merged; return next; }
             return [...prev, merged];
           });
@@ -211,7 +217,6 @@ export default function App() {
   }, []);
   const handleSelect = (m) => { const price = Number(m?.price) > 0 ? Number(m.price) : (selected.price || 0); setSelected({ symbol: m.symbol, price }); setPage('live'); };
   const go = (id) => { setPage(id); setMenuOpen(false); window.scrollTo({ top: 0 }); };
-  // INTEGRATED FIX: was TESTING + CONFIRMED + PENDING. Now CONFIRMED + PENDING only. TESTING ideas don't inflate Active Setups.
   const activeCount = scannerRows.filter(r => isConfirmedStatus(r) || isPendingStatus(r) || !!r.isPending).length;
   const confirmedCount = scannerRows.filter(r => geminiStatus(r) === 'CONFIRMED' && !isPendingStatus(r)).length;
   const wins = historyStats.wins ?? history.filter(t => t.result === 'WIN').length;
@@ -237,12 +242,12 @@ export default function App() {
   ];
   const filteredScanner = search ? displayRows.filter(r => r.symbol.includes(search.toUpperCase())) : displayRows;
   const topScanner = [...filteredScanner].sort((a,b) => (b.score20 ?? b.score?.total ?? 0) - (a.score20 ?? a.score?.total ?? 0)).slice(0, 3);
-  // INTEGRATED FIX: was signalsPrev[0] || signalsLive[0] — Top Signal could be a TESTING card. Now CONFIRMED only.
-  const topSignal = signalsPrev[0] || null;
+  // INTEGRATED FIX: was signalsPrev[0] — Top Signal came from Previously Confirmed. Now Live CONFIRMED first, TP1_HIT as fallback.
+  const topSignal = signalsLive.find(s => isConfirmedStatus(s)) || signalsPrev[0] || null;
   const NavGroup = ({ title, items }) => (
     <div>
       <p className="px-3 text-[10px] font-bold tracking-[0.18em] text-zinc-400 uppercase mb-2">{title}</p>
-      <nav className="space-y-1">{items.map(n => { const Icon = n.icon; const badge = n.id === 'signals' ? signalsPrev.length : n.id === 'scanner' ? activeCount : null; const active = page === n.id; return (
+      <nav className="space-y-1">{items.map(n => { const Icon = n.icon; const badge = n.id === 'signals' ? signalsLive.filter(s => isConfirmedStatus(s)).length : n.id === 'scanner' ? activeCount : null; const active = page === n.id; return (
         <button key={n.id} onClick={() => go(n.id)} className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-[13.5px] font-semibold transition ${active ? 'bg-gradient-to-r from-[#C9A227] to-[#E7C95C] text-white shadow-[0_4px_16px_rgba(201,162,39,0.35)]' : 'text-zinc-500 hover:text-[#1A1815] hover:bg-[#FBF9F6]'}`}>
           <Icon size={17} />{n.label}
           {badge ? <span className={`ml-auto text-[11px] font-bold px-2 py-0.5 rounded-full ${active ? 'bg-white text-[#1A1815]' : 'bg-[#1A1815] text-white'}`}>{badge}</span> : null}
@@ -393,11 +398,11 @@ export default function App() {
           {page === 'signals' && (
             <>
               <div className="flex flex-wrap justify-between gap-2 items-center"><h1 className="font-bold text-[22px] tracking-tight">AI Trade Signals</h1><p className="text-[12px] text-zinc-500">Gemini 3.5 Flash Lite (Decider) <span className="ml-1 px-2 py-0.5 rounded-full bg-violet-100 text-violet-700 text-[10px] font-bold">VISION</span></p></div>
-              <div className="flex gap-1.5 flex-wrap">{[{ key: 'PREVIOUSLY_CONFIRMED', label: `Previously Confirmed • ${signalsPrev.length}` }, { key: 'LIVE', label: `Live • ${signalsLive.length}` }, { key: 'PREVIOUSLY_INVALIDATED', label: `Previously Invalidated • ${signalsInv.length}` }].map(t => <button key={t.key} onClick={() => setSignalsTab(t.key)} className={`px-3.5 py-2 text-[12px] font-bold rounded-full border whitespace-nowrap transition ${signalsTab === t.key ? 'bg-[#1A1815] text-white border-[#1A1815] shadow' : 'bg-white text-zinc-500 border-[#EDE6D6] hover:text-black'}`}>{t.label}</button>)}</div>
-              <p className="text-[11px] text-zinc-400">{signalsTab === 'PREVIOUSLY_CONFIRMED' ? 'CONFIRMED only. They do NOT block Live scanner.' : signalsTab === 'LIVE' ? 'TESTING ideas + ⏳ PENDING. No Entry card here — ideas only, wait for CONFIRMED.' : 'SL hit / TP2 hit / Expired. History only.'}</p>
+              <div className="flex gap-1.5 flex-wrap">{[{ key: 'LIVE', label: `Live • ${signalsLive.length}` }, { key: 'PREVIOUSLY_CONFIRMED', label: `Previously Confirmed • ${signalsPrev.length}` }, { key: 'PREVIOUSLY_INVALIDATED', label: `Previously Invalidated • ${signalsInv.length}` }].map(t => <button key={t.key} onClick={() => setSignalsTab(t.key)} className={`px-3.5 py-2 text-[12px] font-bold rounded-full border whitespace-nowrap transition ${signalsTab === t.key ? 'bg-[#1A1815] text-white border-[#1A1815] shadow' : 'bg-white text-zinc-500 border-[#EDE6D6] hover:text-black'}`}>{t.label}</button>)}</div>
+              <p className="text-[11px] text-zinc-400">{signalsTab === 'PREVIOUSLY_CONFIRMED' ? 'TP1_HIT only — TP1 closed, tracking TP2.' : signalsTab === 'LIVE' ? 'CONFIRMED + ⏳ PENDING + TESTING ideas. CONFIRMED shows an Entry card, TESTING is text only.' : 'SL hit / TP2 hit / Expired. History only.'}</p>
               {!signals.length ? (
                 <div className="bg-white border border-[#EDE6D6] rounded-[24px] p-8 text-center shadow-sm">
-                  <p className="font-bold text-[16px] tracking-tight">{signalsTab === 'PREVIOUSLY_CONFIRMED' ? 'No Previously Confirmed right now.' : signalsTab === 'LIVE' ? 'No Live setups right now.' : 'No Previously Invalidated yet.'}</p>
+                  <p className="font-bold text-[16px] tracking-tight">{signalsTab === 'PREVIOUSLY_CONFIRMED' ? 'No TP1_HIT yet.' : signalsTab === 'LIVE' ? 'No Live setups right now.' : 'No Previously Invalidated yet.'}</p>
                   <p className="text-[12px] text-zinc-500 mt-2 leading-relaxed">{liveData?.reason || 'Gemini scans the chart image + candles every cycle. Engine is hints only — it cannot CONFIRM.'}</p>
                   {liveData?.reasoningFor && <p className="text-[12px] mt-2 leading-relaxed text-[#A68A2E] font-medium">{liveData.reasoningFor}</p>}
                   {liveData?.reasoningAgainst && <p className="text-[12px] mt-1 leading-relaxed text-rose-700/80">Against: {liveData.reasoningAgainst}</p>}
@@ -410,14 +415,18 @@ export default function App() {
                   <p className="text-[11px] text-zinc-400 mt-4 tabular">Status: {liveData?.status} • Score: {scoreLabel(liveData)} • Decision: {liveData?.finalDecision || '—'} • Source: {liveData?.source || '—'}</p>
                 </div>
               ) : signalsTab === 'LIVE' ? (
-                // INTEGRATED FIX: Live tab no longer renders SignalCards (Entry/SL/TP). TESTING = text only.
-                <div className="space-y-3">{signals.map(s => (
-                  <div key={`${s.symbol}-${s.entry}-${s.isPending ? 'pending' : s.validatedStatus || s.status}`} className="bg-white border border-[#EDE6D6] rounded-[22px] p-5">
-                    <div className="flex flex-wrap gap-2 items-center"><span className="font-bold">{s.symbol}</span><Badge tone={isPendingStatus(s) ? 'amber' : 'amber'}>{isPendingStatus(s) ? `⏳ ${String(s.validatedStatus || s.status).replace('PENDING_', 'PENDING ')}` : 'TESTING — idea only'}</Badge><Badge tone="gray">{scoreLabel(s)}</Badge></div>
-                    <p className="text-[13px] text-zinc-600 mt-3 leading-relaxed">{s.aiExplanation || s.explanation || 'Watching zone — waiting for CONFIRMED.'}</p>
-                    <button onClick={() => handleSelect({ symbol: s.symbol, price: s.price ?? s.currentPrice })} className="mt-3 text-[12px] font-bold text-sky-600 underline underline-offset-4">Open in Live Analysis →</button>
-                  </div>
-                ))}</div>
+                <div className="space-y-3">{signals.map(s => {
+                  const st = String(s.validatedStatus || s.status || '').toUpperCase();
+                  const isTest = st === 'TESTING';
+                  if (isTest) return (
+                    <div key={`${s.symbol}-${s.entry}-${st}`} className="bg-white border border-[#EDE6D6] rounded-[22px] p-5">
+                      <div className="flex flex-wrap gap-2 items-center"><span className="font-bold">{s.symbol}</span><Badge tone="amber">TESTING — idea only</Badge><Badge tone="gray">{scoreLabel(s)}</Badge></div>
+                      <p className="text-[13px] text-zinc-600 mt-3 leading-relaxed">{s.aiExplanation || s.explanation || 'Watching zone — waiting for CONFIRMED.'}</p>
+                      <button onClick={() => handleSelect({ symbol: s.symbol, price: s.price ?? s.currentPrice })} className="mt-3 text-[12px] font-bold text-sky-600 underline underline-offset-4">Open in Live Analysis →</button>
+                    </div>
+                  );
+                  return <SignalCard key={`${s.symbol}-${s.entry}-${st}`} s={s} onOpen={setOpenSignal} />;
+                })}</div>
               ) : <div className="space-y-3">{signals.map(s => <SignalCard key={`${s.symbol}-${s.entry}-${s.isPending ? 'pending' : s.validatedStatus || s.status}`} s={s} onOpen={setOpenSignal} />)}</div>}
             </>
           )}
