@@ -1,9 +1,8 @@
 // backend/services/gemini.js
-// HYBRID v4.2: Engine proposes, Gemini disposes. Gemini = TRADER.
+// HYBRID v4.4: Engine proposes, Gemini disposes. Gemini = TRADER.
 // Structural Gate — score can NOT override structure.
-// FIXED v4.2: Gate now runs AFTER zones are enriched (touches/strength/low/high),
-// so WEAK ZONE + SL-BEYOND-STRUCTURE actually see real data. HTF now from structured
-// geminiMTF, not from English text. Dead models are remembered. Fetch has a timeout.
+// v4.4: PA wired in — FVG + OB + real BOS/CHoCH + displacement + sweep now score + gate.
+// Prompt OP: scoring rubric is explicit, no invented zones, PA + SMC must agree.
 
 import { renderChartImage } from './chartImage.js';
 
@@ -43,11 +42,6 @@ function toSide(v) {
   return null;
 }
 // ===== v4.3: ORDER TYPE — computed from numbers, never trusted from Gemini =====
-// BUY + entry > live = BUY STOP (breakout)
-// BUY + entry < live = BUY LIMIT (pullback)
-// SELL + entry < live = SELL STOP (breakdown)
-// SELL + entry > live = SELL LIMIT (pullback)
-// within 0.05% = MARKET
 export function getOrderType(side, entry, live) {
   if (!Number.isFinite(Number(entry)) || !Number.isFinite(Number(live))) return 'MARKET';
   const diffPct = (Number(entry) - Number(live)) / Number(live);
@@ -70,7 +64,6 @@ export function hardMaxEntryDistFor(symbol) {
   return isCrypto ? 0.05 : 0.02;
 }
 function htfDirectionFromStructured(parsed, engineResult) {
-  // Structured only — never parse English reasoning for HTF. Range/Neutral = pass.
   const raw = parsed?.geminiMTF?.['4H']?.direction || parsed?.geminiMTF?.['4H']?.trend || parsed?.htfBias || engineResult?.htfBias || engineResult?.htfDirection || '';
   const s = String(raw).toLowerCase();
   if (s.includes('bear')) return 'BEARISH';
@@ -86,8 +79,6 @@ export function countZoneTouches(candles, low, high, direction) {
   for (let i = 0; i < candles.length; i++) {
     const c = candles[i];
     const inside = c.low <= high && c.high >= low;
-    // Count entry into zone as a touch, plus exit-and-hold as confirmation — fixes
-    // zones price is currently sitting inside showing 0 touches.
     if (inside && !wasInside) { touches++; wasInside = true; continue; }
     if (wasInside && !inside) {
       const held = isBullish ? c.close > high : c.close < low;
@@ -117,16 +108,15 @@ function resolveActiveZone(parsed, enrichedZones) {
   const id = parsed.activeZone.id, name = parsed.activeZone.name;
   const found = enrichedZones.find(z => (id && z.id === id) || (name && z.name === name));
   if (found) return found;
-  // Gemini returned {id,name} with no low/high — merge it onto the enriched zone so gate sees real levels
   if (enrichedZones[0]) return { ...enrichedZones[0], id: id || enrichedZones[0].id, name: name || enrichedZones[0].name };
   return { ...parsed.activeZone };
 }
 
-// ===== STRUCTURAL GATE =====
+// ===== STRUCTURAL GATE v4.4 =====
 // Score is a checklist. Structure is truth. Structure caps score.
-// v4.2: caller must pass the ENRICHED activeZone (with touches/strength/low/high).
+// Now also gates on PA: real BOS/CHoCH, displacement, sweep+reversal.
 export function enforceStructuralGate(parsed, opts = {}) {
-  const { livePrice, symbol, htfBias, candles1H } = opts;
+  const { livePrice, symbol, htfBias, candles1H, priceAction } = opts;
   const failures = [];
   let score = Number(parsed.score20 ?? 0);
   const side = toSide(parsed.side || parsed.direction || parsed.finalDecision);
@@ -134,6 +124,7 @@ export function enforceStructuralGate(parsed, opts = {}) {
   const sl = Number(parsed.sl);
   const tp1 = Number(parsed.tp1);
   const live = Number(livePrice);
+  const pa = priceAction || parsed.priceAction || null;
 
   // 1) HTF CONFLICT — structured only
   const htfDir = htfDirectionFromStructured(parsed, { htfBias });
@@ -142,7 +133,21 @@ export function enforceStructuralGate(parsed, opts = {}) {
     score -= 6;
   }
 
-  // 2) WEAK ZONE — now uses enriched touches/strength, not Gemini's empty {id,name}
+  // 1b) PA STRUCTURE CONFLICT — NEW: engine's real swing BOS/CHoCH vs Gemini side
+  // PA direction is from swing breaks, not "top half of last 20". If PA says Bearish and Gemini says BUY, that's a conflict.
+  if (pa?.structure?.direction) {
+    const paDir = String(pa.structure.direction).toLowerCase();
+    if (side === 'BUY' && paDir.includes('bear')) {
+      failures.push(`PA STRUCTURE CONFLICT: PA structure is ${pa.structure.type} ${pa.structure.direction} (${pa.structure.trend}) — fights BUY`);
+      score -= 4;
+    }
+    if (side === 'SELL' && paDir.includes('bull')) {
+      failures.push(`PA STRUCTURE CONFLICT: PA structure is ${pa.structure.type} ${pa.structure.direction} (${pa.structure.trend}) — fights SELL`);
+      score -= 4;
+    }
+  }
+
+  // 2) WEAK ZONE
   const az = parsed.activeZone || (parsed.reactionZones || [])[0];
   const azTouches = Number(az?.touches ?? az?.reactions ?? 0);
   const azStrength = String(az?.strength || '').toUpperCase();
@@ -151,7 +156,7 @@ export function enforceStructuralGate(parsed, opts = {}) {
     score -= 4;
   }
 
-  // 3) SL NOT BEYOND STRUCTURE — SL must be BEYOND full zone + buffer
+  // 3) SL NOT BEYOND STRUCTURE
   if (az && Number.isFinite(entry) && Number.isFinite(sl) && Number.isFinite(Number(az.low)) && Number.isFinite(Number(az.high))) {
     const buf = Math.abs(Number(az.high) - Number(az.low)) * 0.1;
     if (side === 'BUY' && sl > (Number(az.low) - buf)) {
@@ -172,7 +177,7 @@ export function enforceStructuralGate(parsed, opts = {}) {
       failures.push(`SL ALREADY AT PRICE: live ${live} is ${(slDistPct*100).toFixed(2)}% from SL ${sl} — trade already invalidated`);
       score -= 6;
     }
-    // 5) ENTRY FAR FROM LIVE — v4.3 SPLIT BY ORDER TYPE — stops are SUPPOSED to be far
+    // 5) ENTRY FAR — SPLIT BY ORDER TYPE
     const orderType = parsed.orderType || getOrderType(side, entry, live);
     const softMax = maxEntryDistFor(orderType, symbol);
     const hardMax = hardMaxEntryDistFor(symbol);
@@ -183,11 +188,28 @@ export function enforceStructuralGate(parsed, opts = {}) {
       failures.push(`ENTRY FAR: ${orderType} entry ${entry} is ${(entryDistPct*100).toFixed(2)}% from live ${live} — max for ${orderType} is ${(softMax*100).toFixed(1)}% — wait, do not chase`);
       score -= 4;
     }
-    // Attach orderType for downstream (signalEngine / telegram / frontend)
     parsed.orderType = orderType;
   }
 
-  // 6) TP INTO OPPOSING HTF ZONE — TP1 must not be inside HTF supply (BUY) / demand (SELL)
+  // 5b) DISPLACEMENT WITHOUT VOLUME / NO DISPLACEMENT — NEW
+  // If Gemini claims CONFIRMED on a reversal/continuation but PA shows no real impulse, it's chop.
+  // Only gate CONFIRMED, not TESTING/WAITING — we don't want to kill early ideas.
+  if (pa && parsed.validatedStatus === 'CONFIRMED') {
+    if (pa.displacement && pa.displacement.isDisplacement === false) {
+      failures.push(`NO DISPLACEMENT: PA shows no real impulse (${pa.displacement.reason}) — CONFIRMED needs displacement or sweep+reversal`);
+      score -= 3;
+    } else if (pa.displacement && pa.displacement.isDisplacement && !pa.displacement.confirmed) {
+      failures.push(`FAKE DISPLACEMENT: impulse without volume confirmation (${pa.displacement.reason})`);
+      score -= 3;
+    }
+    // Sweep claimed but no reversal candle — wait
+    if (pa.sweepReversal && pa.liquidity?.isSweep && !pa.sweepReversal.isReversal) {
+      failures.push(`SWEEP WITHOUT REVERSAL: liquidity swept but no engulfing/rejection yet — wait for reversal candle`);
+      score -= 3;
+    }
+  }
+
+  // 6) TP INTO OPPOSING HTF ZONE
   const againstText = String(parsed.reasoningAgainst || parsed.aiExplanation || '').toLowerCase();
   if (/tp.*(block|resist|supply|htf sr|opposing)|htf.*block.*tp/i.test(againstText)) {
     failures.push('TP BLOCKED: TP1 is into opposing HTF zone / SR');
@@ -196,7 +218,6 @@ export function enforceStructuralGate(parsed, opts = {}) {
 
   score = Math.max(0, Math.min(20, Math.round(score)));
 
-  // Probability = model estimate, NOT backtested win-rate. Label it honestly in UI.
   let prob = 35;
   if (score >= 19) prob = 74;
   else if (score >= 18) prob = 70;
@@ -222,7 +243,6 @@ async function callGemini(systemPrompt, userPrompt, chartB64 = null, model = GEM
   const parts = [];
   if (chartB64) parts.push({ inlineData: { mimeType: 'image/png', data: chartB64 } });
   parts.push({ text: userPrompt });
-  // NEW: 45s timeout — a hung Gemini call used to hang the whole scanner
   const res = await fetch(`${url}?key=${key}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -247,8 +267,11 @@ const SYSTEM_PROMPT = `ADVANCED INTEGRATED SMC & PRICE ACTION TRADING INTELLIGEN
 ... [KEEP YOUR FULL SYSTEM_PROMPT §§1-15 HERE, DO NOT CHANGE] ...
 `;
 
+// v4.4: slimHints now exposes PA as FIRST-CLASS fields, not a buried blob.
+// Gemini can no longer claim "I didn't see the FVG/OB".
 function slimHints(e) {
   const eng = e.engineContext || e;
+  const pa = e.priceAction || {};
   return {
     symbol: e.symbol,
     engineDirection: eng.direction,
@@ -267,7 +290,21 @@ function slimHints(e) {
     engineFVGs: (eng.fvgs || []).slice(0, 2),
     entryTf: e.entryTf || e.tf, setupTf: e.setupTf, setupLabel: e.setupLabel,
     htfBias: e.htfBias, htfDirection: e.htfDirection,
-    priceAction: e.priceAction || null,
+    // --- PRICE ACTION (from priceAction.js — REAL swing BOS/CHoCH, not invented) ---
+    paStructure: pa.structure || e.paStructure || null,
+    paDisplacement: pa.displacement || e.paDisplacement || null,
+    paEngulfing: pa.engulfing || null,
+    paRejection: pa.rejection || null,
+    paSweep: pa.liquidity || e.paSweepReversal || null,
+    paSweepReversal: pa.sweepReversal || null,
+    paVolume: pa.volume || null,
+    paSession: pa.session || null,
+    paATR: pa.atr ?? null,
+    paFVG: pa.fvg || e.fvg || null,
+    paOrderBlock: pa.orderBlock || e.orderBlockPA || null,
+    paGates: pa.gates || null,
+    paSlimHints: pa.slimHints || null,
+    priceAction: pa,
     staticSR: e.staticSR ? { weekly: e.staticSR.slimHints?.weekly || e.staticSR.weekly, daily: e.staticSR.slimHints?.daily || e.staticSR.daily, immediateAbove: e.staticSR.slimHints?.immediateAbove || e.staticSR.immediate?.above, immediateBelow: e.staticSR.slimHints?.immediateBelow || e.staticSR.immediate?.below, invalidated: e.staticSR.slimHints?.invalidated || [], nearest: e.staticSR.nearest || null } : null,
   };
 }
@@ -286,7 +323,6 @@ export async function interpretWithGemini(engineResult, opts = {}) {
   const geminiKey = opts.geminiKey || keyFor(purpose);
   try {
     let chartB64 = null;
-    // Scanner skips chart image — saves ~60% tokens / quota, scanner only needs text candles
     if (purpose !== 'scanner') {
       try {
         const chartCandles = candles[engineResult.entryTf] || candles['1H'] || candles['30m'] || [];
@@ -343,13 +379,21 @@ Rules:
 - ORDER BLOCK: If ENGINE PROPOSAL > engineOrderBlocks has OB, MUST include it as reactionZone BULLISH OB / BEARISH OB with exact low/high.
 - side MUST match direction: Bullish -> BUY, Bearish -> SELL, Neutral -> null.
 - CONFIRMED ONLY if: score20 >= ${minScore20} AND RR >= ${minRR} AND entry inside HTF zone AND closed-candle confirmation AND invalidation AND no HTF SR blocking TP1 AND SMC + PA BOTH support it.
-- *** STRUCTURAL SOUNDNESS — NEW, HARD RULES. VIOLATION = NEVER CONFIRMED, MUST BE TESTING: ***
+- *** PRICE ACTION — OP RUBRIC, USE ENGINE pa* FIELDS, DO NOT RE-INVENT THEM: ***
+- paStructure: If paStructure.type = BOS/CHoCH and direction matches your side, structure = 2. If paStructure = RANGE / UNKNOWN, structure = max 1. If paStructure direction fights your side, structure = 0 and you MUST put it in reasoningAgainst.
+- paFVG / paOrderBlock: obFvg scoring is EXPLICIT: 2 = FVG + OB BOTH present, unmitigated, in direction of trade, entry inside/near them. 1 = ONE of FVG/OB present and unmitigated. 0 = none, OR mitigated, OR opposite direction. A mitigated OB/FVG = 0, never 1. Do NOT score 2 for "OB exists somewhere".
+- paDisplacement: displacement scoring: 2 = isDisplacement=true AND confirmed=true (volume confirmed). 1 = isDisplacement=true but volume weak (forex tick volume = soft, not a kill). 0 = no displacement AND no sweep+reversal. If displacement=0 and sweepReversal=false, you CANNOT CONFIRM — it's chop.
+- paSweepReversal: If paSweep.isSweep=true AND sweepReversal.isReversal=true (sweep + engulfing/rejection), liquidity = 2, candleConfirmation = 2. If sweep without reversal, liquidity = 1, candleConfirmation = 0, status = TESTING — wait for reversal candle. If no sweep, liquidity comes from zone touches only.
+- paEngulfing / paRejection: candleConfirmation: 2 = engulfing (bigger body than prev) OR rejection (wick >55% of range) IN direction of trade, at the zone. 1 = weak wick / small engulfing. 0 = no confirmation candle. Do NOT count a doji as rejection.
+- paSession: Asia / Off-hours = max 1 for ltfConfirmation. London / London+NY / NY = up to 2. Do NOT CONFIRM an Asia chop trade on PA alone.
+- *** STRUCTURAL SOUNDNESS — HARD RULES. VIOLATION = NEVER CONFIRMED, MUST BE TESTING: ***
 - 1) SL MUST BE BEYOND STRUCTURE: For BUY, SL must be BELOW activeZone.low + buffer (10% of zone height). For SELL, SL must be ABOVE activeZone.high + buffer. If SL is inside the zone or inside noise, score = max 10, status = TESTING.
 - 2) HTF ALIGNMENT: If 4H trend is Bearish, you CANNOT CONFIRM a BUY. If 4H trend is Bullish, you CANNOT CONFIRM a SELL. If HTF conflicts, score = max 10, status = TESTING. Put the conflict in reasoningAgainst.
 - 3) WEAK ZONE: If activeZone touches <=1 OR strength = WEAK, score = max 10, status = TESTING. 1 touch is not structure.
 - 4) SL ALREADY AT PRICE: If live price is within 0.3% of SL, trade is already invalidated. Status = TESTING / INVALIDATED, never CONFIRMED.
 - 5) ENTRY FAR — SPLIT BY ORDER TYPE: Compute orderType from numbers: BUY+entry>live=BUY STOP, BUY+entry<live=BUY LIMIT, SELL+entry<live=SELL STOP, SELL+entry>live=SELL LIMIT. LIMIT max: 1.5% crypto / 0.8% forex. STOP max: 3% crypto / 1.5% forex. HARD KILL: 5% crypto / 2% forex = INVALIDATED for any type. Do not chase a LIMIT that is too far.
 - 6) SCORE MUST MATCH PROBABILITY: If you list strong evidence AGAINST (HTF bearish, weak zone, TP blocked), you MUST score <=12. You CANNOT print 16/20 + "HTF bearish" in the same reply. Score and reasoningAgainst must agree.
+- 7) SCORE BREAKDOWN MUST SUM TO score20: score20 = sum of all 10 breakdown fields. If breakdown sums to 13, score20 = 13, not 16. Check your math before returning.
 - Return max 8 reactionZones, HIGH/MEDIUM only, sorted by touches + distance. Zones within 2% of live price (5% BTC/ETH).
 - activeZone = zone price is in / nearest to. If nowhere near any zone, activeZone = null and CANNOT be CONFIRMED (reversal/retest).
 - If NO zone is TESTING / REACTION DETECTED / CONFIRMED, validatedStatus must be WAITING / TESTING, never CONFIRMED.
@@ -390,7 +434,6 @@ Rules:
     let parsed;
     try { parsed = safeParseGeminiJSON(rawText); }
     catch (parseErr) {
-      // Repair with NEXT model, not the same one that just returned broken JSON
       const repairIdx = Math.min(tryOrder.indexOf(usedModel) + 1, tryOrder.length - 1);
       const repairModel = tryOrder[repairIdx] || usedModel;
       const repairText = await callGemini(SYSTEM_PROMPT, prompt + `\n\nIMPORTANT: Your last reply was INVALID JSON (${parseErr.message.slice(0, 150)}). Return STRICT JSON ONLY, no markdown, no trailing commas. Keep reactionZones to max 2 zones.`, chartB64, repairModel, geminiKey, purpose);
@@ -403,7 +446,6 @@ Rules:
     const rrOk = parsed.entry != null && parsed.sl != null && parsed.tp1 != null && Math.abs(parsed.entry - parsed.sl) > 0;
     if (rrOk) parsed.rr = +((Math.abs(parsed.tp1 - parsed.entry) / Math.abs(parsed.entry - parsed.sl)).toFixed(2));
     const live = opts.livePrice ?? engineResult.price;
-    // v4.3: compute orderType from numbers before any gate
     if (live && parsed.entry != null) parsed.orderType = getOrderType(parsed.side, parsed.entry, live);
     if (live && parsed.entry != null) {
       const distPct = Math.abs(Number(parsed.entry) - Number(live)) / Number(live);
@@ -423,26 +465,33 @@ Rules:
     }
     if (parsed.validatedStatus === 'INVALIDATED' && (parsed.score20 ?? 0) >= 12) parsed.score20 = 0;
 
-    // ===== ENRICH FIRST, THEN GATE — v4.2 FIX =====
-    // Previously gate ran on Gemini's bare {id,name} activeZone (no touches/low/high),
-    // so WEAK ZONE + SL-BEYOND-STRUCTURE were checking empty data.
+    // ===== ENRICH FIRST, THEN GATE =====
     const validatedScore16 = Math.round(((parsed.score20 ?? 0) / 20) * 16);
-    const grade = (parsed.score20 ?? 0) >= 18 ? 'A+' : (parsed.score20 ?? 0) >= 15 ? 'A+' : (parsed.score20 ?? 0) >= 12 ? 'A' : (parsed.score20 ?? 0) >= 8 ? 'B' : 'C';
+    // FIXED: was A+ for both 18+ and 15+ — 15+ is A
+    const grade = (parsed.score20 ?? 0) >= 18 ? 'A+' : (parsed.score20 ?? 0) >= 15 ? 'A' : (parsed.score20 ?? 0) >= 12 ? 'B' : (parsed.score20 ?? 0) >= 8 ? 'C' : 'D';
     const strengthCandles = candles['1H'] || candles['30m'] || candles[engineResult.entryTf] || [];
     const enrichedZones = enrichZonesWithStrength(parsed.reactionZones || [], strengthCandles);
     const enrichedSR = (parsed.geminiSR || []).map(s => {
       const t = countZoneTouches(strengthCandles, s.low || s.price, s.high || s.price, s.type);
       return { ...s, touches: t > 0 ? t : (s.touches || 1), strength: strengthFromTouches(t > 0 ? t : (s.touches || 1)) };
     });
-    // Resolve activeZone to the full enriched zone before gating
     const enrichedActiveZone = resolveActiveZone(parsed, enrichedZones);
-    const parsedForGate = { ...parsed, reactionZones: enrichedZones, activeZone: enrichedActiveZone };
+    const parsedForGate = { ...parsed, reactionZones: enrichedZones, activeZone: enrichedActiveZone, priceAction: engineResult.priceAction || null };
     const gate = enforceStructuralGate(parsedForGate, {
       livePrice: live,
       symbol: engineResult.symbol,
       htfBias: engineResult.htfBias || engineResult.htfDirection,
       candles1H: candles['1H'] || [],
+      priceAction: engineResult.priceAction || null,
     });
+    // NEW: breakdown must sum to score20 — if Gemini inflated, clamp to sum
+    if (parsed.scoreBreakdown) {
+      const sum = Object.values(parsed.scoreBreakdown).reduce((a, b) => a + (Number(b) || 0), 0);
+      if (sum !== Number(parsed.score20)) {
+        console.log(`[Gemini] Breakdown sum ${sum} != score20 ${parsed.score20} for ${engineResult.symbol} — clamping to sum`);
+        parsed.score20 = Math.max(0, Math.min(20, sum));
+      }
+    }
     if (gate.structuralFailures.length > 0) {
       console.log(`[StructuralGate] ${engineResult.symbol} ${parsed.score20} -> ${gate.score20} | ${parsed.validatedStatus} -> ${gate.validatedStatus} | ${gate.structuralFailures.join(' | ')}`);
       parsed.score20 = gate.score20;
