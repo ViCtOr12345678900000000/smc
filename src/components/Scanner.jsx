@@ -10,13 +10,14 @@ function Badge({ children, tone }) {
   }[tone || 'gray'];
   return <span className={`px-2.5 py-1 text-[11px] font-bold border rounded-full whitespace-nowrap ${c}`}>{children}</span>;
 }
-const ALLOWED = ['XAUUSD', 'BTCUSD', 'ETHUSD', 'EURUSD', 'GBPUSD', 'USDJPY'];
-const DECIMALS = { XAUUSD: 2, XAGUSD: 2, BTCUSD: 0, ETHUSD: 2, EURUSD: 5, GBPUSD: 5, USDJPY: 3 };
-const CACHE_KEY = 'smc-scanner-cache-v2'; const ALERT_KEY = 'smc-alert-history-v2'; const ALERT_TTL_MS = 24 * 60 * 60 * 1000;
+// INTEGRATED FIX: was 6 symbols. Backend SYMBOLS is 8 — XAGUSD + AUDUSD CONFIRMEDs were filtered out here.
+const ALLOWED = ['XAUUSD', 'XAGUSD', 'BTCUSD', 'ETHUSD', 'GBPUSD', 'EURUSD', 'AUDUSD', 'USDJPY'];
+const DECIMALS = { XAUUSD: 2, XAGUSD: 2, BTCUSD: 0, ETHUSD: 2, EURUSD: 5, GBPUSD: 5, AUDUSD: 5, USDJPY: 3 };
+const CACHE_KEY = 'smc-scanner-cache-v3'; const ALERT_KEY = 'smc-alert-history-v2'; const ALERT_TTL_MS = 24 * 60 * 60 * 1000;
 function fmt(symbol, price) { if (price === null || price === undefined || isNaN(Number(price))) return '—'; return Number(price).toFixed(DECIMALS[symbol] ?? 2); }
-function gradeFromScore20(score20) { const s = Number(score20 ?? 0); if (s >= 18) return 'A+'; if (s >= 15) return 'A+'; if (s >= 12) return 'A'; if (s >= 8) return 'B'; return 'C'; }
+// INTEGRATED FIX: was 15 = A+, 12 = A. Backend / gemini.js / engine are 18 = A+, 15 = A, 12 = B. Now matches.
+function gradeFromScore20(score20) { const s = Number(score20 ?? 0); if (s >= 18) return 'A+'; if (s >= 15) return 'A'; if (s >= 12) return 'B'; return 'C'; }
 function pickReason(d) { return d?.aiExplanation || d?.alertReason || d?.reasoningFor || d?.reason || ''; }
-// NEW: PENDING_* = wick touched SL/TP, candle hasn't closed yet. Still tracking, not dead.
 function isPendingStatus(st) { return String(st || '').toUpperCase().startsWith('PENDING_'); }
 function parseSMC(d) {
   const raw = d.geminiSMC || d.smc || {}; const byTitle = {};
@@ -34,13 +35,16 @@ function signalSideFrom(d) {
   const v = String(d?.side || d?.direction || d?.finalDecision || d?.bias || d?.htfBias || '').toLowerCase();
   if (v.includes('buy') || v.includes('bull') || v.includes('long')) return 'LONG'; if (v.includes('sell') || v.includes('bear') || v.includes('short')) return 'SHORT'; return null;
 }
+// INTEGRATED FIX: was status CONFIRMED => PREVIOUSLY_CONFIRMED, INVALIDATED => PREVIOUSLY_INVALIDATED.
+// Backend scanner returns lifecycle LIVE + CONFIRMED for a FRESH setup — this moved fresh CONFIRMEDs out of Live tab.
+// Now: backend lifecycle wins. Only explicit _movedTo* / _stale* flags (set by server.js tracker) move a row to Previously.
 function lifecycleOf(d) {
   const st = String(d.validatedStatus || d.status || '').toUpperCase();
-  // NEW: PENDING stays LIVE — a wick is not an invalidation. Row stays in Live tab, just yellow.
   if (isPendingStatus(st)) return 'LIVE';
+  if (d._movedToInvalidated) return 'PREVIOUSLY_INVALIDATED';
+  if (d._staleConfirmed) return 'PREVIOUSLY_CONFIRMED';
   if (d.lifecycle) return d.lifecycle;
-  if (d._movedToInvalidated || d.status === 'INVALIDATED' || d.status === 'EXPIRED' || d.status === 'TP2_HIT') return 'PREVIOUSLY_INVALIDATED';
-  if (d._staleConfirmed || d.status === 'CONFIRMED') return 'PREVIOUSLY_CONFIRMED'; return 'LIVE';
+  return 'LIVE';
 }
 function loadLocalAlerts() {
   try { const raw = JSON.parse(localStorage.getItem(ALERT_KEY) || '[]'); if (!Array.isArray(raw)) return []; const now = Date.now(); const fresh = raw.filter(a => { const t = new Date(a.savedAt || a.time || 0).getTime(); return now - t < ALERT_TTL_MS; }); if (fresh.length !== raw.length) localStorage.setItem(ALERT_KEY, JSON.stringify(fresh)); return fresh; } catch { return []; }
@@ -48,14 +52,14 @@ function loadLocalAlerts() {
 function saveLocalAlerts(list) { try { localStorage.setItem(ALERT_KEY, JSON.stringify(list.slice(0, 100))); } catch {} }
 function mergeAlerts(local, remote) {
   const map = new Map();
-  // FIXED: key now includes prevStatus — TESTING -> CONFIRMED -> TESTING with same entry no longer collapses
   [...(remote || []), ...(local || [])].forEach(a => { const key = `${a.symbol}-${a.entry ?? ''}-${a.alertType || ''}-${a.validatedStatus || a.status || ''}-${a.prevStatus || ''}`; if (!map.has(key)) map.set(key, { ...a, savedAt: a.savedAt || a.time || new Date().toISOString() }); });
   return [...map.values()].sort((a, b) => new Date(b.savedAt || b.time) - new Date(a.savedAt || a.time)).slice(0, 100);
 }
 function mapRow(d) {
   const mtf = d.geminiMTF || d.mtf || {}; const byTitle = parseSMC(d); const eng = d.engineProposal || {};
   const isGeminiPending = d.source === 'engine-hybrid + gemini-pending' || d.source === 'gemini-down-hybrid' || d.source === 'gemini-off-hybrid' || !!d.geminiError;
-  const engineScore20 = eng.score20 ?? (eng.score?.total != null ? Math.round((eng.score.total / 16) * 20) : null);
+  // INTEGRATED FIX: was (total / 16) * 20 — engine is native /20 now. That inflated a 12/20 proposal to 15/20.
+  const engineScore20 = eng.score20 ?? eng.score?.total ?? null;
   const geminiScore = d.score20 ?? d.score?.total ?? null; const score = isGeminiPending ? (engineScore20 ?? geminiScore ?? 0) : (geminiScore ?? 0);
   const biasRaw = d.bias || d.htfBias || mtf['4H']?.direction || mtf['4H']?.trend || mtf['1H']?.direction || mtf.trend || d.direction || eng.direction || 'Neutral';
   const side = signalSideFrom(d) || (eng.direction ? signalSideFrom({ direction: eng.direction }) : null);
@@ -64,7 +68,6 @@ function mapRow(d) {
   const structure1H = mtf['1H']?.structure || structItems.find(i => i?.ok)?.label || structItems[0]?.label || d.structure1H || d.structure?.type || '—';
   const zoneObj = d.activeZone || d.reactionZones?.[0] || eng.orderBlocks?.[0] || null; const statusRaw = d.validatedStatus || d.status || 'TESTING';
   const isPending = isPendingStatus(statusRaw) || !!d.isPending;
-  // PENDING display: show PENDING_* itself, not the old CONFIRMED it came from
   const displayStatus = isPending ? String(statusRaw).toUpperCase() : (isGeminiPending ? 'TESTING*' : statusRaw);
   return { symbol: d.symbol, price: d.price ?? d.currentPrice, side, direction, bias4H: /bull/i.test(biasRaw) ? 'UPTREND' : /bear/i.test(biasRaw) ? 'DOWNTREND' : 'NEUTRAL', structure1H, liquidity: shortLiquidity(d), liquidityFull: byTitle['Liquidity']?.map(i => i.label).join(' • ') || d.liquidityLabel || d.liquidity?.swept || '—', zone: zoneObj ? `${zoneObj.name || zoneObj.type || 'Zone'}${zoneObj.id ? ` (${zoneObj.id})` : ''}${zoneObj.low != null ? ` ${fmt(d.symbol, zoneObj.low)}-${fmt(d.symbol, zoneObj.high)}` : ''}` : '—', confirm: isPending ? displayStatus : (isGeminiPending ? 'TESTING*' : statusRaw), status: displayStatus, statusRaw, isPending, isGeminiPending, engineScore20, geminiScore, lifecycle: lifecycleOf(d), lifecycleReason: pickReason(d), entry: d.entry ?? null, sl: d.sl ?? null, tp1: d.tp1 ?? null, tp2: d.tp2 ?? null, score, scoreLabel: d.finalDecision || d.score?.label || (isGeminiPending ? 'Engine proposal — awaiting Gemini' : 'Avoid'), grade: gradeFromScore20(score), entryModel: d.entryModel || d.entry_model || eng.entryModel || '—', entryTf: d.entryTf || d.tf || '1H', alertType: d.alertType || 'NO ALERT', alertReason: pickReason(d), signalType: d.signalType || '', source: d.source || '', geminiEntryFar: d.geminiEntryFar || false, geminiEntryDistPct: d.geminiEntryDistPct ?? null, engine: { ...d, side, direction } };
 }
@@ -85,8 +88,6 @@ export default function Scanner({ onSelect, selected }) {
     const mapped = filteredData.map(mapRow); setRows(mapped);
     try { localStorage.setItem(CACHE_KEY, JSON.stringify(mapped)); } catch {}
     setStatus('live'); setError(''); setLastUpdated(new Date());
-    // NEW: CONFIRMED + INVALIDATED + PENDING_* all go to Alert History, not just CONFIRMED.
-    // PENDING carries isPending: true so it renders yellow, not as a real signal.
     mapped.forEach(m => {
       const st = String(m.statusRaw || '').toUpperCase();
       if ((st === 'CONFIRMED' || st === 'INVALIDATED' || isPendingStatus(st)) && m.entry && !m.isGeminiPending) {
@@ -103,7 +104,7 @@ export default function Scanner({ onSelect, selected }) {
     finally { loadRef.current = false; if (mountedRef.current) { setUpdating(false); setRefreshing(false); setForceScanning(false); } }
   }, [applyData, loadAlertHistory]);
   useEffect(() => {
-    mountedRef.current = true; try { localStorage.removeItem('smc-scanner-cache-v1'); } catch {}
+    mountedRef.current = true; try { localStorage.removeItem('smc-scanner-cache-v1'); localStorage.removeItem('smc-scanner-cache-v2'); } catch {}
     fetch(`${API}/api/scanner/last`).then(r => r.json()).then(d => { if (mountedRef.current && d.data?.length) applyData(d.data); }).catch(() => {});
     loadAlertHistory(); load(false);
     const h = setInterval(() => loadAlertHistory(), 15000); const t = setInterval(() => load(false), 60000);
@@ -113,7 +114,6 @@ export default function Scanner({ onSelect, selected }) {
     const stop = connectLivePrices((tick) => {
       if (tick?.type === 'alert' || tick?.alertType) {
         pushLocalAlert(tick);
-        // NEW: PENDING tick also updates the table row live — table no longer stays stale on CONFIRMED
         const tickSt = String(tick.validatedStatus || tick.newStatus || tick.status || '').toUpperCase();
         if (isPendingStatus(tickSt)) {
           setRows(prev => prev.map(r => r.symbol === tick.symbol ? { ...r, status: tickSt, statusRaw: tickSt, confirm: tickSt, isPending: true, price: tick.livePrice ?? tick.price ?? r.price } : r));
@@ -126,7 +126,6 @@ export default function Scanner({ onSelect, selected }) {
     return stop;
   }, [pushLocalAlert]);
   const byTab = rows.filter(r => { if (tab === 'LIVE') return r.lifecycle === 'LIVE'; if (tab === 'PREVIOUSLY_CONFIRMED') return r.lifecycle === 'PREVIOUSLY_CONFIRMED'; if (tab === 'PREVIOUSLY_INVALIDATED') return r.lifecycle === 'PREVIOUSLY_INVALIDATED'; return true; });
-  // NEW: PENDING filter — 'PENDING' matches any PENDING_* row, 'All' still shows them
   const filtered = byTab.filter(r => r.symbol.includes(query.toUpperCase()) && (filter === 'All' || r.status === filter || (filter === 'TESTING' && r.statusRaw === 'TESTING') || (filter === 'PENDING' && isPendingStatus(r.statusRaw || r.status))));
   const busy = refreshing || updating || forceScanning;
   const countLive = rows.filter(r => r.lifecycle === 'LIVE').length; const countPrev = rows.filter(r => r.lifecycle === 'PREVIOUSLY_CONFIRMED').length; const countInv = rows.filter(r => r.lifecycle === 'PREVIOUSLY_INVALIDATED').length;
@@ -143,7 +142,7 @@ export default function Scanner({ onSelect, selected }) {
         <h2 className="font-bold tracking-tight text-[16px] text-[#1A1815]">Market Scanner</h2>
         <span className={`text-[11px] px-3 py-1.5 rounded-full border font-bold ${status === 'live' ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-rose-50 text-rose-700 border-rose-200'}`}>{status === 'live' ? `● LIVE • Engine proposes, Gemini decides${busy ? ' • Updating…' : ''}` : '○ OFFLINE • Backend not reachable - showing localStorage (24h)'}</span>
         <button onClick={() => load(false)} disabled={busy} className="px-4 py-2 rounded-full bg-gradient-to-r from-[#C9A227] to-[#E7C95C] text-white text-[12px] font-bold disabled:opacity-50 flex items-center gap-1.5 shadow hover:brightness-[1.03] transition"><span className={refreshing ? 'animate-spin inline-block' : 'inline-block'}>↻</span>{refreshing ? 'Refreshing...' : 'Refresh'}</button>
-        <button onClick={() => load(true)} disabled={busy} title="Full Gemini re-scan of all 6 symbols. Slow, ~60s. Only use if data looks stale." className="px-4 py-2 rounded-full border border-[#EDE6D6] bg-[#FBF9F6] text-[12px] font-bold text-zinc-600 disabled:opacity-50 flex items-center gap-1.5 hover:border-[#C9A227]/40 transition"><span className={forceScanning ? 'animate-spin inline-block' : 'inline-block'}>⟳</span>{forceScanning ? 'Rescanning...' : 'Force Rescan (slow)'}</button>
+        <button onClick={() => load(true)} disabled={busy} title="Full Gemini re-scan of all 8 symbols. Slow, ~60s. Only use if data looks stale." className="px-4 py-2 rounded-full border border-[#EDE6D6] bg-[#FBF9F6] text-[12px] font-bold text-zinc-600 disabled:opacity-50 flex items-center gap-1.5 hover:border-[#C9A227]/40 transition"><span className={forceScanning ? 'animate-spin inline-block' : 'inline-block'}>⟳</span>{forceScanning ? 'Rescanning...' : 'Force Rescan (slow)'}</button>
         {lastUpdated && <span className="text-[11px] text-zinc-400">Updated {lastUpdated.toLocaleTimeString()}</span>}
         {status === 'offline' && error && <span className="text-[11px] text-rose-600 font-medium">{error} — showing cached</span>}
         <input value={query} onChange={e => setQuery(e.target.value)} placeholder="Search..." className="ml-auto bg-[#FBF9F6] border border-[#EDE6D6] rounded-full px-4 py-2 text-[12px] outline-none w-[160px] placeholder:text-zinc-400 focus:border-[#C9A227] focus:bg-white transition" />
@@ -182,7 +181,7 @@ export default function Scanner({ onSelect, selected }) {
           </tbody>
         </table>
       </div>
-      {filtered.length === 0 && (<div className="p-8 text-center text-zinc-500 text-[13px]">{tab === 'LIVE' && filter === 'CONFIRMED' ? 'No CONFIRMED in Live — CONFIRMED moves to Previously Confirmed tab. Live is for fresh setups.' : tab === 'LIVE' ? 'No valid setup currently in Live. Monitoring for fresh confirmation.' : tab === 'PREVIOUSLY_CONFIRMED' ? 'No Previously Confirmed yet.' : 'No Previously Invalidated yet.'}</div>)}
+      {filtered.length === 0 && (<div className="p-8 text-center text-zinc-500 text-[13px]">{tab === 'LIVE' && filter === 'CONFIRMED' ? 'No CONFIRMED in Live yet — fresh CONFIRMEDs appear here first.' : tab === 'LIVE' ? 'No valid setup currently in Live. Monitoring for fresh confirmation.' : tab === 'PREVIOUSLY_CONFIRMED' ? 'No Previously Confirmed yet.' : 'No Previously Invalidated yet.'}</div>)}
       <div className="px-5 py-4 border-t border-[#F3EEE2] bg-[#FBF9F6]/50">
         <div className="flex items-center justify-between mb-2 flex-wrap gap-2">
           <div className="text-[12px] font-bold text-zinc-600">📩 Alert History — Gemini setups, localStorage 24h (survives refresh)</div>
