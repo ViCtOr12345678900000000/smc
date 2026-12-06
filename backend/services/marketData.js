@@ -145,9 +145,13 @@ async function getBinanceCandles(symbol, tf, outputsize) {
 }
 
 // ---- MAIN ----
-export async function getCandles(symbol, tf = '30m', outputsize = 100) {
+export async function getCandles(symbol, tf = '30m', outputsize = 1000) {
+  // v4.7 INTEGRATED: was outputsize = 100. Any caller that forgot to pass a count (like /api/candles route) got 100 = 2 days on 30m.
+  // Now default is 1000 = ~20 days on 30m. Explicit callers (signalEngine: 1000/800/500/300/120) still override this.
   symbol = cleanSymbol(symbol);
-  const key = `${symbol}-${normalizeTf(tf)}-${outputsize}`;
+  // Clamp: OANDA max 5000, Binance max 1000. If caller asks 2000 for BTC, Binance will give 1000, OANDA path not used.
+  const wanted = Math.max(1, Math.min(Number(outputsize) || 1000, 5000));
+  const key = `${symbol}-${normalizeTf(tf)}-${wanted}`;
   const cached = cache.get(key);
   if (cached && Date.now() - cached.time < CACHE_TTL) return cached.data;
   if (inflight.has(key)) return inflight.get(key);
@@ -155,11 +159,11 @@ export async function getCandles(symbol, tf = '30m', outputsize = 100) {
     try {
       // 1. OANDA for Forex/Gold
       if (OANDA_MAP[symbol]) {
-        const oanda = await getOandaCandles(symbol, tf, outputsize).catch((e) => { console.log(`OANDA ${symbol} ${tf} failed:`, e.response?.data?.errorMessage || e.message); return null; });
+        const oanda = await getOandaCandles(symbol, tf, wanted).catch((e) => { console.log(`OANDA ${symbol} ${tf} failed:`, e.response?.data?.errorMessage || e.message); return null; });
         if (oanda?.length) { cache.set(key, { time: Date.now(), data: oanda }); lastGood.set(key, oanda); return oanda; }
       }
       // 2. Binance for Crypto
-      const binance = await getBinanceCandles(symbol, tf, outputsize).catch(() => null);
+      const binance = await getBinanceCandles(symbol, tf, wanted).catch(() => null);
       if (binance?.length) { cache.set(key, { time: Date.now(), data: binance }); lastGood.set(key, binance); return binance; }
       // 3. NO YAHOO — return last-good so chart never goes blank
       // UPGRADED: last-good is now stamped — callers can tell it's stale if they check _stale.
@@ -179,12 +183,15 @@ export async function getCandles(symbol, tf = '30m', outputsize = 100) {
 
 export async function getMTFCandles(symbol) {
   symbol = cleanSymbol(symbol);
-  const [m30, h1, h4] = await Promise.all([getCandles(symbol, '30m', 100), getCandles(symbol, '1h', 100), getCandles(symbol, '4h', 100)]);
+  // v4.7 INTEGRATED: was 100 / 100 / 100. That's the wall — 100 x 30m = 2 days.
+  // Now matches signalEngine: 30m 1000 (~20 days), 1H 800 (~33 days), 4H 500 (~83 days).
+  const [m30, h1, h4] = await Promise.all([getCandles(symbol, '30m', 1000), getCandles(symbol, '1h', 800), getCandles(symbol, '4h', 500)]);
   return { '30m': m30, '1H': h1, '4H': h4, '1h': h1, '4h': h4 };
 }
 export async function getHTFSRCandles(symbol) {
   symbol = cleanSymbol(symbol);
-  const [daily, weekly] = await Promise.all([getCandles(symbol, '1D', 200), getCandles(symbol, '1W', 100)]);
+  // v4.7 INTEGRATED: was 200 / 100. Now 300 / 120 — 1D 300 = ~10 months, 1W 120 = ~2.3 years.
+  const [daily, weekly] = await Promise.all([getCandles(symbol, '1D', 300), getCandles(symbol, '1W', 120)]);
   return { '1D': daily, '1W': weekly };
 }
 export async function getPreviousLevels(symbol) {
