@@ -1,4 +1,8 @@
-// HYBRID v4.6: Engine proposes, Gemini disposes. Gemini = TRADER.
+// HYBRID v4.7: Engine proposes, Gemini disposes. Gemini = TRADER.
+// v4.7: FIXED DOUBLE-PENALTY + COUNTER-TREND ALLOWED
+// - enforceStructuralGate NO LONGER does score -= 6/4/3. Gemini already scored it. Gate only decides CONFIRMED vs TESTING.
+// - HTF conflict is NOT a hard block. Counter-trend reversal is valid if score >= 17 + displacement confirmed OR sweep + reversal.
+// - Prompt hard rules 1/2/3 no longer cap to max 10. That was killing every 15-16.
 // v4.6: GENERALISED TF RULE — Entry TF is ALWAYS higher, confirmation TF is ALWAYS one step below it.
 // Never 5M / 15M for confirmation. Was hardcoded "LTF = 30M when entry is 1H" which broke for 4H / 1D entries.
 // Now: 1W->1D, 1D->4H, 4H->1H, 1H->30M. Entry TF below 1H is not a setup TF (next step would be 15M/5M).
@@ -139,19 +143,19 @@ export function enforceStructuralGate(parsed, opts = {}) {
   const live = Number(livePrice);
   const pa = priceAction || parsed.priceAction || null;
   const htfDir = htfDirectionFromStructured(parsed, { htfBias });
-  if ((side === 'BUY' && htfDir === 'BEARISH') || (side === 'SELL' && htfDir === 'BULLISH')) {
-    failures.push(`HTF CONFLICT: ${side} fights 4H ${htfDir} trend`);
-    score -= 6;
+
+  // v4.7: HTF CONFLICT IS NOT A HARD BLOCK — counter-trend reversals are valid, just harder.
+  const htfConflict = (side === 'BUY' && htfDir === 'BEARISH') || (side === 'SELL' && htfDir === 'BULLISH');
+  if (htfConflict) {
+    failures.push(`HTF CONFLICT: ${side} fights 4H ${htfDir} trend — counter-trend, needs 17+ + displacement/sweep`);
   }
   if (pa?.structure?.direction) {
     const paDir = String(pa.structure.direction).toLowerCase();
     if (side === 'BUY' && paDir.includes('bear')) {
       failures.push(`PA STRUCTURE CONFLICT: PA structure is ${pa.structure.type} ${pa.structure.direction} (${pa.structure.trend}) — fights BUY`);
-      score -= 4;
     }
     if (side === 'SELL' && paDir.includes('bull')) {
       failures.push(`PA STRUCTURE CONFLICT: PA structure is ${pa.structure.type} ${pa.structure.direction} (${pa.structure.trend}) — fights SELL`);
-      score -= 4;
     }
   }
   const az = parsed.activeZone || (parsed.reactionZones || [])[0];
@@ -159,17 +163,14 @@ export function enforceStructuralGate(parsed, opts = {}) {
   const azStrength = String(az?.strength || '').toUpperCase();
   if (az && (azStrength === 'WEAK' || azTouches <= 1)) {
     failures.push(`WEAK ZONE: activeZone ${azTouches}x / ${azStrength || 'WEAK'} — 1 touch is not structure`);
-    score -= 4;
   }
   if (az && Number.isFinite(entry) && Number.isFinite(sl) && Number.isFinite(Number(az.low)) && Number.isFinite(Number(az.high))) {
     const buf = Math.abs(Number(az.high) - Number(az.low)) * 0.1;
     if (side === 'BUY' && sl > (Number(az.low) - buf)) {
       failures.push(`SL NOT STRUCTURAL: BUY SL ${sl} is not below zone low ${az.low} + buffer — SL is inside noise, will be swept`);
-      score -= 6;
     }
     if (side === 'SELL' && sl < (Number(az.high) + buf)) {
       failures.push(`SL NOT STRUCTURAL: SELL SL ${sl} is not above zone high ${az.high} + buffer — SL is inside noise, will be swept`);
-      score -= 6;
     }
   }
   if (Number.isFinite(live) && Number.isFinite(sl) && Number.isFinite(entry)) {
@@ -177,38 +178,41 @@ export function enforceStructuralGate(parsed, opts = {}) {
     const entryDistPct = Math.abs(live - entry) / live;
     if (slDistPct < 0.003) {
       failures.push(`SL ALREADY AT PRICE: live ${live} is ${(slDistPct*100).toFixed(2)}% from SL ${sl} — trade already invalidated`);
-      score -= 6;
     }
     const orderType = parsed.orderType || getOrderType(side, entry, live);
     const softMax = maxEntryDistFor(orderType, symbol);
     const hardMax = hardMaxEntryDistFor(symbol);
     if (entryDistPct > hardMax) {
       failures.push(`ENTRY HALLUCINATED: ${orderType} entry ${entry} is ${(entryDistPct*100).toFixed(2)}% from live ${live} — stale / fake level`);
-      score -= 6;
     } else if (entryDistPct > softMax) {
       failures.push(`ENTRY FAR: ${orderType} entry ${entry} is ${(entryDistPct*100).toFixed(2)}% from live ${live} — max for ${orderType} is ${(softMax*100).toFixed(1)}% — wait, do not chase`);
-      score -= 4;
     }
     parsed.orderType = orderType;
   }
   if (pa && parsed.validatedStatus === 'CONFIRMED') {
     if (pa.displacement && pa.displacement.isDisplacement === false) {
       failures.push(`NO DISPLACEMENT: PA shows no real impulse (${pa.displacement.reason}) — CONFIRMED needs displacement or sweep+reversal`);
-      score -= 3;
     } else if (pa.displacement && pa.displacement.isDisplacement && !pa.displacement.confirmed) {
       failures.push(`FAKE DISPLACEMENT: impulse without volume confirmation (${pa.displacement.reason})`);
-      score -= 3;
     }
     if (pa.sweepReversal && pa.liquidity?.isSweep && !pa.sweepReversal.isReversal) {
       failures.push(`SWEEP WITHOUT REVERSAL: liquidity swept but no engulfing/rejection yet — wait for reversal candle`);
-      score -= 3;
     }
   }
   const againstText = String(parsed.reasoningAgainst || parsed.aiExplanation || '').toLowerCase();
   if (/tp.*(block|resist|supply|htf sr|opposing)|htf.*block.*tp/i.test(againstText)) {
     failures.push('TP BLOCKED: TP1 is into opposing HTF zone / SR');
-    score -= 4;
   }
+  // v4.7: NO score -= here. Gemini already scored it. Gate only decides CONFIRMED vs TESTING.
+  // One soft cap so a trade with failures can't stay EXCEPTIONAL, but it can still be STRONG.
+  if (failures.length) score = Math.min(score, 14);
+  // Except: counter-trend with strong evidence is allowed to keep its high score
+  const onlyHtfConflict = failures.length === 1 && htfConflict;
+  if (onlyHtfConflict && score >= 17) score = Number(parsed.score20 ?? 0);
+  // Also: if HTF conflict + PA structure conflict are the ONLY failures and they are the same HTF story, treat as counter-trend too
+  const onlyHtfAndPa = failures.length === 2 && htfConflict && failures.some(f => f.startsWith('PA STRUCTURE CONFLICT'));
+  if (onlyHtfAndPa && Number(parsed.score20 ?? 0) >= 17) score = Number(parsed.score20 ?? 0);
+
   score = Math.max(0, Math.min(20, Math.round(score)));
   let prob = 35;
   if (score >= 19) prob = 74;
@@ -220,8 +224,23 @@ export function enforceStructuralGate(parsed, opts = {}) {
   else if (score >= 8) prob = 42;
   else prob = 35;
   if (failures.length) prob = Math.min(prob, 45);
+  // Counter-trend confirmed trades keep higher prob if they passed the 17+ bar
+  if ((onlyHtfConflict || onlyHtfAndPa) && score >= 17 && parsed.validatedStatus === 'CONFIRMED') prob = Math.max(prob, 58);
+
   let status = parsed.validatedStatus;
-  if (status === 'CONFIRMED' && failures.length > 0) status = 'TESTING';
+  if (status === 'CONFIRMED') {
+    if (onlyHtfConflict || onlyHtfAndPa) {
+      const hasStrongEvidence = (pa?.displacement?.isDisplacement && pa?.displacement?.confirmed) ||
+                                (pa?.sweepReversal?.isReversal && pa?.liquidity?.isSweep);
+      if (score < 17 || !hasStrongEvidence) {
+        status = 'TESTING';
+        failures.push('COUNTER-TREND NEEDS 17+ + displacement/sweep reversal — not enough evidence');
+      }
+      // else: keep CONFIRMED. HTF conflict alone does NOT kill it.
+    } else if (failures.length > 0) {
+      status = 'TESTING';
+    }
+  }
   if (status === 'CONFIRMED' && prob < 50) status = 'TESTING';
   return { score20: score, validatedStatus: status, structuralFailures: failures, probability: prob, originalScore20: Number(parsed.score20 ?? 0), orderType: parsed.orderType };
 }
@@ -885,7 +904,6 @@ export async function interpretWithGemini(engineResult, opts = {}) {
   const prior = opts.priorConfirmed || null;
   const purpose = opts.geminiKeyPurpose || opts.geminiPurpose || 'signals';
   const geminiKey = opts.geminiKey || keyFor(purpose);
-  // v4.6: TF rule is computed, not hardcoded. Entry TF comes from the caller, confirmation TF is one step below it.
   const entryTf = String(engineResult.entryTf || engineResult.tf || '1H').toUpperCase();
   const confirmTf = confirmationTfFor(entryTf);
   try {
@@ -966,18 +984,18 @@ Rules:
 - paSweepReversal: If paSweep.isSweep=true AND sweepReversal.isReversal=true (sweep + engulfing/rejection), liquidity = 2, candleConfirmation = 2. If sweep without reversal, liquidity = 1, candleConfirmation = 0, status = TESTING — wait for reversal candle. If no sweep, liquidity comes from zone touches only.
 - paEngulfing / paRejection: candleConfirmation: 2 = engulfing (bigger body than prev) OR rejection (wick >55% of range) IN direction of trade, at the zone. 1 = weak wick / small engulfing. 0 = no confirmation candle. Do NOT count a doji as rejection.
 - paSession: Asia / Off-hours = max 1 for ltfConfirmation. London / London+NY / NY = up to 2. Do NOT CONFIRM an Asia chop trade on PA alone.
-- *** STRUCTURAL SOUNDNESS — HARD RULES. VIOLATION = NEVER CONFIRMED, MUST BE TESTING: ***
-- 1) SL MUST BE BEYOND STRUCTURE: For BUY, SL must be BELOW activeZone.low + buffer (10% of zone height). For SELL, SL must be ABOVE activeZone.high + buffer. If SL is inside the zone or inside noise, score = max 10, status = TESTING.
-- 2) HTF ALIGNMENT: If 4H trend is Bearish, you CANNOT CONFIRM a BUY. If 4H trend is Bullish, you CANNOT CONFIRM a SELL. If HTF conflicts, score = max 10, status = TESTING. Put the conflict in reasoningAgainst.
-- 3) WEAK ZONE: If activeZone touches <=1 OR strength = WEAK, score = max 10, status = TESTING. 1 touch is not structure.
+- *** STRUCTURAL SOUNDNESS — HARD RULES. v4.7: NO DOUBLE-PENALTY. Score honestly, gate decides status. ***
+- 1) SL MUST BE BEYOND STRUCTURE: For BUY, SL must be BELOW activeZone.low + buffer (10% of zone height). For SELL, SL must be ABOVE activeZone.high + buffer. If SL is inside the zone or inside noise, status = TESTING. Keep your score honest — do NOT cap to 10, the gate will handle it.
+- 2) HTF ALIGNMENT — COUNTER-TREND ALLOWED: If 4H trend fights your side, this is a COUNTER-TREND trade. You CAN confirm it, but ONLY if score >= 17 AND you have displacement confirmed OR sweep + reversal. If score < 17 or no displacement/sweep, status = TESTING. Put the conflict in reasoningAgainst, do not hide it. Do NOT cap to 10.
+- 3) WEAK ZONE: If activeZone touches <=1 OR strength = WEAK, status = TESTING. 1 touch is not structure. Keep your score honest — do NOT cap to 10, the gate will handle it.
 - 4) SL ALREADY AT PRICE: If live price is within 0.3% of SL, trade is already invalidated. Status = TESTING / INVALIDATED, never CONFIRMED.
 - 5) ENTRY FAR — SPLIT BY ORDER TYPE: Compute orderType from numbers: BUY+entry>live=BUY STOP, BUY+entry<live=BUY LIMIT, SELL+entry<live=SELL STOP, SELL+entry>live=SELL LIMIT. LIMIT max: 1.5% crypto / 0.8% forex. STOP max: 3% crypto / 1.5% forex. HARD KILL: 5% crypto / 2% forex = INVALIDATED for any type. Do not chase a LIMIT that is too far.
-- 6) SCORE MUST MATCH PROBABILITY: If you list strong evidence AGAINST (HTF bearish, weak zone, TP blocked), you MUST score <=12. You CANNOT print 16/20 + "HTF bearish" in the same reply. Score and reasoningAgainst must agree.
+- 6) SCORE MUST MATCH REASONING: If you list strong evidence AGAINST (weak zone, TP blocked, SL inside zone), you MUST score <=12, EXCEPT HTF conflict alone — a counter-trend trade with displacement/sweep CAN score 17-18 even with HTF bearish in reasoningAgainst. You CANNOT print 16/20 + "weak zone" or "TP blocked" in the same reply. Score and reasoningAgainst must agree.
 - 7) SCORE BREAKDOWN MUST SUM TO score20: score20 = sum of all 10 breakdown fields. If breakdown sums to 13, score20 = 13, not 16. Check your math before returning.
 - Return max 8 reactionZones, HIGH/MEDIUM only, sorted by touches + distance. Zones within 2% of live price (5% BTC/ETH).
 - activeZone = zone price is in / nearest to. If nowhere near any zone, activeZone = null and CANNOT be CONFIRMED (reversal/retest).
 - If NO zone is TESTING / REACTION DETECTED / CONFIRMED, validatedStatus must be WAITING / TESTING, never CONFIRMED.
-- If ANY hard rule fails -> TESTING / WAITING / INVALIDATED, NEVER CONFIRMED. Do NOT double-count: BOS + displacement + FVG from SAME move = ONE event.
+- If ANY hard rule fails (except HTF conflict alone which has its own 17+ rule above) -> TESTING / WAITING / INVALIDATED, NEVER CONFIRMED. Do NOT double-count: BOS + displacement + FVG from SAME move = ONE event.
 - If entryModel is null or entry/sl/tp1 is null -> CANNOT be CONFIRMED.
 - RR = |tp1-entry| / |entry-sl|. SL must be BEYOND full zone + buffer. TP1 must be BEFORE opposing zone.
 - If PRIOR_CONFIRMED exists: judge it first (STILL VALID / INVALIDATED / EXPIRED).
@@ -1087,8 +1105,7 @@ Rules:
       reactionZones: enrichedZones, activeZone: enrichedActiveZone,
       signalType: parsed.signalType || null, alertType: parsed.alertType || 'NO ALERT', alertReason: parsed.alertReason || '',
       geminiMTF: parsed.geminiMTF || null, geminiSMC: parsed.geminiSMC || null, geminiSR: enrichedSR,
-      source: 'gemini-trader-hybrid-v4', _usedModel: usedModel,
-      // v4.6: caller (signalEngine / logs) can see which TF pair was used for this decision.
+      source: 'gemini-trader-hybrid-v4.7', _usedModel: usedModel,
       entryTf, confirmTf,
     };
   } catch (e) {
