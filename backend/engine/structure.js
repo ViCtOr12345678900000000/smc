@@ -1,4 +1,4 @@
-﻿// engine/structure.js
+// engine/structure.js
 
 export function findSwings(candles, lookback = 5) {
   if (!Array.isArray(candles) || candles.length < lookback * 2 + 1) return { highs: [], lows: [] };
@@ -8,9 +8,10 @@ export function findSwings(candles, lookback = 5) {
     const c = candles[i];
     let isHigh = true, isLow = true;
     for (let j = 1; j <= lookback; j++) {
-      // FIXED: was > / < only — equal highs never counted. Now >= / <= so flat tops still form a swing.
-      if (candles[i - j].high >= c.high || candles[i + j].high >= c.high) isHigh = false;
-      if (candles[i - j].low <= c.low || candles[i + j].low <= c.low) isLow = false;
+      // INTEGRATED FIX: was >= / <= — equal high disqualified the swing, so flat / double tops never counted.
+      // Now only STRICTLY higher / lower disqualifies. Equal = flat top, still a swing.
+      if (candles[i - j].high > c.high || candles[i + j].high > c.high) isHigh = false;
+      if (candles[i - j].low < c.low || candles[i + j].low < c.low) isLow = false;
       if (!isHigh && !isLow) break;
     }
     if (isHigh) highs.push({ index: i, price: c.high, time: c.time });
@@ -31,13 +32,13 @@ export function detectBOS_CHOCH(candles) {
   const lastLow = lows[lows.length - 1];
   const prevLow = lows[lows.length - 2];
 
-  // FIXED: was only last candle. Now: did ANY candle in the last 5 close through the swing?
-  // A BOS 3 candles ago that held is still a BOS. A wick through is not.
+  // INTEGRATED FIX: was last5.some(close > lastHigh) — could fire on a break that happened BEFORE lastHigh formed.
+  // Now break must be AFTER the swing, and only in the last 5 candles.
   const last5 = candles.slice(-5);
-  const brokeAboveHigh = last5.some(c => c.close > lastHigh.price);
-  const brokeBelowLow = last5.some(c => c.close < lastLow.price);
+  const last5StartIdx = candles.length - 5;
+  const brokeAboveHigh = last5.some((c, k) => last5StartIdx + k > lastHigh.index && c.close > lastHigh.price);
+  const brokeBelowLow = last5.some((c, k) => last5StartIdx + k > lastLow.index && c.close < lastLow.price);
 
-  // Trend before the break = direction of the last 2 swings. BOS = break WITH trend, CHoCH = break AGAINST trend.
   const wasBullishTrend = lastHigh.price > prevHigh.price && lastLow.price > prevLow.price;
   const wasBearishTrend = lastHigh.price < prevHigh.price && lastLow.price < prevLow.price;
 
@@ -52,10 +53,8 @@ export function detectBOS_CHOCH(candles) {
   return none;
 }
 
-// NEW: Breakout + Retest — break level, then come back and hold it
 export function detectBreakoutRetest(candles, lookback = 20, atr = null) {
   if (!candles || candles.length < lookback + 5) return { isRetest: false, type: null, level: null };
-  // FIXED: was fixed 0.1% tolerance. Now ATR-based — works on XAUUSD and EURUSD.
   const tol = atr ? atr * 0.3 : 0;
   const base = candles.slice(-lookback, -5);
   const levelHigh = Math.max(...base.map(c => c.high));
@@ -63,12 +62,10 @@ export function detectBreakoutRetest(candles, lookback = 20, atr = null) {
   const last5 = candles.slice(-5);
   const last = candles[candles.length - 1];
 
-  // Bullish: broke above, then retested (wick into level, close held above)
   const brokeUp = last5.some(c => c.close > levelHigh);
   const retestedUp = last.low <= levelHigh + tol && last.close > levelHigh - tol && last.close > last.open;
   if (brokeUp && retestedUp) return { isRetest: true, type: 'Bullish Breakout Retest', level: levelHigh, direction: 'Bullish' };
 
-  // Bearish: broke below, retested and rejected
   const brokeDown = last5.some(c => c.close < levelLow);
   const retestedDown = last.high >= levelLow - tol && last.close < levelLow + tol && last.close < last.open;
   if (brokeDown && retestedDown) return { isRetest: true, type: 'Bearish Breakout Retest', level: levelLow, direction: 'Bearish' };
@@ -76,11 +73,9 @@ export function detectBreakoutRetest(candles, lookback = 20, atr = null) {
   return { isRetest: false, type: null, level: null };
 }
 
-// NEW: EMA alignment — confluence only
 export function getEMAAlignment(candles) {
   if (!candles || candles.length < 50) return { emaAligned: false, ema20: null, ema50: null, direction: null };
   const calcEMA = (period) => {
-    // FIXED: was seeded from candles[0] over full history = EMA500. Now seeded from SMA(period) then EMA over last 200.
     const seedSlice = candles.slice(0, period);
     let e = seedSlice.reduce((s, c) => s + c.close, 0) / period;
     const k = 2 / (period + 1);
@@ -95,19 +90,22 @@ export function getEMAAlignment(candles) {
   return { emaAligned: false, ema20, ema50, direction: null };
 }
 
-// NEW: Session — London 7-10 UTC, NY 12-15 UTC are high liquidity. Confluence only.
+// INTEGRATED FIX: was London 7-11 / NY 12-16 / Asia 0-7 — a 3rd session map.
+// Now matches priceAction.js + App.jsx: Overlap 12-16, London 7-16, NY 12-21, Tokyo 0-9, Sydney 22-7.
 export function getSession() {
-  const h = new Date().getUTCHours();
-  if (h >= 7 && h < 11) return { name: 'London', sessionAligned: true, isKillzone: true };
-  if (h >= 12 && h < 16) return { name: 'New York', sessionAligned: true, isKillzone: true };
-  if (h >= 0 && h < 7) return { name: 'Asia', sessionAligned: false, isKillzone: false };
+  const d = new Date();
+  const h = d.getUTCHours() + d.getUTCMinutes() / 60;
+  const inRange = (s, e) => s < e ? (h >= s && h < e) : (h >= s || h < e);
+  if (inRange(12, 16)) return { name: 'London+NY Overlap', sessionAligned: true, isKillzone: true };
+  if (inRange(7, 16)) return { name: 'London', sessionAligned: true, isKillzone: true };
+  if (inRange(12, 21)) return { name: 'New York', sessionAligned: true, isKillzone: true };
+  if (inRange(0, 9)) return { name: 'Tokyo', sessionAligned: false, isKillzone: false };
+  if (inRange(22, 7)) return { name: 'Sydney', sessionAligned: false, isKillzone: false };
   return { name: 'Off-hours', sessionAligned: false, isKillzone: false };
 }
 
 export function getTrend(candles) {
   if (!Array.isArray(candles) || candles.length < 50) return "Neutral";
-  // FIXED: was SMA20 vs SMA50 on closes only — chop with a drift counted as trend.
-  // Now: swing trend first, SMA as tiebreaker.
   const { highs, lows } = findSwings(candles.slice(-60), 5);
   if (highs.length >= 2 && lows.length >= 2) {
     const hh = highs[highs.length - 1].price > highs[highs.length - 2].price;
