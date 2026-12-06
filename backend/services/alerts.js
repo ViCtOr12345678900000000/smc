@@ -1,28 +1,24 @@
 import { getSettings } from './settings.js';
-import { sendTelegram, formatWsAlert } from './telegram.js';
+import { sendTelegram, formatWsAlert, getOrderType, maxEntryDistFor, hardMaxEntryDistFor } from './telegram.js';
 import { saveAlert } from './persist.js';
 
-const lastStatus = new Map(); // symbol -> { status, entry, sl, at }
-const lastAlertAt = new Map(); // `${symbol}-${status}-${entry}-${sl}` -> timestamp
+const lastStatus = new Map();
+const lastAlertAt = new Map();
 const ALERT_COOLDOWN_MS = 15 * 60 * 1000;
 
 export function normalizeSymbol(s) {
   const v = String(s || '').toUpperCase().replace(/[^A-Z]/g, '');
   if (v === 'GOLD' || v === 'XAU' || v === 'XAUUSDM') return 'XAUUSD';
-  if (v.endsWith('M')) return v.slice(0, -1);
+  // UPGRADED: was `if (v.endsWith('M'))` with no length check — would strip M from any 1-2 char symbol.
+  if (v.endsWith('M') && v.length > 3) return v.slice(0, -1);
   return v || String(s || '').toUpperCase();
 }
-function maxDistance(symbol) {
-  if (symbol === 'XAUUSD') return 15;
-  if (symbol === 'XAGUSD') return 0.5;
-  if (symbol === 'BTCUSD') return 800;
-  if (symbol === 'ETHUSD') return 80;
-  if (symbol === 'USDJPY') return 0.5;
-  return 0.002;
-}
+// UPGRADED: maxDistance() was unused + flat. Removed — distance is now order-type aware via telegram.js helpers.
 function alertKeyFor(sym, status, entry, sl) {
   return `${sym}-${String(status || '').toUpperCase()}-${entry ?? ''}-${sl ?? ''}`;
 }
+// UPGRADED: was flat 0.003/0.005 for entry distance. Now order-type aware, same as telegram.js calcProbability,
+// so alerts.js and telegram.js can no longer disagree on whether a BUY STOP is "too far".
 export function calcProbability(r) {
   const score = r.score20 ?? r.score?.total ?? 0;
   let p = 0;
@@ -43,9 +39,10 @@ export function calcProbability(r) {
   if (/engulfing|displacement|rejection/i.test(pa)) p += 1;
   if (r.entry && live) {
     const distPct = Math.abs(Number(live) - Number(r.entry)) / Number(live);
-    const maxDist = r.symbol === 'XAUUSD' ? 0.003 : 0.005;
+    const orderType = r.orderType || getOrderType(r.side || r.direction, r.entry, live);
+    const maxDist = maxEntryDistFor(orderType, r.symbol);
     if (distPct > maxDist) p -= 8;
-    if (distPct > 0.01) p -= 7;
+    if (distPct > hardMaxEntryDistFor(r.symbol)) p -= 7;
   }
   if (r.brokerPrice && live) {
     const gapPct = Math.abs(Number(r.brokerPrice) - Number(live)) / Number(live);
@@ -71,23 +68,24 @@ export function buildEntryZone(r) {
 // opts: { closedCandleClose, candleClosed, priceSource }
 // - If candleClosed=false (live tick), a touch beyond SL returns { valid:true, pending:true }
 // - If candleClosed=true and closedCandleClose beyond SL, returns { valid:false }
-// Pass closed candle from 1H candles: candles[candles.length-2].close (last closed), not live tick.
+// Pass closed candle from candles: lastClosedCandle(h1).close — NOT h1[-2] and NOT live tick.
 export function stillValidCheck(r, live, opts = {}) {
   if (!r?.entry || !live) return { valid: false, reason: 'No entry/live price' };
   const distPct = Math.abs(Number(live) - Number(r.entry)) / Number(live);
-  const maxDist = normalizeSymbol(r.symbol) === 'XAUUSD' ? 0.003 : 0.005;
-  if (distPct > maxDist) return { valid: false, reason: `Price left entry zone — ${(distPct * 100).toFixed(2)}% from entry ${r.entry}, now ${live}` };
+  // UPGRADED: was flat 0.003 XAU / 0.005 others. Now order-type aware — a 1.3% BUY STOP is normal, a 1.3% BUY LIMIT is far.
+  // Uses telegram.js maxEntryDistFor so alerts.js + telegram.js + signalEngine + gemini all agree.
+  const orderType = r.orderType || getOrderType(r.side || r.direction, r.entry, live);
+  const maxDist = maxEntryDistFor(orderType, r.symbol);
+  if (distPct > maxDist) return { valid: false, reason: `Price left entry zone — ${(distPct * 100).toFixed(2)}% from entry ${r.entry}, now ${live} (max for ${orderType} ${(maxDist * 100).toFixed(1)}%)` };
   const zone = buildEntryZone(r);
   if (zone && (live < zone.low || live > zone.high)) return { valid: false, reason: `Price outside entry zone ${zone.low}-${zone.high}, now ${live}` };
   if (r.sl != null) {
     const side = String(r.side || r.direction || '').toLowerCase();
     const sl = Number(r.sl);
-    // SL buffer: 0.1% — spread / PAXG-vs-OANDA noise must not kill a trade
     const buf = Math.abs(sl) * 0.001;
     const beyondSL = side.includes('sell') || side.includes('bear') ? live > sl + buf : side.includes('buy') || side.includes('bull') ? live < sl - buf : false;
     if (beyondSL) {
       if (!opts.candleClosed) {
-        // Tick touched SL but candle hasn't closed beyond it — wick, not invalidation
         return { valid: true, pending: true, reason: `Tick touched SL ${sl} (live ${live}) — waiting for candle close to confirm invalidation` };
       }
       const close = Number(opts.closedCandleClose ?? live);
@@ -110,7 +108,8 @@ export async function checkAndAlert(engineResult, force = false, opts = {}) {
   engineResult.side = engineResult.side || (String(engineResult.direction || '').toLowerCase().includes('bear') || String(engineResult.direction || '').toLowerCase().includes('sell') ? 'SELL' : String(engineResult.direction || '').toLowerCase().includes('bull') || String(engineResult.direction || '').toLowerCase().includes('buy') ? 'BUY' : null);
   if (engineResult.side) engineResult.direction = engineResult.side;
 
-  const currEarly = String(engineResult.status || engineResult.validatedStatus || '').toUpperCase();
+  // UPGRADED: was engineResult.status only — server.js uses validatedStatus. Now validatedStatus wins.
+  const currEarly = String(engineResult.validatedStatus || engineResult.status || '').toUpperCase();
   if (!force && (currEarly === 'TESTING' || currEarly === 'WAITING')) {
     console.log(`🔕 Alert blocked ${engineResult.symbol}: ${currEarly} — engine proposal, waiting for Gemini CONFIRMED`);
     return null;
@@ -121,7 +120,6 @@ export async function checkAndAlert(engineResult, force = false, opts = {}) {
       return null;
     }
   }
-  // Half-signal CONFIRMED — never alert, never Telegram
   if (currEarly === 'CONFIRMED' && (engineResult.entry == null || engineResult.sl == null || engineResult.tp1 == null)) {
     console.log(`🚫 Alert blocked ${engineResult.symbol}: CONFIRMED but entry/sl/tp1 missing — half-signal`);
     return null;
@@ -135,18 +133,17 @@ export async function checkAndAlert(engineResult, force = false, opts = {}) {
   const livePriceEarly = engineResult.livePrice ?? engineResult.currentPrice ?? engineResult.price;
   if (!force && livePriceEarly && engineResult.entry != null) {
     const distPct = Math.abs(Number(engineResult.entry) - Number(livePriceEarly)) / Number(livePriceEarly);
-    const maxPct = ['BTCUSD', 'ETHUSD'].includes(engineResult.symbol) ? 0.05 : 0.02;
+    const maxPct = hardMaxEntryDistFor(engineResult.symbol);
     if (distPct > maxPct) {
       console.log(`🚫 Alert blocked ${engineResult.symbol}: hallucinated entry ${engineResult.entry} ${(distPct * 100).toFixed(2)}% from live ${livePriceEarly}`);
       return null;
     }
   }
   if (!force && engineResult._staleConfirmed && engineResult.entry) {
-    // Stale CONFIRMED: use CLOSED candle, not live tick, for invalidation
     const chk = stillValidCheck(engineResult, livePriceEarly, { closedCandleClose: opts.closedCandleClose, candleClosed: opts.candleClosed ?? false });
     if (chk.pending) {
       console.log(`⏳ Alert pending ${engineResult.symbol}: ${chk.reason}`);
-      return null; // don't expire on a wick
+      return null;
     }
     if (!chk.valid) {
       console.log(`🚫 Alert blocked ${engineResult.symbol}: prior CONFIRMED expired — ${chk.reason}`);
@@ -156,9 +153,9 @@ export async function checkAndAlert(engineResult, force = false, opts = {}) {
     }
   }
 
-  // Dedupe: status + entry + sl, not just status. New entry = new setup.
   const prev = lastStatus.get(engineResult.symbol);
-  const curr = engineResult.status;
+  // UPGRADED: curr now uses validatedStatus first, matching server.js + telegram.js.
+  const curr = engineResult.validatedStatus || engineResult.status;
   const key = alertKeyFor(engineResult.symbol, curr, engineResult.entry, engineResult.sl);
   if (!force && prev && prev.status === curr && Number(prev.entry ?? -1) === Number(engineResult.entry ?? -1) && Number(prev.sl ?? -1) === Number(engineResult.sl ?? -1)) return null;
   if (!force && prev && prev.status === curr) {
@@ -203,7 +200,6 @@ export async function checkAndAlert(engineResult, force = false, opts = {}) {
     probability, direction: engineResult.direction, side: engineResult.side, time: Date.now(),
   };
 
-  // Telegram is OFF by default here. server.js handleStatusChange is the sole sender.
   let telegramOk = false; let telegramError = null;
   if (opts.allowTelegram) {
     const msg = formatWsAlert(alert);
