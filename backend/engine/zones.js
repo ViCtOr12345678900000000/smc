@@ -1,13 +1,9 @@
-// engine/zones.js
 import { isBullish, isBearish, body, range } from './utils.js';
 
-// FIXED: mitigation = CLOSE through the zone (or 50%+ body through), not a wick touch.
-// Wick touch = test, not mitigation.
 function isMitigatedOB(ob, candlesAfter) {
   for (const x of candlesAfter) {
     if (ob.type === 'Bullish OB' && x.close < ob.low) return true;
     if (ob.type === 'Bearish OB' && x.close > ob.high) return true;
-    // 50%+ body through = also mitigated, even if close is still inside
     const mid = (ob.high + ob.low) / 2;
     if (ob.type === 'Bullish OB' && x.close < mid && body(x) > range(ob) * 0.5) return true;
     if (ob.type === 'Bearish OB' && x.close > mid && body(x) > range(ob) * 0.5) return true;
@@ -23,29 +19,68 @@ function isMitigatedFVG(fvg, candlesAfter) {
   return false;
 }
 
-export function findOrderBlocks(candles, structureEvent) {
-  if (!structureEvent || !structureEvent.valid || !Array.isArray(candles) || candles.length < 5) return [];
+// INTEGRATED FIX: was findOrderBlocks(candles, structureEvent) — required { valid, direction }.
+// Callers pass 3 shapes: { valid, direction }, 'Bullish' string, or nothing. All 3 returned [] before except the first.
+// Now normalises all 3. No direction = search BOTH directions, caller filters.
+function normaliseDirection(structureEvent) {
+  if (!structureEvent) return null;
+  if (typeof structureEvent === 'string') {
+    const s = structureEvent.toLowerCase();
+    if (s.includes('bull') || s.includes('buy') || s.includes('long')) return 'Bullish';
+    if (s.includes('bear') || s.includes('sell') || s.includes('short')) return 'Bearish';
+    return null;
+  }
+  if (typeof structureEvent === 'object') {
+    // If caller passed { valid: false }, respect it — no OBs from invalid structure.
+    if (structureEvent.valid === false) return 'INVALID';
+    const d = structureEvent.direction || structureEvent.dir || structureEvent.bias || '';
+    const s = String(d).toLowerCase();
+    if (s.includes('bull') || s.includes('buy') || s.includes('long')) return 'Bullish';
+    if (s.includes('bear') || s.includes('sell') || s.includes('short')) return 'Bearish';
+    return null;
+  }
+  return null;
+}
+
+export function findOrderBlocks(candles, structureEvent, opts = {}) {
+  if (!Array.isArray(candles) || candles.length < 5) return [];
+  const dir = normaliseDirection(structureEvent);
+  if (dir === 'INVALID') return [];
+  // dir === null = no direction given → search both, caller picks by structure. Never return [] on a valid chart.
+  const wantBullish = dir === null || dir === 'Bullish';
+  const wantBearish = dir === null || dir === 'Bearish';
   const obs = [];
-  const isBullishSetup = structureEvent.direction === 'Bullish';
-  // FIXED: was break after 1st OB. Now collect up to 3, newest first, so caller can pick nearest/strongest.
   for (let i = candles.length - 2; i > Math.max(0, candles.length - 60); i--) {
     const c = candles[i], next = candles[i + 1];
     if (!c || !next) continue;
-    if (isBullishSetup && isBearish(c) && isBullish(next)) {
+    if (wantBullish && isBearish(c) && isBullish(next)) {
       const after = candles.slice(i + 1);
       const mitigated = isMitigatedOB({ type: 'Bullish OB', high: c.high, low: c.low }, after);
-      const touches = after.filter(x => x.low <= c.high && x.low >= c.low).length;
+      // INTEGRATED FIX: was after.filter(...).length — counted every candle inside the zone as a touch.
+      // Now distinct visits: candle enters zone after being outside.
+      let touches = 0, wasInside = false;
+      for (const x of after) {
+        const inside = x.low <= c.high && x.low >= c.low;
+        if (inside && !wasInside) touches++;
+        wasInside = inside;
+      }
       obs.push({ type: 'Bullish OB', high: c.high, low: c.low, midpoint: (c.high + c.low) / 2, index: i, time: c.time, status: mitigated ? 'mitigated' : 'fresh', mitigated, touches });
     }
-    if (!isBullishSetup && isBullish(c) && isBearish(next)) {
+    if (wantBearish && isBullish(c) && isBearish(next)) {
       const after = candles.slice(i + 1);
       const mitigated = isMitigatedOB({ type: 'Bearish OB', high: c.high, low: c.low }, after);
-      const touches = after.filter(x => x.high >= c.low && x.high <= c.high).length;
+      let touches = 0, wasInside = false;
+      for (const x of after) {
+        const inside = x.high >= c.low && x.high <= c.high;
+        if (inside && !wasInside) touches++;
+        wasInside = inside;
+      }
       obs.push({ type: 'Bearish OB', high: c.high, low: c.low, midpoint: (c.high + c.low) / 2, index: i, time: c.time, status: mitigated ? 'mitigated' : 'fresh', mitigated, touches });
     }
     if (obs.filter(o => !o.mitigated).length >= 3) break;
   }
-  // FIXED: was filter(!mitigated) — caller loses breaker info. Keep mitigated flagged, return fresh first.
+  // Fresh first. opts.includeMitigated = true keeps breakers for findBreakerBlocks.
+  if (opts.includeMitigated) return obs.slice(0, 6);
   return obs.filter(o => !o.mitigated).slice(0, 3);
 }
 
@@ -53,7 +88,6 @@ export function findBreakerBlocks(candles, orderBlocks) {
   const out = [];
   for (const ob of orderBlocks || []) {
     const after = candles.slice(ob.index + 1);
-    // FIXED: was any close through ever = breaker. Now: break must be recent (last 30 candles) and not re-mitigated.
     const recent = after.slice(-30);
     const broke = ob.type === 'Bearish OB' ? recent.some(c => c.close > ob.high) : recent.some(c => c.close < ob.low);
     if (!broke) continue;
@@ -72,7 +106,6 @@ export function findFVG(candles) {
     if (c.low > a.high) {
       const fvg = { type: 'Bullish FVG', top: c.low, bottom: a.high, low: a.high, high: c.low, midpoint: (c.low + a.high) / 2, index: i, time: b.time, status: 'fresh' };
       fvg.mitigated = isMitigatedFVG(fvg, candles.slice(i + 2));
-      // FIXED: was any wick = mitigated. Now close-through only, so FVGs survive wick tests.
       if (!fvg.mitigated) fvgs.push(fvg);
     }
     if (c.high < a.low) {
@@ -81,7 +114,6 @@ export function findFVG(candles) {
       if (!fvg.mitigated) fvgs.push(fvg);
     }
   }
-  // FIXED: was return all history. Now newest 5 fresh only — old FVGs are noise.
   return fvgs.slice(-5);
 }
 
@@ -114,7 +146,7 @@ export function findSRZones(candles, atr) {
   }
   const cluster = (levels, type) => {
     const zones = [];
-    for (const s of levels.sort((a,b) => a.price - b.price)) {
+    for (const s of [...levels].sort((a,b) => a.price - b.price)) {
       const found = zones.find(z => Math.abs(s.price - z.price) <= atr * 0.5);
       if (found) { found.touches += 1; found.price = (found.price * (found.touches - 1) + s.price) / found.touches; found.lastTouch = s.index; }
       else zones.push({ price: s.price, type, touches: 1, lastTouch: s.index, time: s.time });
