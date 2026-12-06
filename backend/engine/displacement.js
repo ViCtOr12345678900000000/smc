@@ -1,27 +1,41 @@
+// backend/engine/displacement.js
 import { body, avgBody, closePosition, isBullish, isBearish } from './utils.js';
+import { calcATR } from './zones.js';
+
 export function checkDisplacement(candles) {
+  if (!candles || candles.length < 3) return { isDisplacement: false, bodyRatio: 0, closePosition: 0.5 };
   const last = candles[candles.length - 1], prev = candles[candles.length - 2];
+  // FIXED: was avgBody only. Now ATR-gated — a big body in low-ATR chop isn't displacement.
+  const atr = calcATR(candles, 14);
   const avgB = avgBody(candles.slice(0, -1), 20);
   const bodyRatio = body(last) / (avgB || 1);
   const pos = closePosition(last);
-  const strongBody = bodyRatio >= 1.5;
+  const strongBody = bodyRatio >= 1.5 && (atr === 0 || body(last) > atr * 0.7);
   const strongClose = isBullish(last) ? pos >= 0.8 : pos <= 0.2;
-  const consecutive = isBullish(last) === isBullish(prev) && body(last) > avgB && body(prev) > avgB;
+  const consecutive = isBullish(last) === isBullish(prev) && body(last) > avgB && body(prev) > avgB && (atr === 0 || body(last) > atr * 0.7);
   const isDisplacement = (strongBody && strongClose) || consecutive;
-  return { isDisplacement, bodyRatio: +bodyRatio.toFixed(2), closePosition: +pos.toFixed(2) };
+  return { isDisplacement, bodyRatio: +bodyRatio.toFixed(2), closePosition: +pos.toFixed(2), atr: +atr.toFixed(5) };
 }
+
 export function checkEngulfing(candles) {
   const last = candles[candles.length - 1], prev = candles[candles.length - 2];
-  if (!prev) return { bullish: false, bearish: false, type: null };
+  if (!prev || !last) return { bullish: false, bearish: false, type: null };
+  // FIXED: was no body-size check. A tiny engulfing candle used to count.
+  if (body(last) <= body(prev)) return { bullish: false, bearish: false, type: null };
   const bullish = isBearish(prev) && isBullish(last) && last.close > prev.open && last.open < prev.close;
   const bearish = isBullish(prev) && isBearish(last) && last.close < prev.open && last.open > prev.close;
   return { bullish, bearish, type: bullish ? 'Bullish Engulfing' : bearish ? 'Bearish Engulfing' : null };
 }
+
 export function checkRejection(candles) {
   const last = candles[candles.length - 1];
+  if (!last) return { bullish: false, bearish: false };
   const total = last.high - last.low;
   if (total === 0) return { bullish: false, bearish: false };
   const lowerWick = Math.min(last.open, last.close) - last.low;
   const upperWick = last.high - Math.max(last.open, last.close);
-  return { bullish: lowerWick / total >= 0.5 && isBullish(last), bearish: upperWick / total >= 0.5 && isBearish(last), lowerWickPct: +(lowerWick / total).toFixed(2), upperWickPct: +(upperWick / total).toFixed(2) };
+  // FIXED: was wick >= 0.5 alone — a candle with two big wicks counted as both. Now wick must dominate opposite wick too.
+  const bullish = lowerWick / total >= 0.55 && lowerWick > upperWick * 1.5 && isBullish(last);
+  const bearish = upperWick / total >= 0.55 && upperWick > lowerWick * 1.5 && isBearish(last);
+  return { bullish, bearish, type: bullish ? 'Bullish Rejection' : bearish ? 'Bearish Rejection' : null, lowerWickPct: +(lowerWick / total).toFixed(2), upperWickPct: +(upperWick / total).toFixed(2) };
 }
