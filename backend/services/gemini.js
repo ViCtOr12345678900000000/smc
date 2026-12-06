@@ -298,12 +298,26 @@ export async function interpretWithGemini(engineResult, opts = {}) {
     if (purpose !== 'scanner') {
       try {
         const chartCandles = candles[engineResult.entryTf] || candles['1H'] || candles['30m'] || [];
+        // INTEGRATED FIX: was NO entryLines at all — Gemini never saw a real ENTRY line.
+        // Now: PRIOR_CONFIRMED only. Never the current TESTING idea — it doesn't exist yet at render time.
+        // If prior is TESTING / null / INVALIDATED, entryLines = null → zones + candles only.
+        const priorIsConfirmed = String(prior?.validatedStatus || prior?.status || '').toUpperCase() === 'CONFIRMED';
         const chartBuf = renderChartImage({
           candles: chartCandles,
           zones: engineResult.orderBlocks || engineResult.engineContext?.orderBlocks || [],
           srZones: engineResult.staticSR ? [...(engineResult.staticSR.weekly || []), ...(engineResult.staticSR.daily || []), ...(engineResult.staticSR.h1 || [])] : (engineResult.srZonesHTF || engineResult.srZones || []),
           symbol: engineResult.symbol || '', tf: engineResult.entryTf || engineResult.tf || '1H',
           livePrice: opts.livePrice ?? engineResult.price ?? null,
+          entryLines: priorIsConfirmed && prior?.entry != null ? {
+            entry: prior.entry,
+            sl: prior.sl,
+            tp1: prior.tp1,
+            tp2: prior.tp2,
+            side: prior.side || prior.direction,
+            priceSource: opts.priceSource || engineResult.priceSource || null,
+            entryZone: prior.activeZone ? { low: prior.activeZone.low, high: prior.activeZone.high } : null,
+            status: 'CONFIRMED', // chartImage v3 gate: only CONFIRMED draws lines
+          } : null,
         });
         chartB64 = chartBuf.toString('base64');
       } catch (e) { console.warn('Chart render failed, falling back to text candles:', e.message); }
@@ -432,13 +446,13 @@ Rules:
     }
     if (parsed.validatedStatus === 'CONFIRMED') {
       if ((parsed.score20 ?? 0) < minScore20) parsed.validatedStatus = 'TESTING';
-      if ((parsed.rr ?? 0) < minRR) parsed.validatedStatus = 'INVALIDATED';
+      // INTEGRATED FIX: was INVALIDATED for low RR — that made good setups vanish. Low RR = idea, not dead.
+      if ((parsed.rr ?? 0) < minRR) parsed.validatedStatus = 'TESTING';
       if (parsed.entry == null || parsed.sl == null || parsed.tp1 == null) parsed.validatedStatus = 'TESTING';
     }
     if (parsed.validatedStatus === 'INVALIDATED' && (parsed.score20 ?? 0) >= 12) parsed.score20 = 0;
 
     // ===== ENRICH FIRST, THEN GATE =====
-    // INTEGRATED FIX: was Math.round((score20/20)*16) + grade D. Now native /20, grade C floor.
     const grade = (parsed.score20 ?? 0) >= 18 ? 'A+' : (parsed.score20 ?? 0) >= 15 ? 'A' : (parsed.score20 ?? 0) >= 12 ? 'B' : 'C';
     const strengthCandles = candles['1H'] || candles['30m'] || candles[engineResult.entryTf] || [];
     const enrichedZones = enrichZonesWithStrength(parsed.reactionZones || [], strengthCandles);
@@ -447,13 +461,11 @@ Rules:
       return { ...s, touches: t > 0 ? t : (s.touches || 1), strength: strengthFromTouches(t > 0 ? t : (s.touches || 1)) };
     });
     const enrichedActiveZone = resolveActiveZone(parsed, enrichedZones);
-    // INTEGRATED FIX: breakdown clamp BEFORE gate. Was after gate — gate downgraded status, then clamp changed score without re-gating.
     if (parsed.scoreBreakdown) {
       const sum = Object.values(parsed.scoreBreakdown).reduce((a, b) => a + (Number(b) || 0), 0);
       if (sum !== Number(parsed.score20)) {
         console.log(`[Gemini] Breakdown sum ${sum} != score20 ${parsed.score20} for ${engineResult.symbol} — clamping to sum`);
         parsed.score20 = Math.max(0, Math.min(20, sum));
-        // Re-check CONFIRMED after clamp — a 16 that was really 13 can't stay CONFIRMED.
         if (parsed.validatedStatus === 'CONFIRMED' && parsed.score20 < minScore20) parsed.validatedStatus = 'TESTING';
       }
     }
@@ -477,7 +489,6 @@ Rules:
       parsed.probability = gate.probability;
     }
     if (gate.orderType) parsed.orderType = gate.orderType;
-    // INTEGRATED FIX: grade recomputed after gate — was computed before gate, so a gated 16->10 still showed grade A.
     const finalGrade = (parsed.score20 ?? 0) >= 18 ? 'A+' : (parsed.score20 ?? 0) >= 15 ? 'A' : (parsed.score20 ?? 0) >= 12 ? 'B' : 'C';
 
     return {
@@ -492,7 +503,6 @@ Rules:
   } catch (e) {
     console.error('Gemini failed, NO fallback to engine CONFIRMED:', e.message);
     const eng = engineResult?.engineContext || engineResult || {};
-    // INTEGRATED FIX: was Math.round((score16/16)*20). Engine is now native /20.
     const engScore20 = Number(eng.score?.total ?? 0);
     return {
       aiExplanation: 'Gemini unavailable — holding. Engine proposal below, waiting for Gemini to confirm. Not a signal.',
