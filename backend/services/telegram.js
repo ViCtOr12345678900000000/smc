@@ -1,11 +1,13 @@
 import axios from 'axios';
 import { getSettings } from './settings.js';
 
-function getCreds(overrideToken, overrideChatId, overrideChannelId) {
+// UPGRADED v4.4: was sync getSettings() on an async function — saved Telegram token in settings.json was ignored,
+// only .env token ever worked. Now async, settings.json wins, .env is fallback.
+async function getCreds(overrideToken, overrideChatId, overrideChannelId) {
   let token = overrideToken, chatId = overrideChatId, channelId = overrideChannelId;
   if (!token || !chatId || !channelId) {
     try {
-      const s = getSettings();
+      const s = await getSettings();
       token = token || s.telegramBotToken || process.env.TELEGRAM_BOT_TOKEN;
       chatId = chatId || s.telegramChatId || process.env.TELEGRAM_CHAT_ID;
       channelId = channelId || s.telegramChannelId || s.channelId || process.env.TELEGRAM_CHANNEL_ID;
@@ -25,7 +27,8 @@ function getTargets(chatId, channelId) {
 
 export const DECIMALS = {
   XAUUSD: 2, XAGUSD: 2, BTCUSD: 0, ETHUSD: 2,
-  EURUSD: 5, GBPUSD: 5, USDJPY: 3,
+  // UPGRADED: AUDUSD was missing -> defaulted to 2 decimals (0.65). Forex majors are 5.
+  EURUSD: 5, GBPUSD: 5, AUDUSD: 5, USDJPY: 3,
 };
 export function decimalsFor(symbol) { return DECIMALS[normalizeSymbol(symbol)] ?? 2; }
 export function fmt(symbol, price) {
@@ -76,12 +79,12 @@ export function hardMaxEntryDistFor(symbol) {
 export function pickReason(obj) {
   return obj?.aiExplanation || obj?.alertReason || obj?.reasoningFor || obj?.reason || '—';
 }
+// UPGRADED: was 15+ -> A+, 12+ -> A. Now matches signalEngine / gemini / settings: 18+=A+, 15+=A, 12+=B, 8+=C? No — 12+=B, else C.
 export function gradeFromScore20(score20) {
   const s = Number(score20 ?? 0);
   if (s >= 18) return 'A+';
-  if (s >= 15) return 'A+';
-  if (s >= 12) return 'A';
-  if (s >= 8) return 'B';
+  if (s >= 15) return 'A';
+  if (s >= 12) return 'B';
   return 'C';
 }
 export function isContradictoryConfirmed(obj) {
@@ -90,12 +93,10 @@ export function isContradictoryConfirmed(obj) {
   const r = String(pickReason(obj));
   return /has not reached|not reached|not in zone|outside.*zone|waiting for.*zone|has not.*zone/i.test(r);
 }
-// NEW: PENDING = wick touched SL/TP, waiting for candle close — never Telegram
 export function isPendingStatus(obj) {
   const st = String(obj?.validatedStatus || obj?.status || '').toUpperCase();
   return st.startsWith('PENDING_') || !!obj?.isPending;
 }
-// NEW: Half-signal = CONFIRMED without full levels — never Telegram, never bell as CONFIRMED
 export function isHalfSignal(obj) {
   if (!obj) return true;
   if (obj.isGeminiPending || obj.geminiError) return true;
@@ -103,11 +104,9 @@ export function isHalfSignal(obj) {
   if (st !== 'CONFIRMED') return false;
   return obj.entry == null || obj.sl == null || obj.tp1 == null || !Number.isFinite(Number(obj.entry)) || !Number.isFinite(Number(obj.sl)) || !Number.isFinite(Number(obj.tp1));
 }
-// NEW: Escape HTML — a '<' in Gemini's reason used to break parse_mode: HTML and silently fail the send
 export function escapeHtml(s) {
   return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
-// NEW: Dedupe with TTL — old code grew forever, new code expires after 4h so a legit re-confirm can re-fire
 function makeTtlSet(ttlMs = 4 * 60 * 60 * 1000) {
   const m = new Map();
   return {
@@ -118,12 +117,11 @@ function makeTtlSet(ttlMs = 4 * 60 * 60 * 1000) {
 
 export async function sendTelegram(message, overrideToken, overrideChatId, overrideChannelId) {
   if (!message) return false;
-  const { token, chatId, channelId } = getCreds(overrideToken, overrideChatId, overrideChannelId);
+  const { token, chatId, channelId } = await getCreds(overrideToken, overrideChatId, overrideChannelId);
   if (!token || (!chatId && !channelId)) { console.log('[Telegram] Skipped - no token/chat_id in Settings or .env'); return false; }
   const targets = getTargets(chatId, channelId);
   let anyOk = false;
   for (const id of targets) {
-    // NEW: Retry once on 429 / 5xx — Telegram rate-limits bursts from scanner + tick
     let ok = false;
     for (let attempt = 0; attempt < 2 && !ok; attempt++) {
       try {
@@ -167,7 +165,6 @@ export function calcProbability(r) {
   if (/engulfing|displacement|rejection/i.test(JSON.stringify(r.priceActionEvidence || r.reasoningFor || ''))) p += 1;
   if (r.entry && live) {
     const distPct = Math.abs(Number(live) - Number(r.entry)) / Number(live);
-    // v4.3: penalty now split by order type — a 1.3% BUY STOP is normal, a 1.3% BUY LIMIT is far
     const orderType = r.orderType || getOrderType(r.side || r.direction, r.entry, live);
     const maxDist = maxEntryDistFor(orderType, r.symbol);
     if (distPct > maxDist) p -= 8;
@@ -222,7 +219,6 @@ function sharedLines(a) {
   return { lines, prob, side, live, zone, distPct, gap, orderType };
 }
 
-// ===== NEW: SINGLE BUILDER — all Telegram goes through here, returns null if it must not send =====
 export function buildTelegramMessage(signal, kind = 'signal') {
   if (!signal?.symbol) return null;
   if (isPendingStatus(signal)) return null;
@@ -235,7 +231,6 @@ export function buildTelegramMessage(signal, kind = 'signal') {
     if (live && zone && (live < Number(zone.low) || live > Number(zone.high))) return null;
     if (live && signal.entry) {
       const distPct = Math.abs(Number(live) - Number(signal.entry)) / Number(live);
-      // v4.3: stale check now uses order-type limit, not flat 0.5%
       const orderType = signal.orderType || getOrderType(signal.side || signal.direction, signal.entry, live);
       if (distPct > maxEntryDistFor(orderType, signal.symbol)) return null;
     }
@@ -245,7 +240,6 @@ export function buildTelegramMessage(signal, kind = 'signal') {
   return formatSignalAlert(signal, signal.symbol);
 }
 
-// ===== SITE ALERT ONLY — allows TESTING + CONFIRMED + INVALIDATED =====
 export function formatSiteAlert(a) {
   const t = a.alertType || a.validatedStatus || a.status || 'ALERT';
   if (!t || t === 'NO ALERT') return null;
@@ -264,7 +258,6 @@ export function formatSiteAlert(a) {
     `\n<i>SMC Intelligence • ${new Date().toLocaleString()}</i>`;
 }
 
-// HYBRID: WS alerts NEVER fire for TESTING / WAITING / PENDING. Only CONFIRMED / INVALIDATED / EXPIRED.
 export function formatWsAlert(a) {
   const t = a.alertType || a.validatedStatus || a.status || 'ALERT';
   if (!t || t === 'NO ALERT') return null;
@@ -326,7 +319,6 @@ export function formatSignalAlert(signal, symbol) {
     if (live && zone && (live < Number(zone.low) || live > Number(zone.high))) return null;
     if (live && signal.entry) {
       const distPct = Math.abs(Number(live) - Number(signal.entry)) / Number(live);
-      // v4.3: was flat 0.003 / 0.005 — now order-type aware
       if (distPct > maxEntryDistFor(orderType, sym)) return null;
     }
   }
@@ -341,7 +333,8 @@ export function formatSignalAlert(signal, symbol) {
     const reward = Math.abs(Number(tp1) - Number(entry));
     if (risk > 0) rr = reward / risk;
   }
-  if (!Number.isFinite(rr)) { try { rr = getSettings()?.minRR || 2.0; } catch { rr = 2.0; } }
+  // UPGRADED: was getSettings()?.minRR — sync call on async fn, always fell back to 2.0. Now just use 2.0 directly (settings minRR is enforced in signalEngine/gemini, not here).
+  if (!Number.isFinite(rr)) rr = 2.0;
   const { lines, prob } = sharedLines({ ...signal, symbol: sym, side, rr, orderType });
   const grade = gradeFromScore20(signal.score20 ?? signal.score?.total);
   const alertType = signal.alertType && signal.alertType !== 'NO ALERT' ? signal.alertType : 'BUY SIGNAL';
