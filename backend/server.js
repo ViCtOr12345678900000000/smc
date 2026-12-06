@@ -126,8 +126,6 @@ async function sendTelegramGuarded(decided, livePrice, brokerPrice) {
     console.log(`[Telegram] COOLDOWN ${decided.symbol} ${st} @ ${decided.entry} — last sent ${Math.round((Date.now() - last) / 1000)}s ago`);
     return null;
   }
-  // UPGRADED: was lastTelegramAt.set() BEFORE send — a failed / blocked send still burned the 15m cooldown.
-  // Now only set on success. sendTradeAlert / buildTelegramMessage already blocks half / contradictory / low-prob signals.
   const ok = await sendTradeAlert({ ...decided, livePrice: livePrice ?? decided.currentPrice, brokerPrice: brokerPrice ?? null });
   if (ok) lastTelegramAt.set(key, Date.now());
   else console.log(`[Telegram] Not sent ${decided.symbol} — sendTradeAlert returned false (blocked or failed), cooldown NOT burned`);
@@ -262,15 +260,15 @@ function normalizeSide(d) {
   const keepErr = d.geminiError;
   const keepPending = d.isGeminiPending;
   const keepSource = d.source;
-  // UPGRADED: was `d.side = side; d.direction = side;` — direction became "BUY"/"SELL", breaking bias + frontend.
-  // Now: side = BUY/SELL, direction = Bullish/Bearish, bias = Bullish/Bearish. Never mix them.
+  // v4.8: preserve split scores through normalizeSide — was dropping geminiScore20/engineScore20 on re-normalize
+  const keepGeminiScore = d.geminiScore20;
+  const keepEngineScore = d.engineScore20;
   const side = toSide(d.side || d.direction || d.finalDecision || d.bias || '');
   if (side) {
     d.side = side;
     d.direction = directionFromSide(side);
     if (!d.bias) d.bias = d.direction;
   } else if (d.direction) {
-    // direction was already Bullish/Bearish — keep it, derive side from it.
     const s2 = toSide(d.direction);
     if (s2) d.side = s2;
   }
@@ -284,6 +282,10 @@ function normalizeSide(d) {
   if (keepErr) d.geminiError = keepErr;
   if (keepPending != null) d.isGeminiPending = keepPending;
   if (keepSource) d.source = keepSource;
+  if (keepGeminiScore != null) d.geminiScore20 = keepGeminiScore;
+  if (keepEngineScore != null) d.engineScore20 = keepEngineScore;
+  // v4.8: if signalEngine already split scores, keep score20 = Gemini only, never Engine
+  if (d.geminiScore20 != null && d.score20 == null) d.score20 = d.geminiScore20;
   return d;
 }
 function isStillValidConfirmed(prev, currentPrice) {
@@ -313,21 +315,21 @@ async function applyConfirmedMemory(symbol, decided) {
   if (prev) lastConfirmed.delete(symbol);
   return decided;
 }
-async function buildEngineProposal(symbol) {
+async function buildEngineProposal(symbol, tf = '1H') {
   try {
     if (typeof runSMCEngine !== 'function') return null;
-    // v4.7 INTEGRATED: was getCandles(symbol, '1H', 120) — 5 days only, engine couldn't see HTF structure either.
-    // Now 500 = ~20 days on 1H, matches signalEngine 1H 800 scale.
-    const c = await getCandles(symbol, '1H', 500);
+    // v4.7: was 1H 120 -> now 500. v4.8: was hardcoded '1H' — now takes tf so Scanner (1H) and Signal (its tf) run same engine.
+    const c = await getCandles(symbol, tf, 500);
     if (!c?.length) return null;
-    const eng = runSMCEngine(c, symbol, 'Neutral', '1H');
+    const eng = runSMCEngine(c, symbol, 'Neutral', tf);
     if (!eng) return null;
     const score20 = eng?.score?.total ?? eng?.score20 ?? 0;
-    return { score20, direction: eng?.direction || null, orderBlocks: eng?.orderBlocks || [], entry: eng?.entry ?? null, sl: eng?.sl ?? null, tp1: eng?.tp1 ?? null, tp2: eng?.tp2 ?? null, rr: eng?.rr ?? null, entryModel: eng?.entryModel || null, structure: eng?.structure || null, liquidity: eng?.liquidity || null };
+    return { score20, engineScore20: score20, direction: eng?.direction || null, orderBlocks: eng?.orderBlocks || [], entry: eng?.entry ?? null, sl: eng?.sl ?? null, tp1: eng?.tp1 ?? null, tp2: eng?.tp2 ?? null, rr: eng?.rr ?? null, entryModel: eng?.entryModel || null, structure: eng?.structure || null, liquidity: eng?.liquidity || null };
   } catch (e) { console.log('Engine proposal fallback:', e.message); return null; }
 }
 function engineFallbackRow(symbol, errMsg) {
-  return { symbol, side: null, direction: null, bias: 'Neutral', status: 'TESTING', validatedStatus: 'TESTING', price: livePrices.get(symbol) || 0, score20: 0, score: { total: 0, label: 'Waiting Gemini' }, grade: 'C', reason: `Gemini down: ${errMsg}. Waiting.`, source: 'engine-hybrid + gemini-pending', geminiError: errMsg, isGeminiPending: true, alertType: 'NO ALERT', probability: null, reactionZones: [], activeZone: null, zoneSource: 'ENGINE-PROPOSAL', engineProposal: null };
+  // v4.8: score20 is Gemini-only now. When Gemini down, score20 = null (PENDING), engineScore20 = Engine. Never pretend Engine = Gemini.
+  return { symbol, side: null, direction: null, bias: 'Neutral', status: 'TESTING', validatedStatus: 'TESTING', price: livePrices.get(symbol) || 0, score20: null, geminiScore20: null, engineScore20: null, score: { total: 0, label: 'Waiting Gemini' }, grade: 'C', reason: `Gemini down: ${errMsg}. Waiting.`, source: 'engine-hybrid + gemini-pending', geminiError: errMsg, isGeminiPending: true, alertType: 'NO ALERT', probability: null, reactionZones: [], activeZone: null, zoneSource: 'ENGINE-PROPOSAL', engineProposal: null };
 }
 async function geminiSignal(symbol, tf = '1H', purpose = 'scanner') {
   const live = livePrices.get(symbol);
@@ -336,6 +338,10 @@ async function geminiSignal(symbol, tf = '1H', purpose = 'scanner') {
   const price = live ?? sig.price ?? sig.currentPrice;
   if (price) { sig.price = price; sig.currentPrice = price; sig.livePrice = price; }
   if (sig.source === 'engine-hybrid + gemini-pending' || sig.geminiError) sig.isGeminiPending = true;
+  // v4.8: tag Gemini score explicitly. signalEngine's score20 IS Gemini's score (when Gemini answered).
+  // If Gemini pending, geminiScore20 stays null — we do NOT fill it with Engine later.
+  if (!sig.isGeminiPending && sig.score20 != null) sig.geminiScore20 = sig.score20;
+  if (sig.engineProposal?.score20 != null) sig.engineScore20 = sig.engineProposal.score20;
   return normalizeSide(sig);
 }
 
@@ -391,15 +397,24 @@ app.get('/api/scanner', async (req, res) => {
           const decidedRaw = await geminiSignal(symbol, '1H', 'scanner');
           const decided = await applyConfirmedMemory(symbol, decidedRaw);
           if (decided.isGeminiPending || decided.geminiError || decided.source === 'engine-hybrid + gemini-pending') {
-            const eng = await buildEngineProposal(symbol);
+            const eng = await buildEngineProposal(symbol, '1H');
             if (eng) {
               decided.engineProposal = eng;
-              decided.score20 = eng.score20;
-              decided.score = { total: eng.score20, label: 'Engine proposal — awaiting Gemini' };
+              // v4.8 INTEGRATED — THE LIE FIX: was `decided.score20 = eng.score20` — Scanner showed Engine 1/20 as if Gemini said 1/20.
+              // Now: Gemini score untouched (null if pending), Engine score in its own field.
+              decided.engineScore20 = eng.score20;
+              decided.geminiScore20 = decided.geminiScore20 ?? null;
+              // score20 stays Gemini-only. If Gemini pending, score20 = null so frontend shows — PENDING, not 1/20.
+              if (decided.isGeminiPending || decided.geminiError) decided.score20 = decided.geminiScore20;
+              decided.score = { total: decided.score20 ?? 0, label: 'Engine proposal — awaiting Gemini' };
               decided.reactionZones = eng.orderBlocks;
               decided.activeZone = eng.orderBlocks?.[0] || null;
               decided.status = 'TESTING'; decided.validatedStatus = 'TESTING';
             }
+          } else {
+            // v4.8: Gemini answered — tag both so frontend can show both later.
+            decided.geminiScore20 = decided.score20;
+            if (decided.engineProposal?.score20 != null) decided.engineScore20 = decided.engineProposal.score20;
           }
           results.push(decided);
           if (!decided.isGeminiPending && !decided.geminiError) {
@@ -411,12 +426,15 @@ app.get('/api/scanner', async (req, res) => {
           if (prev && isStillValidConfirmed(prev, livePrices.get(symbol))) {
             results.push({ ...normalizeSide({ ...prev.signal }), currentPrice: livePrices.get(symbol), validatedStatus: prev.signal.validatedStatus || prev.signal.status || 'CONFIRMED', status: prev.signal.status || 'CONFIRMED', lifecycle: 'LIVE' });
           } else {
-            const eng = await buildEngineProposal(symbol);
+            const eng = await buildEngineProposal(symbol, '1H');
             const base = engineFallbackRow(symbol, e.message);
             if (eng) {
               base.engineProposal = eng;
-              base.score20 = eng.score20;
-              base.score = { total: eng.score20, label: 'Engine proposal — awaiting Gemini' };
+              // v4.8: was base.score20 = eng.score20 — same lie. Now Engine in its own field, Gemini = null.
+              base.engineScore20 = eng.score20;
+              base.geminiScore20 = null;
+              base.score20 = null;
+              base.score = { total: 0, label: 'Engine proposal — awaiting Gemini' };
               base.reactionZones = eng.orderBlocks;
               base.activeZone = eng.orderBlocks?.[0] || null;
               base.bias = eng.direction || 'Neutral';
@@ -428,7 +446,8 @@ app.get('/api/scanner', async (req, res) => {
         await new Promise(r => setTimeout(r, 8000));
       }
       const rank = { CONFIRMED: 0, TESTING: 1, WAITING: 2, INVALIDATED: 3, NO_TRADE: 4 };
-      results.sort((a, b) => (rank[a.status] ?? 5) - (rank[b.status] ?? 5) || (b.score20 ?? 0) - (a.score20 ?? 0));
+      // v4.8: sort by Gemini score only (score20 is now Gemini-only), not Engine.
+      results.sort((a, b) => (rank[a.status] ?? 5) - (rank[b.status] ?? 5) || (b.score20 ?? b.geminiScore20 ?? 0) - (a.score20 ?? a.geminiScore20 ?? 0));
       const payload = { data: results, source: 'gemini-trader-hybrid', timestamp: Date.now(), cached: false };
       scannerCache = payload; scannerCacheTime = Date.now();
       res.json(payload);
@@ -441,18 +460,23 @@ app.get('/api/signal/:symbol', async (req, res) => {
     const sym = normalizeSymbol(req.params.symbol);
     const brokerPrice = req.query.brokerPrice ? Number(req.query.brokerPrice) : (brokerPrices.get(sym) || null);
     if (brokerPrice) brokerPrices.set(sym, brokerPrice);
-    // UPGRADED: was hardcoded '1H'. Now ?tf=4H works — entry TF flows to signalEngine -> gemini.
     const tf = req.query.tf || '1H';
     const signalRaw = await geminiSignal(sym, tf, 'signals');
     const signal = await applyConfirmedMemory(sym, normalizeSide({ ...signalRaw, brokerPrice: brokerPrice || signalRaw.brokerPrice || null }));
     if (signal.isGeminiPending || signal.geminiError) {
-      const eng = await buildEngineProposal(sym);
+      const eng = await buildEngineProposal(sym, tf);
       if (eng && !signal.engineProposal) {
         signal.engineProposal = eng;
-        signal.score20 = signal.score20 ?? eng.score20;
+        // v4.8: was `signal.score20 = signal.score20 ?? eng.score20` — filled Gemini with Engine when Gemini pending.
+        signal.engineScore20 = eng.score20;
+        signal.geminiScore20 = signal.geminiScore20 ?? null;
+        if (signal.isGeminiPending || signal.geminiError) signal.score20 = signal.geminiScore20;
         signal.reactionZones = signal.reactionZones?.length ? signal.reactionZones : eng.orderBlocks;
         signal.activeZone = signal.activeZone || eng.orderBlocks?.[0] || null;
       }
+    } else {
+      signal.geminiScore20 = signal.score20;
+      if (signal.engineProposal?.score20 != null) signal.engineScore20 = signal.engineProposal.score20;
     }
     if (!signal.isGeminiPending && !signal.geminiError) {
       await handleStatusChange(signal, livePrices.get(sym) ?? signal.currentPrice, brokerPrice || null);
@@ -463,9 +487,6 @@ app.get('/api/signal/:symbol', async (req, res) => {
 
 app.get('/api/candles/:symbol', async (req, res) => {
   try {
-    // v4.7 INTEGRATED — THE WALL: was `getCandles(symbol, tf, 100)` — hardcoded 100, ignored ?limit= from ChartPanel.
-    // 100 x 30m = 2 days. That's why scrolling left hit empty black after 2 swipes.
-    // Now honours ?limit= / ?count= from ChartPanel (1000), defaults to 1000, clamped to OANDA max 5000.
     const { tf = '15m' } = req.query;
     const limit = Math.max(1, Math.min(Number(req.query.limit || req.query.count || 1000) || 1000, 5000));
     const candles = await getCandles(normalizeSymbol(req.params.symbol), tf, limit);
@@ -476,8 +497,6 @@ app.get('/api/chart/:symbol', async (req, res) => {
   try {
     const symbol = normalizeSymbol(req.params.symbol);
     const tf = req.query.tf || '1H';
-    // v4.7 INTEGRATED: was getCandles(symbol, tf, 100) — Gemini Vision only saw 100 candles (2 days on 30m).
-    // Now 500 = ~10 days on 30m / ~20 days on 1H, so Vision can see sweep + structure + displacement.
     const candles = await getCandles(symbol, tf, 500);
     if (!candles.length) return res.status(404).send('No candles');
     const live = livePrices.get(symbol);
@@ -500,7 +519,7 @@ app.get('/api/test-setup', async (req, res) => {
       side: 'BUY', direction: 'Bullish', bias: 'Bullish', alertType: 'BUY SIGNAL',
       price: 97350, livePrice: 97350, currentPrice: 97350,
       entry: 97350, sl: 96800, tp1: 98500, tp2: 99200, rr: 2.1,
-      score20: 16, score: { total: 16, label: 'High-quality setup', grade: 'A' }, grade: 'A',
+      score20: 16, geminiScore20: 16, engineScore20: 0, score: { total: 16, label: 'High-quality setup', grade: 'A' }, grade: 'A',
       reason: sampleReason, aiExplanation: sampleReason, alertReason: sampleReason,
       activeZone: { id: 'SAMPLE', name: 'Sample OB (Gemini)', low: 97200, high: 97500 },
       entryZone: { low: 97200, high: 97500, mid: 97350 },
@@ -551,13 +570,10 @@ async function runGeminiFor(symbol, tf = '1H') {
     symbol = normalizeSymbol(symbol);
     const live = livePrices.get(symbol);
     const brokerPrice = brokerPrices.get(symbol) || null;
-    // UPGRADED: was geminiSignal(symbol, '1H', ...) ignoring tf. Now tf flows through.
     const decidedRaw = await geminiSignal(symbol, tf, 'scanner');
     const decided = await applyConfirmedMemory(symbol, normalizeSide({ ...decidedRaw, brokerPrice: brokerPrice || decidedRaw.brokerPrice || null }));
     decided.currentPrice = live ?? decided.currentPrice ?? decided.price;
     decided.price = decided.currentPrice;
-    // v4.7 INTEGRATED: was getCandles(symbol, tf, 100) — tick payload only sent 100 candles to frontend.
-    // Now 500, so live tick updates don't clip the chart back to 2 days.
     const candles = await getCandles(symbol, tf, 500);
     if (!decided.isGeminiPending && !decided.geminiError) {
       await handleStatusChange(decided, live ?? decided.currentPrice, brokerPrice);
@@ -566,7 +582,8 @@ async function runGeminiFor(symbol, tf = '1H') {
     try {
       alert = { validatedStatus: decided.validatedStatus, status: decided.status };
     } catch {}
-    const payload = JSON.stringify({ type: 'update', symbol, tf, price: decided.price, status: decided.status, validatedStatus: decided.validatedStatus, score: decided.score, score20: decided.score20, probability: decided.probability, entryZone: decided.entryZone, candle: candles[candles.length - 1], candles, engine: decided, alert: alert || null, priceSource: livePriceSources.get(symbol) || null });
+    // v4.8: WS payload now carries split scores too, so Live doesn't show Engine as Gemini.
+    const payload = JSON.stringify({ type: 'update', symbol, tf, price: decided.price, status: decided.status, validatedStatus: decided.validatedStatus, score: decided.score, score20: decided.score20, geminiScore20: decided.geminiScore20 ?? decided.score20, engineScore20: decided.engineScore20 ?? decided.engineProposal?.score20 ?? null, probability: decided.probability, entryZone: decided.entryZone, candle: candles[candles.length - 1], candles, engine: decided, alert: alert || null, priceSource: livePriceSources.get(symbol) || null });
     for (const c of clients) if (c.ws.readyState === 1 && (!c.symbols || c.symbols.has(symbol))) c.ws.send(payload);
   } catch (e) { console.error('Tick Gemini:', e.message); }
 }
