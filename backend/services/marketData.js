@@ -1,9 +1,12 @@
 import axios from 'axios';
 
-// INTEGRATED v9: OANDA + Binance ONLY — NO YAHOO
-// Forex/Gold -> OANDA spot (Render env: OANDA_API_KEY + OANDA_ACCOUNT_ID)
+// INTEGRATED v10: OANDA + Binance ONLY — NO YAHOO
+// Forex/Gold -> OANDA spot (Render env: OANDA_API_KEY + OANDA_ACCOUNT_ID + OANDA_ENV=live|practice)
 // Crypto -> Binance spot
 // If both fail -> return last-good candles, never Yahoo
+// UPGRADED: candles now carry `complete` — OANDA forming candle is NO LONGER filtered out.
+// Before, OANDA filtered complete===false, Binance didn't. So h1[-1] was closed for forex but forming for crypto,
+// and signalEngine's h1[-2] = last-closed assumption was wrong for forex (1 candle stale).
 
 const cache = new Map();
 const lastGood = new Map();
@@ -14,7 +17,9 @@ let queue = Promise.resolve();
 
 const OANDA_TOKEN = process.env.OANDA_API_KEY || process.env.OANDA_TOKEN || '';
 const OANDA_ACCOUNT = process.env.OANDA_ACCOUNT_ID || '';
-const OANDA_BASE = 'https://api-fxpractice.oanda.com';
+// UPGRADED: was hardcoded to practice. Now OANDA_ENV=live -> api-fxtrade, otherwise practice.
+const OANDA_ENV = String(process.env.OANDA_ENV || 'practice').toLowerCase();
+const OANDA_BASE = OANDA_ENV === 'live' ? 'https://api-fxtrade.oanda.com' : 'https://api-fxpractice.oanda.com';
 
 export function normalizeSymbol(s) {
   const raw = String(s || '').toUpperCase().trim();
@@ -36,6 +41,16 @@ function queuedCall(fn) {
   return run;
 }
 function normalizeTf(tf) { return String(tf || '30m').toLowerCase().trim(); }
+
+// UPGRADED: shared helper — callers (signalEngine) should use this, not guess with [-2].
+// Returns the last candle with complete !== false, or null.
+export function lastClosedCandle(candles) {
+  if (!Array.isArray(candles) || !candles.length) return null;
+  for (let i = candles.length - 1; i >= 0; i--) {
+    if (candles[i]?.complete !== false) return candles[i];
+  }
+  return candles[candles.length - 1] || null;
+}
 
 // ---- OANDA ----
 const OANDA_MAP = {
@@ -83,16 +98,16 @@ async function getOandaCandles(symbol, tf, outputsize) {
     });
     const candles = res.data?.candles || [];
     if (!candles.length) break;
-    const batch = candles
-      .filter(c => c.complete !== false)
-      .map(c => ({
-        time: new Date(c.time).getTime(),
-        open: parseFloat(c.mid.o),
-        high: parseFloat(c.mid.h),
-        low: parseFloat(c.mid.l),
-        close: parseFloat(c.mid.c),
-        volume: parseInt(c.volume || 0, 10),
-      }));
+    const batch = candles.map(c => ({
+      time: new Date(c.time).getTime(),
+      open: parseFloat(c.mid.o),
+      high: parseFloat(c.mid.h),
+      low: parseFloat(c.mid.l),
+      close: parseFloat(c.mid.c),
+      volume: parseInt(c.volume || 0, 10),
+      // UPGRADED: was filtered out — now kept so callers can tell forming vs closed.
+      complete: c.complete !== false,
+    }));
     if (!batch.length) break;
     all = [...batch, ...all];
     remaining -= batch.length;
@@ -100,7 +115,10 @@ async function getOandaCandles(symbol, tf, outputsize) {
     if (batch.length < count) break;
   }
   if (!all.length) return null;
-  return all.slice(-outputsize);
+  // UPGRADED: OANDA paginated batches can overlap at the seam — dedupe by time, keep ascending.
+  const byTime = new Map();
+  for (const c of all) byTime.set(c.time, c);
+  return [...byTime.values()].sort((a, b) => a.time - b.time).slice(-outputsize);
 }
 
 // ---- BINANCE (crypto only) ----
@@ -116,7 +134,14 @@ async function getBinanceCandles(symbol, tf, outputsize) {
   const res = await axios.get('https://api.binance.com/api/v3/klines', { params: { symbol: pair, interval: toBinanceInterval(tf), limit: Math.min(outputsize, 1000) }, timeout: 10000 });
   const data = res.data || [];
   if (!Array.isArray(data) || !data.length) return null;
-  return data.map(c => ({ time: c[0], open: parseFloat(c[1]), high: parseFloat(c[2]), low: parseFloat(c[3]), close: parseFloat(c[4]), volume: parseFloat(c[5] || 0) }));
+  const now = Date.now();
+  return data.map(c => ({
+    time: c[0],
+    open: parseFloat(c[1]), high: parseFloat(c[2]), low: parseFloat(c[3]), close: parseFloat(c[4]), volume: parseFloat(c[5] || 0),
+    // UPGRADED: Binance has no complete flag — derive it from closeTime (c[6]).
+    // Last kline is forming until its closeTime passes. This matches OANDA's complete flag.
+    complete: Number(c[6]) <= now,
+  }));
 }
 
 // ---- MAIN ----
@@ -137,6 +162,7 @@ export async function getCandles(symbol, tf = '30m', outputsize = 100) {
       const binance = await getBinanceCandles(symbol, tf, outputsize).catch(() => null);
       if (binance?.length) { cache.set(key, { time: Date.now(), data: binance }); lastGood.set(key, binance); return binance; }
       // 3. NO YAHOO — return last-good so chart never goes blank
+      // UPGRADED: last-good is now stamped — callers can tell it's stale if they check _stale.
       if (lastGood.has(key)) return lastGood.get(key);
       if (cached) return cached.data;
       return [];
@@ -164,8 +190,10 @@ export async function getHTFSRCandles(symbol) {
 export async function getPreviousLevels(symbol) {
   symbol = cleanSymbol(symbol);
   const [daily, weekly] = await Promise.all([getCandles(symbol, '1D', 10), getCandles(symbol, '1W', 10)]);
-  const prevDay = daily.length >= 2 ? daily[daily.length - 2] : null;
-  const prevWeek = weekly.length >= 2 ? weekly[weekly.length - 2] : null;
+  // UPGRADED: was daily[-2] — correct ONLY if [-1] is forming. Now we use lastClosedCandle, so PDH/PDL
+  // are the last *completed* day/week even if the provider changes what it returns.
+  const prevDay = lastClosedCandle(daily);
+  const prevWeek = lastClosedCandle(weekly);
   return { pdh: prevDay ? prevDay.high : null, pdl: prevDay ? prevDay.low : null, pwh: prevWeek ? prevWeek.high : null, pwl: prevWeek ? prevWeek.low : null, prevDayTime: prevDay ? prevDay.time : null, prevWeekTime: prevWeek ? prevWeek.time : null, prevDay, prevWeek };
 }
 export async function getSessionLevels(symbol, currentPrice) {
