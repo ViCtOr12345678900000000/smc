@@ -18,8 +18,7 @@ import { runBreakoutEngine } from '../engine/breakout.js';
 import { buildStaticSR } from '../engine/srLevels.js';
 // HYBRID: Gemini = TRADER, Engine = TERMINAL. Engine proposes, Gemini disposes. Only Gemini CONFIRMED sends.
 // TELEGRAM: server.js handleStatusChange is the SOLE sender. This file NEVER calls sendTelegram
-// directly — it only returns data + broadcasts the full result to the bell. Deleting maybeSendTelegram
-// here fixed the last double-Telegram path (analysis + scanner both firing for 1 setup).
+// directly — it only returns data + broadcasts the full result to the bell.
 
 const router = Router();
 const SYMBOLS = ['XAUUSD','XAGUSD','BTCUSD','ETHUSD','GBPUSD','EURUSD','AUDUSD'];
@@ -32,7 +31,6 @@ function toSide(v){
   if(s.includes('sell')||s.includes('bear')||s.includes('short')) return 'SELL';
   return null;
 }
-// NEW: order-type aware ENTRY FAR — same gate as signalEngine/gemini, not flat 5%/2%
 function getOrderTypeFor(side, entry, livePrice) {
   if (!side || entry == null || !livePrice) return 'MARKET';
   const distPct = Math.abs(Number(entry) - livePrice) / livePrice * 100;
@@ -70,9 +68,10 @@ function stripFakeLevels(r){
   }
   return r;
 }
+// INTEGRATED FIX: was A+/A/B/C/D. Engine + frontend + scoring use A+/A/B/C only. No D.
 function gradeFromScore20(s){
   const v=Number(s||0);
-  if(v>=18) return 'A+'; if(v>=15) return 'A'; if(v>=12) return 'B'; if(v>=8) return 'C'; return 'D';
+  if(v>=18) return 'A+'; if(v>=15) return 'A'; if(v>=12) return 'B'; return 'C';
 }
 function inZone(price,zone,atr){ const tol=Math.max(atr*0.5,0.0001); return price>=zone.low-tol&&price<=zone.high+tol; }
 function broadcastAlert(result,symbol){
@@ -178,12 +177,12 @@ router.get('/:symbol', async (req,res)=>{
     };
 
     if(!settings.geminiEnabled){
-      const engScore20 = engineContext?.score?.total ? Math.round((engineContext.score.total/16)*20) : 0;
+      // INTEGRATED FIX: was Math.round((total/16)*20). Engine is now native /20.
+      const engScore20 = Number(engineContext?.score?.total ?? 0);
       const out={...dataFeed,status:'TESTING',validatedStatus:'TESTING',mtf:{},aiExplanation:'Gemini OFF — engine proposal visible, waiting for Gemini trader. No setup without Gemini.',source:'gemini-off-hybrid',reactionZones:engineContext?.orderBlocks||[],activeZone:engineContext?.orderBlocks?.[0]||null,signalType:null,alertType:'NO ALERT',alertReason:'',geminiMTF:null,geminiSMC:null,geminiSR:null,entry:null,sl:null,tp1:null,tp2:null,rr:null,score20:engScore20,score:{total:engScore20,grade:'C'},engineProposal:{score20:engScore20,direction:engineContext?.direction,orderBlocks:engineContext?.orderBlocks||[]}};
       setCached(cacheKey,entryTf,out); return res.json(out);
     }
 
-    // FIXED: split Gemini opts out — old one-liner nested {candles:{...},livePrice} was the SyntaxError at :102
     const geminiOpts = {
       settings,
       candles: { '30m': mtf['30m'], '1H': h1Candles, '4H': h4Candles, '1D': dailyCandles, '1W': weeklyCandles },
@@ -193,7 +192,8 @@ router.get('/:symbol', async (req,res)=>{
     const ai = await interpretWithGemini(dataFeed, geminiOpts);
 
     if(!ai || ai.source==='engine-hybrid + gemini-pending' || ai.geminiError){
-      const engScore20 = ai?.engineProposal?.score20 ?? (engineContext?.score?.total ? Math.round((engineContext.score.total/16)*20) : 0);
+      // INTEGRATED FIX: was Math.round((total/16)*20).
+      const engScore20 = ai?.engineProposal?.score20 ?? Number(engineContext?.score?.total ?? 0);
       const out={...dataFeed,status:'TESTING',validatedStatus:'TESTING',aiExplanation:`Gemini down: ${ai?.geminiError||'failed'}. Engine proposal visible, waiting for Gemini trader — engine does not send setups.`,source:'gemini-down-hybrid',reactionZones:ai?.reactionZones||engineContext?.orderBlocks||[],activeZone:ai?.activeZone||engineContext?.orderBlocks?.[0]||null,signalType:null,alertType:'NO ALERT',alertReason:'',entry:null,sl:null,tp1:null,tp2:null,rr:null,score20:engScore20,score:{total:engScore20,grade:'C'},geminiError:ai?.geminiError||'failed',engineProposal:ai?.engineProposal||{score20:engScore20,direction:engineContext?.direction,orderBlocks:engineContext?.orderBlocks||[]},mtf:summarizeMTF(mtf)};
       setCached(cacheKey,entryTf,out); return res.json(out);
     }
@@ -210,13 +210,17 @@ router.get('/:symbol', async (req,res)=>{
         if(tradesToday.length>=(settings.maxTradesPerDay||2)) warnings.push(`Max ${settings.maxTradesPerDay||2} trades today reached - Gemini CONFIRMED kept, warning only`);
       }catch{}
     }
+    // INTEGRATED FIX: was midpoint-only (z.price > entry && z.price < tp1). Now zone overlap.
     let htfSRBlocked=false, htfSRBlockingZone=null, srWarning=null;
     try{
       const srZonesHTF=[...(staticSR?.weekly||[]),...(staticSR?.daily||[]),...(staticSR?.h1||[])];
       if(ai.entry&&ai.tp1&&side){
         for(const z of srZonesHTF){
-          if(side==='BUY'&&z.type==='RESISTANCE'&&z.price>ai.entry&&z.price<ai.tp1){ htfSRBlockingZone=z; break; }
-          if(side==='SELL'&&z.type==='SUPPORT'&&z.price<ai.entry&&z.price>ai.tp1){ htfSRBlockingZone=z; break; }
+          const zLow = z.low ?? z.price, zHigh = z.high ?? z.price;
+          const blocks = side==='BUY'
+            ? z.type==='RESISTANCE' && zLow < ai.tp1 && zHigh > ai.entry
+            : z.type==='SUPPORT' && zHigh > ai.tp1 && zLow < ai.entry;
+          if(blocks){ htfSRBlockingZone=z; break; }
         }
         htfSRBlocked=!!htfSRBlockingZone;
         if(htfSRBlockingZone) srWarning=`HTF ${htfSRBlockingZone.tf} ${htfSRBlockingZone.type} ${fmt(symbol,htfSRBlockingZone.price)} (${htfSRBlockingZone.touches}x) blocks TP1 - DO NOT TAKE`;
@@ -249,7 +253,8 @@ router.get('/:symbol', async (req,res)=>{
       confirmedAt:finalStatus==='CONFIRMED'?new Date().toISOString():null,
       lifecycle:'LIVE',
       source:ai.source||'gemini-trader-hybrid', geminiError:ai.geminiError||null, geminiModel:ai._usedModel||null,
-      engineProposal:{score20:engineContext?.score?.total?Math.round((engineContext.score.total/16)*20):0,direction:engineContext?.direction,orderBlocks:engineContext?.orderBlocks||[],entry:engineContext?.entry,sl:engineContext?.sl,tp1:engineContext?.tp1,tp2:engineContext?.tp2,rr:engineContext?.rr},
+      // INTEGRATED FIX: was Math.round((total/16)*20).
+      engineProposal:{score20:Number(engineContext?.score?.total ?? 0),direction:engineContext?.direction,orderBlocks:engineContext?.orderBlocks||[],entry:engineContext?.entry,sl:engineContext?.sl,tp1:engineContext?.tp1,tp2:engineContext?.tp2,rr:engineContext?.rr},
       mtf:summarizeMTF(mtf),
     };
     finalResult.entryZone=buildEntryZone({...finalResult,entryZone:ai.entryZone||null});
@@ -257,7 +262,21 @@ router.get('/:symbol', async (req,res)=>{
     if(finalResult.status==='CONFIRMED') await addTrade({...finalResult,id:`${symbol}-${finalResult.entry}-${Date.now()}`,rulesSnapshot:settings.rulesFrozen?settings.frozenRules:{minRR:settings.minRR,minScore:settings.minScore},mode:settings.mode});
     broadcastAlert(finalResult,symbol);
 
-    const out={...finalResult, ...ai, side, direction:side, source:finalResult.source, status:finalResult.status, validatedStatus:finalResult.status, entry:finalResult.entry, sl:finalResult.sl, tp1:finalResult.tp1, tp2:finalResult.tp2, rr:finalResult.rr, reactionZones:finalResult.reactionZones, activeZone:finalResult.activeZone, entryZone:finalResult.entryZone, probability:finalResult.probability, priceGap:finalResult.priceGap, distanceFromEntryPct:finalResult.distanceFromEntryPct, brokerPrice:finalResult.brokerPrice, signalType:finalResult.signalType, alertType:finalResult.alertType, alertReason:finalResult.alertReason, score20:finalResult.score20, scoreBreakdown:finalResult.scoreBreakdown, lifecycle:finalResult.lifecycle, priceAction, staticSR, tf:entryTf, entryTf, setupTf, setupLabel:dataFeed.setupLabel, selectedTF:entryTf, geminiEntryFar, geminiEntryDistPct, orderType, htfSRBlocked, htfSRBlockingZone, srWarning, engineProposal:finalResult.engineProposal };
+    // INTEGRATED FIX: was {...finalResult, ...ai, ...} — raw ai re-overrode validated status/entry/score.
+    // Now: finalResult wins. Only explicit ai fields are carried, never spread wholesale.
+    const out={
+      ...finalResult,
+      geminiMTF: finalResult.geminiMTF, geminiSMC: finalResult.geminiSMC, geminiSR: finalResult.geminiSR,
+      aiExplanation: finalResult.aiExplanation, finalDecision: finalResult.finalDecision,
+      side, direction: side, source: finalResult.source, status: finalResult.status, validatedStatus: finalResult.status,
+      entry: finalResult.entry, sl: finalResult.sl, tp1: finalResult.tp1, tp2: finalResult.tp2, rr: finalResult.rr,
+      reactionZones: finalResult.reactionZones, activeZone: finalResult.activeZone, entryZone: finalResult.entryZone,
+      probability: finalResult.probability, priceGap: finalResult.priceGap, distanceFromEntryPct: finalResult.distanceFromEntryPct,
+      brokerPrice: finalResult.brokerPrice, signalType: finalResult.signalType, alertType: finalResult.alertType, alertReason: finalResult.alertReason,
+      score20: finalResult.score20, scoreBreakdown: finalResult.scoreBreakdown, lifecycle: finalResult.lifecycle,
+      priceAction, staticSR, tf: entryTf, entryTf, setupTf, setupLabel: dataFeed.setupLabel, selectedTF: entryTf,
+      geminiEntryFar, geminiEntryDistPct, orderType, htfSRBlocked, htfSRBlockingZone, srWarning, engineProposal: finalResult.engineProposal,
+    };
     if(out.status!=='CONFIRMED'&&out.status!=='TESTING'){ out.entry=null; out.sl=null; out.tp1=null; out.tp2=null; out.entryModel=null; }
     setCached(cacheKey,entryTf,out); res.json(out);
   }catch(e){ console.error(e); res.status(500).json({error:e.message}); }
@@ -279,7 +298,8 @@ router.get('/', async (req,res)=>{
         if(typeof runSMCEngine==='function') eng=runSMCEngine(h1,s,'Neutral','1H');
         if(eng) engReaction=runReactionZoneEngine({price:livePrice,zones:[...(eng.orderBlocks||[])],atr});
       }catch{}
-      const engScore20 = eng?.score?.total ? Math.round((eng.score.total/16)*20) : 0;
+      // INTEGRATED FIX: was Math.round((total/16)*20).
+      const engScore20 = Number(eng?.score?.total ?? 0);
       const engineProposal={score20:engScore20,direction:eng?.direction||null,orderBlocks:eng?.orderBlocks||[],entry:eng?.entry,sl:eng?.sl,tp1:eng?.tp1,tp2:eng?.tp2,rr:eng?.rr,entryModel:eng?.entryModel||null};
       if(!settings.geminiEnabled){
         list.push({symbol:s,price:livePrice,status:'TESTING',validatedStatus:'TESTING',lifecycle:'LIVE',score20:engScore20,score:{total:engScore20,grade:'C'},grade:'C',direction:eng?.direction||null,side:eng?.direction||null,rr:null,source:'gemini-off-hybrid',alertType:'NO ALERT',alertReason:'Gemini OFF - engine proposal, waiting for Gemini',reactionZones:eng?.orderBlocks||[],activeZone:eng?.orderBlocks?.[0]||null,staticSR,priceAction,engineProposal});
@@ -295,7 +315,6 @@ router.get('/', async (req,res)=>{
           direction:eng?.direction||null,score:eng?.score||null,orderBlocks:eng?.orderBlocks||[],structure:eng?.structure||null,liquidity:eng?.liquidity||null,
           reactionZone:engReaction||null,
         };
-        // FIXED: same split here — scanner call was the second broken one-liner
         const geminiOptsScanner = {
           settings,
           candles: { '30m': [], '1H': h1, '4H': h4, '1D': d1, '1W': w1 },
