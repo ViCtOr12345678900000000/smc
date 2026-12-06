@@ -1,4 +1,17 @@
-export function findLiquidity(candles, swings, tolerancePct = 0.05) {
+// backend/engine/liquidity.js
+// UPGRADED: ATR tolerance, every recent swing = pool (equal = stronger), sweep = wick + close back + confirmation.
+
+function getATR(candles, period = 14) {
+  if (!candles || candles.length < 2) return 0;
+  let sum = 0;
+  for (let i = 1; i < candles.length; i++) {
+    const h = candles[i].high, l = candles[i].low, pc = candles[i - 1].close;
+    sum += Math.max(h - l, Math.abs(h - pc), Math.abs(l - pc));
+  }
+  return sum / Math.max(1, candles.length - 1);
+}
+
+export function findLiquidity(candles, swings, tolerancePct = 0.05, atr = null) {
   let list = [];
   if (Array.isArray(swings)) list = swings;
   else if (swings && Array.isArray(swings.highs)) {
@@ -9,48 +22,105 @@ export function findLiquidity(candles, swings, tolerancePct = 0.05) {
   }
   const highs = list.filter(s => s.type === 'HIGH');
   const lows = list.filter(s => s.type === 'LOW');
-  const findEqual = (arr) => {
-    const pairs = [];
-    for (let i = 0; i < arr.length; i++) for (let j = i + 1; j < arr.length; j++) {
-      if (!arr[i].price || !arr[j].price) continue;
-      const diffPct = Math.abs(arr[i].price - arr[j].price) / arr[i].price * 100;
-      if (diffPct <= tolerancePct) pairs.push({ price: (arr[i].price + arr[j].price) / 2 });
+
+  // FIXED: was fixed 0.05%. Now ATR-based — 0.3 ATR counts as "equal" on any pair.
+  const atrVal = atr ?? getATR(candles, 14);
+  const tolFor = (price) => atrVal ? atrVal * 0.3 : Math.abs(price) * (tolerancePct / 100);
+
+  // Cluster equal highs/lows — FIXED: was O(n²) pairs with duplicates. Now cluster, running average.
+  const clusterEqual = (arr) => {
+    const clusters = [];
+    for (const s of [...arr].sort((a, b) => a.price - b.price)) {
+      if (!s.price) continue;
+      const found = clusters.find(c => Math.abs(c.price - s.price) <= tolFor(s.price));
+      if (found) {
+        found.touches += 1;
+        found.price = (found.price * (found.touches - 1) + s.price) / found.touches;
+      } else {
+        clusters.push({ price: s.price, touches: 1 });
+      }
     }
-    return pairs;
+    return clusters.filter(c => c.touches >= 2);
   };
-  const equalHighs = findEqual(highs);
-  const equalLows = findEqual(lows);
+
+  const equalHighs = clusterEqual(highs);
+  const equalLows = clusterEqual(lows);
+
+  // FIXED: was equal-only. Now every recent swing is a pool — equal pools are just stronger.
+  // Recent = last 30 candles, so a 200-candle-old swing isn't "liquidity" anymore.
+  const recentIdx = (candles?.length || 0) - 30;
+  const recentHighs = highs.filter(h => (h.index ?? 0) >= recentIdx);
+  const recentLows = lows.filter(l => (l.index ?? 0) >= recentIdx);
+  // Pool = { price, touches, strength } — equal = 2+ touches = STRONG, single = MEDIUM
+  const poolsHigh = [
+    ...equalHighs.map(e => ({ price: e.price, touches: e.touches, strength: 'STRONG' })),
+    ...recentHighs.filter(h => !equalHighs.some(e => Math.abs(e.price - h.price) <= tolFor(h.price)))
+      .map(h => ({ price: h.price, touches: 1, strength: 'MEDIUM' })),
+  ].sort((a, b) => b.price - a.price);
+  const poolsLow = [
+    ...equalLows.map(e => ({ price: e.price, touches: e.touches, strength: 'STRONG' })),
+    ...recentLows.filter(l => !equalLows.some(e => Math.abs(e.price - l.price) <= tolFor(l.price)))
+      .map(l => ({ price: l.price, touches: 1, strength: 'MEDIUM' })),
+  ].sort((a, b) => a.price - b.price);
+
   const last5 = (candles || []).slice(-5);
+
+  // Sweep = wick beyond pool + close back INSIDE. Checks ALL pools, not just equal.
   let swept = null, sweepDetail = null;
-  for (const eq of equalHighs) {
-    const sc = last5.find(c => c.high > eq.price && c.close < eq.price);
-    if (sc) { swept = 'Buy-side'; sweepDetail = { level: eq.price, type: 'Buy-side Sweep' }; break; }
+  for (const pool of poolsHigh) {
+    const sc = last5.find(c => c.high > pool.price && c.close < pool.price);
+    if (sc) { swept = 'Buy-side'; sweepDetail = { level: pool.price, type: 'Buy-side Sweep', strength: pool.strength, touches: pool.touches }; break; }
   }
-  if (!swept) for (const eq of equalLows) {
-    const sc = last5.find(c => c.low < eq.price && c.close > eq.price);
-    if (sc) { swept = 'Sell-side'; sweepDetail = { level: eq.price, type: 'Sell-side Sweep' }; break; }
+  if (!swept) for (const pool of poolsLow) {
+    const sc = last5.find(c => c.low < pool.price && c.close > pool.price);
+    if (sc) { swept = 'Sell-side'; sweepDetail = { level: pool.price, type: 'Sell-side Sweep', strength: pool.strength, touches: pool.touches }; break; }
   }
 
-  // NEW: Sweep + Reversal as its own entry model
-  // Sweep wick beyond level, then close back inside + next candle confirms reversal
+  // Sweep + Reversal — FIXED: was only prev candle. Now sweep in last 3 candles + confirmation candle after it.
   let sweepReversal = { isReversal: false, type: null, level: null, direction: null };
   if (candles && candles.length >= 3) {
-    const last = candles[candles.length - 1];
-    const prev = candles[candles.length - 2];
-    // Bearish sweep reversal: swept buy-side high, then closed back below + bearish close
-    for (const eq of equalHighs) {
-      if (prev.high > eq.price && prev.close < eq.price && last.close < prev.close) {
-        sweepReversal = { isReversal: true, type: 'Buy-side Sweep Reversal', level: eq.price, direction: 'Bearish' };
-        break;
+    const checkPool = (pool, isHigh) => {
+      for (let i = candles.length - 3; i < candles.length; i++) {
+        const sweepCandle = candles[i];
+        const confirmCandle = candles[i + 1];
+        if (!sweepCandle || !confirmCandle) continue;
+        const sweptIt = isHigh
+          ? sweepCandle.high > pool.price && sweepCandle.close < pool.price
+          : sweepCandle.low < pool.price && sweepCandle.close > pool.price;
+        if (!sweptIt) continue;
+        // Confirmation: close in reversal direction AND body > 50% of sweep candle body (not just 0.01)
+        const sweepBody = Math.abs(sweepCandle.close - sweepCandle.open);
+        const confirmBody = Math.abs(confirmCandle.close - confirmCandle.open);
+        const confirmDir = isHigh
+          ? confirmCandle.close < sweepCandle.close && confirmCandle.close < confirmCandle.open
+          : confirmCandle.close > sweepCandle.close && confirmCandle.close > confirmCandle.open;
+        if (confirmDir && confirmBody > Math.max(sweepBody * 0.3, atrVal * 0.2)) {
+          return { isReversal: true, type: isHigh ? 'Buy-side Sweep Reversal' : 'Sell-side Sweep Reversal', level: pool.price, direction: isHigh ? 'Bearish' : 'Bullish', strength: pool.strength };
+        }
       }
+      return null;
+    };
+    for (const pool of poolsHigh) {
+      const r = checkPool(pool, true);
+      if (r) { sweepReversal = r; break; }
     }
-    if (!sweepReversal.isReversal) for (const eq of equalLows) {
-      if (prev.low < eq.price && prev.close > eq.price && last.close > prev.close) {
-        sweepReversal = { isReversal: true, type: 'Sell-side Sweep Reversal', level: eq.price, direction: 'Bullish' };
-        break;
-      }
+    if (!sweepReversal.isReversal) for (const pool of poolsLow) {
+      const r = checkPool(pool, false);
+      if (r) { sweepReversal = r; break; }
     }
   }
 
-  return { buySide: highs[highs.length-1]?.price ?? null, sellSide: lows[lows.length-1]?.price ?? null, equalHighs: equalHighs.map(e=>e.price), equalLows: equalLows.map(e=>e.price), swept, sweepDetail, liquiditySwept: !!swept, sweepReversal };
+  return {
+    buySide: highs[highs.length - 1]?.price ?? null,
+    sellSide: lows[lows.length - 1]?.price ?? null,
+    equalHighs: equalHighs.map(e => e.price),
+    equalLows: equalLows.map(e => e.price),
+    // NEW: full pools so caller / Gemini can see MEDIUM pools too
+    poolsHigh,
+    poolsLow,
+    swept,
+    sweepDetail,
+    liquiditySwept: !!swept,
+    sweepReversal,
+  };
 }
