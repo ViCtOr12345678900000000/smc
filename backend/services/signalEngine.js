@@ -116,7 +116,6 @@ function validateGeminiNumbers(ai, currentPrice, sym, minRR) {
 }
 
 function geminiDownSignal(sym, currentPrice, dec, reason, eng = null, extras = {}) {
-  // INTEGRATED FIX: was Math.round((total / 16) * 20) — engine is native /20. That inflated 12/20 to 15/20.
   const engScore20 = eng?.score?.total ?? eng?.score20 ?? 0;
   const engineProposal = eng ? {
     score20: engScore20,
@@ -185,14 +184,28 @@ async function _generateSignal(symbol, tf = '1H', opts = {}) {
   const currentPrice = livePriceOverride ?? m30[m30.length - 1].close;
   const dec = decimalsFor(sym);
   if (priorConfirmed?.entry) {
-    const life = updateLifecycle(priorConfirmed, currentPrice);
+    // CALLER FIX: was updateLifecycle(priorConfirmed, currentPrice) — no opts.
+    // closed was always false, closedBeyond() always false, PENDING could never resolve to INVALIDATED / TP2_HIT.
+    // h1[h1.length - 1] is still forming, h1[h1.length - 2] is the last CLOSED 1H candle — that's the one that can confirm SL/TP.
+    const lastClosed1H = h1.length >= 2 ? h1[h1.length - 2] : null;
+    const life = updateLifecycle(priorConfirmed, currentPrice, {
+      candleClosed: !!lastClosed1H,
+      closedCandleClose: lastClosed1H ? Number(lastClosed1H.close) : currentPrice,
+    });
     if (life.lifecycle === 'PREVIOUSLY_INVALIDATED' || life.lifecycle === 'CLOSED') {
       return { ...priorConfirmed, side: toSide(priorConfirmed.side || priorConfirmed.direction), direction: toSide(priorConfirmed.side || priorConfirmed.direction), status: life.status, validatedStatus: life.status, lifecycle: 'PREVIOUSLY_INVALIDATED', reason: life.reason, aiExplanation: life.reason, currentPrice: +currentPrice.toFixed(dec), price: +currentPrice.toFixed(dec), timestamp: new Date().toISOString(), live: false, _movedToInvalidated: true };
     }
-    // INTEGRATED: if priorConfirmed is PENDING_*, keep it PENDING — do NOT fall through and overwrite it with a fresh TESTING/CONFIRMED.
-    // This is where PENDING_* is born / survives. Before, updateLifecycle PENDING was discarded here.
+    // CALLER FIX 2: TP1_HIT was falling through to a fresh Gemini call and getting overwritten.
+    if (life.status === 'TP1_HIT') {
+      return { ...priorConfirmed, side: toSide(priorConfirmed.side || priorConfirmed.direction), direction: toSide(priorConfirmed.side || priorConfirmed.direction), status: 'TP1_HIT', validatedStatus: 'TP1_HIT', lifecycle: 'PREVIOUSLY_CONFIRMED', reason: life.reason, aiExplanation: life.reason, currentPrice: +currentPrice.toFixed(dec), price: +currentPrice.toFixed(dec), timestamp: new Date().toISOString(), live: true, _movedToPrev: true };
+    }
     if (String(life.status || '').toUpperCase().startsWith('PENDING_')) {
       return { ...priorConfirmed, side: toSide(priorConfirmed.side || priorConfirmed.direction), direction: toSide(priorConfirmed.side || priorConfirmed.direction), status: life.status, validatedStatus: life.status, lifecycle: 'LIVE', reason: life.reason, aiExplanation: life.reason, currentPrice: +currentPrice.toFixed(dec), price: +currentPrice.toFixed(dec), timestamp: new Date().toISOString(), live: true, isPending: true };
+    }
+    // CALLER FIX 3: STILL_VALID was falling through to Gemini and the live CONFIRMED got replaced by a fresh TESTING.
+    // A still-valid prior CONFIRMED stays — Gemini does not get to overwrite it.
+    if (life.status === 'STILL_VALID') {
+      return { ...priorConfirmed, side: toSide(priorConfirmed.side || priorConfirmed.direction), direction: toSide(priorConfirmed.side || priorConfirmed.direction), status: 'CONFIRMED', validatedStatus: 'CONFIRMED', lifecycle: 'LIVE', reason: life.reason, aiExplanation: life.reason, currentPrice: +currentPrice.toFixed(dec), price: +currentPrice.toFixed(dec), timestamp: new Date().toISOString(), live: true };
     }
   }
   const atr = calcATR(h1, 14);
@@ -213,7 +226,6 @@ async function _generateSignal(symbol, tf = '1H', opts = {}) {
     breakout = runBreakoutEngine({ candles: h1, srZonesHTF: [...(staticSR?.weekly || []), ...(staticSR?.daily || [])] });
   } catch {}
   const engineProposal = eng ? {
-    // INTEGRATED FIX: was Math.round((total / 16) * 20) — native /20 now.
     score20: eng?.score?.total ?? eng?.score20 ?? 0,
     direction: eng.direction || null, orderBlocks: eng.orderBlocks || [],
     entry: eng.entry ?? null, sl: eng.sl ?? null, tp1: eng.tp1 ?? null, tp2: eng.tp2 ?? null, rr: eng.rr ?? null,
@@ -297,12 +309,8 @@ async function _generateSignal(symbol, tf = '1H', opts = {}) {
   const signal = {
     symbol: sym, side, direction, bias: ai.direction || 'Neutral', confidence,
     status: validatedStatus, validatedStatus,
-    // INTEGRATED FIX: was CONFIRMED => PREVIOUSLY_CONFIRMED, INVALIDATED => PREVIOUSLY_INVALIDATED at birth.
-    // Scanner obeys d.lifecycle, so fresh CONFIRMED was moved out of Live on arrival. Now fresh = LIVE always.
-    // Only server.js tracker (via _movedTo* / _stale*) or updateLifecycle on a dead priorConfirmed moves it to Previously.
     lifecycle: 'LIVE',
     grade: finalGrade, score20: ai.score20 ?? 0, scoreBreakdown: ai.scoreBreakdown || null,
-    // INTEGRATED FIX: was Math.round(score20/20*16) — /16 scale leaked into a /20 system. Now native /20.
     validatedScore: ai.validatedScore ?? (ai.score20 ?? 0),
     score: { total: ai.score20 ?? 0, grade: finalGrade, label: ai.finalDecision || '' },
     entry: ai.entry ?? null, sl: ai.sl ?? null, stopLoss: ai.sl ?? null, tp1: ai.tp1 ?? null, takeProfit: ai.tp1 ?? null, tp2: ai.tp2 ?? null, rr: ai.rr ?? 0,
@@ -324,7 +332,6 @@ async function _generateSignal(symbol, tf = '1H', opts = {}) {
     geminiEntryFar, geminiEntryDistPct,
     currentPrice: +currentPrice.toFixed(dec), price: +currentPrice.toFixed(dec),
     timestamp: new Date().toISOString(), source: ai.source || 'gemini-trader-hybrid', geminiError: ai.geminiError || null, geminiModel: ai._usedModel || null,
-    // INTEGRATED FIX: was live: validatedStatus !== 'CONFIRMED' — CONFIRMED was marked not-live at birth. Now fresh = live.
     live: true,
     engineProposal, staticSR, priceAction, reactionZone, regime, breakout,
     isGeminiPending: false,
