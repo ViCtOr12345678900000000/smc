@@ -6,14 +6,16 @@ function getHigh(c) { return c.high ?? c.h ?? 0; }
 function getLow(c) { return c.low ?? c.l ?? 0; }
 function getClose(c) { return c.close ?? c.c ?? 0; }
 
+// INTEGRATED FIX: was averaging TR over ALL candles (200+). Now last 14, same as zones.js calcATR.
+// Before: band + clustering tolerance were ~3x too wide on trending charts, SR swallowed entry zone.
 function getATR(candles, period = 14) {
-  if (!candles || candles.length < 2) return 0;
+  if (!candles || candles.length < period + 1) return 0;
   let sum = 0;
-  for (let i = 1; i < candles.length; i++) {
+  for (let i = candles.length - period; i < candles.length; i++) {
     const h = getHigh(candles[i]), l = getLow(candles[i]), pc = getClose(candles[i - 1]);
     sum += Math.max(h - l, Math.abs(h - pc), Math.abs(l - pc));
   }
-  return sum / Math.max(1, candles.length - 1);
+  return sum / period;
 }
 
 function findStaticLevels(candles, tf, tolerancePct = 0.002, atr = null) {
