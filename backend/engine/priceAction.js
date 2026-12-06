@@ -1,6 +1,6 @@
 // backend/engine/priceAction.js
 // Proper SMC Price Action: Structure + Displacement + Sweep + Engulfing + Rejection
-// NEW: Volume Confirmation + Session Weight + ATR for SL/TP
+// UPGRADED: Real swing BOS/CHoCH + FVG + OB + Volume-neutral for forex + Session from now
 
 // ---------- Helpers ----------
 function getClose(c) { return c.close ?? c.c ?? 0; }
@@ -38,10 +38,18 @@ function atrSLTP(candles, entry, direction, atrMultSL = 1.5, atrMultTP1 = 1.5, a
 }
 
 // ---------- Session ----------
+// FIXED: use NOW, not last candle time. A stale candle used to give you the wrong session.
 // UTC hours: Asia 0-8, London 8-16, NY 13-21
 function getSession(timestamp) {
-  if (!timestamp) return { name: 'UNKNOWN', weight: 0.5, isHighQuality: false };
-  const date = new Date(typeof timestamp === 'number' && timestamp < 1e12 ? timestamp * 1000 : timestamp);
+  // If no timestamp, use now. If candle is >15min stale, use now.
+  let ts = timestamp;
+  if (!ts) ts = Date.now();
+  else {
+    const ms = typeof ts === 'number' && ts < 1e12 ? ts * 1000 : ts;
+    if (Date.now() - ms > 15 * 60 * 1000) ts = Date.now();
+    else ts = ms;
+  }
+  const date = new Date(ts);
   const h = date.getUTCHours();
   if (h >= 8 && h < 13) return { name: 'LONDON', weight: 1.0, isHighQuality: true };
   if (h >= 13 && h < 17) return { name: 'LONDON_NY_OVERLAP', weight: 1.0, isHighQuality: true };
@@ -61,6 +69,7 @@ function sessionFilter(candles) {
 }
 
 // ---------- Volume ----------
+// UPGRADE: Forex tick volume != crypto real volume. Don't hard-fail forex on volume.
 function avgVolume(candles, period = 20) {
   if (!candles || !candles.length) return 0;
   const vols = candles.slice(-period).map(getVolume).filter(v => v > 0);
@@ -68,9 +77,10 @@ function avgVolume(candles, period = 20) {
   return vols.reduce((a, b) => a + b, 0) / vols.length;
 }
 
-function volumeConfirmation(candles) {
+function volumeConfirmation(candles, opts = {}) {
+  const isForex = !!opts.isForex;
   if (!candles || candles.length < 21) {
-    return { confirmed: false, ratio: 0, reason: 'Not enough candles for volume' };
+    return { confirmed: false, ratio: 0, neutral: true, reason: 'Not enough candles for volume' };
   }
   const last = candles[candles.length - 1];
   const prev = candles[candles.length - 2];
@@ -78,93 +88,138 @@ function volumeConfirmation(candles) {
   const lastVol = getVolume(last);
   const prevVol = getVolume(prev);
   if (!avg || !lastVol) {
-    return { confirmed: false, ratio: 0, reason: 'No volume data from feed' };
+    // No volume feed — neutral, not a fail. Especially for forex.
+    return { confirmed: false, ratio: 0, neutral: true, reason: 'No volume data from feed — neutral' };
   }
   const ratio = lastVol / avg;
   const rising = lastVol > prevVol;
-  const confirmed = ratio >= 1.2 && rising;
+  // Forex: tick volume is noisy, lower bar. Crypto: real volume, stricter.
+  const threshold = isForex ? 1.0 : 1.2;
+  const confirmed = ratio >= threshold && rising;
   return {
     confirmed,
     ratio: Number(ratio.toFixed(2)),
     avgVolume: avg,
     lastVolume: lastVol,
     rising,
+    neutral: false,
     reason: confirmed
       ? `Volume ${ratio.toFixed(2)}x avg + rising — real displacement`
-      : `Volume ${ratio.toFixed(2)}x avg — weak, possible fake move`,
+      : isForex
+        ? `Volume ${ratio.toFixed(2)}x avg (forex tick volume) — soft, not a kill`
+        : `Volume ${ratio.toFixed(2)}x avg — weak, possible fake move`,
   };
 }
 
-// ---------- Market Structure ----------
+// ---------- Swings — NEW ----------
+// Real structure needs swing highs/lows, not max/min of last 20.
+function getSwings(candles, lookback = 2) {
+  const highs = [];
+  const lows = [];
+  for (let i = lookback; i < candles.length - lookback; i++) {
+    const h = getHigh(candles[i]);
+    const l = getLow(candles[i]);
+    let isHigh = true;
+    let isLow = true;
+    for (let j = 1; j <= lookback; j++) {
+      if (getHigh(candles[i - j]) >= h || getHigh(candles[i + j]) >= h) isHigh = false;
+      if (getLow(candles[i - j]) <= l || getLow(candles[i + j]) <= l) isLow = false;
+    }
+    if (isHigh) highs.push({ index: i, price: h, time: getTime(candles[i]) });
+    if (isLow) lows.push({ index: i, price: l, time: getTime(candles[i]) });
+  }
+  return { highs, lows };
+}
+
+// ---------- Market Structure — FIXED ----------
 function detectStructure(candles) {
   if (!candles || candles.length < 10) {
     return { type: 'UNKNOWN', direction: 'Neutral', trend: 'RANGE', valid: false };
   }
   const closes = candles.map(getClose);
   const last = closes[closes.length - 1];
-  const prevHigh = Math.max(...candles.slice(-20, -1).map(getHigh));
-  const prevLow = Math.min(...candles.slice(-20, -1).map(getLow));
-  const mid = (prevHigh + prevLow) / 2;
+  const prevClose = closes[closes.length - 2];
+  const { highs, lows } = getSwings(candles, 2);
+
+  // Fallback if no clean swings yet
+  const prevHigh = highs.length ? highs[highs.length - 1].price : Math.max(...candles.slice(-20, -1).map(getHigh));
+  const prevLow = lows.length ? lows[lows.length - 1].price : Math.min(...candles.slice(-20, -1).map(getLow));
+  const prevHigh2 = highs.length > 1 ? highs[highs.length - 2].price : prevHigh;
+  const prevLow2 = lows.length > 1 ? lows[lows.length - 2].price : prevLow;
+
+  // Trend from swing sequence: higher highs + higher lows = up, lower lows + lower highs = down
+  let trend = 'RANGE';
+  if (prevHigh > prevHigh2 && prevLow > prevLow2) trend = 'UPTREND';
+  else if (prevHigh < prevHigh2 && prevLow < prevLow2) trend = 'DOWNTREND';
 
   let type = 'RANGE';
   let direction = 'Neutral';
-  let trend = 'RANGE';
   let bos = false;
   let choch = false;
 
-  if (last > prevHigh) {
-    type = 'BOS';
-    direction = 'Bullish';
-    trend = 'UPTREND';
-    bos = true;
-  } else if (last < prevLow) {
-    type = 'BOS';
-    direction = 'Bearish';
-    trend = 'DOWNTREND';
-    bos = true;
-  } else if (last > mid) {
-    type = 'CHoCH';
-    direction = 'Bullish';
-    trend = 'UPTREND';
-    choch = true;
-  } else if (last < mid) {
-    type = 'CHoCH';
-    direction = 'Bearish';
-    trend = 'DOWNTREND';
-    choch = true;
+  // BOS = break in trend direction. CHoCH = break against trend.
+  // Must close beyond swing, not just wick beyond it.
+  if (trend === 'UPTREND' || trend === 'RANGE') {
+    if (last > prevHigh && prevClose <= prevHigh) {
+      type = trend === 'UPTREND' ? 'BOS' : 'CHoCH';
+      direction = 'Bullish';
+      if (type === 'BOS') bos = true; else choch = true;
+    }
+  }
+  if (trend === 'DOWNTREND' || trend === 'RANGE') {
+    if (last < prevLow && prevClose >= prevLow) {
+      // If both break (rare), the later close wins — handled by order, bullish checked first
+      // Only override if not already BOS bullish on same candle
+      if (!bos && !choch) {
+        type = trend === 'DOWNTREND' ? 'BOS' : 'CHoCH';
+        direction = 'Bearish';
+        if (type === 'BOS') bos = true; else choch = true;
+      }
+    }
   }
 
-  return { type, direction, trend, valid: bos || choch, bos, choch, prevHigh, prevLow };
+  // If no break, direction = trend direction, not fake CHoCH
+  if (!bos && !choch) {
+    if (trend === 'UPTREND') direction = 'Bullish';
+    else if (trend === 'DOWNTREND') direction = 'Bearish';
+  }
+
+  return { type, direction, trend, valid: bos || choch, bos, choch, prevHigh, prevLow, swingHigh: prevHigh, swingLow: prevLow };
 }
 
-// ---------- Displacement ----------
-function detectDisplacement(candles) {
+// ---------- Displacement — FIXED ----------
+function detectDisplacement(candles, opts = {}) {
   if (!candles || candles.length < 5) {
     return { isDisplacement: false, size: 0, reason: 'Not enough candles' };
   }
-  const last3 = candles.slice(-3);
-  const bodySizes = last3.map(c => Math.abs(getClose(c) - getOpen(c)));
-  const avgBody = bodySizes.reduce((a, b) => a + b, 0) / bodySizes.length;
+  const last = candles[candles.length - 1];
+  const prev = candles[candles.length - 2];
+  const body = Math.abs(getClose(last) - getOpen(last));
+  const range = getHigh(last) - getLow(last);
+  const prevBody = Math.abs(getClose(prev) - getOpen(prev));
   const atr = getATR(candles, 14);
-  const isDisplacement = atr > 0 && avgBody > atr * 0.8;
-  // NEW: Volume must confirm displacement
-  const vol = volumeConfirmation(candles);
-  const confirmed = isDisplacement && vol.confirmed;
+
+  // UPGRADE: Need BOTH: big body AND big range AND bigger than prev candle.
+  // Old code: avg of last 3 bodies > 0.8 ATR — chop passes.
+  const isDisplacement = atr > 0 && body > atr * 0.7 && range > atr * 1.0 && body > prevBody * 1.2;
+  const vol = volumeConfirmation(candles, opts);
+  // Forex: volume is soft — don't let it veto displacement. Crypto: volume must confirm.
+  const confirmed = opts.isForex ? isDisplacement : (isDisplacement && (vol.confirmed || vol.neutral));
   return {
     isDisplacement,
     confirmed,
-    size: avgBody,
+    size: body,
     atr,
     volume: vol,
     reason: !isDisplacement
-      ? 'No displacement — small bodies'
-      : !vol.confirmed
+      ? 'No displacement — small / shrinking body'
+      : !confirmed
         ? `Displacement but volume weak (${vol.ratio}x) — possible fake`
         : `Displacement + volume ${vol.ratio}x — real impulse`,
   };
 }
 
-// ---------- Engulfing ----------
+// ---------- Engulfing — FIXED ----------
 function detectEngulfing(candles) {
   if (!candles || candles.length < 2) return { type: null, bullish: false, bearish: false };
   const prev = candles[candles.length - 2];
@@ -173,6 +228,10 @@ function detectEngulfing(candles) {
   const lastBull = getClose(last) > getOpen(last);
   const prevBear = !prevBull;
   const lastBear = !lastBull;
+  const prevBody = Math.abs(getClose(prev) - getOpen(prev));
+  const lastBody = Math.abs(getClose(last) - getOpen(last));
+  // UPGRADE: engulfing candle must be bigger than the one it engulfs, else it's noise
+  if (lastBody <= prevBody) return { type: null, bullish: false, bearish: false };
   const bullishEngulf = prevBear && lastBull && getClose(last) > getOpen(prev) && getOpen(last) < getClose(prev);
   const bearishEngulf = prevBull && lastBear && getClose(last) < getOpen(prev) && getOpen(last) > getClose(prev);
   if (bullishEngulf) return { type: 'Bullish Engulfing', bullish: true, bearish: false };
@@ -180,15 +239,18 @@ function detectEngulfing(candles) {
   return { type: null, bullish: false, bearish: false };
 }
 
-// ---------- Rejection / Wick ----------
+// ---------- Rejection / Wick — FIXED ----------
 function detectRejection(candles) {
   if (!candles || candles.length < 1) return { bullish: false, bearish: false, type: null };
   const last = candles[candles.length - 1];
   const body = Math.abs(getClose(last) - getOpen(last));
+  const range = getHigh(last) - getLow(last);
   const upperWick = getHigh(last) - Math.max(getOpen(last), getClose(last));
   const lowerWick = Math.min(getOpen(last), getClose(last)) - getLow(last);
-  const bullish = lowerWick > body * 1.5 && lowerWick > upperWick;
-  const bearish = upperWick > body * 1.5 && upperWick > lowerWick;
+  // FIXED: wick must dominate the WHOLE candle, not just body. Old: wick > body*1.5
+  // A doji with tiny body used to count as rejection.
+  const bullish = range > 0 && lowerWick > range * 0.55 && lowerWick > upperWick * 1.5;
+  const bearish = range > 0 && upperWick > range * 0.55 && upperWick > lowerWick * 1.5;
   return {
     bullish,
     bearish,
@@ -196,15 +258,18 @@ function detectRejection(candles) {
     upperWick,
     lowerWick,
     body,
+    range,
   };
 }
 
-// ---------- Liquidity Sweep ----------
+// ---------- Liquidity Sweep — FIXED ----------
 function detectSweep(candles) {
   if (!candles || candles.length < 5) return { swept: null, isSweep: false };
   const last = candles[candles.length - 1];
-  const prevHigh = Math.max(...candles.slice(-10, -1).map(getHigh));
-  const prevLow = Math.min(...candles.slice(-10, -1).map(getLow));
+  const { highs, lows } = getSwings(candles.slice(0, -1), 2);
+  const prevHigh = highs.length ? highs[highs.length - 1].price : Math.max(...candles.slice(-10, -1).map(getHigh));
+  const prevLow = lows.length ? lows[lows.length - 1].price : Math.min(...candles.slice(-10, -1).map(getLow));
+  // Sweep = wick beyond swing + close back INSIDE. Old code used max/min of last 10, which is any high.
   const sweptHigh = getHigh(last) > prevHigh && getClose(last) < prevHigh;
   const sweptLow = getLow(last) < prevLow && getClose(last) > prevLow;
   if (sweptHigh) return { swept: 'Buy-side Liquidity Swept', isSweep: true, side: 'SELL', prevHigh, prevLow };
@@ -212,16 +277,55 @@ function detectSweep(candles) {
   return { swept: null, isSweep: false, prevHigh, prevLow };
 }
 
+// ---------- FVG — NEW ----------
+function detectFVG(candles) {
+  if (!candles || candles.length < 3) return { hasFVG: false, type: null };
+  const a = candles[candles.length - 3];
+  const b = candles[candles.length - 2];
+  const c = candles[candles.length - 1];
+  // Bullish FVG: low of c > high of a, with impulse in middle
+  if (getLow(c) > getHigh(a) && getClose(b) > getOpen(b)) {
+    return { hasFVG: true, type: 'Bullish FVG', top: getLow(c), bottom: getHigh(a), mitigated: false };
+  }
+  if (getHigh(c) < getLow(a) && getClose(b) < getOpen(b)) {
+    return { hasFVG: true, type: 'Bearish FVG', top: getLow(a), bottom: getHigh(c), mitigated: false };
+  }
+  return { hasFVG: false, type: null };
+}
+
+// ---------- Order Block — NEW ----------
+// Last down candle before bullish displacement = bullish OB, and vice versa
+function detectOrderBlock(candles) {
+  if (!candles || candles.length < 3) return { hasOB: false, type: null };
+  const displacement = detectDisplacement(candles);
+  if (!displacement.isDisplacement) return { hasOB: false, type: null };
+  const last = candles[candles.length - 1];
+  const prev = candles[candles.length - 2];
+  const lastBull = getClose(last) > getOpen(last);
+  const prevBear = getClose(prev) < getOpen(prev);
+  const prevBull = getClose(prev) > getOpen(prev);
+  const lastBear = getClose(last) < getOpen(last);
+  if (lastBull && prevBear) {
+    return { hasOB: true, type: 'Bullish OB', high: getHigh(prev), low: getLow(prev), mitigated: false };
+  }
+  if (lastBear && prevBull) {
+    return { hasOB: true, type: 'Bearish OB', high: getHigh(prev), low: getLow(prev), mitigated: false };
+  }
+  return { hasOB: false, type: null };
+}
+
 // ---------- Main — Used By analysis.js ----------
 function analyzePriceAction(candles, opts = {}) {
   const structure = detectStructure(candles);
-  const displacement = detectDisplacement(candles);
+  const displacement = detectDisplacement(candles, opts);
   const engulfing = detectEngulfing(candles);
   const rejection = detectRejection(candles);
   const sweep = detectSweep(candles);
-  const volume = volumeConfirmation(candles);
+  const volume = volumeConfirmation(candles, opts);
   const session = sessionFilter(candles);
   const atr = getATR(candles, 14);
+  const fvg = detectFVG(candles);
+  const orderBlock = detectOrderBlock(candles);
 
   const sweepReversal = {
     isReversal: sweep.isSweep && !!(engulfing.type || rejection.type),
@@ -242,6 +346,9 @@ function analyzePriceAction(candles, opts = {}) {
     sessionOk: session.isHighQuality,
     session: session.name,
     atr,
+    // NEW: extra confluence for Gemini / engine
+    hasFVG: fvg.hasFVG,
+    hasOB: orderBlock.hasOB,
   };
 
   return {
@@ -255,25 +362,26 @@ function analyzePriceAction(candles, opts = {}) {
     session,
     atr,
     gates,
+    fvg,
+    orderBlock,
     slimHints: {
-      structure: `${structure.type} ${structure.direction}`,
+      structure: `${structure.type} ${structure.direction} (${structure.trend})`,
       bos: structure.bos,
       choch: structure.choch,
       displacement: displacement.isDisplacement ? `Yes (${displacement.reason})` : 'No',
-      displacementVolume: volume.confirmed ? `Volume ${volume.ratio}x — confirmed` : `Volume ${volume.ratio}x — weak`,
+      displacementVolume: volume.neutral ? 'Volume neutral (no feed)' : volume.confirmed ? `Volume ${volume.ratio}x — confirmed` : `Volume ${volume.ratio}x — weak`,
       sweep: sweep.swept || 'None',
       sweepReversal: sweepReversal.isReversal ? 'Yes' : 'No',
       engulfing: engulfing.type || 'None',
       rejection: rejection.type || 'None',
       session: `${session.name} (${session.weight}) — ${session.reason}`,
       atr: atr ? atr.toFixed(5) : '—',
+      fvg: fvg.hasFVG ? fvg.type : 'None',
+      orderBlock: orderBlock.hasOB ? orderBlock.type : 'None',
     },
   };
 }
 
-// ===== ESM EXPORT — THIS WAS THE FIX =====
-// Old code was: module.exports = { ... }  -> Render ESM import fails
-// New code is: export { ... } -> matches `import { analyzePriceAction }` in analysis.js
 export {
   getATR,
   atrSLTP,
@@ -287,5 +395,8 @@ export {
   detectRejection,
   detectSweep,
   analyzePriceAction,
+  detectFVG,
+  detectOrderBlock,
+  getSwings,
 };
 export default analyzePriceAction;
