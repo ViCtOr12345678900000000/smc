@@ -21,9 +21,29 @@ import { buildStaticSR } from '../engine/srLevels.js';
 // directly — it only returns data + broadcasts the full result to the bell.
 
 const router = Router();
-const SYMBOLS = ['XAUUSD','XAGUSD','BTCUSD','ETHUSD','GBPUSD','EURUSD','AUDUSD'];
+// INTEGRATED FIX: was missing USDJPY. Frontend Quick Pick + FALLBACK_SYMBOLS already had it, backend scanner didn't.
+const SYMBOLS = ['XAUUSD','XAGUSD','BTCUSD','ETHUSD','GBPUSD','EURUSD','AUDUSD','USDJPY'];
 const ALLOWED_ENTRY_TFS = ['30m', '1H', '4H'];
 const SETUP_MAP = { '30m': '1H', '1H': '4H', '4H': '1D' };
+
+// INTEGRATED FIX: PRIOR_CONFIRMED store — in-memory, per symbol:tf. Survives across polls until invalidated/expired.
+// This is what gemini.js draws on the chart image. Without this, prior was always null in gemini.js.
+const PRIOR_CONFIRMED = new Map();
+const priorKey = (symbol, tf) => `${symbol}:${tf}`;
+function setPriorConfirmed(symbol, tf, result) {
+  if (!symbol || !tf || !result?.entry) return;
+  PRIOR_CONFIRMED.set(priorKey(symbol, tf), {
+    symbol, side: result.side || result.direction, direction: result.direction,
+    entry: result.entry, sl: result.sl, tp1: result.tp1, tp2: result.tp2,
+    rr: result.rr, score20: result.score20, entryModel: result.entryModel,
+    activeZone: result.activeZone, invalidation: result.invalidation,
+    validatedStatus: 'CONFIRMED', status: 'CONFIRMED', confirmedAt: result.confirmedAt || new Date().toISOString(),
+  });
+}
+function clearPriorConfirmed(symbol, tf) {
+  if (!symbol || !tf) return;
+  PRIOR_CONFIRMED.delete(priorKey(symbol, tf));
+}
 
 function toSide(v){
   const s=String(v||'').toLowerCase();
@@ -68,7 +88,6 @@ function stripFakeLevels(r){
   }
   return r;
 }
-// INTEGRATED FIX: was A+/A/B/C/D. Engine + frontend + scoring use A+/A/B/C only. No D.
 function gradeFromScore20(s){
   const v=Number(s||0);
   if(v>=18) return 'A+'; if(v>=15) return 'A'; if(v>=12) return 'B'; return 'C';
@@ -177,22 +196,23 @@ router.get('/:symbol', async (req,res)=>{
     };
 
     if(!settings.geminiEnabled){
-      // INTEGRATED FIX: was Math.round((total/16)*20). Engine is now native /20.
       const engScore20 = Number(engineContext?.score?.total ?? 0);
       const out={...dataFeed,status:'TESTING',validatedStatus:'TESTING',mtf:{},aiExplanation:'Gemini OFF — engine proposal visible, waiting for Gemini trader. No setup without Gemini.',source:'gemini-off-hybrid',reactionZones:engineContext?.orderBlocks||[],activeZone:engineContext?.orderBlocks?.[0]||null,signalType:null,alertType:'NO ALERT',alertReason:'',geminiMTF:null,geminiSMC:null,geminiSR:null,entry:null,sl:null,tp1:null,tp2:null,rr:null,score20:engScore20,score:{total:engScore20,grade:'C'},engineProposal:{score20:engScore20,direction:engineContext?.direction,orderBlocks:engineContext?.orderBlocks||[]}};
       setCached(cacheKey,entryTf,out); return res.json(out);
     }
 
+    // INTEGRATED FIX: was { settings, candles, livePrice, geminiKeyPurpose } — no priorConfirmed, so gemini.js always got null.
+    const priorConfirmed = PRIOR_CONFIRMED.get(priorKey(symbol, entryTf)) || null;
     const geminiOpts = {
       settings,
       candles: { '30m': mtf['30m'], '1H': h1Candles, '4H': h4Candles, '1D': dailyCandles, '1W': weeklyCandles },
       livePrice,
-      geminiKeyPurpose: 'signals'
+      geminiKeyPurpose: 'signals',
+      priorConfirmed,
     };
     const ai = await interpretWithGemini(dataFeed, geminiOpts);
 
     if(!ai || ai.source==='engine-hybrid + gemini-pending' || ai.geminiError){
-      // INTEGRATED FIX: was Math.round((total/16)*20).
       const engScore20 = ai?.engineProposal?.score20 ?? Number(engineContext?.score?.total ?? 0);
       const out={...dataFeed,status:'TESTING',validatedStatus:'TESTING',aiExplanation:`Gemini down: ${ai?.geminiError||'failed'}. Engine proposal visible, waiting for Gemini trader — engine does not send setups.`,source:'gemini-down-hybrid',reactionZones:ai?.reactionZones||engineContext?.orderBlocks||[],activeZone:ai?.activeZone||engineContext?.orderBlocks?.[0]||null,signalType:null,alertType:'NO ALERT',alertReason:'',entry:null,sl:null,tp1:null,tp2:null,rr:null,score20:engScore20,score:{total:engScore20,grade:'C'},geminiError:ai?.geminiError||'failed',engineProposal:ai?.engineProposal||{score20:engScore20,direction:engineContext?.direction,orderBlocks:engineContext?.orderBlocks||[]},mtf:summarizeMTF(mtf)};
       setCached(cacheKey,entryTf,out); return res.json(out);
@@ -210,7 +230,6 @@ router.get('/:symbol', async (req,res)=>{
         if(tradesToday.length>=(settings.maxTradesPerDay||2)) warnings.push(`Max ${settings.maxTradesPerDay||2} trades today reached - Gemini CONFIRMED kept, warning only`);
       }catch{}
     }
-    // INTEGRATED FIX: was midpoint-only (z.price > entry && z.price < tp1). Now zone overlap.
     let htfSRBlocked=false, htfSRBlockingZone=null, srWarning=null;
     try{
       const srZonesHTF=[...(staticSR?.weekly||[]),...(staticSR?.daily||[]),...(staticSR?.h1||[])];
@@ -253,17 +272,17 @@ router.get('/:symbol', async (req,res)=>{
       confirmedAt:finalStatus==='CONFIRMED'?new Date().toISOString():null,
       lifecycle:'LIVE',
       source:ai.source||'gemini-trader-hybrid', geminiError:ai.geminiError||null, geminiModel:ai._usedModel||null,
-      // INTEGRATED FIX: was Math.round((total/16)*20).
       engineProposal:{score20:Number(engineContext?.score?.total ?? 0),direction:engineContext?.direction,orderBlocks:engineContext?.orderBlocks||[],entry:engineContext?.entry,sl:engineContext?.sl,tp1:engineContext?.tp1,tp2:engineContext?.tp2,rr:engineContext?.rr},
       mtf:summarizeMTF(mtf),
     };
     finalResult.entryZone=buildEntryZone({...finalResult,entryZone:ai.entryZone||null});
     stripFakeLevels(finalResult);
+    // INTEGRATED FIX: keep PRIOR_CONFIRMED in sync — CONFIRMED locks, INVALIDATED/EXPIRED clears.
+    if(finalResult.status==='CONFIRMED') setPriorConfirmed(symbol, entryTf, finalResult);
+    else if(finalResult.status==='INVALIDATED'||finalResult.status==='EXPIRED') clearPriorConfirmed(symbol, entryTf);
     if(finalResult.status==='CONFIRMED') await addTrade({...finalResult,id:`${symbol}-${finalResult.entry}-${Date.now()}`,rulesSnapshot:settings.rulesFrozen?settings.frozenRules:{minRR:settings.minRR,minScore:settings.minScore},mode:settings.mode});
     broadcastAlert(finalResult,symbol);
 
-    // INTEGRATED FIX: was {...finalResult, ...ai, ...} — raw ai re-overrode validated status/entry/score.
-    // Now: finalResult wins. Only explicit ai fields are carried, never spread wholesale.
     const out={
       ...finalResult,
       geminiMTF: finalResult.geminiMTF, geminiSMC: finalResult.geminiSMC, geminiSR: finalResult.geminiSR,
@@ -298,7 +317,6 @@ router.get('/', async (req,res)=>{
         if(typeof runSMCEngine==='function') eng=runSMCEngine(h1,s,'Neutral','1H');
         if(eng) engReaction=runReactionZoneEngine({price:livePrice,zones:[...(eng.orderBlocks||[])],atr});
       }catch{}
-      // INTEGRATED FIX: was Math.round((total/16)*20).
       const engScore20 = Number(eng?.score?.total ?? 0);
       const engineProposal={score20:engScore20,direction:eng?.direction||null,orderBlocks:eng?.orderBlocks||[],entry:eng?.entry,sl:eng?.sl,tp1:eng?.tp1,tp2:eng?.tp2,rr:eng?.rr,entryModel:eng?.entryModel||null};
       if(!settings.geminiEnabled){
@@ -315,11 +333,14 @@ router.get('/', async (req,res)=>{
           direction:eng?.direction||null,score:eng?.score||null,orderBlocks:eng?.orderBlocks||[],structure:eng?.structure||null,liquidity:eng?.liquidity||null,
           reactionZone:engReaction||null,
         };
+        // INTEGRATED FIX: scanner also passes priorConfirmed (key s:1H), so its chart image can draw PRIOR_CONFIRMED too.
+        const priorConfirmedScanner = PRIOR_CONFIRMED.get(priorKey(s, '1H')) || null;
         const geminiOptsScanner = {
           settings,
           candles: { '30m': [], '1H': h1, '4H': h4, '1D': d1, '1W': w1 },
           livePrice,
-          geminiKeyPurpose: 'scanner'
+          geminiKeyPurpose: 'scanner',
+          priorConfirmed: priorConfirmedScanner,
         };
         const ai = await interpretWithGemini(dataFeed, geminiOptsScanner);
         if(!ai || ai.geminiError){
@@ -328,6 +349,9 @@ router.get('/', async (req,res)=>{
           const side=toSide(ai.side||ai.direction);
           const aiStatus = (ai.validatedStatus === 'CONFIRMED' && isHalfSignal({ validatedStatus: 'CONFIRMED', entry: ai.entry, sl: ai.sl, tp1: ai.tp1 })) ? 'TESTING' : ai.validatedStatus;
           const farList = entryFarCheck(side, ai.entry, livePrice, s);
+          // INTEGRATED FIX: scanner keeps PRIOR_CONFIRMED in sync too.
+          if (aiStatus === 'CONFIRMED') setPriorConfirmed(s, '1H', { ...ai, side, direction: side, status: 'CONFIRMED', validatedStatus: 'CONFIRMED' });
+          else if (aiStatus === 'INVALIDATED' || aiStatus === 'EXPIRED') clearPriorConfirmed(s, '1H');
           list.push({
             symbol:s,price:livePrice,status:aiStatus,validatedStatus:aiStatus,
             lifecycle:'LIVE',
