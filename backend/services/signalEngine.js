@@ -1,6 +1,6 @@
 import { getCandles, lastClosedCandle } from './marketData.js';
 import { decimalsFor } from './telegram.js';
-import { interpretWithGemini } from './gemini.js';
+import { interpretWithGemini, confirmationTfFor } from './gemini.js';
 import { getSettings } from './settings.js';
 import { updateLifecycle } from './signalLifecycle.js';
 import { buildStaticSR } from '../engine/srLevels.js';
@@ -18,6 +18,33 @@ function gradeFromScore20(s) {
   if (n >= 15) return 'A';
   if (n >= 12) return 'B';
   return 'C';
+}
+
+// UPGRADED v4.6: TF is now real, not hardcoded to 1H.
+// Entry TF = tf passed in. Setup TF = one step above entry TF. Confirmation TF = one step below entry TF (from gemini.js).
+// 1H entry -> setup 4H, confirm 30M | 4H entry -> setup 1D, confirm 1H | 1D entry -> setup 1W, confirm 4H | 1W entry -> setup 1W, confirm 1D
+function normalizeTf(tf) {
+  const t = String(tf || '1H').toUpperCase().trim();
+  if (['1W', '1D', '4H', '1H'].includes(t)) return t;
+  if (t === '1H' || t === '60M' || t === '60') return '1H';
+  if (t === '4H' || t === '240M' || t === '240') return '4H';
+  if (t === '1D' || t === 'D' || t === 'DAILY') return '1D';
+  if (t === '1W' || t === 'W' || t === 'WEEKLY') return '1W';
+  return '1H';
+}
+function setupTfFor(entryTf) {
+  const map = { '1H': '4H', '4H': '1D', '1D': '1W', '1W': '1W' };
+  return map[entryTf] || '4H';
+}
+function tfToCandlesKey(tf) {
+  const map = { '1W': '1W', '1D': '1D', '4H': '4H', '1H': '1H', '30M': '30m' };
+  return map[tf] || '1H';
+}
+function directionFromSide(side) {
+  const s = toSide(side);
+  if (s === 'BUY') return 'Bullish';
+  if (s === 'SELL') return 'Bearish';
+  return 'Neutral';
 }
 
 export function keyFor(purpose) {
@@ -60,8 +87,6 @@ export function hardMaxEntryDistFor(symbol) {
 }
 
 function calcATR(candles, period = 14) {
-  // UPGRADED: forming candle excluded — ATR must be on completed range only.
-  // Before, marketData filtered forming for OANDA but not Binance, so ATR was inconsistent per symbol.
   const closed = (candles || []).filter(c => c?.complete !== false);
   if (!closed.length) return 0;
   let trSum = 0, count = 0;
@@ -156,79 +181,87 @@ const lastResultCache = new Map();
 
 export async function generateSignal(symbol, tf = '1H', opts = {}) {
   const sym = symbol.toUpperCase();
+  const entryTf = normalizeTf(tf);
   const purpose = opts.geminiPurpose || opts.geminiKeyPurpose || 'scanner';
+  // UPGRADED: cache + inflight key now includes entryTf. Was `${sym}-${purpose}` — 1H and 4H shared one cache entry.
+  const cacheKey = `${sym}-${entryTf}-${purpose}`;
   if (!opts.forceRefresh) {
-    const cached = lastResultCache.get(`${sym}-${purpose}`);
+    const cached = lastResultCache.get(cacheKey);
     if (cached && Date.now() - cached.at < CACHE_TTL_MS) return cached.result;
-    const pending = inflight.get(`${sym}-${purpose}`);
+    const pending = inflight.get(cacheKey);
     if (pending) return pending;
   }
-  const p = _generateSignal(sym, tf, opts);
-  inflight.set(`${sym}-${purpose}`, p);
+  const p = _generateSignal(sym, entryTf, opts);
+  inflight.set(cacheKey, p);
   try {
     const res = await p;
-    lastResultCache.set(`${sym}-${purpose}`, { at: Date.now(), result: res });
+    lastResultCache.set(cacheKey, { at: Date.now(), result: res });
     return res;
   } finally {
-    inflight.delete(`${sym}-${purpose}`);
+    inflight.delete(cacheKey);
   }
 }
 
 async function _generateSignal(symbol, tf = '1H', opts = {}) {
-  // UPGRADED: was `getSettings()` without await. settings.js getSettings() is async, so this returned
-  // a Promise — settings.geminiEnabled was undefined, !undefined === true, and the engine could
-  // return "Gemini OFF" even when settings.json had geminiEnabled: true.
   const settings = await getSettings();
   const sym = symbol.toUpperCase();
   const purpose = opts.geminiPurpose || opts.geminiKeyPurpose || 'scanner';
   const priorConfirmed = opts.priorConfirmed || null;
   const livePriceOverride = opts.livePrice != null ? Number(opts.livePrice) : null;
+  // UPGRADED: TF is now real. entryTf = tf, setupTf = one above, confirmTf = one below (from gemini.js).
+  const entryTf = normalizeTf(tf);
+  const setupTf = setupTfFor(entryTf);
+  const confirmTf = confirmationTfFor(entryTf);
   const [m30, h1, h4, d1, w1] = await Promise.all([
     getCandles(sym, '30m', 200), getCandles(sym, '1h', 200), getCandles(sym, '4h', 200), getCandles(sym, '1D', 80), getCandles(sym, '1W', 60),
   ]);
   if (!m30?.length || !h1?.length || !h4?.length) throw new Error(`No candles for ${sym}`);
-  // NOTE: m30[-1] is the forming candle — its close IS the live price. Intentionally NOT lastClosedCandle here.
   const currentPrice = livePriceOverride ?? m30[m30.length - 1].close;
   const dec = decimalsFor(sym);
+  // Entry candles = candles for entryTf. Setup candles = candles for setupTf. No more hardcoded h1.
+  const candlesByTf = { '30m': m30, '1H': h1, '4H': h4, '1D': d1, '1W': w1 };
+  const entryCandles = candlesByTf[tfToCandlesKey(entryTf)] || h1;
+  const setupCandles = candlesByTf[tfToCandlesKey(setupTf)] || h4;
+  const confirmCandles = candlesByTf[tfToCandlesKey(confirmTf)] || m30;
   if (priorConfirmed?.entry) {
-    // UPGRADED: was h1[h1.length - 2]. Now uses lastClosedCandle() — correct for both OANDA and Binance
-    // after marketData v10 (forming candle now returned with complete: false, not filtered for OANDA only).
-    const lastClosed1H = lastClosedCandle(h1);
+    const lastClosedEntry = lastClosedCandle(entryCandles);
     const life = updateLifecycle(priorConfirmed, currentPrice, {
-      candleClosed: !!lastClosed1H,
-      closedCandleClose: lastClosed1H ? Number(lastClosed1H.close) : currentPrice,
+      candleClosed: !!lastClosedEntry,
+      closedCandleClose: lastClosedEntry ? Number(lastClosedEntry.close) : currentPrice,
     });
+    // UPGRADED: was direction: toSide(...) -> "BUY"/"SELL". Direction must be Bullish/Bearish/Neutral.
+    const priorSide = toSide(priorConfirmed.side || priorConfirmed.direction);
+    const priorDirection = directionFromSide(priorSide);
     if (life.lifecycle === 'PREVIOUSLY_INVALIDATED' || life.lifecycle === 'CLOSED') {
-      return { ...priorConfirmed, side: toSide(priorConfirmed.side || priorConfirmed.direction), direction: toSide(priorConfirmed.side || priorConfirmed.direction), status: life.status, validatedStatus: life.status, lifecycle: 'PREVIOUSLY_INVALIDATED', reason: life.reason, aiExplanation: life.reason, currentPrice: +currentPrice.toFixed(dec), price: +currentPrice.toFixed(dec), timestamp: new Date().toISOString(), live: false, _movedToInvalidated: true };
+      return { ...priorConfirmed, side: priorSide, direction: priorDirection, status: life.status, validatedStatus: life.status, lifecycle: 'PREVIOUSLY_INVALIDATED', reason: life.reason, aiExplanation: life.reason, currentPrice: +currentPrice.toFixed(dec), price: +currentPrice.toFixed(dec), timestamp: new Date().toISOString(), live: false, _movedToInvalidated: true };
     }
     if (life.status === 'TP1_HIT') {
-      return { ...priorConfirmed, side: toSide(priorConfirmed.side || priorConfirmed.direction), direction: toSide(priorConfirmed.side || priorConfirmed.direction), status: 'TP1_HIT', validatedStatus: 'TP1_HIT', lifecycle: 'PREVIOUSLY_CONFIRMED', reason: life.reason, aiExplanation: life.reason, currentPrice: +currentPrice.toFixed(dec), price: +currentPrice.toFixed(dec), timestamp: new Date().toISOString(), live: true, _movedToPrev: true };
+      return { ...priorConfirmed, side: priorSide, direction: priorDirection, status: 'TP1_HIT', validatedStatus: 'TP1_HIT', lifecycle: 'PREVIOUSLY_CONFIRMED', reason: life.reason, aiExplanation: life.reason, currentPrice: +currentPrice.toFixed(dec), price: +currentPrice.toFixed(dec), timestamp: new Date().toISOString(), live: true, _movedToPrev: true };
     }
     if (String(life.status || '').toUpperCase().startsWith('PENDING_')) {
-      return { ...priorConfirmed, side: toSide(priorConfirmed.side || priorConfirmed.direction), direction: toSide(priorConfirmed.side || priorConfirmed.direction), status: life.status, validatedStatus: life.status, lifecycle: 'LIVE', reason: life.reason, aiExplanation: life.reason, currentPrice: +currentPrice.toFixed(dec), price: +currentPrice.toFixed(dec), timestamp: new Date().toISOString(), live: true, isPending: true };
+      return { ...priorConfirmed, side: priorSide, direction: priorDirection, status: life.status, validatedStatus: life.status, lifecycle: 'LIVE', reason: life.reason, aiExplanation: life.reason, currentPrice: +currentPrice.toFixed(dec), price: +currentPrice.toFixed(dec), timestamp: new Date().toISOString(), live: true, isPending: true };
     }
     if (life.status === 'STILL_VALID') {
-      return { ...priorConfirmed, side: toSide(priorConfirmed.side || priorConfirmed.direction), direction: toSide(priorConfirmed.side || priorConfirmed.direction), status: 'CONFIRMED', validatedStatus: 'CONFIRMED', lifecycle: 'LIVE', reason: life.reason, aiExplanation: life.reason, currentPrice: +currentPrice.toFixed(dec), price: +currentPrice.toFixed(dec), timestamp: new Date().toISOString(), live: true };
+      return { ...priorConfirmed, side: priorSide, direction: priorDirection, status: 'CONFIRMED', validatedStatus: 'CONFIRMED', lifecycle: 'LIVE', reason: life.reason, aiExplanation: life.reason, currentPrice: +currentPrice.toFixed(dec), price: +currentPrice.toFixed(dec), timestamp: new Date().toISOString(), live: true };
     }
   }
-  const atr = calcATR(h1, 14);
-  // UPGRADED: was d1[d1.length - 2] / w1[w1.length - 2]. Same [-2] bug — if [-1] is forming, [-2] is last closed;
-  // if the provider returns only closed, [-2] is one day/week stale. lastClosedCandle handles both.
+  const atr = calcATR(entryCandles, 14);
   const prevDay = lastClosedCandle(d1);
   const prevWeek = lastClosedCandle(w1);
   let eng = null, engHTF = null, staticSR = null, priceAction = null, reactionZone = null, regime = null, breakout = null;
   try {
     if (typeof runSMCEngine === 'function') {
-      eng = runSMCEngine(h1, sym, 'Neutral', '1H');
-      engHTF = runSMCEngine(h4, sym, 'Neutral', '4H');
+      // UPGRADED: engine now runs on entryTf candles, not always h1. Setup engine runs on setupTf candles.
+      eng = runSMCEngine(entryCandles, sym, 'Neutral', entryTf);
+      engHTF = runSMCEngine(setupCandles, sym, 'Neutral', setupTf);
     }
   } catch (e) { console.log('Engine proposal fallback:', e.message); }
-  try { staticSR = buildStaticSR({ weekly: w1, daily: d1, h1, currentPrice }); } catch {}
-  try { priceAction = analyzePriceAction(h1, { symbol: sym }); } catch {}
+  try { staticSR = buildStaticSR({ weekly: w1, daily: d1, h1: entryCandles, currentPrice }); } catch {}
+  try { priceAction = analyzePriceAction(entryCandles, { symbol: sym }); } catch {}
   try {
     reactionZone = runReactionZoneEngine({ price: currentPrice, zones: [...(eng?.orderBlocks || []), ...(staticSR?.daily || []), ...(staticSR?.weekly || [])], atr });
-    regime = runRegimeEngine({ candles1H: h1, candles4H: h4, candles1D: d1 });
-    breakout = runBreakoutEngine({ candles: h1, srZonesHTF: [...(staticSR?.weekly || []), ...(staticSR?.daily || [])] });
+    regime = runRegimeEngine({ candles1H: entryCandles, candles4H: setupCandles, candles1D: d1 });
+    breakout = runBreakoutEngine({ candles: entryCandles, srZonesHTF: [...(staticSR?.weekly || []), ...(staticSR?.daily || [])] });
   } catch {}
   const engineProposal = eng ? {
     score20: eng?.score?.total ?? eng?.score20 ?? 0,
@@ -240,12 +273,13 @@ async function _generateSignal(symbol, tf = '1H', opts = {}) {
     return geminiDownSignal(sym, currentPrice, dec, 'Gemini OFF - engine proposal visible, waiting for Gemini trader. No setup without Gemini.', eng, { staticSR, priceAction, reactionZone, regime, breakout });
   }
   const dataFeed = {
-    symbol: sym, tf: '1H', entryTf: '1H', setupTf: '4H',
-    setupLabel: 'From 4H Entry on 1H',
+    symbol: sym, tf: entryTf, entryTf, setupTf,
+    confirmTf,
+    setupLabel: `From ${setupTf} Entry on ${entryTf}`,
     price: currentPrice, livePrice: currentPrice,
     atr, pdh: prevDay?.high ?? null, pdl: prevDay?.low ?? null,
     pwh: prevWeek?.high ?? null, pwl: prevWeek?.low ?? null,
-    candles: h1,
+    candles: entryCandles,
     staticSR, priceAction, reactionZone, regime, breakout,
     htfBias: engHTF?.direction || eng?.direction || 'Neutral',
     htfDirection: engHTF?.direction || eng?.direction || 'Neutral',
@@ -304,7 +338,7 @@ async function _generateSignal(symbol, tf = '1H', opts = {}) {
   }
   const validatedStatus = ai.validatedStatus || 'TESTING';
   const side = toSide(ai.side || ai.direction || ai.finalDecision);
-  const direction = side;
+  const direction = directionFromSide(side);
   const confidence = Math.round(((ai.score20 ?? 0) / 20) * 100);
   const byTitle = parseSMC(ai.geminiSMC);
   const liqItems = byTitle['Liquidity'] || [];
@@ -340,6 +374,8 @@ async function _generateSignal(symbol, tf = '1H', opts = {}) {
     live: true,
     engineProposal, staticSR, priceAction, reactionZone, regime, breakout,
     isGeminiPending: false,
+    // v4.6: TF pair that produced this signal — frontend / logs can show Entry 4H / Confirm 1H.
+    entryTf, setupTf, confirmTf,
   };
   return signal;
 }
