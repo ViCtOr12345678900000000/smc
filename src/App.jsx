@@ -72,6 +72,13 @@ function getSession(now = new Date()) {
   if (sydney) return { label: 'Sydney Session', live: true };
   return { label: 'Off Hours', live: false };
 }
+function greetingFor(now = new Date()) {
+  const h = now.getHours();
+  if (h >= 5 && h < 12) return 'Good morning';
+  if (h >= 12 && h < 17) return 'Good afternoon';
+  if (h >= 17 && h < 22) return 'Good evening';
+  return 'Good night';
+}
 function signalSide(s) {
   const v = String(s?.side || s?.direction || s?.finalDecision || s?.bias || '').toLowerCase();
   if (v.includes('buy') || v.includes('bull') || v.includes('long') || v.includes('up')) return 'LONG';
@@ -290,7 +297,7 @@ export default function App() {
           {page === 'overview' && (
             <>
               <div className="flex flex-wrap items-end justify-between gap-2">
-                <div><h1 className="text-[26px] sm:text-[30px] font-bold tracking-tight leading-none">Good evening, Victor</h1><p className="text-zinc-500 text-[13.5px] mt-2">Here is what Gemini is seeing across your markets right now.</p></div>
+                <div><h1 className="text-[26px] sm:text-[30px] font-bold tracking-tight leading-none">{greetingFor(now)}, Victor</h1><p className="text-zinc-500 text-[13.5px] mt-2">Here is what Gemini is seeing across your markets right now.</p></div>
                 <Badge tone={live ? 'green' : 'amber'}>{live ? '● Live Feed' : '● Mock Feed'}</Badge>
               </div>
               <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
