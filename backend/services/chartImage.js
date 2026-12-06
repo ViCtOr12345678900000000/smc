@@ -1,6 +1,7 @@
 // backend/services/chartImage.js
 // PURE JS chart renderer — NO 'canvas' package needed.
-// INTEGRATED v2: + Entry Zone / Entry / SL / TP1 / TP2 for CONFIRMED trades
+// INTEGRATED v3: + CONFIRMED-only Entry / SL / TP1 / TP2
+// TESTING / PENDING / WAITING draw zones + candles only — NO entry lines.
 // Entry comes from OANDA candles + Gemini ONLY. Binance fallback only moves live price dot.
 
 import zlib from 'node:zlib';
@@ -30,9 +31,14 @@ function encodePNG(width, height, rgb) {
   return Buffer.concat([sig, chunk('IHDR', ihdr), chunk('IDAT', compressed), chunk('IEND', Buffer.alloc(0))]);
 }
 
+// INTEGRATED FIX: was hexToRgb() called per pixel (720k parses / image). Now cached once.
+const _rgbCache = new Map();
 function hexToRgb(hex) {
+  if (_rgbCache.has(hex)) return _rgbCache.get(hex);
   const h = hex.replace('#', '');
-  return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16)];
+  const c = [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16)];
+  _rgbCache.set(hex, c);
+  return c;
 }
 
 export function renderChartImage({ candles, zones = [], srZones = [], symbol = '', tf = '', livePrice = null, entryLines = null }) {
@@ -49,8 +55,12 @@ export function renderChartImage({ candles, zones = [], srZones = [], symbol = '
     rgb[idx] = c[0]; rgb[idx + 1] = c[1]; rgb[idx + 2] = c[2];
   };
   const fillRect = (x0, y0, x1, y1, color) => {
+    const c = hexToRgb(color);
     for (let y = Math.max(0, Math.floor(y0)); y < Math.min(H, Math.ceil(y1)); y++)
-      for (let x = Math.max(0, Math.floor(x0)); x < Math.min(W, Math.ceil(x1)); x++) setPx(x, y, color);
+      for (let x = Math.max(0, Math.floor(x0)); x < Math.min(W, Math.ceil(x1)); x++) {
+        const idx = (y * W + x) * 3;
+        rgb[idx] = c[0]; rgb[idx + 1] = c[1]; rgb[idx + 2] = c[2];
+      }
   };
   const hLine = (y, x0, x1, color, dash = false, thick = 1) => {
     for (let x = Math.floor(x0); x < Math.ceil(x1); x++) {
@@ -62,6 +72,12 @@ export function renderChartImage({ candles, zones = [], srZones = [], symbol = '
     for (let y = Math.floor(y0); y < Math.ceil(y1); y++) setPx(x, y, color);
   };
 
+  // INTEGRATED FIX: was entryLines drawn for any status (TESTING ideas looked like trades to Gemini).
+  // Now CONFIRMED only. TESTING / PENDING / WAITING = zones + candles only.
+  // Callers MUST pass entryLines.status — see note at bottom.
+  const isConfirmed = String(entryLines?.status || '').toUpperCase() === 'CONFIRMED';
+  const tradeLines = isConfirmed ? entryLines : null;
+
   const data = (candles || []).slice(-100);
   if (!data.length) return encodePNG(W, H, rgb);
 
@@ -69,9 +85,9 @@ export function renderChartImage({ candles, zones = [], srZones = [], symbol = '
   for (const c of data) { lo = Math.min(lo, c.low); hi = Math.max(hi, c.high); }
   const lastClose = livePrice ?? data[data.length - 1]?.close;
   if (lastClose) { lo = Math.min(lo, lastClose); hi = Math.max(hi, lastClose); }
-  // ✅ Expand range to include Entry/SL/TP so they are never cut off
-  if (entryLines) {
-    for (const v of [entryLines.entry, entryLines.sl, entryLines.tp1, entryLines.tp2, entryLines.entryZone?.low, entryLines.entryZone?.high]) {
+  // Expand range to include Entry/SL/TP so they are never cut off — CONFIRMED only
+  if (tradeLines) {
+    for (const v of [tradeLines.entry, tradeLines.sl, tradeLines.tp1, tradeLines.tp2, tradeLines.entryZone?.low, tradeLines.entryZone?.high]) {
       if (Number.isFinite(Number(v))) { lo = Math.min(lo, Number(v)); hi = Math.max(hi, Number(v)); }
     }
   }
@@ -79,7 +95,7 @@ export function renderChartImage({ candles, zones = [], srZones = [], symbol = '
   const x = (i) => PAD_L + (i / Math.max(data.length - 1, 1)) * (W - PAD_L - PAD_R);
   const y = (p) => PAD_T + (1 - (p - lo) / (hi - lo)) * (H - PAD_T - PAD_B);
 
-  // Zones (OB) — light fills
+  // Zones (OB) — light fills — STAY on TESTING, you asked to leave zones there
   for (const z of zones) {
     if (!z.low || !z.high) continue;
     const col = z.type === 'Bullish' ? '#D6E8D6' : '#F0D6D6';
@@ -93,11 +109,11 @@ export function renderChartImage({ candles, zones = [], srZones = [], symbol = '
   // Grid
   for (let g = 0; g <= 4; g++) hLine(PAD_T + g * ((H - PAD_T - PAD_B) / 4), PAD_L, W - PAD_R, '#E8E0D3');
 
-  // ✅ ENTRY ZONE BAND — drawn UNDER candles, so you see if live price is inside
-  if (entryLines?.entryZone?.low && entryLines?.entryZone?.high) {
-    const isBuy = String(entryLines.side || '').toUpperCase() === 'BUY';
+  // ENTRY ZONE BAND — CONFIRMED only, drawn UNDER candles
+  if (tradeLines?.entryZone?.low && tradeLines?.entryZone?.high) {
+    const isBuy = String(tradeLines.side || '').toUpperCase() === 'BUY';
     const zoneCol = isBuy ? '#B8E6B8' : '#F5C6C6';
-    fillRect(PAD_L, y(entryLines.entryZone.high), W - PAD_R, y(entryLines.entryZone.low), zoneCol);
+    fillRect(PAD_L, y(tradeLines.entryZone.high), W - PAD_R, y(tradeLines.entryZone.low), zoneCol);
   }
 
   // Candles
@@ -106,27 +122,42 @@ export function renderChartImage({ candles, zones = [], srZones = [], symbol = '
     const up = c.close >= c.open;
     const col = up ? '#5A7A5A' : '#8E3B3B';
     vLine(x(i), y(c.high), y(c.low), col);
-    fillRect(x(i) - cw / 2, y(Math.max(c.open, c.close)), x(i) + cw / 2, Math.max(y(Math.min(c.open, c.close)) + 1, y(Math.max(c.open, c.close)) + 1), col);
+    const top = y(Math.max(c.open, c.close));
+    const bot = y(Math.min(c.open, c.close));
+    fillRect(x(i) - cw / 2, top, x(i) + cw / 2, Math.max(bot, top + 1), col);
   });
 
-  // ✅ ENTRY / SL / TP LINES — drawn ON TOP, thick, so Gemini + you can read them
-  if (entryLines?.entry != null) {
-    const isBuy = String(entryLines.side || '').toUpperCase() === 'BUY';
-    // Entry — solid green (BUY) / solid orange (SELL) — thick 3px
-    hLine(y(entryLines.entry), PAD_L, W - PAD_R, isBuy ? '#1E7A1E' : '#D97A00', false, 3);
-    // SL — solid red — thick 3px
-    if (entryLines.sl != null) hLine(y(entryLines.sl), PAD_L, W - PAD_R, '#C00000', false, 3);
-    // TP1 / TP2 — blue dashed
-    if (entryLines.tp1 != null) hLine(y(entryLines.tp1), PAD_L, W - PAD_R, '#1A4FD6', true, 2);
-    if (entryLines.tp2 != null) hLine(y(entryLines.tp2), PAD_L, W - PAD_R, '#1A4FD6', true, 2);
+  // ENTRY / SL / TP LINES — CONFIRMED only, drawn ON TOP, thick
+  if (tradeLines?.entry != null) {
+    const isBuy = String(tradeLines.side || '').toUpperCase() === 'BUY';
+    hLine(y(tradeLines.entry), PAD_L, W - PAD_R, isBuy ? '#1E7A1E' : '#D97A00', false, 3);
+    if (tradeLines.sl != null) hLine(y(tradeLines.sl), PAD_L, W - PAD_R, '#C00000', false, 3);
+    if (tradeLines.tp1 != null) hLine(y(tradeLines.tp1), PAD_L, W - PAD_R, '#1A4FD6', true, 2);
+    if (tradeLines.tp2 != null) hLine(y(tradeLines.tp2), PAD_L, W - PAD_R, '#1A4FD6', true, 2);
+    // INTEGRATED FIX: was no labels — Gemini had to guess which line was which.
+    // Now right-edge tags, distinct shapes: ENTRY = wide block, SL = tall block, TP = small block.
+    // Pure-JS renderer has no font, so shape + colour is the label. Prompt must say: green/orange thick = ENTRY, red thick = SL, blue dashed = TP.
+    fillRect(W - PAD_R - 22, y(tradeLines.entry) - 6, W - PAD_R, y(tradeLines.entry) + 6, isBuy ? '#1E7A1E' : '#D97A00');
+    if (tradeLines.sl != null) fillRect(W - PAD_R - 14, y(tradeLines.sl) - 10, W - PAD_R, y(tradeLines.sl) + 10, '#C00000');
+    if (tradeLines.tp1 != null) fillRect(W - PAD_R - 10, y(tradeLines.tp1) - 4, W - PAD_R, y(tradeLines.tp1) + 4, '#1A4FD6');
+    if (tradeLines.tp2 != null) fillRect(W - PAD_R - 10, y(tradeLines.tp2) - 4, W - PAD_R, y(tradeLines.tp2) + 4, '#1A4FD6');
   }
 
   // Live price line
   if (lastClose) {
-    // If Binance fallback is active, live line is ORANGE (warning) not black — so you KNOW it's fallback
-    const isFallback = entryLines?.priceSource === 'BINANCE-FALLBACK' || entryLines?.priceSource === 'BINANCE FALLBACK';
+    const isFallback = tradeLines?.priceSource === 'BINANCE-FALLBACK' || tradeLines?.priceSource === 'BINANCE FALLBACK' || entryLines?.priceSource === 'BINANCE-FALLBACK' || entryLines?.priceSource === 'BINANCE FALLBACK';
     hLine(y(lastClose), PAD_L, W - PAD_R, isFallback ? '#E67E00' : '#1A1815', true, 2);
     fillRect(W - PAD_R - 2, y(lastClose) - 8, W - 2, y(lastClose) + 8, isFallback ? '#E67E00' : '#1A1815');
+  }
+
+  // INTEGRATED FIX: legend blocks top-left, so Gemini can map colours without text.
+  // Order top→bottom: ENTRY (green/orange), SL (red), TP (blue), LIVE (black/orange)
+  if (tradeLines?.entry != null) {
+    const isBuy = String(tradeLines.side || '').toUpperCase() === 'BUY';
+    fillRect(PAD_L + 8, PAD_T + 4, PAD_L + 28, PAD_T + 14, isBuy ? '#1E7A1E' : '#D97A00');
+    fillRect(PAD_L + 8, PAD_T + 18, PAD_L + 28, PAD_T + 28, '#C00000');
+    fillRect(PAD_L + 8, PAD_T + 32, PAD_L + 28, PAD_T + 42, '#1A4FD6');
+    fillRect(PAD_L + 8, PAD_T + 46, PAD_L + 28, PAD_T + 56, '#1A1815');
   }
 
   return encodePNG(W, H, rgb);
