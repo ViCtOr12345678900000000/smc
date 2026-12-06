@@ -212,8 +212,13 @@ async function _generateSignal(symbol, tf = '1H', opts = {}) {
   const entryTf = normalizeTf(tf);
   const setupTf = setupTfFor(entryTf);
   const confirmTf = confirmationTfFor(entryTf);
+  // v4.7 INTEGRATED — MORE HISTORY: was 200 / 200 / 200 / 80 / 60.
+  // 200 x 30m = 4 days only. That's why scrolling left hit a wall after 2 swipes and Gemini couldn't see HTF structure.
+  // Now: 30m 1000 = ~20 days, 1H 800 = ~33 days, 4H 500 = ~83 days, 1D 300 = ~10 months, 1W 120 = ~2.3 years.
+  // TradingView-style scrollback. OANDA max is 5000, Binance max is 1000-1500, so these are safe.
+  // Frontend ChartPanel must also send the same counts, otherwise frontend chart still stops early even though backend has it.
   const [m30, h1, h4, d1, w1] = await Promise.all([
-    getCandles(sym, '30m', 200), getCandles(sym, '1h', 200), getCandles(sym, '4h', 200), getCandles(sym, '1D', 80), getCandles(sym, '1W', 60),
+    getCandles(sym, '30m', 1000), getCandles(sym, '1h', 800), getCandles(sym, '4h', 500), getCandles(sym, '1D', 300), getCandles(sym, '1W', 120),
   ]);
   if (!m30?.length || !h1?.length || !h4?.length) throw new Error(`No candles for ${sym}`);
   const currentPrice = livePriceOverride ?? m30[m30.length - 1].close;
@@ -313,8 +318,10 @@ async function _generateSignal(symbol, tf = '1H', opts = {}) {
     console.log(`Gemini exhausted for ${sym} [${purpose}] - engine proposal, waiting`);
     return geminiDownSignal(sym, currentPrice, dec, `Gemini quota / overloaded (503/429): ${ai?.geminiError || '429/404/503'}. Engine proposal visible, waiting for Gemini.`, eng, { staticSR, priceAction, reactionZone, regime, breakout });
   }
-  const minRR = settings.minRR ?? 2.0;
-  const minScore20 = settings.minScore20 ?? 15;
+  // v4.7 INTEGRATED: was ?? 2.0 / ?? 15 — old frozen standard. Now ?? 1.5 / ?? 12, matching settings.js frozenRules.
+  // If settings loads late / null, this fallback must NOT snap back to 15 / 2.0 and kill 12 / 1.5 setups.
+  const minRR = settings.minRR ?? 1.5;
+  const minScore20 = settings.minScore20 ?? settings.minScore ?? 12;
   ai.orderType = ai.orderType || getOrderType(ai.side || ai.direction || ai.finalDecision, ai.entry, currentPrice);
   const numberFailures = validateGeminiNumbers(ai, currentPrice, sym, minRR);
   if (numberFailures.length) {
