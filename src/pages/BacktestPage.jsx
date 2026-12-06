@@ -3,7 +3,9 @@ import { AreaChart, Area, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianG
 import { runBacktest } from '../lib/api';
 
 const SYMBOLS = ['XAUUSD','XAGUSD','BTCUSD','ETHUSD','EURUSD','GBPUSD','AUDUSD','USDJPY'];
-const INTRADAY_TFS = ['5m','15m','30m','1H'];
+// OPTION A: Only valid setup TFs. 5m/15m/30m removed — they are confirmation TFs only.
+// Used only for date formatting: 1H/4H show date + time, 1D/1W show date only.
+const INTRADAY_TFS = ['1H','4H'];
 
 function gradeForTrade(t) {
   if (t.grade) return t.grade;
@@ -78,7 +80,7 @@ export default function BacktestPage(){
         {isFrozen && <p className="text-[11px] text-rose-600 mt-1">Rules are FROZEN — Min Score / Min R:R inputs are locked. Unfreeze in Settings to change them (voids the 100-trade test).</p>}
         <div className="flex flex-wrap gap-2 mt-4">
           <select value={symbol} onChange={e=>setSymbol(e.target.value)} className={inputCls}>{SYMBOLS.map(s=><option key={s}>{s}</option>)}</select>
-          <select value={tf} onChange={e=>setTf(e.target.value)} className={inputCls}>{['5m','15m','30m','1H','4H'].map(t=><option key={t}>{t}</option>)}</select>
+          <select value={tf} onChange={e=>setTf(e.target.value)} className={inputCls}>{['1H','4H','1D','1W'].map(t=><option key={t}>{t}</option>)}</select>
           <label className="text-[12px] text-[#6B655A] flex items-center gap-2">Min Score <input type="number" min="0" max="20" value={minScore} onChange={e=>setMinScore(+e.target.value)} disabled={isFrozen} className="w-[64px] bg-[#FAF7F2] border border-[#E8E0D3] rounded-full px-3 py-2 disabled:opacity-50"/></label>
           <label className="text-[12px] text-[#6B655A] flex items-center gap-2">Min R:R <input type="number" step="0.5" min="1" max="5" value={minRR} onChange={e=>setMinRR(+e.target.value)} disabled={isFrozen} className="w-[64px] bg-[#FAF7F2] border border-[#E8E0D3] rounded-full px-3 py-2 disabled:opacity-50"/></label>
           <button onClick={run} disabled={loading} className="bg-[#1A1815] text-white px-5 py-2 rounded-full text-[13px] font-semibold disabled:opacity-50">{loading?'Running...':'Run Backtest'}</button>
