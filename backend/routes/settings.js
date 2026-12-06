@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { getSettings, saveSettings, DEFAULT_SETTINGS } from '../services/settings.js';
+import { getSettings, saveSettings, setGeminiEnabled, DEFAULT_SETTINGS } from '../services/settings.js';
 import { sendTelegram, formatSignalAlert, decimalsFor } from '../services/telegram.js';
 
 const router = Router();
@@ -9,8 +9,47 @@ router.get('/', async (req, res) => {
   catch (e) { res.status(500).json({ error: e.message }); }
 });
 
+// UPGRADED: one-call diagnosis for "Gemini OFF" + "only 6 symbols".
+// GET /api/settings/status -> { geminiEnabled, symbols, symbolCount, hasGeminiKey, hasTelegram, alertsEnabled, alertOnPending }
+router.get('/status', async (req, res) => {
+  try {
+    const s = await getSettings();
+    res.json({
+      geminiEnabled: !!s.geminiEnabled,
+      symbols: s.symbols || [],
+      symbolCount: (s.symbols || []).length,
+      hasGeminiKey: !!(process.env.GEMINI_API_KEY || process.env.GEMINI_API_KEY_SCANNER || process.env.GEMINI_API_KEY_SIGNALS),
+      hasTelegram: !!(s.telegramBotToken && (s.telegramChatId || s.telegramChannelId)),
+      alertsEnabled: s.alertsEnabled !== false,
+      alertOnPending: s.alertOnPending !== false,
+      alertOnConfirmed: s.alertOnConfirmed !== false,
+      alertOnTesting: s.alertOnTesting === true,
+      minRR: s.minRR,
+      minScore20: s.minScore20 ?? s.minScore,
+    });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// UPGRADED: one-tap fix for "Gemini OFF" — forces geminiEnabled: true in settings.json.
+// POST /api/settings/gemini-on -> returns updated settings. No body needed.
+router.post('/gemini-on', async (req, res) => {
+  try { res.json(await setGeminiEnabled(true)); }
+  catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+router.post('/gemini-off', async (req, res) => {
+  try { res.json(await setGeminiEnabled(false)); }
+  catch (e) { res.status(500).json({ error: e.message }); }
+});
+
 router.post('/', async (req, res) => {
-  try { res.json(await saveSettings({ ...(req.body || {}), alertTelegram: true })); }
+  try {
+    const body = { ...(req.body || {}), alertTelegram: true };
+    // UPGRADED: frontend SettingsPage may send minScore (old) or minScore20 (new) — normalise both.
+    if (body.minScore != null && body.minScore20 == null) body.minScore20 = body.minScore;
+    if (body.minScore20 != null && body.minScore == null) body.minScore = body.minScore20;
+    res.json(await saveSettings(body));
+  }
   catch (e) { res.status(500).json({ error: e.message }); }
 });
 
@@ -27,7 +66,7 @@ router.post('/test-telegram', async (req, res) => {
   const channelId = telegramChannelId || settings.telegramChannelId;
   if (!token || (!chatId && !channelId)) return res.status(400).json({ error: 'Bot Token + Chat ID missing' });
   try {
-    const text = `✅ SMC GOD MODE — Telegram test OK. Alerts active: ${[settings.alertOnTesting && 'TESTING', settings.alertOnConfirmed && 'CONFIRMED', settings.alertOnInvalidated && 'INVALIDATED'].filter(Boolean).join(' • ') || 'NONE'}`;
+    const text = `✅ SMC GOD MODE — Telegram test OK. Alerts active: ${[settings.alertOnTesting && 'TESTING', settings.alertOnConfirmed && 'CONFIRMED', settings.alertOnInvalidated && 'INVALIDATED', settings.alertOnPending && 'PENDING'].filter(Boolean).join(' • ') || 'NONE'}`;
     // sendTelegram now sends to BOTH chat + channel
     const ok = await sendTelegram(text, token, chatId, channelId);
     if (!ok) throw new Error('Telegram failed — check Bot Token / Chat ID / Channel Admin');
