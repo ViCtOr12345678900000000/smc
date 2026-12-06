@@ -1,4 +1,4 @@
-import { getCandles } from './marketData.js';
+import { getCandles, lastClosedCandle } from './marketData.js';
 import { decimalsFor } from './telegram.js';
 import { interpretWithGemini } from './gemini.js';
 import { getSettings } from './settings.js';
@@ -60,10 +60,13 @@ export function hardMaxEntryDistFor(symbol) {
 }
 
 function calcATR(candles, period = 14) {
-  if (!candles?.length) return 0;
+  // UPGRADED: forming candle excluded — ATR must be on completed range only.
+  // Before, marketData filtered forming for OANDA but not Binance, so ATR was inconsistent per symbol.
+  const closed = (candles || []).filter(c => c?.complete !== false);
+  if (!closed.length) return 0;
   let trSum = 0, count = 0;
-  for (let i = Math.max(1, candles.length - period); i < candles.length; i++) {
-    const h = candles[i].high, l = candles[i].low, pc = candles[i-1].close;
+  for (let i = Math.max(1, closed.length - period); i < closed.length; i++) {
+    const h = closed[i].high, l = closed[i].low, pc = closed[i - 1].close;
     trSum += Math.max(h - l, Math.abs(h - pc), Math.abs(l - pc)); count++;
   }
   return count ? trSum / count : 0;
@@ -172,7 +175,10 @@ export async function generateSignal(symbol, tf = '1H', opts = {}) {
 }
 
 async function _generateSignal(symbol, tf = '1H', opts = {}) {
-  const settings = getSettings();
+  // UPGRADED: was `getSettings()` without await. settings.js getSettings() is async, so this returned
+  // a Promise — settings.geminiEnabled was undefined, !undefined === true, and the engine could
+  // return "Gemini OFF" even when settings.json had geminiEnabled: true.
+  const settings = await getSettings();
   const sym = symbol.toUpperCase();
   const purpose = opts.geminiPurpose || opts.geminiKeyPurpose || 'scanner';
   const priorConfirmed = opts.priorConfirmed || null;
@@ -181,13 +187,13 @@ async function _generateSignal(symbol, tf = '1H', opts = {}) {
     getCandles(sym, '30m', 200), getCandles(sym, '1h', 200), getCandles(sym, '4h', 200), getCandles(sym, '1D', 80), getCandles(sym, '1W', 60),
   ]);
   if (!m30?.length || !h1?.length || !h4?.length) throw new Error(`No candles for ${sym}`);
+  // NOTE: m30[-1] is the forming candle — its close IS the live price. Intentionally NOT lastClosedCandle here.
   const currentPrice = livePriceOverride ?? m30[m30.length - 1].close;
   const dec = decimalsFor(sym);
   if (priorConfirmed?.entry) {
-    // CALLER FIX: was updateLifecycle(priorConfirmed, currentPrice) — no opts.
-    // closed was always false, closedBeyond() always false, PENDING could never resolve to INVALIDATED / TP2_HIT.
-    // h1[h1.length - 1] is still forming, h1[h1.length - 2] is the last CLOSED 1H candle — that's the one that can confirm SL/TP.
-    const lastClosed1H = h1.length >= 2 ? h1[h1.length - 2] : null;
+    // UPGRADED: was h1[h1.length - 2]. Now uses lastClosedCandle() — correct for both OANDA and Binance
+    // after marketData v10 (forming candle now returned with complete: false, not filtered for OANDA only).
+    const lastClosed1H = lastClosedCandle(h1);
     const life = updateLifecycle(priorConfirmed, currentPrice, {
       candleClosed: !!lastClosed1H,
       closedCandleClose: lastClosed1H ? Number(lastClosed1H.close) : currentPrice,
@@ -195,22 +201,21 @@ async function _generateSignal(symbol, tf = '1H', opts = {}) {
     if (life.lifecycle === 'PREVIOUSLY_INVALIDATED' || life.lifecycle === 'CLOSED') {
       return { ...priorConfirmed, side: toSide(priorConfirmed.side || priorConfirmed.direction), direction: toSide(priorConfirmed.side || priorConfirmed.direction), status: life.status, validatedStatus: life.status, lifecycle: 'PREVIOUSLY_INVALIDATED', reason: life.reason, aiExplanation: life.reason, currentPrice: +currentPrice.toFixed(dec), price: +currentPrice.toFixed(dec), timestamp: new Date().toISOString(), live: false, _movedToInvalidated: true };
     }
-    // CALLER FIX 2: TP1_HIT was falling through to a fresh Gemini call and getting overwritten.
     if (life.status === 'TP1_HIT') {
       return { ...priorConfirmed, side: toSide(priorConfirmed.side || priorConfirmed.direction), direction: toSide(priorConfirmed.side || priorConfirmed.direction), status: 'TP1_HIT', validatedStatus: 'TP1_HIT', lifecycle: 'PREVIOUSLY_CONFIRMED', reason: life.reason, aiExplanation: life.reason, currentPrice: +currentPrice.toFixed(dec), price: +currentPrice.toFixed(dec), timestamp: new Date().toISOString(), live: true, _movedToPrev: true };
     }
     if (String(life.status || '').toUpperCase().startsWith('PENDING_')) {
       return { ...priorConfirmed, side: toSide(priorConfirmed.side || priorConfirmed.direction), direction: toSide(priorConfirmed.side || priorConfirmed.direction), status: life.status, validatedStatus: life.status, lifecycle: 'LIVE', reason: life.reason, aiExplanation: life.reason, currentPrice: +currentPrice.toFixed(dec), price: +currentPrice.toFixed(dec), timestamp: new Date().toISOString(), live: true, isPending: true };
     }
-    // CALLER FIX 3: STILL_VALID was falling through to Gemini and the live CONFIRMED got replaced by a fresh TESTING.
-    // A still-valid prior CONFIRMED stays — Gemini does not get to overwrite it.
     if (life.status === 'STILL_VALID') {
       return { ...priorConfirmed, side: toSide(priorConfirmed.side || priorConfirmed.direction), direction: toSide(priorConfirmed.side || priorConfirmed.direction), status: 'CONFIRMED', validatedStatus: 'CONFIRMED', lifecycle: 'LIVE', reason: life.reason, aiExplanation: life.reason, currentPrice: +currentPrice.toFixed(dec), price: +currentPrice.toFixed(dec), timestamp: new Date().toISOString(), live: true };
     }
   }
   const atr = calcATR(h1, 14);
-  const prevDay = d1.length >= 2 ? d1[d1.length - 2] : null;
-  const prevWeek = w1.length >= 2 ? w1[w1.length - 2] : null;
+  // UPGRADED: was d1[d1.length - 2] / w1[w1.length - 2]. Same [-2] bug — if [-1] is forming, [-2] is last closed;
+  // if the provider returns only closed, [-2] is one day/week stale. lastClosedCandle handles both.
+  const prevDay = lastClosedCandle(d1);
+  const prevWeek = lastClosedCandle(w1);
   let eng = null, engHTF = null, staticSR = null, priceAction = null, reactionZone = null, regime = null, breakout = null;
   try {
     if (typeof runSMCEngine === 'function') {
