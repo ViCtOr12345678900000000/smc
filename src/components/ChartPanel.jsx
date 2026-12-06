@@ -30,10 +30,11 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis, on
   const [localTf, setLocalTf] = useState(null);
   const effectiveTfRaw = localTf || tf || '30m'; const effectiveTf = normalizeTf(effectiveTfRaw);
   const setTf = (next) => { const n = normalizeTf(next); setLocalTf(n); setPolledCandles([]); setKeptCandles([]); lastCandleKey.current = ''; lastLevelsKey.current = ''; fittedRef.current = false; if (onTfChange) onTfChange(n); };
-  const isPending = String(analysis?.status || '').startsWith('PENDING_');
-  // LATEST UPGRADE: only CONFIRMED draws a setup. TESTING / PENDING no longer draw ENTRY/SL/TP.
-  // Zones + SR still draw on TESTING — you asked to leave zones there.
-  const isConfirmed = analysis?.status === 'CONFIRMED';
+  // INTEGRATED FIX: was analysis?.status only. /api/signal + scanner rows can carry status != validatedStatus.
+  // Validated wins — a PENDING_SL with status CONFIRMED no longer draws ENTRY/SL/TP as a clean trade.
+  const effectiveStatus = String(analysis?.validatedStatus || analysis?.status || '').toUpperCase();
+  const isPending = effectiveStatus.startsWith('PENDING_');
+  const isConfirmed = effectiveStatus === 'CONFIRMED';
   const isLegitTrade = isConfirmed;
   const labelTF = effectiveTf.toUpperCase(); const symbolTfKey = `${symbol}:${labelTF}`;
   const isVision = analysis?.source === 'gemini-decider-vision' || analysis?.source === 'gemini-decider-vision-v2-smc-pa' || analysis?.source === 'gemini-trader-hybrid-v4' || !!analysis?.geminiMTF || !!analysis?.geminiSR;
@@ -92,13 +93,13 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis, on
   }, [formatted, symbolTfKey]);
   useEffect(() => {
     if (!seriesRef.current) return;
-    // LATEST UPGRADE: legit = CONFIRMED only. Zones below still draw on TESTING.
-    const legit = analysis?.status === 'CONFIRMED';
+    // INTEGRATED: legit = CONFIRMED only, from validatedStatus. Zones below still draw on TESTING.
+    const legit = String(analysis?.validatedStatus || analysis?.status || '').toUpperCase() === 'CONFIRMED';
     const geminiZones = analysis?.reactionZones || []; const geminiSR = analysis?.geminiSR || [];
     const srKey = geminiZones.map(z => `${z.id}-${z.low}-${z.high}-${z.status}-${z.touches}-${z.strength}`).join('|');
     const gemSRKey = geminiSR.map(z => `${z.price}-${z.type}-${z.touches}-${z.strength}`).join('|');
     const engineFallbackKey = (!geminiZones.length && !geminiSR.length) ? (analysis?.srZones || []).map(z => `${z.price}-${z.touches}`).join('|') : '';
-    const levelsKey = [labelTF, legit ? analysis?.entry : null, legit ? analysis?.sl : null, legit ? analysis?.tp1 : null, legit ? analysis?.tp2 : null, legit ? analysis?.invalidation : null, srKey, gemSRKey, engineFallbackKey, analysis?.status, analysis?.activeZone?.id, showGeminiZones, showGeminiSR, showEngineSR].join('|');
+    const levelsKey = [labelTF, legit ? analysis?.entry : null, legit ? analysis?.sl : null, legit ? analysis?.tp1 : null, legit ? analysis?.tp2 : null, legit ? analysis?.invalidation : null, srKey, gemSRKey, engineFallbackKey, effectiveStatus, analysis?.activeZone?.id, showGeminiZones, showGeminiSR, showEngineSR].join('|');
     if (levelsKey === lastLevelsKey.current) return; lastLevelsKey.current = levelsKey;
     priceLinesRef.current.forEach(l => { try { seriesRef.current.removePriceLine(l); } catch {} }); priceLinesRef.current = [];
     const add = (price, title, color, lineStyle = 2, lineWidth = 1) => { if (!price) return; const line = seriesRef.current.createPriceLine({ price, color, lineWidth, lineStyle, axisLabelVisible: true, title }); priceLinesRef.current.push(line); };
@@ -137,7 +138,7 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis, on
       if (analysis?.orderBlocks?.[0]) { add(analysis.orderBlocks[0].high, 'OB H (engine)', '#71717A'); add(analysis.orderBlocks[0].low, 'OB L (engine)', '#71717A'); }
       if (analysis?.fvgs?.[0]) { add(analysis.fvgs[0].high, 'FVG T (engine)', '#71717A'); add(analysis.fvgs[0].low, 'FVG B (engine)', '#71717A'); }
     }
-  }, [analysis?.entry, analysis?.sl, analysis?.tp1, analysis?.tp2, analysis?.invalidation, analysis?.reactionZones, analysis?.geminiSR, analysis?.activeZone, analysis?.srZones, analysis?.orderBlocks, analysis?.fvgs, analysis?.status, labelTF, showGeminiZones, showGeminiSR, showEngineSR]);
+  }, [analysis?.entry, analysis?.sl, analysis?.tp1, analysis?.tp2, analysis?.invalidation, analysis?.reactionZones, analysis?.geminiSR, analysis?.activeZone, analysis?.srZones, analysis?.orderBlocks, analysis?.fvgs, analysis?.status, analysis?.validatedStatus, effectiveStatus, labelTF, showGeminiZones, showGeminiSR, showEngineSR]);
   useEffect(() => {
     if (!seriesRef.current || !formatted.length) return;
     const last = formatted[formatted.length - 1];
@@ -153,7 +154,7 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis, on
       <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-b border-[#F3EEE2]">
         <div className="flex items-center gap-2 flex-wrap">
           <span className="font-bold text-[14px] text-[#1A1815]">{symbol}</span>
-          <span className="text-[12px] text-zinc-500">{displayPrice ? fmt(symbol, displayPrice) : '—'} • {analysis?.status ?? 'Loading...'}</span>
+          <span className="text-[12px] text-zinc-500">{displayPrice ? fmt(symbol, displayPrice) : '—'} • {effectiveStatus || 'Loading...'}</span>
           <span className="text-[11px] px-2 py-0.5 rounded-full bg-sky-50 text-sky-700 border border-sky-200 font-bold">● LIVE</span>
           {isVision && <span className="text-[11px] px-2 py-0.5 rounded-full bg-violet-100 text-violet-700 border border-violet-200 font-bold">👁 Gemini Vision</span>}
           {isPending && <span className="text-[11px] px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-200 font-bold">⏳ PENDING — wick touched, waiting for candle close</span>}
@@ -183,7 +184,7 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis, on
           {distLabel && <span className="text-[11px] text-zinc-600 ml-auto font-medium">{distLabel}</span>}
           <button onClick={goToEntry} className="text-[11px] px-3 py-1.5 rounded-full bg-[#1A1815] text-white font-bold hover:bg-black transition">⌖ Go to Entry</button>
         </div>
-      ) : (<div className="px-4 py-2.5 text-[12px] text-zinc-500 border-b border-[#F3EEE2]">{analysis?.status === 'TESTING' ? `TESTING — idea only, zones shown, no trade yet. Waiting for CONFIRMED.` : `No CONFIRMED entry right now — ${analysis?.status || 'WAITING'}. Don't place a trade, wait for the gold ENTRY line.`}</div>)}
+      ) : (<div className="px-4 py-2.5 text-[12px] text-zinc-500 border-b border-[#F3EEE2]">{effectiveStatus === 'TESTING' ? `TESTING — idea only, zones shown, no trade yet. Waiting for CONFIRMED.` : `No CONFIRMED entry right now — ${effectiveStatus || 'WAITING'}. Don't place a trade, wait for the gold ENTRY line.`}</div>)}
       <div className="relative w-full h-[460px] bg-[#0B0B0D]">
         <div ref={containerRef} className="w-full h-[460px]" />
         {isLoading && (<div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-[#0B0B0D]/80 pointer-events-none"><div className="w-6 h-6 border-2 border-zinc-700 border-t-[#C9A227] rounded-full animate-spin" /><span className="text-[12px] text-zinc-400">Loading {symbol} {effectiveTf} chart...</span></div>)}
