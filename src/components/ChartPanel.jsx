@@ -3,11 +3,7 @@ import { useEffect, useRef, useMemo, useState } from 'react';
 import { createChart, ColorType } from 'lightweight-charts';
 import { connectLivePrices } from '../lib/api';
 const API = import.meta.env.VITE_API_URL || '';
-// INTEGRATED FIX: was missing AUDUSD. Was XAUUSD:2, XAGUSD:2, BTCUSD:0, ETHUSD:2, EURUSD:5, GBPUSD:5, USDJPY:3.
 const DECIMALS = { XAUUSD: 2, XAGUSD: 2, BTCUSD: 0, ETHUSD: 2, EURUSD: 5, GBPUSD: 5, AUDUSD: 5, USDJPY: 3 };
-// INTEGRATED FIX: was 15m/30m/1H/2H/3H/4H/1D. Backend ALLOWED_ENTRY_TFS = ['30m','1H','4H'] only.
-// Clicking 15m/2H/3H/1D silently fell back to 30m in analysis.js, but chart still showed 15m candles.
-// Now picker = backend. Chart TF = AI TF.
 const TF_OPTIONS = [
   { label: '30m', value: '30m' }, { label: '1H', value: '1H' }, { label: '4H', value: '4H' },
 ];
@@ -35,13 +31,16 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis, on
   const effectiveTfRaw = localTf || tf || '30m'; const effectiveTf = normalizeTf(effectiveTfRaw);
   const setTf = (next) => { const n = normalizeTf(next); setLocalTf(n); setPolledCandles([]); setKeptCandles([]); lastCandleKey.current = ''; lastLevelsKey.current = ''; fittedRef.current = false; if (onTfChange) onTfChange(n); };
   const isPending = String(analysis?.status || '').startsWith('PENDING_');
-  const isLegitTrade = analysis?.status === 'CONFIRMED' || analysis?.status === 'TESTING' || isPending;
+  // LATEST UPGRADE: only CONFIRMED draws a setup. TESTING / PENDING no longer draw ENTRY/SL/TP.
+  // Zones + SR still draw on TESTING — you asked to leave zones there.
+  const isConfirmed = analysis?.status === 'CONFIRMED';
+  const isLegitTrade = isConfirmed;
   const labelTF = effectiveTf.toUpperCase(); const symbolTfKey = `${symbol}:${labelTF}`;
   const isVision = analysis?.source === 'gemini-decider-vision' || analysis?.source === 'gemini-decider-vision-v2-smc-pa' || analysis?.source === 'gemini-trader-hybrid-v4' || !!analysis?.geminiMTF || !!analysis?.geminiSR;
-  const entry = isLegitTrade ? Number(analysis?.entry) || null : null;
-  const sl = isLegitTrade ? Number(analysis?.sl) || null : null;
-  const tp1 = isLegitTrade ? Number(analysis?.tp1) || null : null;
-  const tp2 = isLegitTrade ? Number(analysis?.tp2) || null : null;
+  const entry = isConfirmed ? Number(analysis?.entry) || null : null;
+  const sl = isConfirmed ? Number(analysis?.sl) || null : null;
+  const tp1 = isConfirmed ? Number(analysis?.tp1) || null : null;
+  const tp2 = isConfirmed ? Number(analysis?.tp2) || null : null;
   const direction = analysis?.direction; const displayPrice = liveTick ?? analysis?.price;
   const distToEntry = entry && displayPrice ? displayPrice - entry : null;
   const distLabel = distToEntry == null ? null : Math.abs(distToEntry) < (Math.abs(entry) * 0.0005) ? '● AT ENTRY' : direction === 'BUY' ? (distToEntry < 0 ? `▼ ${fmt(symbol, Math.abs(distToEntry))} BELOW entry — wait for pullback up` : `▲ ${fmt(symbol, distToEntry)} ABOVE entry — already past it`) : (distToEntry > 0 ? `▼ ${fmt(symbol, Math.abs(distToEntry))} ABOVE entry — wait for pullback down` : `▲ ${fmt(symbol, Math.abs(distToEntry))} BELOW entry — already past it`);
@@ -79,8 +78,6 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis, on
     load(); const t = setInterval(load, 15000); return () => { dead = true; clearInterval(t); };
   }, [symbol, effectiveTf]);
   useEffect(() => { const stop = connectLivePrices((tick) => { if (tick.symbol !== symbol) return; setLiveTick(tick.price); }); return stop; }, [symbol]);
-  // INTEGRATED FIX: was 3 sources fighting — polled + analysis.candles + kept, with a separate effect that only set kept if polled was empty.
-  // Now: one source. Poll wins, analysis.candles is fallback, kept is last resort. No second effect writing over it.
   const formatted = useMemo(() => {
     const source = polledCandles.length ? polledCandles : (analysis?.candles?.length ? analysis.candles : keptCandles);
     if (!source?.length) return [];
@@ -95,7 +92,8 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis, on
   }, [formatted, symbolTfKey]);
   useEffect(() => {
     if (!seriesRef.current) return;
-    const legit = analysis?.status === 'CONFIRMED' || analysis?.status === 'TESTING' || String(analysis?.status || '').startsWith('PENDING_');
+    // LATEST UPGRADE: legit = CONFIRMED only. Zones below still draw on TESTING.
+    const legit = analysis?.status === 'CONFIRMED';
     const geminiZones = analysis?.reactionZones || []; const geminiSR = analysis?.geminiSR || [];
     const srKey = geminiZones.map(z => `${z.id}-${z.low}-${z.high}-${z.status}-${z.touches}-${z.strength}`).join('|');
     const gemSRKey = geminiSR.map(z => `${z.price}-${z.type}-${z.touches}-${z.strength}`).join('|');
@@ -111,8 +109,6 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis, on
       if (analysis?.tp2) add(analysis.tp2, `TP2 @ ${fmt(symbol, analysis.tp2)}`, '#10B981', 2, 1);
       if (analysis?.invalidation) add(analysis.invalidation, 'INVALIDATION', '#F43F5E', 2, 1);
     }
-    // INTEGRATED FIX: was tol = price * 0.001 fixed %. $2.60 on XAUUSD, 0.000001 on EURUSD.
-    // Now ATR-based: zones closer than 0.3 ATR are the same zone.
     const dedupeTol = Math.max((Number(analysis?.atr) || 0) * 0.3, Math.abs(displayPrice || 0) * 0.0005);
     if (showGeminiZones) {
       const seenZone = []; const isZoneDupe = (price) => { if (seenZone.some(p => Math.abs(p - price) <= dedupeTol)) return true; seenZone.push(price); return false; };
@@ -187,7 +183,7 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis, on
           {distLabel && <span className="text-[11px] text-zinc-600 ml-auto font-medium">{distLabel}</span>}
           <button onClick={goToEntry} className="text-[11px] px-3 py-1.5 rounded-full bg-[#1A1815] text-white font-bold hover:bg-black transition">⌖ Go to Entry</button>
         </div>
-      ) : (<div className="px-4 py-2.5 text-[12px] text-zinc-500 border-b border-[#F3EEE2]">No CONFIRMED entry right now — {analysis?.status || 'WAITING'}. Don't place a trade, wait for the gold ENTRY line.</div>)}
+      ) : (<div className="px-4 py-2.5 text-[12px] text-zinc-500 border-b border-[#F3EEE2]">{analysis?.status === 'TESTING' ? `TESTING — idea only, zones shown, no trade yet. Waiting for CONFIRMED.` : `No CONFIRMED entry right now — ${analysis?.status || 'WAITING'}. Don't place a trade, wait for the gold ENTRY line.`}</div>)}
       <div className="relative w-full h-[460px] bg-[#0B0B0D]">
         <div ref={containerRef} className="w-full h-[460px]" />
         {isLoading && (<div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-[#0B0B0D]/80 pointer-events-none"><div className="w-6 h-6 border-2 border-zinc-700 border-t-[#C9A227] rounded-full animate-spin" /><span className="text-[12px] text-zinc-400">Loading {symbol} {effectiveTf} chart...</span></div>)}
