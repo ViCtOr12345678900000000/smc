@@ -152,7 +152,6 @@ async function handleStatusChange(decided, livePrice, brokerPrice) {
       console.log(`[Alert] PENDING ${sym} ${finalStatus} dropped — alertOnPending OFF / alerts OFF`);
       return null;
     }
-    // INTEGRATED FIX: PENDING had no cooldown — every 2-min tick re-fired the same PENDING bell + history row.
     const pKey = `PENDING-${sym}-${finalStatus}`;
     if (Date.now() - (lastAlertAt.get(pKey) || 0) < ALERT_COOLDOWN_MS) return null;
     lastAlertAt.set(pKey, Date.now());
@@ -279,8 +278,6 @@ async function applyConfirmedMemory(symbol, decided) {
   }
   let prev = lastConfirmed.get(symbol);
   if (prev && isStillValidConfirmed(prev, decided?.currentPrice ?? decided?.price)) {
-    // INTEGRATED FIX: was _staleConfirmed: true here. Still-valid CONFIRMED is LIVE, not stale.
-    // Scanner moves _staleConfirmed rows to Previously Confirmed — this was re-hiding live CONFIRMEDs every poll.
     const merged = { ...normalizeSide({ ...prev.signal }), currentPrice: decided.currentPrice ?? decided.price, price: decided.price ?? decided.currentPrice, timestamp: decided.timestamp || new Date().toISOString(), _isReconfirm: true, _liveStatus: decided.validatedStatus || decided.status };
     return normalizeSide(merged);
   }
@@ -294,7 +291,6 @@ async function buildEngineProposal(symbol) {
     if (!c?.length) return null;
     const eng = runSMCEngine(c, symbol, 'Neutral', '1H');
     if (!eng) return null;
-    // INTEGRATED FIX: was Math.round((total / 16) * 20) — engine is native /20 now. That inflated 12/20 to 15/20.
     const score20 = eng?.score?.total ?? eng?.score20 ?? 0;
     return { score20, direction: eng?.direction || null, orderBlocks: eng?.orderBlocks || [], entry: eng?.entry ?? null, sl: eng?.sl ?? null, tp1: eng?.tp1 ?? null, tp2: eng?.tp2 ?? null, rr: eng?.rr ?? null, entryModel: eng?.entryModel || null, structure: eng?.structure || null, liquidity: eng?.liquidity || null };
   } catch (e) { console.log('Engine proposal fallback:', e.message); return null; }
@@ -382,7 +378,9 @@ app.get('/api/scanner', async (req, res) => {
           console.error(`Scanner ${symbol}:`, e.message);
           const prev = lastConfirmed.get(symbol);
           if (prev && isStillValidConfirmed(prev, livePrices.get(symbol))) {
-            results.push({ ...normalizeSide({ ...prev.signal }), currentPrice: livePrices.get(symbol), _staleConfirmed: true });
+            // FIXED LINE: was _staleConfirmed: true — that moved a still-valid CONFIRMED to Previously Confirmed.
+            // Scanner no longer reads _staleConfirmed, and this fallback is explicitly LIVE + CONFIRMED.
+            results.push({ ...normalizeSide({ ...prev.signal }), currentPrice: livePrices.get(symbol), validatedStatus: prev.signal.validatedStatus || prev.signal.status || 'CONFIRMED', status: prev.signal.status || 'CONFIRMED', lifecycle: 'LIVE' });
           } else {
             const eng = await buildEngineProposal(symbol);
             const base = engineFallbackRow(symbol, e.message);
@@ -498,8 +496,6 @@ wss.on('connection', (ws) => {
   ws.on('close', () => clients.delete(client));
 });
 
-// INTEGRATED FIX: was whitelist PENDING_INVALIDATION / PENDING_TP1 / PENDING_TP2 only.
-// PENDING_SL / PENDING_TP / PENDING_ENTRY / future PENDING_* were dropped at broadcast — Scanner + ChartPanel never saw ⏳.
 globalThis.__broadcastAlert = (msg) => {
   if (msg?.isGeminiPending || msg?.geminiError) return;
   const st = String(msg?.validatedStatus || msg?.newStatus || msg?.status || '').toUpperCase();
