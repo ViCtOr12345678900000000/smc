@@ -10,12 +10,10 @@ function Badge({ children, tone }) {
   }[tone || 'gray'];
   return <span className={`px-2.5 py-1 text-[11px] font-bold border rounded-full whitespace-nowrap ${c}`}>{children}</span>;
 }
-// INTEGRATED FIX: was 6 symbols. Backend SYMBOLS is 8 — XAGUSD + AUDUSD CONFIRMEDs were filtered out here.
 const ALLOWED = ['XAUUSD', 'XAGUSD', 'BTCUSD', 'ETHUSD', 'GBPUSD', 'EURUSD', 'AUDUSD', 'USDJPY'];
 const DECIMALS = { XAUUSD: 2, XAGUSD: 2, BTCUSD: 0, ETHUSD: 2, EURUSD: 5, GBPUSD: 5, AUDUSD: 5, USDJPY: 3 };
 const CACHE_KEY = 'smc-scanner-cache-v3'; const ALERT_KEY = 'smc-alert-history-v2'; const ALERT_TTL_MS = 24 * 60 * 60 * 1000;
 function fmt(symbol, price) { if (price === null || price === undefined || isNaN(Number(price))) return '—'; return Number(price).toFixed(DECIMALS[symbol] ?? 2); }
-// INTEGRATED FIX: was 15 = A+, 12 = A. Backend / gemini.js / engine are 18 = A+, 15 = A, 12 = B. Now matches.
 function gradeFromScore20(score20) { const s = Number(score20 ?? 0); if (s >= 18) return 'A+'; if (s >= 15) return 'A'; if (s >= 12) return 'B'; return 'C'; }
 function pickReason(d) { return d?.aiExplanation || d?.alertReason || d?.reasoningFor || d?.reason || ''; }
 function isPendingStatus(st) { return String(st || '').toUpperCase().startsWith('PENDING_'); }
@@ -35,14 +33,14 @@ function signalSideFrom(d) {
   const v = String(d?.side || d?.direction || d?.finalDecision || d?.bias || d?.htfBias || '').toLowerCase();
   if (v.includes('buy') || v.includes('bull') || v.includes('long')) return 'LONG'; if (v.includes('sell') || v.includes('bear') || v.includes('short')) return 'SHORT'; return null;
 }
-// INTEGRATED FIX: was status CONFIRMED => PREVIOUSLY_CONFIRMED, INVALIDATED => PREVIOUSLY_INVALIDATED.
-// Backend scanner returns lifecycle LIVE + CONFIRMED for a FRESH setup — this moved fresh CONFIRMEDs out of Live tab.
-// Now: backend lifecycle wins. Only explicit _movedTo* / _stale* flags (set by server.js tracker) move a row to Previously.
+// INTEGRATED FIX: backend lifecycle wins. _staleConfirmed branch REMOVED — server no longer sets it on a live trade,
+// and the one server error-fallback that still sets it was a still-valid CONFIRMED that belongs in Live.
+// CLOSED (TP2_HIT) now maps to PREVIOUSLY_INVALIDATED — before it matched no tab and the row vanished.
 function lifecycleOf(d) {
   const st = String(d.validatedStatus || d.status || '').toUpperCase();
   if (isPendingStatus(st)) return 'LIVE';
   if (d._movedToInvalidated) return 'PREVIOUSLY_INVALIDATED';
-  if (d._staleConfirmed) return 'PREVIOUSLY_CONFIRMED';
+  if (d.lifecycle === 'CLOSED') return 'PREVIOUSLY_INVALIDATED';
   if (d.lifecycle) return d.lifecycle;
   return 'LIVE';
 }
@@ -58,7 +56,6 @@ function mergeAlerts(local, remote) {
 function mapRow(d) {
   const mtf = d.geminiMTF || d.mtf || {}; const byTitle = parseSMC(d); const eng = d.engineProposal || {};
   const isGeminiPending = d.source === 'engine-hybrid + gemini-pending' || d.source === 'gemini-down-hybrid' || d.source === 'gemini-off-hybrid' || !!d.geminiError;
-  // INTEGRATED FIX: was (total / 16) * 20 — engine is native /20 now. That inflated a 12/20 proposal to 15/20.
   const engineScore20 = eng.score20 ?? eng.score?.total ?? null;
   const geminiScore = d.score20 ?? d.score?.total ?? null; const score = isGeminiPending ? (engineScore20 ?? geminiScore ?? 0) : (geminiScore ?? 0);
   const biasRaw = d.bias || d.htfBias || mtf['4H']?.direction || mtf['4H']?.trend || mtf['1H']?.direction || mtf.trend || d.direction || eng.direction || 'Neutral';
@@ -69,7 +66,9 @@ function mapRow(d) {
   const zoneObj = d.activeZone || d.reactionZones?.[0] || eng.orderBlocks?.[0] || null; const statusRaw = d.validatedStatus || d.status || 'TESTING';
   const isPending = isPendingStatus(statusRaw) || !!d.isPending;
   const displayStatus = isPending ? String(statusRaw).toUpperCase() : (isGeminiPending ? 'TESTING*' : statusRaw);
-  return { symbol: d.symbol, price: d.price ?? d.currentPrice, side, direction, bias4H: /bull/i.test(biasRaw) ? 'UPTREND' : /bear/i.test(biasRaw) ? 'DOWNTREND' : 'NEUTRAL', structure1H, liquidity: shortLiquidity(d), liquidityFull: byTitle['Liquidity']?.map(i => i.label).join(' • ') || d.liquidityLabel || d.liquidity?.swept || '—', zone: zoneObj ? `${zoneObj.name || zoneObj.type || 'Zone'}${zoneObj.id ? ` (${zoneObj.id})` : ''}${zoneObj.low != null ? ` ${fmt(d.symbol, zoneObj.low)}-${fmt(d.symbol, zoneObj.high)}` : ''}` : '—', confirm: isPending ? displayStatus : (isGeminiPending ? 'TESTING*' : statusRaw), status: displayStatus, statusRaw, isPending, isGeminiPending, engineScore20, geminiScore, lifecycle: lifecycleOf(d), lifecycleReason: pickReason(d), entry: d.entry ?? null, sl: d.sl ?? null, tp1: d.tp1 ?? null, tp2: d.tp2 ?? null, score, scoreLabel: d.finalDecision || d.score?.label || (isGeminiPending ? 'Engine proposal — awaiting Gemini' : 'Avoid'), grade: gradeFromScore20(score), entryModel: d.entryModel || d.entry_model || eng.entryModel || '—', entryTf: d.entryTf || d.tf || '1H', alertType: d.alertType || 'NO ALERT', alertReason: pickReason(d), signalType: d.signalType || '', source: d.source || '', geminiEntryFar: d.geminiEntryFar || false, geminiEntryDistPct: d.geminiEntryDistPct ?? null, engine: { ...d, side, direction } };
+  // INTEGRATED: expose validatedStatus on the row itself — ChartPanel reads analysis.validatedStatus, and m.engine already had it,
+  // but the row did not. Now both agree. Also pass lifecycleReason through so the detail view can show why it moved.
+  return { symbol: d.symbol, price: d.price ?? d.currentPrice, side, direction, bias4H: /bull/i.test(biasRaw) ? 'UPTREND' : /bear/i.test(biasRaw) ? 'DOWNTREND' : 'NEUTRAL', structure1H, liquidity: shortLiquidity(d), liquidityFull: byTitle['Liquidity']?.map(i => i.label).join(' • ') || d.liquidityLabel || d.liquidity?.swept || '—', zone: zoneObj ? `${zoneObj.name || zoneObj.type || 'Zone'}${zoneObj.id ? ` (${zoneObj.id})` : ''}${zoneObj.low != null ? ` ${fmt(d.symbol, zoneObj.low)}-${fmt(d.symbol, zoneObj.high)}` : ''}` : '—', confirm: isPending ? displayStatus : (isGeminiPending ? 'TESTING*' : statusRaw), status: displayStatus, statusRaw, validatedStatus: String(statusRaw).toUpperCase(), isPending, isGeminiPending, engineScore20, geminiScore, lifecycle: lifecycleOf(d), lifecycleReason: pickReason(d), entry: d.entry ?? null, sl: d.sl ?? null, tp1: d.tp1 ?? null, tp2: d.tp2 ?? null, score, scoreLabel: d.finalDecision || d.score?.label || (isGeminiPending ? 'Engine proposal — awaiting Gemini' : 'Avoid'), grade: gradeFromScore20(score), entryModel: d.entryModel || d.entry_model || eng.entryModel || '—', entryTf: d.entryTf || d.tf || '1H', alertType: d.alertType || 'NO ALERT', alertReason: pickReason(d), signalType: d.signalType || '', source: d.source || '', geminiEntryFar: d.geminiEntryFar || false, geminiEntryDistPct: d.geminiEntryDistPct ?? null, engine: { ...d, side, direction, validatedStatus: String(statusRaw).toUpperCase(), lifecycle: lifecycleOf(d) } };
 }
 export default function Scanner({ onSelect, selected }) {
   const [rows, setRows] = useState(() => { try { return JSON.parse(localStorage.getItem(CACHE_KEY) || '[]'); } catch { return []; } });
@@ -116,7 +115,10 @@ export default function Scanner({ onSelect, selected }) {
         pushLocalAlert(tick);
         const tickSt = String(tick.validatedStatus || tick.newStatus || tick.status || '').toUpperCase();
         if (isPendingStatus(tickSt)) {
-          setRows(prev => prev.map(r => r.symbol === tick.symbol ? { ...r, status: tickSt, statusRaw: tickSt, confirm: tickSt, isPending: true, price: tick.livePrice ?? tick.price ?? r.price } : r));
+          // INTEGRATED FIX: was only updating status — lifecycle stayed PREVIOUSLY_CONFIRMED, so PENDING stayed in the wrong tab.
+          // PENDING is LIVE by definition, so the row moves back to Live and shows ⏳ there.
+          // Also sync validatedStatus + lifecycle on the engine object, so ChartPanel (which reads validatedStatus) agrees.
+          setRows(prev => prev.map(r => r.symbol === tick.symbol ? { ...r, status: tickSt, statusRaw: tickSt, validatedStatus: tickSt, confirm: tickSt, isPending: true, lifecycle: 'LIVE', price: tick.livePrice ?? tick.price ?? r.price, engine: { ...r.engine, status: tickSt, validatedStatus: tickSt, lifecycle: 'LIVE', isPending: true } } : r));
         }
         return;
       }
