@@ -5,19 +5,21 @@ const ALLOWED_SYMBOLS = ['XAUUSD', 'XAGUSD', 'BTCUSD', 'ETHUSD', 'EURUSD', 'GBPU
 const inputCls = "bg-[#FBF9F6] border border-[#EDE6D6] rounded-full px-4 py-2.5 text-[13px] outline-none focus:bg-white focus:border-[#C9A227] focus:ring-2 focus:ring-[#C9A227]/15 disabled:opacity-50 w-full transition text-[#1A1815] placeholder:text-zinc-400";
 const LS_KEY = 'smc-settings-v1';
 const API = import.meta.env.VITE_API_URL || 'http://localhost:3001';
+// v4.7 FIX: Frozen standard is now 12, not 15. 15 was Engine score, Engine never reaches 15.
+// Gemini still confirms at 15+ inside (17+ counter-trend) — freeze is the Engine gate.
+const FROZEN_MIN_SCORE = 12;
+const FROZEN_MIN_RR = 2.0;
 const DEFAULTS = {
   symbols: [...ALLOWED_SYMBOLS].slice(0, 6),
-  minRR: 2.0, minScore: 15,
+  minRR: 2.0, minScore: FROZEN_MIN_SCORE,
   requireDisplacement: true, requireSweep: true, requireHTFAlignment: true, requireFreshZone: true, requireHTFZone: true,
   blockAsiaUnlessAPlus: true, blockNewsMinutes: 30,
   maxTradesPerDay: 2, maxTradesPerZone: 1,
   mode: 'GOD', rulesFrozen: true, frozenAt: null, unfrozenAt: null,
   geminiEnabled: true,
-  // FIXED: TESTING defaults to OFF for Telegram — bell only. TESTING flips constantly,
-  // ON = 20-30 pings/day, you ignore Telegram, miss the 1 real CONFIRMED.
   alertsEnabled: true, alertOnTesting: false, alertOnConfirmed: true, alertOnInvalidated: true, alertOnPending: true, alertTelegram: true,
   telegramBotToken: '', telegramChatId: '', telegramChannelId: '',
-  frozenRules: { minRR: 2.0, minScore: 15, requireSweep: true, requireDisplacement: true, requireHTFAlignment: true, requireFreshZone: true },
+  frozenRules: { minRR: FROZEN_MIN_RR, minScore: FROZEN_MIN_SCORE, requireSweep: true, requireDisplacement: true, requireHTFAlignment: true, requireFreshZone: true },
 };
 function loadLocal() { try { const raw = localStorage.getItem(LS_KEY); if (!raw) return null; return JSON.parse(raw); } catch { return null; } }
 
@@ -38,7 +40,6 @@ export default function SettingsPage() {
         telegramChannelId: local.telegramChannelId || data.telegramChannelId || data.channelId || '',
         symbols: data.symbols?.length ? data.symbols : (local.symbols || DEFAULTS.symbols),
         alertsEnabled: data.alertsEnabled ?? local.alertsEnabled ?? DEFAULTS.alertsEnabled,
-        // NEW: PENDING toggle, TESTING defaults to false (bell only) if backend/local never set it
         alertOnTesting: data.alertOnTesting ?? local.alertOnTesting ?? DEFAULTS.alertOnTesting,
         alertOnConfirmed: data.alertOnConfirmed ?? local.alertOnConfirmed ?? DEFAULTS.alertOnConfirmed,
         alertOnInvalidated: data.alertOnInvalidated ?? local.alertOnInvalidated ?? DEFAULTS.alertOnInvalidated,
@@ -47,7 +48,15 @@ export default function SettingsPage() {
         blockNewsMinutes: data.blockNewsMinutes ?? local.blockNewsMinutes ?? DEFAULTS.blockNewsMinutes,
         maxTradesPerZone: data.maxTradesPerZone ?? local.maxTradesPerZone ?? DEFAULTS.maxTradesPerZone,
       };
-      if (merged.rulesFrozen) { merged.minScore = 15; merged.minRR = 2.0; merged.maxTradesPerDay = 2; merged.requireSweep = true; merged.requireDisplacement = true; merged.requireHTFAlignment = true; merged.requireFreshZone = true; }
+      // v4.7 FIX: Don't hard-code 15. If frozen, use frozenRules (which is now 12) or the saved values.
+      // Previously this line forced minScore back to 15 on every reload, even after you saved 12.
+      if (merged.rulesFrozen) {
+        const fr = merged.frozenRules || {};
+        merged.minScore = fr.minScore ?? FROZEN_MIN_SCORE;
+        merged.minRR = fr.minRR ?? FROZEN_MIN_RR;
+        merged.maxTradesPerDay = 2;
+        merged.requireSweep = true; merged.requireDisplacement = true; merged.requireHTFAlignment = true; merged.requireFreshZone = true;
+      }
       setS(merged); localStorage.setItem(LS_KEY, JSON.stringify(merged));
     }).catch(() => {});
   }, []);
@@ -56,11 +65,14 @@ export default function SettingsPage() {
     setS(prev => { const next = { ...prev, ...patch, alertTelegram: true }; try { localStorage.setItem(LS_KEY, JSON.stringify(next)); } catch {} return next; });
   };
   const toggleSymbol = (sym) => { const has = s.symbols.includes(sym); update({ symbols: has ? s.symbols.filter(x => x !== sym) : [...s.symbols, sym] }); };
-  // NEW: Freeze actually locks — unfreeze requires explicit confirm + stamps unfrozenAt, so a
-  // corrupted 100-trade test leaves a trace instead of silently changing mid-test.
   const unfreezeRules = () => {
     if (!confirm('Unfreezing voids the 100-trade test. Your frozen results will no longer be valid. Continue?')) return;
     update({ rulesFrozen: false, unfrozenAt: new Date().toISOString() });
+  };
+  const freezeRules = () => {
+    // When you re-freeze, snapshot CURRENT values as frozenRules so reload doesn't revert to 15.
+    const frozenRules = { minRR: s.minRR, minScore: s.minScore, requireSweep: s.requireSweep, requireDisplacement: s.requireDisplacement, requireHTFAlignment: s.requireHTFAlignment, requireFreshZone: s.requireFreshZone };
+    update({ rulesFrozen: true, frozenAt: new Date().toISOString(), frozenRules });
   };
   const save = async () => {
     setError('');
@@ -72,7 +84,8 @@ export default function SettingsPage() {
     if (!s.symbols?.length) return setError('Pick at least 1 symbol');
     if (s.alertsEnabled && (!s.telegramBotToken || !s.telegramChatId)) return setError('Alerts are ON — paste Bot Token + Chat ID first, or turn Alerts Enabled off.');
     try {
-      const payload = { ...s, alertTelegram: true, telegramChannelId: (s.telegramChannelId || '').trim() };
+      // If frozen, save frozenRules snapshot too so backend + reload keep 12, not 15.
+      const payload = { ...s, alertTelegram: true, telegramChannelId: (s.telegramChannelId || '').trim(), frozenRules: s.rulesFrozen ? { minRR: s.minRR, minScore: s.minScore, requireSweep: s.requireSweep, requireDisplacement: s.requireDisplacement, requireHTFAlignment: s.requireHTFAlignment, requireFreshZone: s.requireFreshZone } : s.frozenRules };
       const r = await saveSettings(payload);
       if (r.error) throw new Error(r.error);
       const merged = { ...payload, ...r, alertTelegram: true, telegramChannelId: payload.telegramChannelId };
@@ -127,7 +140,7 @@ export default function SettingsPage() {
       </Field>
       <div className="grid sm:grid-cols-2 gap-4">
         <Field label="Minimum Risk : Reward" help="Signals with lower R:R are rejected, even if score is high." accent="bg-gradient-to-r from-sky-400 to-sky-300"><input type="number" step="0.5" min="1" max="5" value={s.minRR} onChange={e => update({ minRR: +e.target.value })} disabled={s.rulesFrozen} className={inputCls} style={{ width: 120 }} /></Field>
-        <Field label="Minimum Score (0-20) — GOD MODE = 15" help="Only signals >= this score become CONFIRMED. 15 = A+ ONLY." accent="bg-gradient-to-r from-violet-400 to-violet-300"><input type="number" min="0" max="20" value={s.minScore} onChange={e => update({ minScore: +e.target.value })} disabled={s.rulesFrozen} className={inputCls} style={{ width: 120 }} /></Field>
+        <Field label="Minimum Score (0-20) — ENGINE GATE = 12" help="Engine must score >= this to send to Gemini. Gemini then confirms at 15+ on its own score (17+ counter-trend). 12 = Engine gate, NOT Gemini gate." accent="bg-gradient-to-r from-violet-400 to-violet-300"><input type="number" min="0" max="20" value={s.minScore} onChange={e => update({ minScore: +e.target.value })} disabled={s.rulesFrozen} className={inputCls} style={{ width: 120 }} /></Field>
       </div>
       <Field label="Strict Filter — Optimise for Better, Not More" help="Tightening reduces trades but increases quality." accent="bg-gradient-to-r from-[#C9A227] to-violet-400">
         <div className="space-y-3 text-[13px] text-[#1A1815]">
@@ -145,12 +158,12 @@ export default function SettingsPage() {
         <div className="space-y-3 text-[13px]">
           <div className="flex items-center gap-3 flex-wrap"><span className="font-medium">Mode:</span><select value={s.mode} onChange={e => update({ mode: e.target.value })} disabled={s.rulesFrozen} className="bg-[#FBF9F6] border border-[#EDE6D6] rounded-full px-3.5 py-2 text-[13px] outline-none focus:border-[#C9A227]"><option value="GOD">GOD — A+ Only</option><option value="PAPER">PAPER — Demo / Frozen Test</option><option value="LIVE">LIVE — Real</option></select></div>
           <div className="flex items-center gap-2.5 flex-wrap">
-            <input type="checkbox" className="accent-[#C9A227] w-4 h-4" checked={s.rulesFrozen} disabled={s.rulesFrozen} onChange={e => update({ rulesFrozen: e.target.checked, frozenAt: e.target.checked ? new Date().toISOString() : null })} />
+            <input type="checkbox" className="accent-[#C9A227] w-4 h-4" checked={s.rulesFrozen} onChange={e => { if (e.target.checked) freezeRules(); else unfreezeRules(); }} />
             <span>{s.rulesFrozen ? `Rules FROZEN at ${s.frozenAt ? new Date(s.frozenAt).toLocaleString() : ''}` : 'Freeze Rules for 100-Trade Test'}</span>
             {s.rulesFrozen && <button onClick={unfreezeRules} className="px-3.5 py-1.5 bg-rose-50 text-rose-700 border border-rose-200 rounded-full text-[11px] font-bold">Unfreeze — voids test</button>}
           </div>
           {s.unfrozenAt && <p className="text-[11.5px] text-rose-600 font-medium">⚠️ Last unfrozen at {new Date(s.unfrozenAt).toLocaleString()} — any test that crossed that time is void.</p>}
-          {s.rulesFrozen && <p className="text-[11.5px] text-zinc-500">Frozen = Min Score 15 • Min RR 2.0 • Max 2/day • Sweep + Displacement + HTF + Fresh Zone required. To change anything, unfreeze first (voids test).</p>}
+          {s.rulesFrozen && <p className="text-[11.5px] text-zinc-500">Frozen = Min Score {s.minScore} • Min RR {s.minRR} • Max 2/day • Sweep + Displacement + HTF + Fresh Zone required. To change anything, unfreeze first (voids test).</p>}
         </div>
       </Field>
       <Field label="Gemini AI" help="Gemini 3.5 Flash Lite interprets engine output." accent="bg-gradient-to-r from-violet-400 to-violet-300">
