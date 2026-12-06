@@ -32,6 +32,30 @@ function toSide(v){
   if(s.includes('sell')||s.includes('bear')||s.includes('short')) return 'SELL';
   return null;
 }
+// NEW: order-type aware ENTRY FAR — same gate as signalEngine/gemini, not flat 5%/2%
+function getOrderTypeFor(side, entry, livePrice) {
+  if (!side || entry == null || !livePrice) return 'MARKET';
+  const distPct = Math.abs(Number(entry) - livePrice) / livePrice * 100;
+  if (distPct <= 0.05) return 'MARKET';
+  if (side === 'BUY') return Number(entry) < livePrice ? 'BUY LIMIT' : 'BUY STOP';
+  if (side === 'SELL') return Number(entry) > livePrice ? 'SELL LIMIT' : 'SELL STOP';
+  return 'MARKET';
+}
+function entryFarCheck(side, entry, livePrice, symbol) {
+  if (entry == null || !livePrice) return { far: false, distPct: null, orderType: 'MARKET', maxPct: null };
+  const distPct = +(Math.abs(Number(entry) - livePrice) / livePrice * 100).toFixed(2);
+  const orderType = getOrderTypeFor(side, entry, livePrice);
+  const isCrypto = ['BTCUSD','ETHUSD'].includes(symbol);
+  let maxPct;
+  if (orderType === 'MARKET') maxPct = 0.05;
+  else if (orderType.includes('LIMIT')) maxPct = isCrypto ? 1.5 : 0.8;
+  else if (orderType.includes('STOP')) maxPct = isCrypto ? 3 : 1.5;
+  else maxPct = isCrypto ? 5 : 2;
+  // Hard kill still applies regardless of type
+  const hardMax = isCrypto ? 5 : 2;
+  const far = distPct > maxPct || distPct > hardMax;
+  return { far, distPct, orderType, maxPct };
+}
 function isHalfSignal(r){
   if (!r) return true;
   if (r.isGeminiPending || r.geminiError) return true;
@@ -49,7 +73,8 @@ function stripFakeLevels(r){
 }
 function gradeFromScore20(s){
   const v=Number(s||0);
-  if(v>=18) return 'A+'; if(v>=15) return 'A+'; if(v>=12) return 'A'; if(v>=8) return 'B'; return 'C';
+  // FIXED: was A+ for both 18+ and 15+ — 15+ is A, not A+
+  if(v>=18) return 'A+'; if(v>=15) return 'A'; if(v>=12) return 'B'; if(v>=8) return 'C'; return 'D';
 }
 function inZone(price,zone,atr){ const tol=Math.max(atr*0.5,0.0001); return price>=zone.low-tol&&price<=zone.high+tol; }
 // FIXED: broadcast the FULL result — old code sent no entry/sl/tp, so bell got "Entry: —"
@@ -107,7 +132,9 @@ router.get('/:symbol', async (req,res)=>{
     let ema={emaAligned:false}; try{ ema=getEMAAlignment(candles); }catch{}
     const session=getSession();
     let staticSR=null; try{ staticSR=buildStaticSR({weekly:weeklyCandles,daily:dailyCandles,h1:h1Candles,currentPrice:livePrice}); }catch{}
-    let priceAction=null; try{ priceAction=analyzePriceAction(h1Candles,{symbol}); }catch{}
+    // INTEGRATED: new priceAction needs {isForex}, not {symbol}. Forex = soft volume, crypto = strict.
+    const isForex = !['BTCUSD','ETHUSD'].includes(symbol);
+    let priceAction=null; try{ priceAction=analyzePriceAction(h1Candles,{isForex}); }catch{}
 
     let setupResult=null, htfResult=null, engineContext=null;
     try{
@@ -144,6 +171,12 @@ router.get('/:symbol', async (req,res)=>{
       previousLevels:prev, staticSR,
       srDaily:staticSR?.daily||[], srWeekly:staticSR?.weekly||[], srPrevious,
       priceAction, reactionZone, regime, breakout,
+      // NEW: expose FVG + OB + real structure to Gemini explicitly — it was buried inside priceAction before
+      fvg: priceAction?.fvg || null,
+      orderBlockPA: priceAction?.orderBlock || null,
+      paStructure: priceAction?.structure || null,
+      paDisplacement: priceAction?.displacement || null,
+      paSweepReversal: priceAction?.sweepReversal || null,
       engineContext:{ direction:engineContext?.direction||null, trend:engineContext?.trend||null, structure:engineContext?.structure||null, liquidity:engineContext?.liquidity||null, displacement:engineContext?.displacement||null, orderBlocks:engineContext?.orderBlocks||[], fvgs:engineContext?.fvgs||[], score:engineContext?.score||null, entry:engineContext?.entry??null, sl:engineContext?.sl??null, tp1:engineContext?.tp1??null, tp2:engineContext?.tp2??null, rr:engineContext?.rr??null, entryModel:engineContext?.entryModel||null, htfZone, htfDirection, htfBias, htfScore:setupResult?.score||null },
       direction:engineContext?.direction||null, score:engineContext?.score||null, orderBlocks:engineContext?.orderBlocks||[], structure:engineContext?.structure||null, liquidity:engineContext?.liquidity||null,
       entry:engineContext?.entry??null, sl:engineContext?.sl??null, tp1:engineContext?.tp1??null, tp2:engineContext?.tp2??null, rr:engineContext?.rr??null, entryModel:engineContext?.entryModel||null,
@@ -156,7 +189,7 @@ router.get('/:symbol', async (req,res)=>{
       setCached(cacheKey,entryTf,out); return res.json(out);
     }
 
-    const ai=await interpretWithGemini(dataFeed,{settings,candles:{'30m':mtf['30m'],'1H':h1Candles,'4H':h4Candles,'1D':dailyCandles,'1W':weeklyCandles},livePrice,geminiKeyPurpose:'signals'});
+    const ai=await interpretWithGemini(dataFeed,{settings,candles:{'30m':mtf['30m'],'1H':h1Candles,'4H':h4Candles,'1D':dailyCandles,'1W':weeklyCandles},livePrice,geminiKeyPurpose:'signals');
 
     if(!ai || ai.source==='engine-hybrid + gemini-pending' || ai.geminiError){
       const engScore20 = ai?.engineProposal?.score20 ?? (engineContext?.score?.total ? Math.round((engineContext.score.total/16)*20) : 0);
@@ -166,12 +199,10 @@ router.get('/:symbol', async (req,res)=>{
 
     let finalStatus=ai.validatedStatus||'TESTING';
     const side=toSide(ai.side||ai.direction);
-    let geminiEntryFar=false, geminiEntryDistPct=null;
-    if(ai.entry!=null && livePrice){
-      const d=Math.abs(Number(ai.entry)-livePrice)/livePrice; geminiEntryDistPct=+(d*100).toFixed(2);
-      const maxPct=['BTCUSD','ETHUSD'].includes(symbol)?0.05:0.02;
-      if(d>maxPct) geminiEntryFar=true;
-    }
+    // FIXED: order-type aware ENTRY FAR — BUY STOP 1.3% crypto now PASSES (max 3%), BUY LIMIT 2% FAILS (max 1.5%)
+    const farCheck = entryFarCheck(side, ai.entry, livePrice, symbol);
+    let geminiEntryFar=farCheck.far, geminiEntryDistPct=farCheck.distPct;
+    const orderType = farCheck.orderType;
     const warnings=[...(ai.missingConditions||[])];
     if(finalStatus==='CONFIRMED'){
       try{
@@ -210,7 +241,7 @@ router.get('/:symbol', async (req,res)=>{
       geminiMTF:ai.geminiMTF||null, geminiSMC:ai.geminiSMC||null, geminiSR:ai.geminiSR||null,
       brokerPrice:brokerPrice||null, staticSR, priceAction, reactionZone, regime, breakout,
       aiExplanation:ai.aiExplanation||'', finalDecision:ai.finalDecision||null, entryModel:ai.entryModel||null,
-      geminiEntryFar, geminiEntryDistPct, zoneSource:'GEMINI-TRADER',
+      geminiEntryFar, geminiEntryDistPct, orderType, zoneSource:'GEMINI-TRADER',
       htfBias, setupDirection:htfDirection, setupZone:htfZone, htfZone, setupScore:setupResult?.score||null,
       htfAligned: htfBias==='Neutral'?true:(side? (htfDirection==='Bullish'&&side==='BUY')||(htfDirection==='Bearish'&&side==='SELL') : true),
       htfSRBlocked, htfSRBlockingZone, srWarning,
@@ -230,7 +261,7 @@ router.get('/:symbol', async (req,res)=>{
     // Bell only — Telegram is sent ONLY by server.js handleStatusChange, never from this route
     broadcastAlert(finalResult,symbol);
 
-    const out={...finalResult, ...ai, side, direction:side, source:finalResult.source, status:finalResult.status, validatedStatus:finalResult.status, entry:finalResult.entry, sl:finalResult.sl, tp1:finalResult.tp1, tp2:finalResult.tp2, rr:finalResult.rr, reactionZones:finalResult.reactionZones, activeZone:finalResult.activeZone, entryZone:finalResult.entryZone, probability:finalResult.probability, priceGap:finalResult.priceGap, distanceFromEntryPct:finalResult.distanceFromEntryPct, brokerPrice:finalResult.brokerPrice, signalType:finalResult.signalType, alertType:finalResult.alertType, alertReason:finalResult.alertReason, score20:finalResult.score20, scoreBreakdown:finalResult.scoreBreakdown, lifecycle:finalResult.lifecycle, priceAction, staticSR, tf:entryTf, entryTf, setupTf, setupLabel:dataFeed.setupLabel, selectedTF:entryTf, geminiEntryFar, geminiEntryDistPct, htfSRBlocked, htfSRBlockingZone, srWarning, engineProposal:finalResult.engineProposal };
+    const out={...finalResult, ...ai, side, direction:side, source:finalResult.source, status:finalResult.status, validatedStatus:finalResult.status, entry:finalResult.entry, sl:finalResult.sl, tp1:finalResult.tp1, tp2:finalResult.tp2, rr:finalResult.rr, reactionZones:finalResult.reactionZones, activeZone:finalResult.activeZone, entryZone:finalResult.entryZone, probability:finalResult.probability, priceGap:finalResult.priceGap, distanceFromEntryPct:finalResult.distanceFromEntryPct, brokerPrice:finalResult.brokerPrice, signalType:finalResult.signalType, alertType:finalResult.alertType, alertReason:finalResult.alertReason, score20:finalResult.score20, scoreBreakdown:finalResult.scoreBreakdown, lifecycle:finalResult.lifecycle, priceAction, staticSR, tf:entryTf, entryTf, setupTf, setupLabel:dataFeed.setupLabel, selectedTF:entryTf, geminiEntryFar, geminiEntryDistPct, orderType, htfSRBlocked, htfSRBlockingZone, srWarning, engineProposal:finalResult.engineProposal };
     if(out.status!=='CONFIRMED'&&out.status!=='TESTING'){ out.entry=null; out.sl=null; out.tp1=null; out.tp2=null; out.entryModel=null; }
     setCached(cacheKey,entryTf,out); res.json(out);
   }catch(e){ console.error(e); res.status(500).json({error:e.message}); }
@@ -245,7 +276,9 @@ router.get('/', async (req,res)=>{
       const livePrice=h1[h1.length-1]?.close ?? 0;
       const atr=calcATR(h1,14);
       let staticSR=null; try{ staticSR=buildStaticSR({weekly:w1,daily:d1,h1:h1,currentPrice:livePrice}); }catch{}
-      let priceAction=null; try{ priceAction=analyzePriceAction(h1,{symbol:s}); }catch{}
+      // INTEGRATED: same fix in scanner list — {isForex}, not {symbol}
+      const isForexList = !['BTCUSD','ETHUSD'].includes(s);
+      let priceAction=null; try{ priceAction=analyzePriceAction(h1,{isForex: isForexList}); }catch{}
       let eng=null, engReaction=null;
       try{
         if(typeof runSMCEngine==='function') eng=runSMCEngine(h1,s,'Neutral','1H');
@@ -258,6 +291,11 @@ router.get('/', async (req,res)=>{
       } else {
         const dataFeed={
           symbol:s,price:livePrice,livePrice,tf:'1H',entryTf:'1H',setupTf:'4H',candles:h1,staticSR,priceAction,
+          fvg: priceAction?.fvg || null,
+          orderBlockPA: priceAction?.orderBlock || null,
+          paStructure: priceAction?.structure || null,
+          paDisplacement: priceAction?.displacement || null,
+          paSweepReversal: priceAction?.sweepReversal || null,
           engineContext:{direction:eng?.direction||null,structure:eng?.structure||null,liquidity:eng?.liquidity||null,displacement:eng?.displacement||null,orderBlocks:eng?.orderBlocks||[],score:eng?.score||null,entry:eng?.entry??null,sl:eng?.sl??null,tp1:eng?.tp1??null,tp2:eng?.tp2??null,rr:eng?.rr??null,entryModel:eng?.entryModel||null},
           direction:eng?.direction||null,score:eng?.score||null,orderBlocks:eng?.orderBlocks||[],structure:eng?.structure||null,liquidity:eng?.liquidity||null,
           reactionZone:engReaction||null,
@@ -269,6 +307,7 @@ router.get('/', async (req,res)=>{
           const side=toSide(ai.side||ai.direction);
           // NEW: Half-signal downgrade in scanner list too — never list a CONFIRMED with missing levels
           const aiStatus = (ai.validatedStatus === 'CONFIRMED' && isHalfSignal({ validatedStatus: 'CONFIRMED', entry: ai.entry, sl: ai.sl, tp1: ai.tp1 })) ? 'TESTING' : ai.validatedStatus;
+          const farList = entryFarCheck(side, ai.entry, livePrice, s);
           list.push({
             symbol:s,price:livePrice,status:aiStatus,validatedStatus:aiStatus,
             lifecycle:'LIVE',
@@ -284,6 +323,7 @@ router.get('/', async (req,res)=>{
             finalDecision:ai.finalDecision||null,aiExplanation:ai.aiExplanation||'',source:ai.source||'gemini-trader-hybrid',
             geminiMTF:ai.geminiMTF||null,geminiSMC:ai.geminiSMC||null,geminiSR:ai.geminiSR||null,mtf:ai.geminiMTF||null,
             staticSR,priceAction,engineProposal,
+            orderType: farList.orderType, geminiEntryFar: farList.far, geminiEntryDistPct: farList.distPct,
           });
         }
       }
