@@ -7,6 +7,10 @@ const DECIMALS = { XAUUSD: 2, XAGUSD: 2, BTCUSD: 0, ETHUSD: 2, EURUSD: 5, GBPUSD
 const TF_OPTIONS = [
   { label: '30m', value: '30m' }, { label: '1H', value: '1H' }, { label: '4H', value: '4H' },
 ];
+// v4.7 INTEGRATED — HISTORY: was no limit param, backend defaulted to 200.
+// 200 x 30m = 4 days. That's the wall you hit scrolling left.
+// Now we explicitly ask for 1000. Backend must honour ?limit= / ?count= — see marketData.js note below.
+const CANDLES_LIMIT = 1000;
 function normalizeTf(tf) {
   const t = String(tf || '30m').toLowerCase();
   if (t === '30m') return '30m'; if (t === '1h') return '1H'; if (t === '4h') return '4H';
@@ -57,7 +61,9 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis, on
       grid: { vertLines: { color: '#1A1A1D' }, horzLines: { color: '#1A1A1D' } },
       width: containerRef.current.clientWidth || 800, height: 460,
       rightPriceScale: { borderColor: '#26262A', entireText: true, scaleMargins: { top: 0.1, bottom: 0.1 } },
-      timeScale: { borderColor: '#26262A', timeVisible: true, secondsVisible: false },
+      // v4.7 INTEGRATED — SCROLLBACK: was default (rightOffset 0, last candle glued to edge).
+      // Now: 12 bars of empty space on right so last candle is never cut off, and barSpacing lets you scroll far left.
+      timeScale: { borderColor: '#26262A', timeVisible: true, secondsVisible: false, rightOffset: 12, barSpacing: 6, minBarSpacing: 2 },
     });
     const series = chart.addCandlestickSeries({ upColor: '#10B981', downColor: '#F43F5E', wickUpColor: '#10B981', wickDownColor: '#F43F5E', borderVisible: false });
     chartRef.current = chart; seriesRef.current = series;
@@ -69,7 +75,10 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis, on
     let dead = false;
     const load = async () => {
       try {
-        const res = await fetch(`${API}/api/candles/${symbol}?tf=${effectiveTf}`); const data = await res.json();
+        // v4.7 INTEGRATED: was `/api/candles/${symbol}?tf=${effectiveTf}` — no limit, backend gave 200.
+        // Now we ask for 1000 explicitly, with both param names in case backend reads either one.
+        const res = await fetch(`${API}/api/candles/${symbol}?tf=${effectiveTf}&limit=${CANDLES_LIMIT}&count=${CANDLES_LIMIT}`);
+        const data = await res.json();
         if (dead || !Array.isArray(data) || !data.length) return;
         const mapped = data.map(c => ({ time: toSeconds(c.time ?? c.timestamp ?? c.openTime), open: Number(c.open), high: Number(c.high), low: Number(c.low), close: Number(c.close) })).filter(c => c.time > 0 && Number.isFinite(c.close));
         const deduped = [...new Map(mapped.map(c => [c.time, c])).values()].sort((a, b) => a.time - b.time);
@@ -89,7 +98,15 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis, on
     if (!seriesRef.current || formatted.length === 0) return;
     const key = `${symbolTfKey}:${formatted.length}-${formatted[formatted.length - 1]?.time}-${formatted[formatted.length - 1]?.close}`;
     if (key === lastCandleKey.current) return; lastCandleKey.current = key;
-    try { seriesRef.current.setData(formatted); if (!fittedRef.current) { fittedRef.current = true; chartRef.current?.timeScale().fitContent(); } } catch {}
+    try {
+      seriesRef.current.setData(formatted);
+      if (!fittedRef.current) {
+        fittedRef.current = true;
+        // v4.7 INTEGRATED: was fitContent() = shows ALL 1000 candles squashed into one screen.
+        // Now: show last 150 candles on load — TradingView-style. Scroll left for the other 850.
+        try { chartRef.current?.timeScale().setVisibleLogicalRange({ from: Math.max(0, formatted.length - 150), to: formatted.length + 12 }); } catch { chartRef.current?.timeScale().fitContent(); }
+      }
+    } catch {}
   }, [formatted, symbolTfKey]);
   useEffect(() => {
     if (!seriesRef.current) return;
@@ -110,31 +127,35 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis, on
       if (analysis?.tp2) add(analysis.tp2, `TP2 @ ${fmt(symbol, analysis.tp2)}`, '#10B981', 2, 1);
       if (analysis?.invalidation) add(analysis.invalidation, 'INVALIDATION', '#F43F5E', 2, 1);
     }
-    const dedupeTol = Math.max((Number(analysis?.atr) || 0) * 0.3, Math.abs(displayPrice || 0) * 0.0005);
+    // v4.7 INTEGRATED — ZONE MERGE: was slice(0,8) x 2 lines = up to 16 lines, all stacking at 1.30.
+    // Now: max 4 zones total, 1 line per zone (midpoint), merged if within 0.15% (~15 pips GBPUSD).
+    // 1 SUPPLY above + 1 DEMAND below + active zone + next strongest = clean chart, no stacking.
+    const dedupeTol = Math.max((Number(analysis?.atr) || 0) * 0.5, Math.abs(displayPrice || 0) * 0.0015);
     if (showGeminiZones) {
       const seenZone = []; const isZoneDupe = (price) => { if (seenZone.some(p => Math.abs(p - price) <= dedupeTol)) return true; seenZone.push(price); return false; };
       const sortedZones = [...geminiZones].sort((a, b) => (Number(b.touches || 1) - Number(a.touches || 1)));
-      sortedZones.slice(0, 8).forEach(z => {
+      sortedZones.slice(0, 4).forEach(z => {
         const isActive = z.id === analysis?.activeZone?.id;
         const isBullish = z.direction === 'Bullish' || String(z.type || '').includes('DEMAND') || String(z.type || '').includes('BULLISH');
         const touches = Number(z.touches ?? z.reactions ?? 1); const strength = (String(z.strength || '').toUpperCase() || strengthFromTouches(touches));
         const color = zoneColor(isBullish, strength, isActive); const lineWidth = zoneWidth(strength, isActive);
         const shortType = String(z.type || 'ZONE').replace('BULLISH ', '').replace('BEARISH ', '').replace('MAJOR ', '');
         const star = strength === 'VERY STRONG' ? ' ⭐' : ''; const label = `${shortType} ${touches}x ${strength}${star}`.slice(0, 30);
-        if (z.low && z.high && Math.abs(z.high - z.low) / Math.abs(z.low) < 0.003) { if (!isZoneDupe((z.low + z.high) / 2)) add((z.low + z.high) / 2, `▭ ${label}`, color, 0, lineWidth); }
-        else { if (z.low && !isZoneDupe(z.low)) add(z.low, `▭ ${label} L${z.status === 'TESTING' ? ' ●' : ''}`, color, 0, lineWidth); if (z.high && !isZoneDupe(z.high)) add(z.high, `▭ ${label} H`, color, 0, 1); }
+        const mid = z.low && z.high ? (z.low + z.high) / 2 : (z.low || z.high);
+        if (mid && !isZoneDupe(mid)) add(mid, `▭ ${label}`, color, 0, lineWidth);
       });
     }
     if (showGeminiSR) {
       const seenSR = []; const isSRDupe = (price) => { if (seenSR.some(p => Math.abs(p - price) <= dedupeTol)) return true; seenSR.push(price); return false; };
-      geminiSR.forEach(z => {
+      // v4.7: SR also capped — was unlimited, now max 4 strongest, so SR doesn't stack on zones.
+      [...geminiSR].sort((a, b) => (Number(b.touches || 1) - Number(a.touches || 1))).slice(0, 4).forEach(z => {
         if (isSRDupe(z.price)) return; const t = Number(z.touches || 1); const s = (String(z.strength || '').toUpperCase() || strengthFromTouches(t));
         const short = s === 'VERY STRONG' ? 'V.STRONG ⭐' : s === 'STRONG' ? 'STRONG' : s === 'MEDIUM' ? 'MED' : 'WEAK';
         add(z.price, `Gemini ${z.tf || ''} ${z.type === 'SUPPORT' ? 'SUP' : 'RES'} ${t}x ${short}`, z.type === 'SUPPORT' ? '#38BDF8' : '#A78BFA', 2, 1);
       });
     }
     if (showEngineSR && !geminiZones.length && !geminiSR.length) {
-      (analysis?.srZones || []).forEach(z => add(z.price, `SR ${z.tf} (engine) ${z.touches || 1}x`, '#71717A', 2, 1));
+      (analysis?.srZones || []).slice(0, 4).forEach(z => add(z.price, `SR ${z.tf} (engine) ${z.touches || 1}x`, '#71717A', 2, 1));
       if (analysis?.orderBlocks?.[0]) { add(analysis.orderBlocks[0].high, 'OB H (engine)', '#71717A'); add(analysis.orderBlocks[0].low, 'OB L (engine)', '#71717A'); }
       if (analysis?.fvgs?.[0]) { add(analysis.fvgs[0].high, 'FVG T (engine)', '#71717A'); add(analysis.fvgs[0].low, 'FVG B (engine)', '#71717A'); }
     }
