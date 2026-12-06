@@ -71,10 +71,6 @@ const livePriceSources = new Map();
 const lastTickRun = new Map();
 const TICK_THROTTLE = 120000;
 
-// INTEGRATED: settings cache for hot paths. getSettings() reads settings.json from disk every call.
-// onPriceTick fires on every price tick — without this, every tick = a file read.
-// 30s cache is safe: Settings saves go through routes/settings.js, and signalEngine calls getSettings() fresh
-// (not this cache) for the actual Gemini decision, so a toggle is never stale for a decision.
 let _settingsCache = null;
 let _settingsCacheAt = 0;
 const SETTINGS_CACHE_TTL = 30000;
@@ -130,8 +126,12 @@ async function sendTelegramGuarded(decided, livePrice, brokerPrice) {
     console.log(`[Telegram] COOLDOWN ${decided.symbol} ${st} @ ${decided.entry} — last sent ${Math.round((Date.now() - last) / 1000)}s ago`);
     return null;
   }
-  lastTelegramAt.set(key, Date.now());
-  return sendTradeAlert({ ...decided, livePrice: livePrice ?? decided.currentPrice, brokerPrice: brokerPrice ?? null });
+  // UPGRADED: was lastTelegramAt.set() BEFORE send — a failed / blocked send still burned the 15m cooldown.
+  // Now only set on success. sendTradeAlert / buildTelegramMessage already blocks half / contradictory / low-prob signals.
+  const ok = await sendTradeAlert({ ...decided, livePrice: livePrice ?? decided.currentPrice, brokerPrice: brokerPrice ?? null });
+  if (ok) lastTelegramAt.set(key, Date.now());
+  else console.log(`[Telegram] Not sent ${decided.symbol} — sendTradeAlert returned false (blocked or failed), cooldown NOT burned`);
+  return ok;
 }
 
 async function handleStatusChange(decided, livePrice, brokerPrice) {
@@ -250,6 +250,11 @@ function toSide(v) {
   if (s.includes('sell') || s.includes('bear') || s.includes('short')) return 'SELL';
   return null;
 }
+function directionFromSide(side) {
+  if (side === 'BUY') return 'Bullish';
+  if (side === 'SELL') return 'Bearish';
+  return 'Neutral';
+}
 function normalizeSide(d) {
   if (!d || typeof d !== 'object') return d;
   if (d.symbol) d.symbol = normalizeSymbol(d.symbol);
@@ -257,8 +262,18 @@ function normalizeSide(d) {
   const keepErr = d.geminiError;
   const keepPending = d.isGeminiPending;
   const keepSource = d.source;
+  // UPGRADED: was `d.side = side; d.direction = side;` — direction became "BUY"/"SELL", breaking bias + frontend.
+  // Now: side = BUY/SELL, direction = Bullish/Bearish, bias = Bullish/Bearish. Never mix them.
   const side = toSide(d.side || d.direction || d.finalDecision || d.bias || '');
-  if (side) { d.side = side; d.direction = side; }
+  if (side) {
+    d.side = side;
+    d.direction = directionFromSide(side);
+    if (!d.bias) d.bias = d.direction;
+  } else if (d.direction) {
+    // direction was already Bullish/Bearish — keep it, derive side from it.
+    const s2 = toSide(d.direction);
+    if (s2) d.side = s2;
+  }
   const live = d.livePrice ?? d.currentPrice ?? d.price;
   if (d.entry != null) {
     d.entryZone = buildEntryZone(d);
@@ -424,7 +439,9 @@ app.get('/api/signal/:symbol', async (req, res) => {
     const sym = normalizeSymbol(req.params.symbol);
     const brokerPrice = req.query.brokerPrice ? Number(req.query.brokerPrice) : (brokerPrices.get(sym) || null);
     if (brokerPrice) brokerPrices.set(sym, brokerPrice);
-    const signalRaw = await geminiSignal(sym, '1H', 'signals');
+    // UPGRADED: was hardcoded '1H'. Now ?tf=4H works — entry TF flows to signalEngine -> gemini.
+    const tf = req.query.tf || '1H';
+    const signalRaw = await geminiSignal(sym, tf, 'signals');
     const signal = await applyConfirmedMemory(sym, normalizeSide({ ...signalRaw, brokerPrice: brokerPrice || signalRaw.brokerPrice || null }));
     if (signal.isGeminiPending || signal.geminiError) {
       const eng = await buildEngineProposal(sym);
@@ -472,7 +489,7 @@ app.get('/api/test-setup', async (req, res) => {
     const sampleReason = 'Sample: Gemini analyzed trend + BOS + OB + Displacement + Sweep Reversal. Price tested Gemini supply zone and confirmed continuation.';
     const sample = {
       symbol: 'BTCUSD', timeframe: 'H1', status: 'CONFIRMED', validatedStatus: 'CONFIRMED',
-      side: 'BUY', direction: 'BUY', bias: 'Bullish', alertType: 'BUY SIGNAL',
+      side: 'BUY', direction: 'Bullish', bias: 'Bullish', alertType: 'BUY SIGNAL',
       price: 97350, livePrice: 97350, currentPrice: 97350,
       entry: 97350, sl: 96800, tp1: 98500, tp2: 99200, rr: 2.1,
       score20: 16, score: { total: 16, label: 'High-quality setup', grade: 'A' }, grade: 'A',
@@ -512,7 +529,6 @@ globalThis.__broadcastAlert = (msg) => {
   if (msg?.isGeminiPending || msg?.geminiError) return;
   const st = String(msg?.validatedStatus || msg?.newStatus || msg?.status || '').toUpperCase();
   if (st.startsWith('PENDING_')) {
-    // pass through — any PENDING_*
   } else if (!['TESTING', 'CONFIRMED', 'INVALIDATED', 'EXPIRED', 'TP2_HIT'].includes(st)) return;
   const out = { ...msg, type: 'alert', validatedStatus: st, status: st, alertType: msg.alertType || st, isGlobal: true, time: msg.time || new Date().toISOString() };
   for (const c of clients) {
@@ -527,7 +543,8 @@ async function runGeminiFor(symbol, tf = '1H') {
     symbol = normalizeSymbol(symbol);
     const live = livePrices.get(symbol);
     const brokerPrice = brokerPrices.get(symbol) || null;
-    const decidedRaw = await geminiSignal(symbol, '1H', 'scanner');
+    // UPGRADED: was geminiSignal(symbol, '1H', ...) ignoring tf. Now tf flows through.
+    const decidedRaw = await geminiSignal(symbol, tf, 'scanner');
     const decided = await applyConfirmedMemory(symbol, normalizeSide({ ...decidedRaw, brokerPrice: brokerPrice || decidedRaw.brokerPrice || null }));
     decided.currentPrice = live ?? decided.currentPrice ?? decided.price;
     decided.price = decided.currentPrice;
@@ -554,8 +571,6 @@ onPriceTick(({ symbol, price, source }) => {
     try { c.ws.send(JSON.stringify({ type: 'price', symbol, price, priceSource: source || null, time: Date.now() })); } catch {}
   }
   (async () => {
-    // INTEGRATED: was await getSettings() on every tick (file read per tick). Now 30s cached.
-    // Decision paths (signalEngine / handleStatusChange) still call fresh getSettings(), so toggles are never stale for a decision.
     const settings = await getSettingsCached();
     if (!settings.symbols.map(normalizeSymbol).includes(symbol)) return;
     const now = Date.now();
@@ -572,8 +587,6 @@ setInterval(async () => {
     const settings = await getSettings();
     console.log('🔄 Background scan (Hybrid: Engine proposes, Gemini decides):', settings.symbols.join(', '));
     for (const raw of settings.symbols) { await runGeminiFor(normalizeSymbol(raw), '1H'); await new Promise(r => setTimeout(r, 8000)); }
-    // INTEGRATED: was scannerCacheTime = 0 only — /api/scanner/last still served old Gemini-OFF rows.
-    // Now clear the cache itself so the next /api/scanner fetch rebuilds fresh.
     scannerCache = null;
     scannerCacheTime = 0;
   } catch (e) { console.error('Background scan error:', e.message); }
