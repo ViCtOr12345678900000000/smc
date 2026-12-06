@@ -41,7 +41,6 @@ function toSide(v) {
   if (s.includes('sell') || s.includes('bear') || s.includes('short')) return 'SELL';
   return null;
 }
-// ===== v4.3: ORDER TYPE — computed from numbers, never trusted from Gemini =====
 export function getOrderType(side, entry, live) {
   if (!Number.isFinite(Number(entry)) || !Number.isFinite(Number(live))) return 'MARKET';
   const diffPct = (Number(entry) - Number(live)) / Number(live);
@@ -112,9 +111,6 @@ function resolveActiveZone(parsed, enrichedZones) {
   return { ...parsed.activeZone };
 }
 
-// ===== STRUCTURAL GATE v4.4 =====
-// Score is a checklist. Structure is truth. Structure caps score.
-// Now also gates on PA: real BOS/CHoCH, displacement, sweep+reversal.
 export function enforceStructuralGate(parsed, opts = {}) {
   const { livePrice, symbol, htfBias, candles1H, priceAction } = opts;
   const failures = [];
@@ -126,15 +122,11 @@ export function enforceStructuralGate(parsed, opts = {}) {
   const live = Number(livePrice);
   const pa = priceAction || parsed.priceAction || null;
 
-  // 1) HTF CONFLICT — structured only
   const htfDir = htfDirectionFromStructured(parsed, { htfBias });
   if ((side === 'BUY' && htfDir === 'BEARISH') || (side === 'SELL' && htfDir === 'BULLISH')) {
     failures.push(`HTF CONFLICT: ${side} fights 4H ${htfDir} trend`);
     score -= 6;
   }
-
-  // 1b) PA STRUCTURE CONFLICT — NEW: engine's real swing BOS/CHoCH vs Gemini side
-  // PA direction is from swing breaks, not "top half of last 20". If PA says Bearish and Gemini says BUY, that's a conflict.
   if (pa?.structure?.direction) {
     const paDir = String(pa.structure.direction).toLowerCase();
     if (side === 'BUY' && paDir.includes('bear')) {
@@ -146,8 +138,6 @@ export function enforceStructuralGate(parsed, opts = {}) {
       score -= 4;
     }
   }
-
-  // 2) WEAK ZONE
   const az = parsed.activeZone || (parsed.reactionZones || [])[0];
   const azTouches = Number(az?.touches ?? az?.reactions ?? 0);
   const azStrength = String(az?.strength || '').toUpperCase();
@@ -155,8 +145,6 @@ export function enforceStructuralGate(parsed, opts = {}) {
     failures.push(`WEAK ZONE: activeZone ${azTouches}x / ${azStrength || 'WEAK'} — 1 touch is not structure`);
     score -= 4;
   }
-
-  // 3) SL NOT BEYOND STRUCTURE
   if (az && Number.isFinite(entry) && Number.isFinite(sl) && Number.isFinite(Number(az.low)) && Number.isFinite(Number(az.high))) {
     const buf = Math.abs(Number(az.high) - Number(az.low)) * 0.1;
     if (side === 'BUY' && sl > (Number(az.low) - buf)) {
@@ -168,8 +156,6 @@ export function enforceStructuralGate(parsed, opts = {}) {
       score -= 6;
     }
   }
-
-  // 4) SL TOO CLOSE TO LIVE PRICE
   if (Number.isFinite(live) && Number.isFinite(sl) && Number.isFinite(entry)) {
     const slDistPct = Math.abs(live - sl) / live;
     const entryDistPct = Math.abs(live - entry) / live;
@@ -177,7 +163,6 @@ export function enforceStructuralGate(parsed, opts = {}) {
       failures.push(`SL ALREADY AT PRICE: live ${live} is ${(slDistPct*100).toFixed(2)}% from SL ${sl} — trade already invalidated`);
       score -= 6;
     }
-    // 5) ENTRY FAR — SPLIT BY ORDER TYPE
     const orderType = parsed.orderType || getOrderType(side, entry, live);
     const softMax = maxEntryDistFor(orderType, symbol);
     const hardMax = hardMaxEntryDistFor(symbol);
@@ -190,10 +175,6 @@ export function enforceStructuralGate(parsed, opts = {}) {
     }
     parsed.orderType = orderType;
   }
-
-  // 5b) DISPLACEMENT WITHOUT VOLUME / NO DISPLACEMENT — NEW
-  // If Gemini claims CONFIRMED on a reversal/continuation but PA shows no real impulse, it's chop.
-  // Only gate CONFIRMED, not TESTING/WAITING — we don't want to kill early ideas.
   if (pa && parsed.validatedStatus === 'CONFIRMED') {
     if (pa.displacement && pa.displacement.isDisplacement === false) {
       failures.push(`NO DISPLACEMENT: PA shows no real impulse (${pa.displacement.reason}) — CONFIRMED needs displacement or sweep+reversal`);
@@ -202,22 +183,17 @@ export function enforceStructuralGate(parsed, opts = {}) {
       failures.push(`FAKE DISPLACEMENT: impulse without volume confirmation (${pa.displacement.reason})`);
       score -= 3;
     }
-    // Sweep claimed but no reversal candle — wait
     if (pa.sweepReversal && pa.liquidity?.isSweep && !pa.sweepReversal.isReversal) {
       failures.push(`SWEEP WITHOUT REVERSAL: liquidity swept but no engulfing/rejection yet — wait for reversal candle`);
       score -= 3;
     }
   }
-
-  // 6) TP INTO OPPOSING HTF ZONE
   const againstText = String(parsed.reasoningAgainst || parsed.aiExplanation || '').toLowerCase();
   if (/tp.*(block|resist|supply|htf sr|opposing)|htf.*block.*tp/i.test(againstText)) {
     failures.push('TP BLOCKED: TP1 is into opposing HTF zone / SR');
     score -= 4;
   }
-
   score = Math.max(0, Math.min(20, Math.round(score)));
-
   let prob = 35;
   if (score >= 19) prob = 74;
   else if (score >= 18) prob = 70;
@@ -228,11 +204,9 @@ export function enforceStructuralGate(parsed, opts = {}) {
   else if (score >= 8) prob = 42;
   else prob = 35;
   if (failures.length) prob = Math.min(prob, 45);
-
   let status = parsed.validatedStatus;
   if (status === 'CONFIRMED' && failures.length > 0) status = 'TESTING';
   if (status === 'CONFIRMED' && prob < 50) status = 'TESTING';
-
   return { score20: score, validatedStatus: status, structuralFailures: failures, probability: prob, originalScore20: Number(parsed.score20 ?? 0), orderType: parsed.orderType };
 }
 
@@ -267,8 +241,7 @@ const SYSTEM_PROMPT = `ADVANCED INTEGRATED SMC & PRICE ACTION TRADING INTELLIGEN
 ... [KEEP YOUR FULL SYSTEM_PROMPT §§1-15 HERE, DO NOT CHANGE] ...
 `;
 
-// v4.4: slimHints now exposes PA as FIRST-CLASS fields, not a buried blob.
-// Gemini can no longer claim "I didn't see the FVG/OB".
+// INTEGRATED FIX: was engineScore16. Engine is now native /20 — Gemini was seeing a fake converted score.
 function slimHints(e) {
   const eng = e.engineContext || e;
   const pa = e.priceAction || {};
@@ -276,7 +249,7 @@ function slimHints(e) {
     symbol: e.symbol,
     engineDirection: eng.direction,
     engineTrend: eng.trend,
-    engineScore16: eng.score?.total,
+    engineScore20: eng.score?.total,
     engineGrade: eng.score?.grade,
     engineEntry: eng.entry, engineSL: eng.sl, engineTP1: eng.tp1, engineTP2: eng.tp2, engineRR: eng.rr,
     engineStructure: eng.structure,
@@ -290,7 +263,6 @@ function slimHints(e) {
     engineFVGs: (eng.fvgs || []).slice(0, 2),
     entryTf: e.entryTf || e.tf, setupTf: e.setupTf, setupLabel: e.setupLabel,
     htfBias: e.htfBias, htfDirection: e.htfDirection,
-    // --- PRICE ACTION (from priceAction.js — REAL swing BOS/CHoCH, not invented) ---
     paStructure: pa.structure || e.paStructure || null,
     paDisplacement: pa.displacement || e.paDisplacement || null,
     paEngulfing: pa.engulfing || null,
@@ -466,9 +438,8 @@ Rules:
     if (parsed.validatedStatus === 'INVALIDATED' && (parsed.score20 ?? 0) >= 12) parsed.score20 = 0;
 
     // ===== ENRICH FIRST, THEN GATE =====
-    const validatedScore16 = Math.round(((parsed.score20 ?? 0) / 20) * 16);
-    // FIXED: was A+ for both 18+ and 15+ — 15+ is A
-    const grade = (parsed.score20 ?? 0) >= 18 ? 'A+' : (parsed.score20 ?? 0) >= 15 ? 'A' : (parsed.score20 ?? 0) >= 12 ? 'B' : (parsed.score20 ?? 0) >= 8 ? 'C' : 'D';
+    // INTEGRATED FIX: was Math.round((score20/20)*16) + grade D. Now native /20, grade C floor.
+    const grade = (parsed.score20 ?? 0) >= 18 ? 'A+' : (parsed.score20 ?? 0) >= 15 ? 'A' : (parsed.score20 ?? 0) >= 12 ? 'B' : 'C';
     const strengthCandles = candles['1H'] || candles['30m'] || candles[engineResult.entryTf] || [];
     const enrichedZones = enrichZonesWithStrength(parsed.reactionZones || [], strengthCandles);
     const enrichedSR = (parsed.geminiSR || []).map(s => {
@@ -476,6 +447,16 @@ Rules:
       return { ...s, touches: t > 0 ? t : (s.touches || 1), strength: strengthFromTouches(t > 0 ? t : (s.touches || 1)) };
     });
     const enrichedActiveZone = resolveActiveZone(parsed, enrichedZones);
+    // INTEGRATED FIX: breakdown clamp BEFORE gate. Was after gate — gate downgraded status, then clamp changed score without re-gating.
+    if (parsed.scoreBreakdown) {
+      const sum = Object.values(parsed.scoreBreakdown).reduce((a, b) => a + (Number(b) || 0), 0);
+      if (sum !== Number(parsed.score20)) {
+        console.log(`[Gemini] Breakdown sum ${sum} != score20 ${parsed.score20} for ${engineResult.symbol} — clamping to sum`);
+        parsed.score20 = Math.max(0, Math.min(20, sum));
+        // Re-check CONFIRMED after clamp — a 16 that was really 13 can't stay CONFIRMED.
+        if (parsed.validatedStatus === 'CONFIRMED' && parsed.score20 < minScore20) parsed.validatedStatus = 'TESTING';
+      }
+    }
     const parsedForGate = { ...parsed, reactionZones: enrichedZones, activeZone: enrichedActiveZone, priceAction: engineResult.priceAction || null };
     const gate = enforceStructuralGate(parsedForGate, {
       livePrice: live,
@@ -484,14 +465,6 @@ Rules:
       candles1H: candles['1H'] || [],
       priceAction: engineResult.priceAction || null,
     });
-    // NEW: breakdown must sum to score20 — if Gemini inflated, clamp to sum
-    if (parsed.scoreBreakdown) {
-      const sum = Object.values(parsed.scoreBreakdown).reduce((a, b) => a + (Number(b) || 0), 0);
-      if (sum !== Number(parsed.score20)) {
-        console.log(`[Gemini] Breakdown sum ${sum} != score20 ${parsed.score20} for ${engineResult.symbol} — clamping to sum`);
-        parsed.score20 = Math.max(0, Math.min(20, sum));
-      }
-    }
     if (gate.structuralFailures.length > 0) {
       console.log(`[StructuralGate] ${engineResult.symbol} ${parsed.score20} -> ${gate.score20} | ${parsed.validatedStatus} -> ${gate.validatedStatus} | ${gate.structuralFailures.join(' | ')}`);
       parsed.score20 = gate.score20;
@@ -504,9 +477,11 @@ Rules:
       parsed.probability = gate.probability;
     }
     if (gate.orderType) parsed.orderType = gate.orderType;
+    // INTEGRATED FIX: grade recomputed after gate — was computed before gate, so a gated 16->10 still showed grade A.
+    const finalGrade = (parsed.score20 ?? 0) >= 18 ? 'A+' : (parsed.score20 ?? 0) >= 15 ? 'A' : (parsed.score20 ?? 0) >= 12 ? 'B' : 'C';
 
     return {
-      ...parsed, side: parsed.side || null, validatedScore: validatedScore16, score20: parsed.score20 ?? 0, grade,
+      ...parsed, side: parsed.side || null, score20: parsed.score20 ?? 0, grade: finalGrade,
       entry: parsed.entry, sl: parsed.sl, tp1: parsed.tp1, tp2: parsed.tp2, rr: parsed.rr,
       orderType: parsed.orderType || (live && parsed.entry != null ? getOrderType(parsed.side, parsed.entry, live) : 'MARKET'),
       reactionZones: enrichedZones, activeZone: enrichedActiveZone,
@@ -517,11 +492,11 @@ Rules:
   } catch (e) {
     console.error('Gemini failed, NO fallback to engine CONFIRMED:', e.message);
     const eng = engineResult?.engineContext || engineResult || {};
-    const engScore16 = eng.score?.total ?? 0;
-    const engScore20 = engScore16 ? Math.round((engScore16 / 16) * 20) : 0;
+    // INTEGRATED FIX: was Math.round((score16/16)*20). Engine is now native /20.
+    const engScore20 = Number(eng.score?.total ?? 0);
     return {
       aiExplanation: 'Gemini unavailable — holding. Engine proposal below, waiting for Gemini to confirm. Not a signal.',
-      validatedScore: engScore16, score20: engScore20, grade: 'C',
+      score20: engScore20, grade: 'C',
       validatedStatus: 'TESTING', finalDecision: 'WAIT FOR CONFIRMATION',
       side: null, direction: eng.direction || engineResult.direction || 'Neutral',
       entryModel: eng.entryModel || null, entry: null, sl: null, tp1: null, tp2: null, rr: null,
@@ -532,7 +507,7 @@ Rules:
       signalType: null, alertType: 'NO ALERT', alertReason: '',
       geminiMTF: null, geminiSMC: null, geminiSR: null,
       source: 'engine-hybrid + gemini-pending', geminiError: e.message,
-      engineProposal: { score20: engScore20, score16: engScore16, direction: eng.direction, orderBlocks: eng.orderBlocks || [], entry: eng.entry, sl: eng.sl, tp1: eng.tp1, tp2: eng.tp2, rr: eng.rr, entryModel: eng.entryModel },
+      engineProposal: { score20: engScore20, direction: eng.direction, orderBlocks: eng.orderBlocks || [], entry: eng.entry, sl: eng.sl, tp1: eng.tp1, tp2: eng.tp2, rr: eng.rr, entryModel: eng.entryModel },
     };
   }
 }
