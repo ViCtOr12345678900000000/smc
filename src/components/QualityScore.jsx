@@ -1,9 +1,11 @@
 function gradeFromScore20(s) {
   const n = Number(s ?? 0);
+  // FIXED: was <12 = C — now matches analysis.js / gemini.js: 12+ B, 8+ C, else D
   if (n >= 18) return 'A+';
   if (n >= 15) return 'A';
   if (n >= 12) return 'B';
-  return 'C';
+  if (n >= 8) return 'C';
+  return 'D';
 }
 
 function getOrderType(side, entry, live) {
@@ -34,8 +36,6 @@ export function deriveFromGemini(result = {}) {
   const engineScore20 = eng.score20 ?? (eng.score?.total != null ? Math.round((eng.score.total / 16) * 20) : null) ?? (eng.score16 != null ? Math.round((eng.score16 / 16) * 20) : null);
   const engineZones = eng.orderBlocks || eng.reactionZones || [];
   const isGeminiPending = result.source === 'engine-hybrid + gemini-pending' || result.source === 'gemini-down-hybrid' || result.source === 'gemini-off-hybrid' || !!result.geminiError;
-  // FIX: Never trust ai.grade / result.grade. Gemini said B for 3/20.
-  // Grade is always recomputed from the Gemini score20 number.
   const score20 = ai.score20 ?? result.score20 ?? null;
   const grade = score20 != null ? gradeFromScore20(score20) : 'C';
   const side = ai.side ?? result.side ?? ai.direction ?? result.direction ?? null;
@@ -47,6 +47,41 @@ export function deriveFromGemini(result = {}) {
     : orderType.includes('LIMIT')
     ? 'Pending pullback — wait for price to pull back to entry'
     : 'Price at entry — market / limit at entry OK';
+
+  // --- NEW: PRICE ACTION (from priceAction.js via analysis.js) ---
+  // analysis.js now sends: priceAction, fvg, orderBlockPA, paStructure, paDisplacement, paSweepReversal
+  const pa = result.priceAction || ai.priceAction || {};
+  const fvg = result.fvg || ai.fvg || pa.fvg || null;
+  const orderBlockPA = result.orderBlockPA || ai.orderBlockPA || pa.orderBlock || null;
+  const paStructure = result.paStructure || ai.paStructure || pa.structure || null;
+  const paDisplacement = result.paDisplacement || ai.paDisplacement || pa.displacement || null;
+  const paSweepReversal = result.paSweepReversal || ai.paSweepReversal || pa.sweepReversal || null;
+  const paVolume = pa.volume || null;
+  const paSession = pa.session || null;
+  const paEngulfing = pa.engulfing || null;
+  const paRejection = pa.rejection || null;
+  const paLiquidity = pa.liquidity || null;
+
+  // Human labels for the new tiles — show the WHY, not just Yes/No
+  const fvgLabel = fvg?.hasFVG ? (fvg.type || 'FVG') : 'None';
+  const fvgSub = fvg?.hasFVG
+    ? `${fvg.mitigated ? 'Mitigated — scores 0' : 'Unmitigated'} • ${fvg.bottom != null ? `${fvg.bottom} - ${fvg.top}` : ''}`
+    : 'No FVG — obFvg max 1';
+  const obLabel = orderBlockPA?.hasOB ? (orderBlockPA.type || 'OB') : 'None';
+  const obSub = orderBlockPA?.hasOB
+    ? `${orderBlockPA.mitigated ? 'Mitigated — scores 0' : 'Unmitigated'} • ${orderBlockPA.low != null ? `${orderBlockPA.low} - ${orderBlockPA.high}` : ''}`
+    : 'No OB — obFvg max 1';
+  const dispLabel = paDisplacement?.isDisplacement ? (paDisplacement.confirmed ? 'Yes — Confirmed' : 'Yes — Weak Vol') : 'No';
+  const dispSub = paDisplacement?.reason || (paDisplacement?.isDisplacement ? '' : 'Chop — cannot CONFIRM on PA alone');
+  const sweepLabel = paSweepReversal?.isReversal ? 'Sweep + Reversal' : paLiquidity?.isSweep ? 'Sweep — No Reversal' : 'No Sweep';
+  const sweepSub = paSweepReversal?.reason || paLiquidity?.swept || 'No liquidity sweep';
+  const sessionLabel = paSession?.name || '—';
+  const sessionSub = paSession ? `${paSession.isHighQuality ? 'High quality' : 'Chop likely'} • ${paSession.reason || ''}` : '';
+  const volumeLabel = paVolume?.neutral ? 'Neutral' : paVolume?.confirmed ? `${paVolume.ratio}x — Confirmed` : paVolume?.ratio ? `${paVolume.ratio}x — Weak` : '—';
+  const volumeSub = paVolume?.reason || '';
+  const confirmLabel = paEngulfing?.type || paRejection?.type || 'None';
+  const confirmSub = paEngulfing?.type ? 'Engulfing — bigger body than prev' : paRejection?.type ? `Wick >55% of range` : 'No confirmation candle';
+
   return {
     score20, scoreBreakdown: ai.scoreBreakdown ?? result.scoreBreakdown ?? null, grade,
     engineScore20, engineDirection: eng.direction || null, engineZones, engineEntryModel: eng.entryModel || null, isGeminiPending, geminiError: result.geminiError || ai.geminiError || null, source: result.source || ai.source || '',
@@ -62,6 +97,9 @@ export function deriveFromGemini(result = {}) {
     smcEvidence: ai.smcEvidence ?? result.smcEvidence ?? [], priceActionEvidence: ai.priceActionEvidence ?? result.priceActionEvidence ?? [],
     finalDecision: ai.finalDecision ?? result.finalDecision ?? result.aiExplanation ?? '', smcByTitle,
     side, entry, livePrice, orderType, orderHint,
+    // NEW: PA fields for card + list
+    priceAction: pa, fvg, orderBlockPA, paStructure, paDisplacement, paSweepReversal, paVolume, paSession, paEngulfing, paRejection, paLiquidity,
+    fvgLabel, fvgSub, obLabel, obSub, dispLabel, dispSub, sweepLabel, sweepSub, sessionLabel, sessionSub, volumeLabel, volumeSub, confirmLabel, confirmSub,
   };
 }
 export default function QualityScore({ result, q, score20: score20Prop, scoreBreakdown: breakdownProp, smcEvidence: smcEvProp, priceActionEvidence: paEvProp }) {
@@ -70,14 +108,14 @@ export default function QualityScore({ result, q, score20: score20Prop, scoreBre
   const items = breakdown ? [['HTF context', breakdown.htfContext], ['S/R location', breakdown.srLocation], ['Market structure', breakdown.structure], ['Liquidity positioning', breakdown.liquidity], ['OB / Breaker / FVG', breakdown.obFvg], ['Displacement', breakdown.displacement], ['Candle confirmation', breakdown.candleConfirmation], ['LTF confirmation', breakdown.ltfConfirmation], ['Target space', breakdown.targetSpace], ['RR quality', breakdown.rrQuality]] : [['Location quality', q?.location], ['Rejection', q?.rejection], ['Displacement', q?.displacement], ['Liquidity confirmation', q?.liquidity], ['Lower-TF control', q?.ltf], ['Higher-TF alignment', q?.htf], ['Room to target', q?.room], ['SR Confluence', q?.sr]];
   const max = hasGeminiScore ? 20 : 16; const breakdownSum = breakdown ? items.reduce((a, [, v]) => a + (Number(v) || 0), 0) : null;
   const total = d.isGeminiPending ? (d.engineScore20 ?? score20 ?? breakdownSum ?? q?.total ?? 0) : (score20 ?? breakdownSum ?? q?.total ?? items.reduce((a, [, v]) => a + (v || 0), 0));
-  // FIX: Grade displayed must follow the displayed total, not d.grade from stale ai.grade.
-  // If Gemini is pending, grade follows engine proposal total. Otherwise Gemini total.
   const displayGrade = gradeFromScore20(total);
   const label = max === 20 ? total >= 18 ? 'Exceptional' : total >= 15 ? 'Strong' : total >= 12 ? 'Moderate — needs more evidence' : total >= 8 ? 'Developing / Wait' : 'Weak / Avoid' : total >= 15 ? 'High-quality setup' : total >= 13 ? 'Valid setup' : total >= 11 ? 'Developing' : total >= 7 ? 'Not ready' : 'Avoid';
   const isGood = max === 20 ? total >= 15 : total >= 13;
   if (!result && !q && !breakdown && score20 == null && d.engineScore20 == null) return null;
   const smcEvidence = d.smcEvidence?.length ? d.smcEvidence : smcEvProp; const priceActionEvidence = d.priceActionEvidence?.length ? d.priceActionEvidence : paEvProp;
   const zone = d.activeZone; const zoneLabel = zone ? `${zone.type || zone.name || 'Zone'} ${zone.low != null ? `${zone.low} - ${zone.high}` : zone.price ?? ''}` : 'No active zone';
+  // NEW: PA structure line — if PA fights Gemini side, show it red-flag style in the card
+  const paStructLine = d.paStructure ? `${d.paStructure.type || ''} ${d.paStructure.direction || ''} (${d.paStructure.trend || ''})` : '—';
   return (
     <div className="bg-white border border-[#EDE6D6] rounded-[24px] p-5 shadow-[0_2px_16px_rgba(0,0,0,0.03)] overflow-hidden relative">
       <div className="absolute top-0 left-0 right-0 h-[3px] bg-gradient-to-r from-[#C9A227] via-sky-400 to-violet-400" />
@@ -100,6 +138,22 @@ export default function QualityScore({ result, q, score20: score20Prop, scoreBre
         <Info label="Entry Model" value={d.entryModel || d.engineEntryModel || '—'} sub={d.alertReason} />
         <Info label="Engine Proposal" value={d.engineScore20 != null ? `${d.engineScore20}/20` : '—'} sub={d.engineDirection || `${d.engineZones.length} zones found`} />
       </div>
+
+      {/* NEW: Price Action — the WHY behind obFvg / displacement / candleConfirmation scores */}
+      <div className="mt-4">
+        <p className="text-[11px] uppercase tracking-[0.14em] text-zinc-400 font-bold mb-2">Price Action — Engine PA (real swings, not Gemini text)</p>
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
+          <Info label="PA Structure" value={paStructLine} sub={d.paStructure?.valid ? 'Swing break confirmed' : 'No swing break — RANGE'} />
+          <Info label="FVG" value={d.fvgLabel} sub={d.fvgSub} />
+          <Info label="Order Block" value={d.obLabel} sub={d.obSub} />
+          <Info label="Displacement" value={d.dispLabel} sub={d.dispSub} />
+          <Info label="Sweep Reversal" value={d.sweepLabel} sub={d.sweepSub} />
+          <Info label="Confirmation Candle" value={d.confirmLabel} sub={d.confirmSub} />
+          <Info label="Session" value={d.sessionLabel} sub={d.sessionSub} />
+          <Info label="Volume" value={d.volumeLabel} sub={d.volumeSub} />
+        </div>
+      </div>
+
       {breakdown ? (
         <div className="mt-5 space-y-3">{items.map(([l, v]) => (<div key={l} className="flex items-center gap-3"><span className="w-[160px] text-[12px] text-zinc-500 shrink-0">{l}</span><div className="flex-1 h-1.5 bg-[#F3EEE2] rounded-full overflow-hidden"><div className="h-full bg-gradient-to-r from-[#C9A227] to-violet-400" style={{ width: `${(v || 0) / 2 * 100}%` }} /></div><span className="text-[12px] text-[#1A1815] font-semibold w-8 text-right tabular">{v || 0}/2</span></div>))}</div>
       ) : (
@@ -154,6 +208,9 @@ export function QualityScoreList({ items = [], selected, onSelect }) {
               <span className="hidden md:block w-[90px] text-[11px] text-zinc-500 break-words whitespace-normal leading-snug">{d.liquidityLabel}</span>
               <span className="hidden lg:block w-[110px] text-[11px] text-zinc-500 break-words whitespace-normal leading-snug">{d.activeZone ? (d.activeZone.type || d.activeZone.name) : 'No zone'}</span>
               <span className="hidden lg:block w-[110px] text-[11px] text-zinc-500 break-words whitespace-normal leading-snug">{d.entryModel || d.engineEntryModel || '—'}</span>
+              {/* NEW: PA in list — FVG / OB / Displacement at a glance */}
+              <span className="hidden xl:block w-[110px] text-[11px] text-zinc-500 break-words whitespace-normal leading-snug">FVG: {d.fvgLabel} • OB: {d.obLabel}</span>
+              <span className="hidden xl:block w-[110px] text-[11px] text-zinc-500 break-words whitespace-normal leading-snug">Disp: {d.dispLabel}</span>
             </button>
           );
         })}
