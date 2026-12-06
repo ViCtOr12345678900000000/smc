@@ -26,7 +26,9 @@ const NAV_MANAGE = [
   { id: 'settings', label: 'Settings', icon: Settings },
 ];
 const NAV = [...NAV_TRADE, ...NAV_MANAGE];
-const FALLBACK_SYMBOLS = ['XAUUSD', 'XAGUSD', 'BTCUSD', 'ETHUSD', 'EURUSD', 'GBPUSD', 'AUDUSD', 'USDJPY'];
+// v4.7 INTEGRATED: was 8 — backend settings.json is now 6 (XAGUSD + AUDUSD removed).
+// If this stays 8, displayRows pre-fills 2 WAITING placeholders for symbols that will never scan.
+const FALLBACK_SYMBOLS = ['XAUUSD', 'BTCUSD', 'ETHUSD', 'EURUSD', 'GBPUSD', 'USDJPY'];
 const DECIMALS = { XAUUSD: 2, XAGUSD: 2, BTCUSD: 0, ETHUSD: 2, EURUSD: 5, GBPUSD: 5, AUDUSD: 5, USDJPY: 3 };
 function fmt(symbol, price) {
   if (price === null || price === undefined || isNaN(Number(price))) return '—';
@@ -334,7 +336,7 @@ export default function App() {
                     <button key={r.symbol} onClick={() => handleSelect({ symbol: r.symbol, price: r.price ?? r.currentPrice })} className={`px-4 py-2.5 rounded-full border text-[12.5px] font-bold transition ${selected.symbol === r.symbol ? 'bg-[#1A1815] text-white border-[#1A1815] shadow' : 'bg-[#FBF9F6] border-[#EDE6D6] text-zinc-600 hover:border-[#C9A227]/40 hover:text-black'}`}>{r.symbol} • {fmt(r.symbol, r.price ?? r.currentPrice)}</button>
                   ))}
                 </div>
-                {!scannerRows.length && <p className="text-[11px] text-[#A68A2E] mt-2">Scanner offline — showing all 8 instruments. Tap one to open Live anyway.</p>}
+                {!scannerRows.length && <p className="text-[11px] text-[#A68A2E] mt-2">Scanner offline — showing all 6 instruments. Tap one to open Live anyway.</p>}
               </section>
             </>
           )}
