@@ -37,7 +37,6 @@ app.use(cors({
 }));
 app.use(express.json({ limit: '10mb' }));
 
-// ===== PERSISTENCE — history survives Render restart =====
 const DATA_DIR = process.env.DATA_DIR || process.cwd();
 const ALERT_FILE = path.join(DATA_DIR, 'alertHistory.json');
 function loadPersistedAlerts() {
@@ -72,7 +71,6 @@ const livePriceSources = new Map();
 const lastTickRun = new Map();
 const TICK_THROTTLE = 120000;
 
-// ===== GLOBAL ALERTS: track last status + entry per symbol =====
 const lastStatus = new Map(Object.entries(_persisted.lastStatus || {}).map(([k, v]) => [k, typeof v === 'string' ? { status: v, entry: null, sl: null, at: 0 } : v]));
 const ALERT_COOLDOWN_MS = 15 * 60 * 1000;
 const lastAlertAt = new Map();
@@ -107,7 +105,6 @@ async function sendTelegramGuarded(decided, livePrice, brokerPrice) {
     console.log(`[Telegram] BLOCKED half-signal ${decided.symbol} CONFIRMED but entry/sl/tp1 missing — not sending`);
     return null;
   }
-  // NEW: respect Settings — Alerts OFF or CONFIRMED OFF = no Telegram, ever
   try {
     const settings = await getSettings();
     if (!settings.alertsEnabled) { console.log(`[Telegram] BLOCKED ${decided.symbol} — alertsEnabled OFF`); return null; }
@@ -136,7 +133,6 @@ async function handleStatusChange(decided, livePrice, brokerPrice) {
   }
   const finalStatus = decided.validatedStatus || decided.status;
 
-  // NEW: read Settings once — all 4 toggles + master switch respected here
   let settings = null;
   try { settings = await getSettings(); } catch {}
   const alertsEnabled = settings ? settings.alertsEnabled !== false : true;
@@ -145,20 +141,21 @@ async function handleStatusChange(decided, livePrice, brokerPrice) {
     if (!settings) return true;
     if (st === 'CONFIRMED') return settings.alertOnConfirmed !== false;
     if (st === 'INVALIDATED') return settings.alertOnInvalidated !== false;
-    if (st === 'TESTING') return settings.alertOnTesting === true; // TESTING defaults OFF — bell only unless you opt in
+    if (st === 'TESTING') return settings.alertOnTesting === true;
     if (String(st).startsWith('PENDING_')) return settings.alertOnPending !== false;
     return true;
   };
 
-  // ===== NEW: PENDING_* — wick touched SL/TP, candle hasn't closed yet =====
-  // Still tracking, not dead. Bell only. Do NOT overwrite lastStatus (CONFIRMED
-  // must survive), do NOT Telegram, do NOT save as trade, do NOT cooldown-block.
   const isPending = String(finalStatus || '').toUpperCase().startsWith('PENDING_');
   if (isPending) {
     if (!allowedForStatus(finalStatus)) {
       console.log(`[Alert] PENDING ${sym} ${finalStatus} dropped — alertOnPending OFF / alerts OFF`);
       return null;
     }
+    // INTEGRATED FIX: PENDING had no cooldown — every 2-min tick re-fired the same PENDING bell + history row.
+    const pKey = `PENDING-${sym}-${finalStatus}`;
+    if (Date.now() - (lastAlertAt.get(pKey) || 0) < ALERT_COOLDOWN_MS) return null;
+    lastAlertAt.set(pKey, Date.now());
     const pendingAlert = {
       ...decided,
       type: 'alert',
@@ -201,7 +198,6 @@ async function handleStatusChange(decided, livePrice, brokerPrice) {
   if (Date.now() - last < ALERT_COOLDOWN_MS && oldStatus) return null;
   lastAlertAt.set(key, Date.now());
 
-  // NEW: status toggle OFF = update lastStatus (so it doesn't re-fire), but no bell / no Telegram / no history
   if (!allowedForStatus(finalStatus)) {
     console.log(`[Alert] ${sym} ${finalStatus} dropped — toggle OFF / alerts OFF, lastStatus updated only`);
     lastStatus.set(sym, { status: finalStatus, entry: decided.entry ?? null, sl: decided.sl ?? null, at: Date.now() });
@@ -283,7 +279,9 @@ async function applyConfirmedMemory(symbol, decided) {
   }
   let prev = lastConfirmed.get(symbol);
   if (prev && isStillValidConfirmed(prev, decided?.currentPrice ?? decided?.price)) {
-    const merged = { ...normalizeSide({ ...prev.signal }), currentPrice: decided.currentPrice ?? decided.price, price: decided.price ?? decided.currentPrice, timestamp: decided.timestamp || new Date().toISOString(), _staleConfirmed: true, _isReconfirm: true, _liveStatus: decided.validatedStatus || decided.status };
+    // INTEGRATED FIX: was _staleConfirmed: true here. Still-valid CONFIRMED is LIVE, not stale.
+    // Scanner moves _staleConfirmed rows to Previously Confirmed — this was re-hiding live CONFIRMEDs every poll.
+    const merged = { ...normalizeSide({ ...prev.signal }), currentPrice: decided.currentPrice ?? decided.price, price: decided.price ?? decided.currentPrice, timestamp: decided.timestamp || new Date().toISOString(), _isReconfirm: true, _liveStatus: decided.validatedStatus || decided.status };
     return normalizeSide(merged);
   }
   if (prev) lastConfirmed.delete(symbol);
@@ -296,7 +294,8 @@ async function buildEngineProposal(symbol) {
     if (!c?.length) return null;
     const eng = runSMCEngine(c, symbol, 'Neutral', '1H');
     if (!eng) return null;
-    const score20 = eng?.score?.total ? Math.round((eng.score.total / 16) * 20) : 0;
+    // INTEGRATED FIX: was Math.round((total / 16) * 20) — engine is native /20 now. That inflated 12/20 to 15/20.
+    const score20 = eng?.score?.total ?? eng?.score20 ?? 0;
     return { score20, direction: eng?.direction || null, orderBlocks: eng?.orderBlocks || [], entry: eng?.entry ?? null, sl: eng?.sl ?? null, tp1: eng?.tp1 ?? null, tp2: eng?.tp2 ?? null, rr: eng?.rr ?? null, entryModel: eng?.entryModel || null, structure: eng?.structure || null, liquidity: eng?.liquidity || null };
   } catch (e) { console.log('Engine proposal fallback:', e.message); return null; }
 }
@@ -499,12 +498,14 @@ wss.on('connection', (ws) => {
   ws.on('close', () => clients.delete(client));
 });
 
-// GLOBAL: alerts go to ALL clients, not just subscribed symbol
-// NEW: PENDING_* allowed through — bell shows them yellow, no badge, no Telegram
+// INTEGRATED FIX: was whitelist PENDING_INVALIDATION / PENDING_TP1 / PENDING_TP2 only.
+// PENDING_SL / PENDING_TP / PENDING_ENTRY / future PENDING_* were dropped at broadcast — Scanner + ChartPanel never saw ⏳.
 globalThis.__broadcastAlert = (msg) => {
   if (msg?.isGeminiPending || msg?.geminiError) return;
   const st = String(msg?.validatedStatus || msg?.newStatus || msg?.status || '').toUpperCase();
-  if (!['TESTING', 'CONFIRMED', 'INVALIDATED', 'EXPIRED', 'TP2_HIT', 'PENDING_INVALIDATION', 'PENDING_TP1', 'PENDING_TP2'].includes(st)) return;
+  if (st.startsWith('PENDING_')) {
+    // pass through — any PENDING_*
+  } else if (!['TESTING', 'CONFIRMED', 'INVALIDATED', 'EXPIRED', 'TP2_HIT'].includes(st)) return;
   const out = { ...msg, type: 'alert', validatedStatus: st, status: st, alertType: msg.alertType || st, isGlobal: true, time: msg.time || new Date().toISOString() };
   for (const c of clients) {
     if (c.ws.readyState !== 1) continue;
