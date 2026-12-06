@@ -51,7 +51,6 @@ function entryFarCheck(side, entry, livePrice, symbol) {
   else if (orderType.includes('LIMIT')) maxPct = isCrypto ? 1.5 : 0.8;
   else if (orderType.includes('STOP')) maxPct = isCrypto ? 3 : 1.5;
   else maxPct = isCrypto ? 5 : 2;
-  // Hard kill still applies regardless of type
   const hardMax = isCrypto ? 5 : 2;
   const far = distPct > maxPct || distPct > hardMax;
   return { far, distPct, orderType, maxPct };
@@ -73,12 +72,9 @@ function stripFakeLevels(r){
 }
 function gradeFromScore20(s){
   const v=Number(s||0);
-  // FIXED: was A+ for both 18+ and 15+ — 15+ is A, not A+
   if(v>=18) return 'A+'; if(v>=15) return 'A'; if(v>=12) return 'B'; if(v>=8) return 'C'; return 'D';
 }
 function inZone(price,zone,atr){ const tol=Math.max(atr*0.5,0.0001); return price>=zone.low-tol&&price<=zone.high+tol; }
-// FIXED: broadcast the FULL result — old code sent no entry/sl/tp, so bell got "Entry: —"
-// and AlertBell dedupe on symbol-status-entry collapsed everything.
 function broadcastAlert(result,symbol){
   if(!result.alertType||result.alertType==='NO ALERT') return;
   try{
@@ -132,7 +128,6 @@ router.get('/:symbol', async (req,res)=>{
     let ema={emaAligned:false}; try{ ema=getEMAAlignment(candles); }catch{}
     const session=getSession();
     let staticSR=null; try{ staticSR=buildStaticSR({weekly:weeklyCandles,daily:dailyCandles,h1:h1Candles,currentPrice:livePrice}); }catch{}
-    // INTEGRATED: new priceAction needs {isForex}, not {symbol}. Forex = soft volume, crypto = strict.
     const isForex = !['BTCUSD','ETHUSD'].includes(symbol);
     let priceAction=null; try{ priceAction=analyzePriceAction(h1Candles,{isForex}); }catch{}
 
@@ -171,7 +166,6 @@ router.get('/:symbol', async (req,res)=>{
       previousLevels:prev, staticSR,
       srDaily:staticSR?.daily||[], srWeekly:staticSR?.weekly||[], srPrevious,
       priceAction, reactionZone, regime, breakout,
-      // NEW: expose FVG + OB + real structure to Gemini explicitly — it was buried inside priceAction before
       fvg: priceAction?.fvg || null,
       orderBlockPA: priceAction?.orderBlock || null,
       paStructure: priceAction?.structure || null,
@@ -189,7 +183,14 @@ router.get('/:symbol', async (req,res)=>{
       setCached(cacheKey,entryTf,out); return res.json(out);
     }
 
-    const ai=await interpretWithGemini(dataFeed,{settings,candles:{'30m':mtf['30m'],'1H':h1Candles,'4H':h4Candles,'1D':dailyCandles,'1W':weeklyCandles},livePrice,geminiKeyPurpose:'signals');
+    // FIXED: split Gemini opts out — old one-liner nested {candles:{...},livePrice} was the SyntaxError at :102
+    const geminiOpts = {
+      settings,
+      candles: { '30m': mtf['30m'], '1H': h1Candles, '4H': h4Candles, '1D': dailyCandles, '1W': weeklyCandles },
+      livePrice,
+      geminiKeyPurpose: 'signals'
+    };
+    const ai = await interpretWithGemini(dataFeed, geminiOpts);
 
     if(!ai || ai.source==='engine-hybrid + gemini-pending' || ai.geminiError){
       const engScore20 = ai?.engineProposal?.score20 ?? (engineContext?.score?.total ? Math.round((engineContext.score.total/16)*20) : 0);
@@ -199,7 +200,6 @@ router.get('/:symbol', async (req,res)=>{
 
     let finalStatus=ai.validatedStatus||'TESTING';
     const side=toSide(ai.side||ai.direction);
-    // FIXED: order-type aware ENTRY FAR — BUY STOP 1.3% crypto now PASSES (max 3%), BUY LIMIT 2% FAILS (max 1.5%)
     const farCheck = entryFarCheck(side, ai.entry, livePrice, symbol);
     let geminiEntryFar=farCheck.far, geminiEntryDistPct=farCheck.distPct;
     const orderType = farCheck.orderType;
@@ -223,8 +223,6 @@ router.get('/:symbol', async (req,res)=>{
       }
     }catch{}
 
-    // NEW: Half-signal CONFIRMED downgraded BEFORE addTrade / broadcast — a CONFIRMED
-    // with missing entry/sl/tp1 never saves as a trade, never broadcasts as CONFIRMED.
     if (finalStatus === 'CONFIRMED' && isHalfSignal({ validatedStatus: finalStatus, entry: ai.entry, sl: ai.sl, tp1: ai.tp1 })) {
       console.log(`[Analysis] Half-signal downgraded ${symbol} CONFIRMED -> TESTING (entry/sl/tp1 missing)`);
       finalStatus = 'TESTING';
@@ -256,9 +254,7 @@ router.get('/:symbol', async (req,res)=>{
     };
     finalResult.entryZone=buildEntryZone({...finalResult,entryZone:ai.entryZone||null});
     stripFakeLevels(finalResult);
-    // ONLY real Gemini CONFIRMED (full levels) saves — half-signal was downgraded above, so it never reaches here as CONFIRMED
     if(finalResult.status==='CONFIRMED') await addTrade({...finalResult,id:`${symbol}-${finalResult.entry}-${Date.now()}`,rulesSnapshot:settings.rulesFrozen?settings.frozenRules:{minRR:settings.minRR,minScore:settings.minScore},mode:settings.mode});
-    // Bell only — Telegram is sent ONLY by server.js handleStatusChange, never from this route
     broadcastAlert(finalResult,symbol);
 
     const out={...finalResult, ...ai, side, direction:side, source:finalResult.source, status:finalResult.status, validatedStatus:finalResult.status, entry:finalResult.entry, sl:finalResult.sl, tp1:finalResult.tp1, tp2:finalResult.tp2, rr:finalResult.rr, reactionZones:finalResult.reactionZones, activeZone:finalResult.activeZone, entryZone:finalResult.entryZone, probability:finalResult.probability, priceGap:finalResult.priceGap, distanceFromEntryPct:finalResult.distanceFromEntryPct, brokerPrice:finalResult.brokerPrice, signalType:finalResult.signalType, alertType:finalResult.alertType, alertReason:finalResult.alertReason, score20:finalResult.score20, scoreBreakdown:finalResult.scoreBreakdown, lifecycle:finalResult.lifecycle, priceAction, staticSR, tf:entryTf, entryTf, setupTf, setupLabel:dataFeed.setupLabel, selectedTF:entryTf, geminiEntryFar, geminiEntryDistPct, orderType, htfSRBlocked, htfSRBlockingZone, srWarning, engineProposal:finalResult.engineProposal };
@@ -276,7 +272,6 @@ router.get('/', async (req,res)=>{
       const livePrice=h1[h1.length-1]?.close ?? 0;
       const atr=calcATR(h1,14);
       let staticSR=null; try{ staticSR=buildStaticSR({weekly:w1,daily:d1,h1:h1,currentPrice:livePrice}); }catch{}
-      // INTEGRATED: same fix in scanner list — {isForex}, not {symbol}
       const isForexList = !['BTCUSD','ETHUSD'].includes(s);
       let priceAction=null; try{ priceAction=analyzePriceAction(h1,{isForex: isForexList}); }catch{}
       let eng=null, engReaction=null;
@@ -300,12 +295,18 @@ router.get('/', async (req,res)=>{
           direction:eng?.direction||null,score:eng?.score||null,orderBlocks:eng?.orderBlocks||[],structure:eng?.structure||null,liquidity:eng?.liquidity||null,
           reactionZone:engReaction||null,
         };
-        const ai=await interpretWithGemini(dataFeed,{settings,candles:{'30m':[],'1H':h1,'4H':h4,'1D':d1,'1W':w1},livePrice,geminiKeyPurpose:'scanner'});
+        // FIXED: same split here — scanner call was the second broken one-liner
+        const geminiOptsScanner = {
+          settings,
+          candles: { '30m': [], '1H': h1, '4H': h4, '1D': d1, '1W': w1 },
+          livePrice,
+          geminiKeyPurpose: 'scanner'
+        };
+        const ai = await interpretWithGemini(dataFeed, geminiOptsScanner);
         if(!ai || ai.geminiError){
           list.push({symbol:s,price:livePrice,status:'TESTING',validatedStatus:'TESTING',lifecycle:'LIVE',score20:engScore20,score:{total:engScore20,grade:'C'},grade:'C',direction:eng?.direction||null,side:eng?.direction||null,rr:null,source:'gemini-down-hybrid',alertType:'NO ALERT',alertReason:'Gemini down - engine proposal, waiting for Gemini',reactionZones:ai?.reactionZones||eng?.orderBlocks||[],activeZone:ai?.activeZone||eng?.orderBlocks?.[0]||null,staticSR,priceAction,geminiError:ai?.geminiError,engineProposal});
         } else {
           const side=toSide(ai.side||ai.direction);
-          // NEW: Half-signal downgrade in scanner list too — never list a CONFIRMED with missing levels
           const aiStatus = (ai.validatedStatus === 'CONFIRMED' && isHalfSignal({ validatedStatus: 'CONFIRMED', entry: ai.entry, sl: ai.sl, tp1: ai.tp1 })) ? 'TESTING' : ai.validatedStatus;
           const farList = entryFarCheck(side, ai.entry, livePrice, s);
           list.push({
