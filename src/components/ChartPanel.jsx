@@ -3,16 +3,18 @@ import { useEffect, useRef, useMemo, useState } from 'react';
 import { createChart, ColorType } from 'lightweight-charts';
 import { connectLivePrices } from '../lib/api';
 const API = import.meta.env.VITE_API_URL || '';
-const DECIMALS = { XAUUSD: 2, XAGUSD: 2, BTCUSD: 0, ETHUSD: 2, EURUSD: 5, GBPUSD: 5, USDJPY: 3 };
+// INTEGRATED FIX: was missing AUDUSD. Was XAUUSD:2, XAGUSD:2, BTCUSD:0, ETHUSD:2, EURUSD:5, GBPUSD:5, USDJPY:3.
+const DECIMALS = { XAUUSD: 2, XAGUSD: 2, BTCUSD: 0, ETHUSD: 2, EURUSD: 5, GBPUSD: 5, AUDUSD: 5, USDJPY: 3 };
+// INTEGRATED FIX: was 15m/30m/1H/2H/3H/4H/1D. Backend ALLOWED_ENTRY_TFS = ['30m','1H','4H'] only.
+// Clicking 15m/2H/3H/1D silently fell back to 30m in analysis.js, but chart still showed 15m candles.
+// Now picker = backend. Chart TF = AI TF.
 const TF_OPTIONS = [
-  { label: '15m', value: '15m' }, { label: '30m', value: '30m' }, { label: '1H', value: '1H' },
-  { label: '2H', value: '2H' }, { label: '3H', value: '3H' }, { label: '4H', value: '4H' }, { label: '1D', value: '1D' },
+  { label: '30m', value: '30m' }, { label: '1H', value: '1H' }, { label: '4H', value: '4H' },
 ];
 function normalizeTf(tf) {
   const t = String(tf || '30m').toLowerCase();
-  if (t === '15m') return '15m'; if (t === '30m') return '30m'; if (t === '1h') return '1H';
-  if (t === '2h') return '2H'; if (t === '3h') return '3H'; if (t === '4h') return '4H';
-  if (t === '1d') return '1D'; if (t === '1w') return '1W'; return tf;
+  if (t === '30m') return '30m'; if (t === '1h') return '1H'; if (t === '4h') return '4H';
+  return '30m';
 }
 function fmt(symbol, price) { if (price === null || price === undefined || isNaN(Number(price))) return '—'; return Number(price).toFixed(DECIMALS[symbol] ?? 2); }
 function toSeconds(t) { const n = Number(t); if (!n) return 0; return n > 1e11 ? Math.floor(n / 1000) : Math.floor(n); }
@@ -35,7 +37,7 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis, on
   const isPending = String(analysis?.status || '').startsWith('PENDING_');
   const isLegitTrade = analysis?.status === 'CONFIRMED' || analysis?.status === 'TESTING' || isPending;
   const labelTF = effectiveTf.toUpperCase(); const symbolTfKey = `${symbol}:${labelTF}`;
-  const isVision = analysis?.source === 'gemini-decider-vision' || analysis?.source === 'gemini-decider-vision-v2-smc-pa' || !!analysis?.geminiMTF || !!analysis?.geminiSR;
+  const isVision = analysis?.source === 'gemini-decider-vision' || analysis?.source === 'gemini-decider-vision-v2-smc-pa' || analysis?.source === 'gemini-trader-hybrid-v4' || !!analysis?.geminiMTF || !!analysis?.geminiSR;
   const entry = isLegitTrade ? Number(analysis?.entry) || null : null;
   const sl = isLegitTrade ? Number(analysis?.sl) || null : null;
   const tp1 = isLegitTrade ? Number(analysis?.tp1) || null : null;
@@ -69,7 +71,7 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis, on
       try {
         const res = await fetch(`${API}/api/candles/${symbol}?tf=${effectiveTf}`); const data = await res.json();
         if (dead || !Array.isArray(data) || !data.length) return;
-        const mapped = data.map(c => ({ time: toSeconds(c.time ?? c.timestamp ?? c.openTime), open: Number(c.open), high: Number(c.high), low: Number(c.low), close: Number(c.close) })).filter(c => c.time > 0);
+        const mapped = data.map(c => ({ time: toSeconds(c.time ?? c.timestamp ?? c.openTime), open: Number(c.open), high: Number(c.high), low: Number(c.low), close: Number(c.close) })).filter(c => c.time > 0 && Number.isFinite(c.close));
         const deduped = [...new Map(mapped.map(c => [c.time, c])).values()].sort((a, b) => a.time - b.time);
         setPolledCandles(deduped); setKeptCandles(deduped); setLiveTick(deduped[deduped.length - 1]?.close ?? null);
       } catch {}
@@ -77,18 +79,14 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis, on
     load(); const t = setInterval(load, 15000); return () => { dead = true; clearInterval(t); };
   }, [symbol, effectiveTf]);
   useEffect(() => { const stop = connectLivePrices((tick) => { if (tick.symbol !== symbol) return; setLiveTick(tick.price); }); return stop; }, [symbol]);
+  // INTEGRATED FIX: was 3 sources fighting — polled + analysis.candles + kept, with a separate effect that only set kept if polled was empty.
+  // Now: one source. Poll wins, analysis.candles is fallback, kept is last resort. No second effect writing over it.
   const formatted = useMemo(() => {
     const source = polledCandles.length ? polledCandles : (analysis?.candles?.length ? analysis.candles : keptCandles);
     if (!source?.length) return [];
-    const mapped = source.map(c => ({ time: toSeconds(c.time), open: c.open, high: c.high, low: c.low, close: c.close })).filter(c => c.time > 0);
+    const mapped = source.map(c => ({ time: toSeconds(c.time ?? c.timestamp ?? c.openTime), open: Number(c.open), high: Number(c.high), low: Number(c.low), close: Number(c.close) })).filter(c => c.time > 0 && Number.isFinite(c.close));
     return [...new Map(mapped.map(c => [c.time, c])).values()].sort((a, b) => a.time - b.time);
   }, [analysis?.candles, keptCandles, polledCandles]);
-  useEffect(() => {
-    if (!analysis?.candles?.length) return;
-    const mapped = analysis.candles.map(c => ({ time: toSeconds(c.time), open: c.open, high: c.high, low: c.low, close: c.close })).filter(c => c.time > 0);
-    const deduped = [...new Map(mapped.map(c => [c.time, c])).values()].sort((a, b) => a.time - b.time);
-    if (!polledCandles.length) setKeptCandles(deduped);
-  }, [analysis?.candles]);
   useEffect(() => {
     if (!seriesRef.current || formatted.length === 0) return;
     const key = `${symbolTfKey}:${formatted.length}-${formatted[formatted.length - 1]?.time}-${formatted[formatted.length - 1]?.close}`;
@@ -113,8 +111,11 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis, on
       if (analysis?.tp2) add(analysis.tp2, `TP2 @ ${fmt(symbol, analysis.tp2)}`, '#10B981', 2, 1);
       if (analysis?.invalidation) add(analysis.invalidation, 'INVALIDATION', '#F43F5E', 2, 1);
     }
+    // INTEGRATED FIX: was tol = price * 0.001 fixed %. $2.60 on XAUUSD, 0.000001 on EURUSD.
+    // Now ATR-based: zones closer than 0.3 ATR are the same zone.
+    const dedupeTol = Math.max((Number(analysis?.atr) || 0) * 0.3, Math.abs(displayPrice || 0) * 0.0005);
     if (showGeminiZones) {
-      const seenZone = []; const isZoneDupe = (price) => { const tol = Math.abs(price) * 0.001; if (seenZone.some(p => Math.abs(p - price) <= tol)) return true; seenZone.push(price); return false; };
+      const seenZone = []; const isZoneDupe = (price) => { if (seenZone.some(p => Math.abs(p - price) <= dedupeTol)) return true; seenZone.push(price); return false; };
       const sortedZones = [...geminiZones].sort((a, b) => (Number(b.touches || 1) - Number(a.touches || 1)));
       sortedZones.slice(0, 8).forEach(z => {
         const isActive = z.id === analysis?.activeZone?.id;
@@ -128,7 +129,7 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis, on
       });
     }
     if (showGeminiSR) {
-      const seenSR = []; const isSRDupe = (price) => { const tol = Math.abs(price) * 0.001; if (seenSR.some(p => Math.abs(p - price) <= tol)) return true; seenSR.push(price); return false; };
+      const seenSR = []; const isSRDupe = (price) => { if (seenSR.some(p => Math.abs(p - price) <= dedupeTol)) return true; seenSR.push(price); return false; };
       geminiSR.forEach(z => {
         if (isSRDupe(z.price)) return; const t = Number(z.touches || 1); const s = (String(z.strength || '').toUpperCase() || strengthFromTouches(t));
         const short = s === 'VERY STRONG' ? 'V.STRONG ⭐' : s === 'STRONG' ? 'STRONG' : s === 'MEDIUM' ? 'MED' : 'WEAK';
