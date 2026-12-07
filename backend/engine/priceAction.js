@@ -241,7 +241,48 @@ function detectOrderBlock(candles) {
   return { hasOB: true, type: ob.type, high: ob.high, low: ob.low, midpoint: ob.midpoint, index: ob.index, time: ob.time, mitigated: false, touches: ob.touches || 0, all: obs };
 }
 
+function detectCandlePatterns(candles) {
+  if (!Array.isArray(candles) || candles.length < 3) return { patterns: [], insideBar: false, outsideBar: false, pinBar: null, closeLocation: null };
+  const c = candles[candles.length - 1], p = candles[candles.length - 2];
+  const o = getOpen(c), cl = getClose(c), h = getHigh(c), l = getLow(c);
+  const range = Math.max(0, h - l), body = Math.abs(cl - o);
+  const upper = h - Math.max(o, cl), lower = Math.min(o, cl) - l;
+  const patterns = [];
+  const insideBar = h <= getHigh(p) && l >= getLow(p);
+  const outsideBar = h > getHigh(p) && l < getLow(p);
+  if (insideBar) patterns.push('Inside Bar');
+  if (outsideBar) patterns.push('Outside Bar');
+  if (range > 0 && lower >= range * 0.60 && lower >= upper * 1.5) patterns.push('Hammer / Bullish Pin Bar');
+  if (range > 0 && upper >= range * 0.60 && upper >= lower * 1.5) patterns.push('Shooting Star / Bearish Pin Bar');
+  const closeLocation = range > 0 ? Number(((cl - l) / range).toFixed(2)) : null;
+  const pinBar = patterns.includes('Hammer / Bullish Pin Bar') ? 'BULLISH' : patterns.includes('Shooting Star / Bearish Pin Bar') ? 'BEARISH' : null;
+  return { patterns, insideBar, outsideBar, pinBar, closeLocation, bodyToRange: range > 0 ? Number((body / range).toFixed(2)) : null };
+}
+
+function detectFollowThrough(candles) {
+  if (!Array.isArray(candles) || candles.length < 3) return { confirmed: false, direction: null, reason: 'Need at least 3 completed candles' };
+  const a = candles[candles.length - 3], b = candles[candles.length - 2], c = candles[candles.length - 1];
+  const bull = getClose(c) > getOpen(c) && getClose(b) > getOpen(b) && getClose(c) > getClose(b) && getClose(b) > getClose(a);
+  const bear = getClose(c) < getOpen(c) && getClose(b) < getOpen(b) && getClose(c) < getClose(b) && getClose(b) < getClose(a);
+  const direction = bull ? 'BULLISH' : bear ? 'BEARISH' : null;
+  return { confirmed: !!direction, direction, reason: bull ? 'Two consecutive bullish closes with higher follow-through' : bear ? 'Two consecutive bearish closes with lower follow-through' : 'No sustained two-candle directional follow-through' };
+}
+
+function detectFailedBreakout(candles) {
+  if (!Array.isArray(candles) || candles.length < 8) return { detected: false, direction: null, level: null, reason: 'Insufficient candles' };
+  const last = candles[candles.length - 1];
+  const prior = candles.slice(-8, -1);
+  const priorHigh = Math.max(...prior.map(getHigh));
+  const priorLow = Math.min(...prior.map(getLow));
+  if (getHigh(last) > priorHigh && getClose(last) < priorHigh) return { detected: true, direction: 'BEARISH', level: priorHigh, reason: 'Wick broke prior range high but candle closed back below' };
+  if (getLow(last) < priorLow && getClose(last) > priorLow) return { detected: true, direction: 'BULLISH', level: priorLow, reason: 'Wick broke prior range low but candle closed back above' };
+  return { detected: false, direction: null, level: null, reason: 'No failed range breakout on latest completed candle' };
+}
+
 function analyzePriceAction(candles, opts = {}) {
+  // Final PA evidence must be based on completed candles only. A forming candle can repaint.
+  const inputCandleCount = Array.isArray(candles) ? candles.length : 0;
+  candles = Array.isArray(candles) ? candles.filter(c => c && c.complete !== false) : [];
   const structure = detectStructure(candles);
   const displacement = detectDisplacement(candles, opts);
   const engulfing = detectEngulfing(candles);
@@ -252,6 +293,9 @@ function analyzePriceAction(candles, opts = {}) {
   const atr = getATR(candles, 14);
   const fvg = detectFVG(candles);
   const orderBlock = detectOrderBlock(candles);
+  const candlePatterns = detectCandlePatterns(candles);
+  const followThrough = detectFollowThrough(candles);
+  const failedBreakout = detectFailedBreakout(candles);
 
   const sweepReversal = {
     isReversal: sweep.isSweep && !!(engulfing.type || rejection.type),
@@ -278,9 +322,15 @@ function analyzePriceAction(candles, opts = {}) {
 
   return {
     structure,
+    inputCandleCount,
+    closedCandleCount: candles.length,
+    lastClosedCandleTime: candles.length ? getTime(candles[candles.length - 1]) : null,
     displacement,
     engulfing,
     rejection,
+    candlePatterns,
+    followThrough,
+    failedBreakout,
     liquidity: sweep,
     sweepReversal,
     volume,
@@ -299,6 +349,9 @@ function analyzePriceAction(candles, opts = {}) {
       sweepReversal: sweepReversal.isReversal ? 'Yes' : 'No',
       engulfing: engulfing.type || 'None',
       rejection: rejection.type || 'None',
+      candlePatterns: candlePatterns.patterns.join(', ') || 'None',
+      followThrough: followThrough.confirmed ? followThrough.direction : 'None',
+      failedBreakout: failedBreakout.detected ? `${failedBreakout.direction} @ ${failedBreakout.level}` : 'None',
       session: `${session.name} (${session.weight}) — ${session.reason}`,
       atr: atr ? atr.toFixed(5) : '—',
       fvg: fvg.hasFVG ? fvg.type : 'None',
@@ -318,6 +371,9 @@ export {
   detectDisplacement,
   detectEngulfing,
   detectRejection,
+  detectCandlePatterns,
+  detectFollowThrough,
+  detectFailedBreakout,
   detectSweep,
   analyzePriceAction,
   detectFVG,
