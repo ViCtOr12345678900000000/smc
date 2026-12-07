@@ -1,30 +1,7 @@
 // services/history.js - NO SUPABASE, in-memory. Same fields as before, HYBRID compatible.
 // RULE: Only Gemini CONFIRMED becomes a trade. Engine TESTING* / pending NEVER becomes a trade.
 // engineProposal is preserved for audit, never used as the trade itself.
-import fs from 'node:fs';
-import path from 'node:path';
-
-const DATA_DIR = process.env.DATA_DIR || path.resolve(process.cwd(), 'data');
-const HISTORY_FILE = path.join(DATA_DIR, 'tradeHistory.json');
-
-function loadTrades() {
-  try {
-    const parsed = JSON.parse(fs.readFileSync(HISTORY_FILE, 'utf8'));
-    return Array.isArray(parsed?.trades) ? parsed.trades : [];
-  } catch { return []; }
-}
-let _trades = loadTrades();
-function persistTrades() {
-  try {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
-    const tmp = `${HISTORY_FILE}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify({ version: 1, savedAt: new Date().toISOString(), trades: _trades }, null, 2));
-    fs.renameSync(tmp, HISTORY_FILE);
-  } catch (error) {
-    console.error('[HISTORY PERSISTENCE] Could not save trade history:', error.message);
-  }
-}
-
+let _trades = [];
 
 function normalizeDirection(v) {
   if (!v) return v;
@@ -78,7 +55,6 @@ export async function addTrade(trade, opts = {}) {
   if (!opts.force) {
     const exists = list.find(t =>
       t.symbol === trade.symbol &&
-      String(t.signalOrigin || 'GEMINI') === String(trade.signalOrigin || (trade.source === 'ENGINE_INDEPENDENT' ? 'ENGINE' : 'GEMINI')) &&
       Math.abs(Number(t.entry) - Number(trade.entry)) < 0.01 &&
       normalizeDirection(t.direction) === direction &&
       (t.createdAt?.startsWith(today) || (!t.result || t.result === 'OPEN'))
@@ -88,11 +64,11 @@ export async function addTrade(trade, opts = {}) {
   }
 
   const resolvedScore20 = trade.score20 ?? (typeof trade.score === 'number' ? trade.score : trade.score?.total) ?? 0;
-  // Independent origins are retained as separate records; never merge their scores or outcomes.
+  // HYBRID: engine score is NOT the trade score. Trade score is always Gemini score20.
+  // Keep engineProposal for audit only.
   const entry = {
     id: trade.id || `${trade.symbol}-${Date.now()}`,
     symbol: trade.symbol,
-    signalOrigin: trade.signalOrigin || (trade.source === 'ENGINE_INDEPENDENT' ? 'ENGINE' : 'GEMINI'),
     setupType: trade.structure?.type || (typeof trade.structure === 'string' ? trade.structure : null) || trade.entryModel || 'Unknown',
     zoneType: trade.orderBlocks?.[0]?.type || trade.breakers?.[0]?.type || trade.activeZone?.type || 'Unknown',
     timeframe: trade.tf || trade.entryTf || '1H',
@@ -147,64 +123,26 @@ export async function addTrade(trade, opts = {}) {
   };
 
   _trades.unshift(entry);
-  _trades = _trades.slice(0, 2000);
-  persistTrades();
+  _trades = _trades.slice(0, 500);
   return entry;
-}
-
-export async function addPartialResult(id, { exitPrice, pnlR, percentClosed }) {
-  const t = _trades.find(x => x.id === id);
-  if (!t) return null;
-  if (['WIN', 'LOSS', 'BE', 'EXPIRED', 'CANCELLED'].includes(String(t.result || '').toUpperCase())) throw new Error('Trade is already closed');
-  const price = Number(exitPrice), r = Number(pnlR), pct = Number(percentClosed);
-  if (!Number.isFinite(price) || !Number.isFinite(r) || !Number.isFinite(pct) || pct <= 0 || pct > 100) throw new Error('Enter a valid exit price, realized R and closed percentage (1–100)');
-  t.partials = Array.isArray(t.partials) ? t.partials : [];
-  const alreadyClosed = t.partials.reduce((sum, p) => sum + Number(p.percentClosed || 0), 0);
-  if (alreadyClosed + pct > 100.0001) throw new Error('Total closed percentage cannot exceed 100%');
-  t.partials.push({ exitPrice: price, pnlR: r, percentClosed: pct, closedAt: new Date().toISOString() });
-  t.realizedPartialR = t.partials.reduce((sum, p) => sum + Number(p.pnlR || 0), 0);
-  t.updatedAt = new Date().toISOString();
-  persistTrades();
-  return t;
-}
-
-export async function moveTradeStopToBE(id) {
-  const t = _trades.find(x => x.id === id);
-  if (!t) return null;
-  if (['WIN', 'LOSS', 'BE', 'EXPIRED', 'CANCELLED'].includes(String(t.result || '').toUpperCase())) throw new Error('Trade is already closed');
-  t.sl = t.entry;
-  t.stopMovedToBEAt = new Date().toISOString();
-  t.updatedAt = new Date().toISOString();
-  persistTrades();
-  return t;
 }
 
 export async function updateTradeResult(id, result, exitPrice, pnlR, opts = {}) {
   const t = _trades.find(x => x.id === id);
   if (!t) return null;
-  if (result === 'CANCELLED') {
+  if (result === 'BE' && opts.moveSLToBE) {
+    t.sl = t.entry; t.status = 'BE'; t.beAt = new Date().toISOString();
+  } else if (result === 'CANCELLED') {
     t.result = 'CANCELLED'; t.status = 'CANCELLED'; t.pnlR = 0; t.rrAchieved = 0;
     t.cancelledAt = new Date().toISOString(); t.closedAt = new Date().toISOString();
   } else {
-    const finalR = Number(pnlR);
-    if (!Number.isFinite(finalR) || !Number.isFinite(Number(exitPrice))) throw new Error('A valid final exit price and realized R are required');
-    const partialR = (t.partials || []).reduce((sum, p) => sum + Number(p.pnlR || 0), 0);
-    const totalR = partialR + finalR;
-    t.exitPrice = Number(exitPrice);
-    t.finalLegR = finalR;
-    t.pnlR = Math.round(totalR * 10000) / 10000;
-    t.rrAchieved = t.pnlR;
-    t.result = t.pnlR > 0 ? 'WIN' : t.pnlR < 0 ? 'LOSS' : 'BE';
-    t.status = t.result;
-    t.closedAt = new Date().toISOString();
+    t.result = result; t.exitPrice = exitPrice; t.pnlR = pnlR;
+    t.rrAchieved = pnlR; t.closedAt = new Date().toISOString();
   }
-  t.updatedAt = new Date().toISOString();
-  persistTrades();
   return t;
 }
 export async function deleteTrade(id) {
   _trades = _trades.filter(t => t.id !== id);
-  persistTrades();
   return await getHistory();
 }
 export async function deleteDuplicates() {
@@ -217,7 +155,6 @@ export async function deleteDuplicates() {
   }
   const removed = list.length - clean.length;
   _trades = clean;
-  persistTrades();
   return { removed, trades: clean };
 }
 export async function getTradesToday(symbol) {
@@ -230,11 +167,10 @@ export async function getTradesForZone(symbol, zoneKey) {
 }
 export async function getStats() {
   const list = await getHistory();
-  const closed = list.filter(t => ['WIN', 'LOSS', 'BE'].includes(t.result));
+  const closed = list.filter(t => ['WIN', 'LOSS'].includes(t.result));
   const open = list.filter(t => !t.result || t.result === 'OPEN');
   const wins = closed.filter(t => t.result === 'WIN');
   const losses = closed.filter(t => t.result === 'LOSS');
-  const breakevens = closed.filter(t => t.result === 'BE');
   const avgWin = wins.length ? wins.reduce((a, t) => a + (t.pnlR || 0), 0) / wins.length : 0;
   const avgLoss = losses.length ? Math.abs(losses.reduce((a, t) => a + (t.pnlR || 0), 0) / losses.length) : 0;
   const winRate = closed.length ? wins.length / closed.length : null;
@@ -243,7 +179,7 @@ export async function getStats() {
   const openPotentialR = open.reduce((a, t) => a + (Number(t.rr) || 0), 0);
   return {
     total: list.length, closed: closed.length, open: open.length,
-    wins: wins.length, losses: losses.length, breakevens: breakevens.length,
+    wins: wins.length, losses: losses.length,
     winRate: winRate == null ? null : Math.round(winRate * 1000) / 10,
     winRateLabel: winRate == null ? '—' : `${(winRate * 100).toFixed(1)}%`,
     avgWin: Math.round(avgWin * 100) / 100, avgLoss: Math.round(avgLoss * 100) / 100,
