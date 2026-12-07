@@ -140,7 +140,16 @@ export function runSMCEngine(candles = [], symbol = 'XAUUSD', htfBias = 'Neutral
   if (isDisplacement) { score += 3; breakdown.displacement = 3; }
   else if (bodyRatio > 1.2) { score += 1; breakdown.displacement = 1; }
   else breakdown.displacement = 0;
-  const validOBs = liveOBs.filter(ob => (direction === 'Bullish' && ob.type === 'DEMAND') || (direction === 'Bearish' && ob.type === 'SUPPLY'));
+  // INTEGRATED PATCH — ONLY CHANGE IN THIS FILE:
+  // Was: validOBs = [] when direction === 'Neutral' -> OB 0, FVG 0, even with a live zone on screen.
+  // Now: Neutral + live OB -> infer direction from nearest OB for scoring only.
+  // No BOS still = structure 0, no fake BOS. Gemini still decides.
+  let validOBs = liveOBs.filter(ob => (direction === 'Bullish' && ob.type === 'DEMAND') || (direction === 'Bearish' && ob.type === 'SUPPLY'));
+  if (direction === 'Neutral' && liveOBs.length) {
+    validOBs = liveOBs;
+    const nearestAny = liveOBs.reduce((b, ob) => !b || Math.abs(price - ob.mid) < Math.abs(price - b.mid) ? ob : b, null);
+    if (nearestAny) direction = nearestAny.type === 'DEMAND' ? 'Bullish' : 'Bearish';
+  }
   const nearestOB = validOBs.reduce((best, ob) => {
     if (!best) return ob;
     return Math.abs(price - ob.mid) < Math.abs(price - best.mid) ? ob : best;
