@@ -345,7 +345,8 @@ export function formatSignalAlert(signal, symbol) {
     : orderType.includes('LIMIT')
     ? `Place ${orderType} at Entry — wait for pullback to entry, do NOT enter early`
     : `Price at entry — enter now`;
-  let out = `<b>${emoji} ${sym} — ${dirLabel} SIGNAL • ${escapeHtml(alertType)} — ${prob}% Probability${isReconfirm}</b>\n\n` +
+  const originLabel = signal.signalOrigin === 'ENGINE' ? 'ENGINE SIGNAL' : signal.signalOrigin === 'GEMINI' ? 'GEMINI SIGNAL' : 'GEMINI SIGNAL';
+  let out = `<b>${emoji} ${sym} — ${originLabel} • ${dirLabel} • ${escapeHtml(alertType)} — ${prob}% Probability${isReconfirm}</b>\n\n` +
     `<b>Status:</b> ✅ CONFIRMED — ENTER NOW • Grade ${grade}\n` +
     `<b>Bias:</b> ${biasEmoji} ${escapeHtml(signal.bias || side)}\n` +
     lines.join('\n') + `\n` +
@@ -378,7 +379,7 @@ export async function sendTradeAlert(signal) {
   const status = String(signal.validatedStatus || signal.status || '').toUpperCase();
   if (isPendingStatus(signal)) return false;
   if (status === 'CONFIRMED') {
-    const key = `CONFIRMED:${sym}:${signal.entry}`;
+    const key = `CONFIRMED:${signal.signalOrigin || 'GEMINI'}:${sym}:${signal.entry}`;
     if (_sentTrade.has(key)) return false;
     const msg = buildTelegramMessage(signal, 'signal');
     if (!msg) return false;
