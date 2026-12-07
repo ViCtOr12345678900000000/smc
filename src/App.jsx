@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo } from 'react';
-import { LayoutDashboard, ScanSearch, CandlestickChart, Zap, BarChart3, History, Settings, Search, CircleDot, Check, X, AlertTriangle, Menu, ChevronRight, ArrowUpRight, TrendingUp, Activity, FlaskConical } from 'lucide-react';
+import { LayoutDashboard, ScanSearch, CandlestickChart, Zap, BarChart3, History, Settings, Search, CircleDot, Check, X, AlertTriangle, Menu, ChevronRight, ArrowUpRight, TrendingUp, Activity, FlaskConical, GitCompare } from 'lucide-react';
 import Scanner from './components/Scanner';
 import ChartPanel from './components/ChartPanel';
 import QualityScore, { QualityScoreList } from './components/QualityScore';
@@ -8,6 +8,7 @@ import AlertBell from './components/AlertBell';
 import HistoryPage from './pages/HistoryPage';
 import SettingsPage from './pages/SettingsPage';
 import TradeTracker from './pages/TradeTracker';
+import DualSystemDashboard from './pages/DualSystemDashboard';
 import BacktestPage from './pages/BacktestPage';
 import { useLiveAnalysis } from './hooks/useLiveAnalysis';
 import { fetchScanner, fetchHistory, fetchSignals, connectLivePrices } from './lib/api';
@@ -22,6 +23,7 @@ const NAV_MANAGE = [
   { id: 'history', label: 'History', icon: History },
   { id: 'tracker', label: 'Tracker', icon: Activity },
   { id: 'analytics', label: 'Analytics', icon: BarChart3 },
+  { id: 'dual-lab', label: 'Dual-System Lab', icon: GitCompare },
   { id: 'backtest', label: 'Backtest', icon: FlaskConical },
   { id: 'settings', label: 'Settings', icon: Settings },
 ];
@@ -440,6 +442,7 @@ export default function App() {
           {page === 'history' && <HistoryPage />}
           {page === 'settings' && <SettingsPage />}
           {page === 'analytics' && <Analytics />}
+          {page === 'dual-lab' && <DualSystemDashboard />}
           {page === 'backtest' && <BacktestPage />}
           <p className="text-center text-[11px] text-zinc-400 pb-4">SMC Intelligence v1.0.0 • Gemini 3.5 Flash Lite (Decider + Vision) • OANDA + Binance • No Yahoo</p>
         </main>
