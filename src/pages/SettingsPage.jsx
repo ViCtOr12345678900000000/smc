@@ -30,7 +30,9 @@ export default function SettingsPage() {
   const [testing, setTesting] = useState(false);
   const [sendingSample, setSendingSample] = useState(false);
   useEffect(() => {
+    let active = true;
     fetchSettings().then(data => {
+      if (!active) return;
       if (!data || data.minScore == null) return;
       const local = loadLocal() || {};
       const merged = {
@@ -57,8 +59,10 @@ export default function SettingsPage() {
         merged.maxTradesPerDay = 2;
         merged.requireSweep = true; merged.requireDisplacement = true; merged.requireHTFAlignment = true; merged.requireFreshZone = true;
       }
-      setS(merged); localStorage.setItem(LS_KEY, JSON.stringify(merged));
-    }).catch(() => {});
+      setS(merged);
+      try { localStorage.setItem(LS_KEY, JSON.stringify(merged)); } catch {}
+    }).catch(() => { if (active) setError('Could not load server settings. Showing the last locally saved settings.'); });
+    return () => { active = false; };
   }, []);
   const update = (patch) => {
     if (patch.alertTelegram === false) patch = { ...patch, alertTelegram: true };
@@ -76,18 +80,19 @@ export default function SettingsPage() {
   };
   const save = async () => {
     setError('');
-    if (s.minScore < 0 || s.minScore > 20) return setError('Min Score must be 0-20');
-    if (s.minRR < 1 || s.minRR > 5) return setError('Min R:R must be 1-5');
-    if (s.maxTradesPerDay < 1 || s.maxTradesPerDay > 10) return setError('Max Trades/Day must be 1-10');
-    if (s.maxTradesPerZone < 1 || s.maxTradesPerZone > 5) return setError('Max Trades/Zone must be 1-5');
-    if (s.blockNewsMinutes < 0 || s.blockNewsMinutes > 120) return setError('Block News must be 0-120 minutes');
-    if (!s.symbols?.length) return setError('Pick at least 1 symbol');
+    if (!Number.isFinite(Number(s.minScore)) || Number(s.minScore) < 0 || Number(s.minScore) > 20) return setError('Min Score must be 0-20');
+    if (!Number.isFinite(Number(s.minRR)) || Number(s.minRR) < 1 || Number(s.minRR) > 5) return setError('Min R:R must be 1-5');
+    if (!Number.isInteger(Number(s.maxTradesPerDay)) || Number(s.maxTradesPerDay) < 1 || Number(s.maxTradesPerDay) > 10) return setError('Max Trades/Day must be 1-10');
+    if (!Number.isInteger(Number(s.maxTradesPerZone)) || Number(s.maxTradesPerZone) < 1 || Number(s.maxTradesPerZone) > 5) return setError('Max Trades/Zone must be 1-5');
+    if (!Number.isFinite(Number(s.blockNewsMinutes)) || Number(s.blockNewsMinutes) < 0 || Number(s.blockNewsMinutes) > 120) return setError('Block News must be 0-120 minutes');
+    if (!Array.isArray(s.symbols) || !s.symbols.length) return setError('Pick at least 1 symbol');
+    if (s.symbols.some(sym => !ALLOWED_SYMBOLS.includes(sym))) return setError('One or more selected symbols are not supported.');
     if (s.alertsEnabled && (!s.telegramBotToken || !s.telegramChatId)) return setError('Alerts are ON — paste Bot Token + Chat ID first, or turn Alerts Enabled off.');
     try {
       // If frozen, save frozenRules snapshot too so backend + reload keep 12, not 15.
       const payload = { ...s, alertTelegram: true, telegramChannelId: (s.telegramChannelId || '').trim(), frozenRules: s.rulesFrozen ? { minRR: s.minRR, minScore: s.minScore, requireSweep: s.requireSweep, requireDisplacement: s.requireDisplacement, requireHTFAlignment: s.requireHTFAlignment, requireFreshZone: s.requireFreshZone } : s.frozenRules };
       const r = await saveSettings(payload);
-      if (r.error) throw new Error(r.error);
+      if (!r || r.error) throw new Error(r?.error || 'The server did not confirm that settings were saved.');
       const merged = { ...payload, ...r, alertTelegram: true, telegramChannelId: payload.telegramChannelId };
       setS(merged); localStorage.setItem(LS_KEY, JSON.stringify(merged));
       setSaved(true); setTimeout(() => setSaved(false), 2000);
@@ -97,21 +102,25 @@ export default function SettingsPage() {
     if (!s.telegramBotToken || !s.telegramChatId) return setError('Paste Bot Token + Chat ID first, then Save, then Test');
     setTesting(true);
     try {
-      const r = await fetch(`${API}/api/settings/test-telegram`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ telegramBotToken: s.telegramBotToken, telegramChatId: s.telegramChatId, telegramChannelId: s.telegramChannelId || '' }) }).then(x => x.json());
+      const response = await fetch(`${API}/api/settings/test-telegram`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ telegramBotToken: s.telegramBotToken, telegramChatId: s.telegramChatId, telegramChannelId: s.telegramChannelId || '' }) });
+      const r = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(r.error || `Telegram test failed (${response.status})`);
       if (r.error) throw new Error(r.error);
       setError(''); alert(`✅ Check Telegram — test sent to ${s.telegramChannelId ? 'your chat + channel' : 'your chat'}!`);
-    } catch (e) { setError(e.message); }
-    setTesting(false);
+    } catch (e) { setError(e.message || 'Telegram test failed.'); }
+    finally { setTesting(false); }
   };
   const sendSampleSetup = async () => {
     if (!s.telegramBotToken || !s.telegramChatId) return setError('Paste Bot Token + Chat ID first, then Save, then Send Sample');
     setSendingSample(true);
     try {
-      const r = await fetch(`${API}/api/settings/sample-setup`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ telegramBotToken: s.telegramBotToken, telegramChatId: s.telegramChatId, telegramChannelId: s.telegramChannelId || '' }) }).then(x => x.json());
+      const response = await fetch(`${API}/api/settings/sample-setup`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ telegramBotToken: s.telegramBotToken, telegramChatId: s.telegramChatId, telegramChannelId: s.telegramChannelId || '' }) });
+      const r = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(r.error || `Sample send failed (${response.status})`);
       if (r.error) throw new Error(r.error);
       setError(''); alert(`✅ Sample sent! Entry ${r.sample.entry} • SL ${r.sample.sl} • TP1 ${r.sample.tp1} • RR ${r.sample.rr}R — check Telegram${s.telegramChannelId ? ' (chat + channel)' : ''}`);
-    } catch (e) { setError(e.message); }
-    setSendingSample(false);
+    } catch (e) { setError(e.message || 'Sample Telegram send failed.'); }
+    finally { setSendingSample(false); }
   };
   const Field = ({ label, children, help, accent }) => (
     <div className="bg-white border border-[#EDE6D6] rounded-[22px] p-5 shadow-[0_2px_16px_rgba(201,162,39,0.05)] overflow-hidden relative">
@@ -192,12 +201,12 @@ export default function SettingsPage() {
           <p className="text-[11px] text-zinc-400 leading-relaxed">Channel: add your bot as Admin in the channel with Post Messages, or the channel won't receive it. Leave blank if you only want your personal chat.</p>
           {s.telegramChannelId && <p className="text-[11px] text-emerald-600 font-medium">✓ Will send to BOTH: Chat {s.telegramChatId} + Channel {s.telegramChannelId}</p>}
           <div className="flex gap-2 flex-wrap pt-1">
-            <button onClick={testTelegram} className="bg-white border border-[#1A1815] px-5 py-2.5 rounded-full text-[12px] font-bold hover:bg-[#FBF9F6] transition">{testing ? 'Sending...' : 'Send Test Telegram'}</button>
-            <button onClick={sendSampleSetup} className="bg-gradient-to-r from-[#C9A227] to-[#E7C95C] text-white px-5 py-2.5 rounded-full text-[12px] font-bold shadow-[0_4px_16px_rgba(201,162,39,0.35)] hover:brightness-[1.03] transition">{sendingSample ? 'Sending...' : '✨ Send Sample Setup'}</button>
+            <button onClick={testTelegram} disabled={testing || sendingSample} className="bg-white border border-[#1A1815] px-5 py-2.5 rounded-full text-[12px] font-bold hover:bg-[#FBF9F6] transition">{testing ? 'Sending...' : 'Send Test Telegram'}</button>
+            <button onClick={sendSampleSetup} disabled={testing || sendingSample} className="bg-gradient-to-r from-[#C9A227] to-[#E7C95C] text-white px-5 py-2.5 rounded-full text-[12px] font-bold shadow-[0_4px_16px_rgba(201,162,39,0.35)] hover:brightness-[1.03] transition">{sendingSample ? 'Sending...' : '✨ Send Sample Setup'}</button>
           </div>
         </div>
       </Field>
-      <button onClick={save} className="bg-[#1A1815] hover:bg-black text-white px-7 py-3 rounded-full text-[13px] font-bold shadow-lg transition">{saved ? '✓ Saved!' : 'Save Settings'}</button>
+      <button onClick={save} disabled={testing || sendingSample} className="bg-[#1A1815] hover:bg-black text-white px-7 py-3 rounded-full text-[13px] font-bold shadow-lg transition">{saved ? '✓ Saved!' : 'Save Settings'}</button>
       <p className="text-[11px] text-zinc-400">Saved to LocalStorage (smc-settings-v1) + Supabase backend. Engine + Alerts read backend live.</p>
     </div>
   );
