@@ -35,7 +35,7 @@ export function deriveFromGemini(result = {}) {
   const tf4H = mtf['4H'] || mtf['4h'] || {}; const tf1H = mtf['1H'] || mtf['1h'] || {};
   const engineScore20 = eng.score20 ?? (eng.score?.total != null ? Math.round((eng.score.total / 16) * 20) : null) ?? (eng.score16 != null ? Math.round((eng.score16 / 16) * 20) : null);
   const engineZones = eng.orderBlocks || eng.reactionZones || [];
-  const isGeminiPending = result.source === 'engine-hybrid + gemini-pending' || result.source === 'gemini-down-hybrid' || result.source === 'gemini-off-hybrid' || !!result.geminiError;
+  const isGeminiPending = result.isGeminiPending === true || result.source === 'engine-hybrid + gemini-pending' || result.source === 'gemini-down-hybrid' || result.source === 'gemini-off-hybrid';
   const score20 = ai.score20 ?? result.score20 ?? null;
   const grade = score20 != null ? gradeFromScore20(score20) : 'C';
   const side = ai.side ?? result.side ?? ai.direction ?? result.direction ?? null;
@@ -61,6 +61,9 @@ export function deriveFromGemini(result = {}) {
   const paEngulfing = pa.engulfing || null;
   const paRejection = pa.rejection || null;
   const paLiquidity = pa.liquidity || null;
+  const paPatterns = pa.candlePatterns?.patterns || [];
+  const paFollowThrough = pa.followThrough || null;
+  const paFailedBreakout = pa.failedBreakout || null;
 
   // Human labels for the new tiles — show the WHY, not just Yes/No
   const fvgLabel = fvg?.hasFVG ? (fvg.type || 'FVG') : 'None';
@@ -98,7 +101,7 @@ export function deriveFromGemini(result = {}) {
     finalDecision: ai.finalDecision ?? result.finalDecision ?? result.aiExplanation ?? '', smcByTitle,
     side, entry, livePrice, orderType, orderHint,
     // NEW: PA fields for card + list
-    priceAction: pa, fvg, orderBlockPA, paStructure, paDisplacement, paSweepReversal, paVolume, paSession, paEngulfing, paRejection, paLiquidity,
+    priceAction: pa, fvg, orderBlockPA, paStructure, paDisplacement, paSweepReversal, paVolume, paSession, paEngulfing, paRejection, paLiquidity, paPatterns, paFollowThrough, paFailedBreakout,
     fvgLabel, fvgSub, obLabel, obSub, dispLabel, dispSub, sweepLabel, sweepSub, sessionLabel, sessionSub, volumeLabel, volumeSub, confirmLabel, confirmSub,
   };
 }
@@ -151,6 +154,9 @@ export default function QualityScore({ result, q, score20: score20Prop, scoreBre
           <Info label="Confirmation Candle" value={d.confirmLabel} sub={d.confirmSub} />
           <Info label="Session" value={d.sessionLabel} sub={d.sessionSub} />
           <Info label="Volume" value={d.volumeLabel} sub={d.volumeSub} />
+          <Info label="Candle patterns" value={d.paPatterns?.length ? d.paPatterns.join(' • ') : 'None detected'} sub="Context-dependent; pattern alone is not an entry" />
+          <Info label="Follow-through" value={d.paFollowThrough?.confirmed ? d.paFollowThrough.direction : 'Not confirmed'} sub={d.paFollowThrough?.reason || 'Needs sustained directional closes'} />
+          <Info label="Failed breakout" value={d.paFailedBreakout?.detected ? d.paFailedBreakout.direction : 'None'} sub={d.paFailedBreakout?.reason || 'No failed range break detected'} />
         </div>
       </div>
 
