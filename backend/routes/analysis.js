@@ -134,10 +134,13 @@ router.get('/:symbol', async (req,res)=>{
     const settings=await getSettings();
     const dec=decimalsFor(symbol);
     const brokerPrice=req.query.brokerPrice?Number(req.query.brokerPrice):null;
-    const [setupCandles,candles,h1Candles,h4Candles,dailyCandles,weeklyCandles]=await Promise.all([
-      getCandles(symbol,setupTf), getCandles(symbol,entryTf), getCandles(symbol,'1h'), getCandles(symbol,'4h'), getCandles(symbol,'1D'), getCandles(symbol,'1W'),
+    const [setupCandles,candles,h1Candles,h4Candles,dailyCandles,weeklyCandles,m15Candles]=await Promise.all([
+      getCandles(symbol,setupTf), getCandles(symbol,entryTf), getCandles(symbol,'1h'), getCandles(symbol,'4h'), getCandles(symbol,'1D'), getCandles(symbol,'1W'), getCandles(symbol,'15m'),
     ]);
-    const mtf={'30m':entryTf==='30m'?candles:await getCandles(symbol,'30m').catch(()=>[]),'1H':h1Candles,'4H':h4Candles,'1h':h1Candles,'4h':h4Candles};
+    const confirmationTf = entryTf === '4H' ? '1H' : entryTf === '1H' ? '30m' : '15m';
+    const m30Candles = entryTf === '1H' ? await getCandles(symbol,'30m') : [];
+    const confirmationCandles = confirmationTf === '1H' ? h1Candles : confirmationTf === '30m' ? m30Candles : m15Candles;
+    const mtf={'15m':m15Candles,'30m':entryTf==='1H'?m30Candles:await getCandles(symbol,'30m').catch(()=>[]),'1H':h1Candles,'4H':h4Candles,'1h':h1Candles,'4h':h4Candles};
     const prevDay=dailyCandles.length>=2?dailyCandles[dailyCandles.length-2]:null;
     const prevWeek=weeklyCandles.length>=2?weeklyCandles[weeklyCandles.length-2]:null;
     const prev={pdh:prevDay?.high??null,pdl:prevDay?.low??null,pwh:prevWeek?.high??null,pwl:prevWeek?.low??null,prevDayTime:prevDay?.time??null,prevWeekTime:prevWeek?.time??null,prevDay,prevWeek};
@@ -147,7 +150,7 @@ router.get('/:symbol', async (req,res)=>{
     const session=getSession();
     let staticSR=null; try{ staticSR=buildStaticSR({weekly:weeklyCandles,daily:dailyCandles,h1:h1Candles,currentPrice:livePrice}); }catch{}
     const isForex = !['BTCUSD','ETHUSD'].includes(symbol);
-    let priceAction=null; try{ priceAction=analyzePriceAction(h1Candles,{isForex}); }catch{}
+    let priceAction=null; try{ priceAction=analyzePriceAction(confirmationCandles,{isForex, timeframe:confirmationTf}); }catch{}
 
     let setupResult=null, htfResult=null, engineContext=null;
     try{
@@ -163,7 +166,7 @@ router.get('/:symbol', async (req,res)=>{
 
     let reactionZone=null, regime=null, breakout=null;
     try{
-      reactionZone=runReactionZoneEngine({price:livePrice,zones:[...(engineContext?.orderBlocks||[]),...(staticSR?.daily||[]),...(staticSR?.weekly||[])],atr});
+      reactionZone=runReactionZoneEngine({price:livePrice,zones:[...(engineContext?.orderBlocks||[]),...(engineContext?.fvgs||[]),...(engineContext?.breakers||[]),...(staticSR?.daily||[]),...(staticSR?.weekly||[])],atr});
       regime=runRegimeEngine({candles1H:h1Candles,candles4H:h4Candles,candles1D:dailyCandles});
       breakout=runBreakoutEngine({candles:h1Candles,srZonesHTF:[...(staticSR?.weekly||[]),...(staticSR?.daily||[])]});
     }catch{}
@@ -177,13 +180,13 @@ router.get('/:symbol', async (req,res)=>{
     }catch{}
 
     const dataFeed={
-      symbol, tf:entryTf, entryTf, setupTf, setupLabel:`From ${setupTf} Entry on ${entryTf}`,
+      symbol, tf:entryTf, entryTf, confirmationTf, setupTf, setupLabel:`From ${setupTf} Entry on ${entryTf}`,
       price:livePrice, livePrice, atr,
       candles, setupCandles,
       ema, session, sessionAligned:session.sessionAligned,
       previousLevels:prev, staticSR,
       srDaily:staticSR?.daily||[], srWeekly:staticSR?.weekly||[], srPrevious,
-      priceAction, reactionZone, regime, breakout,
+      priceAction, confirmationTf, confirmationCandles, reactionZone, regime, breakout,
       fvg: priceAction?.fvg || null,
       orderBlockPA: priceAction?.orderBlock || null,
       paStructure: priceAction?.structure || null,
@@ -205,7 +208,7 @@ router.get('/:symbol', async (req,res)=>{
     const priorConfirmed = PRIOR_CONFIRMED.get(priorKey(symbol, entryTf)) || null;
     const geminiOpts = {
       settings,
-      candles: { '30m': mtf['30m'], '1H': h1Candles, '4H': h4Candles, '1D': dailyCandles, '1W': weeklyCandles },
+      candles: { '15m': m15Candles, '30m': mtf['30m'], '1H': h1Candles, '4H': h4Candles, '1D': dailyCandles, '1W': weeklyCandles },
       livePrice,
       geminiKeyPurpose: 'signals',
       priorConfirmed,
@@ -245,6 +248,10 @@ router.get('/:symbol', async (req,res)=>{
         if(htfSRBlockingZone) srWarning=`HTF ${htfSRBlockingZone.tf} ${htfSRBlockingZone.type} ${fmt(symbol,htfSRBlockingZone.price)} (${htfSRBlockingZone.touches}x) blocks TP1 - DO NOT TAKE`;
       }
     }catch{}
+    if (htfSRBlocked && finalStatus === 'CONFIRMED') {
+      finalStatus = 'TESTING';
+      warnings.push(srWarning || 'Opposing HTF support/resistance blocks TP1 — wait for a revised target or a clear break.');
+    }
 
     if (finalStatus === 'CONFIRMED' && isHalfSignal({ validatedStatus: finalStatus, entry: ai.entry, sl: ai.sl, tp1: ai.tp1 })) {
       console.log(`[Analysis] Half-signal downgraded ${symbol} CONFIRMED -> TESTING (entry/sl/tp1 missing)`);
@@ -306,21 +313,23 @@ router.get('/', async (req,res)=>{
   const list=[];
   for (const s of symbols) {
     try{
-      const [candles,h1,h4,d1,w1]=await Promise.all([getCandles(s,'1H',120),getCandles(s,'1H',120),getCandles(s,'4H',120),getCandles(s,'1D',80),getCandles(s,'1W',60)]);
+      const [candles,h1,h4,d1,w1,m30]=await Promise.all([getCandles(s,'1H',120),getCandles(s,'1H',120),getCandles(s,'4H',120),getCandles(s,'1D',80),getCandles(s,'1W',60),getCandles(s,'30m',160)]);
       const livePrice=h1[h1.length-1]?.close ?? 0;
       const atr=calcATR(h1,14);
       let staticSR=null; try{ staticSR=buildStaticSR({weekly:w1,daily:d1,h1:h1,currentPrice:livePrice}); }catch{}
       const isForexList = !['BTCUSD','ETHUSD'].includes(s);
-      let priceAction=null; try{ priceAction=analyzePriceAction(h1,{isForex: isForexList}); }catch{}
-      let eng=null, engReaction=null;
+      let priceAction=null; try{ priceAction=analyzePriceAction(m30,{isForex: isForexList, timeframe:'30m'}); }catch{}
+      let eng=null, engReaction=null, regime=null, breakout=null;
       try{
         if(typeof runSMCEngine==='function') eng=runSMCEngine(h1,s,'Neutral','1H');
-        if(eng) engReaction=runReactionZoneEngine({price:livePrice,zones:[...(eng.orderBlocks||[])],atr});
+        if(eng) engReaction=runReactionZoneEngine({price:livePrice,zones:[...(eng.orderBlocks||[]),...(eng.fvgs||[]),...(eng.breakers||[]),...(staticSR?.daily||[]),...(staticSR?.weekly||[])],atr});
+        regime=runRegimeEngine({candles1H:h1,candles4H:h4,candles1D:d1});
+        breakout=runBreakoutEngine({candles:h1,srZonesHTF:[...(staticSR?.weekly||[]),...(staticSR?.daily||[]),...(staticSR?.h1||[])]});
       }catch{}
       const engScore20 = Number(eng?.score?.total ?? 0);
       const engineProposal={score20:engScore20,direction:eng?.direction||null,orderBlocks:eng?.orderBlocks||[],entry:eng?.entry,sl:eng?.sl,tp1:eng?.tp1,tp2:eng?.tp2,rr:eng?.rr,entryModel:eng?.entryModel||null};
       if(!settings.geminiEnabled){
-        list.push({symbol:s,price:livePrice,status:'TESTING',validatedStatus:'TESTING',lifecycle:'LIVE',score20:engScore20,score:{total:engScore20,grade:'C'},grade:'C',direction:eng?.direction||null,side:eng?.direction||null,rr:null,source:'gemini-off-hybrid',alertType:'NO ALERT',alertReason:'Gemini OFF - engine proposal, waiting for Gemini',reactionZones:eng?.orderBlocks||[],activeZone:eng?.orderBlocks?.[0]||null,staticSR,priceAction,engineProposal});
+        list.push({symbol:s,price:livePrice,status:'TESTING',validatedStatus:'TESTING',lifecycle:'LIVE',score20:engScore20,score:{total:engScore20,grade:'C'},grade:'C',direction:eng?.direction||null,side:eng?.direction||null,rr:null,source:'gemini-off-hybrid',alertType:'NO ALERT',alertReason:'Gemini OFF - engine proposal, waiting for Gemini',reactionZones:engReaction?.zones||eng?.orderBlocks||[],activeZone:engReaction?.activeZone||eng?.orderBlocks?.[0]||null,staticSR,priceAction,regime,breakout,engineProposal});
       } else {
         const dataFeed={
           symbol:s,price:livePrice,livePrice,tf:'1H',entryTf:'1H',setupTf:'4H',candles:h1,staticSR,priceAction,
@@ -331,20 +340,20 @@ router.get('/', async (req,res)=>{
           paSweepReversal: priceAction?.sweepReversal || null,
           engineContext:{direction:eng?.direction||null,structure:eng?.structure||null,liquidity:eng?.liquidity||null,displacement:eng?.displacement||null,orderBlocks:eng?.orderBlocks||[],score:eng?.score||null,entry:eng?.entry??null,sl:eng?.sl??null,tp1:eng?.tp1??null,tp2:eng?.tp2??null,rr:eng?.rr??null,entryModel:eng?.entryModel||null},
           direction:eng?.direction||null,score:eng?.score||null,orderBlocks:eng?.orderBlocks||[],structure:eng?.structure||null,liquidity:eng?.liquidity||null,
-          reactionZone:engReaction||null,
+          reactionZone:engReaction||null, regime, breakout,
         };
         // INTEGRATED FIX: scanner also passes priorConfirmed (key s:1H), so its chart image can draw PRIOR_CONFIRMED too.
         const priorConfirmedScanner = PRIOR_CONFIRMED.get(priorKey(s, '1H')) || null;
         const geminiOptsScanner = {
           settings,
-          candles: { '30m': [], '1H': h1, '4H': h4, '1D': d1, '1W': w1 },
+          candles: { '15m': [], '30m': m30, '1H': h1, '4H': h4, '1D': d1, '1W': w1 },
           livePrice,
           geminiKeyPurpose: 'scanner',
           priorConfirmed: priorConfirmedScanner,
         };
         const ai = await interpretWithGemini(dataFeed, geminiOptsScanner);
         if(!ai || ai.geminiError){
-          list.push({symbol:s,price:livePrice,status:'TESTING',validatedStatus:'TESTING',lifecycle:'LIVE',score20:engScore20,score:{total:engScore20,grade:'C'},grade:'C',direction:eng?.direction||null,side:eng?.direction||null,rr:null,source:'gemini-down-hybrid',alertType:'NO ALERT',alertReason:'Gemini down - engine proposal, waiting for Gemini',reactionZones:ai?.reactionZones||eng?.orderBlocks||[],activeZone:ai?.activeZone||eng?.orderBlocks?.[0]||null,staticSR,priceAction,geminiError:ai?.geminiError,engineProposal});
+          list.push({symbol:s,price:livePrice,status:'TESTING',validatedStatus:'TESTING',lifecycle:'LIVE',score20:engScore20,score:{total:engScore20,grade:'C'},grade:'C',direction:eng?.direction||null,side:eng?.direction||null,rr:null,source:'gemini-down-hybrid',alertType:'NO ALERT',alertReason:'Gemini down - engine proposal, waiting for Gemini',reactionZones:ai?.reactionZones||engReaction?.zones||eng?.orderBlocks||[],activeZone:ai?.activeZone||engReaction?.activeZone||eng?.orderBlocks?.[0]||null,staticSR,priceAction,regime,breakout,geminiError:ai?.geminiError,engineProposal});
         } else {
           const side=toSide(ai.side||ai.direction);
           const aiStatus = (ai.validatedStatus === 'CONFIRMED' && isHalfSignal({ validatedStatus: 'CONFIRMED', entry: ai.entry, sl: ai.sl, tp1: ai.tp1 })) ? 'TESTING' : ai.validatedStatus;
