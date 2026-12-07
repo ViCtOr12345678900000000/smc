@@ -32,7 +32,7 @@ function markDeadModel(m) {
 // UPGRADED v4.6: single source of truth for the TF rule. Used in SYSTEM_PROMPT, user prompt, and candle selection.
 export function confirmationTfFor(entryTf) {
   const t = String(entryTf || '1H').toUpperCase().trim();
-  const map = { '1W': '1D', '1D': '4H', '4H': '1H', '1H': '30M', '30M': '30M' };
+  const map = { '1W': '1D', '1D': '4H', '4H': '1H', '1H': '30M', '30M': '15M' };
   return map[t] || '30M';
 }
 export function isValidSetupTf(entryTf) {
@@ -92,22 +92,24 @@ function htfDirectionFromStructured(parsed, engineResult) {
 }
 
 export function countZoneTouches(candles, low, high, direction) {
-  if (!candles?.length || !low || !high) return 0;
+  if (!Array.isArray(candles) || !candles.length || low == null || high == null) return 0;
+  const lo = Math.min(Number(low), Number(high));
+  const hi = Math.max(Number(low), Number(high));
+  if (!Number.isFinite(lo) || !Number.isFinite(hi) || hi <= lo) return 0;
+  // Count one contiguous visit as one touch. Do not count the departure candle
+  // as a second touch; the previous implementation double-counted many visits.
   let touches = 0;
-  let wasInside = false;
-  const isBullish = String(direction || '').toLowerCase().includes('bull') || String(direction || '').toLowerCase().includes('demand');
-  for (let i = 0; i < candles.length; i++) {
-    const c = candles[i];
-    const inside = c.low <= high && c.high >= low;
-    if (inside && !wasInside) { touches++; wasInside = true; continue; }
-    if (wasInside && !inside) {
-      const held = isBullish ? c.close > high : c.close < low;
-      if (held) touches++;
-      wasInside = false;
-    }
+  let insidePrevious = false;
+  for (const c of candles) {
+    const ch = Number(c.high ?? c.h), cl = Number(c.low ?? c.l);
+    if (!Number.isFinite(ch) || !Number.isFinite(cl)) continue;
+    const inside = cl <= hi && ch >= lo;
+    if (inside && !insidePrevious) touches += 1;
+    insidePrevious = inside;
   }
   return touches;
 }
+
 export function strengthFromTouches(touches) {
   if (touches >= 5) return 'VERY STRONG';
   if (touches >= 3) return 'STRONG';
@@ -119,9 +121,24 @@ export function enrichZonesWithStrength(zones, candles) {
   return zones.map(z => {
     const counted = countZoneTouches(candles, z.low, z.high, z.direction || z.type);
     const touches = counted > 0 ? counted : (Number(z.touches || 0) || 0);
-    const strength = strengthFromTouches(touches);
-    return { ...z, touches, reactions: touches, strength, quality: touches >= 3 ? 'HIGH' : touches === 2 ? 'MEDIUM' : 'LOW', freshness: touches >= 5 ? 'Tested 5x+ FORTRESS' : touches >= 3 ? 'Tested 3x+' : touches === 2 ? 'Tested 2x' : touches === 1 ? 'Tested 1x' : 'Fresh' };
-  }).sort((a, b) => b.touches - a.touches);
+    // Touch count describes history/freshness, not intrinsic quality. A fresh
+    // zone can be high quality when it has strong HTF origin/displacement.
+    const freshness = touches >= 5 ? 'Tested 5x+' : touches >= 3 ? 'Tested 3x+' : touches === 2 ? 'Tested 2x' : touches === 1 ? 'Tested 1x' : 'Fresh';
+    const suppliedStrength = String(z.strength || '').toUpperCase();
+    const strength = ['VERY STRONG','STRONG','MEDIUM','WEAK'].includes(suppliedStrength)
+      ? suppliedStrength
+      : strengthFromTouches(touches);
+    const suppliedQuality = String(z.quality || '').toUpperCase();
+    const quality = ['HIGH','MEDIUM','LOW'].includes(suppliedQuality)
+      ? suppliedQuality
+      : (strength === 'VERY STRONG' || strength === 'STRONG') ? 'HIGH'
+      : strength === 'MEDIUM' ? 'MEDIUM'
+      : touches === 0 ? 'UNASSESSED' : 'LOW';
+    return { ...z, touches, reactions: Number(z.reactions ?? touches), strength, quality, freshness };
+  }).sort((a, b) => {
+    const q = { HIGH: 3, MEDIUM: 2, UNASSESSED: 1, LOW: 0 };
+    return (q[b.quality] ?? 0) - (q[a.quality] ?? 0) || (Number(a.distanceToPrice ?? 1e9) - Number(b.distanceToPrice ?? 1e9));
+  });
 }
 function resolveActiveZone(parsed, enrichedZones) {
   if (!parsed?.activeZone) return enrichedZones[0] || null;
@@ -161,8 +178,12 @@ export function enforceStructuralGate(parsed, opts = {}) {
   const az = parsed.activeZone || (parsed.reactionZones || [])[0];
   const azTouches = Number(az?.touches ?? az?.reactions ?? 0);
   const azStrength = String(az?.strength || '').toUpperCase();
-  if (az && (azStrength === 'WEAK' || azTouches <= 1)) {
-    failures.push(`WEAK ZONE: activeZone ${azTouches}x / ${azStrength || 'WEAK'} — 1 touch is not structure`);
+  const azQuality = String(az?.quality || '').toUpperCase();
+  const paHasReaction = !!(pa?.engulfing?.type || pa?.rejection?.type || pa?.sweepReversal?.isReversal || pa?.breakout?.genuine || pa?.followThrough?.confirmed);
+  // Freshness is not weakness. A fresh HTF OB/FVG can be a valid zone; only
+  // downgrade an explicitly low-quality zone when there is no independent PA evidence.
+  if (az && (azQuality === 'LOW' || (azStrength === 'WEAK' && azTouches >= 2)) && !paHasReaction) {
+    failures.push(`LOW-QUALITY ZONE WITHOUT PRICE-ACTION CONFIRMATION: ${azTouches} historical touch(es), ${azStrength || azQuality || 'unrated'}`);
   }
   if (az && Number.isFinite(entry) && Number.isFinite(sl) && Number.isFinite(Number(az.low)) && Number.isFinite(Number(az.high))) {
     const buf = Math.abs(Number(az.high) - Number(az.low)) * 0.1;
@@ -190,13 +211,26 @@ export function enforceStructuralGate(parsed, opts = {}) {
     parsed.orderType = orderType;
   }
   if (pa && parsed.validatedStatus === 'CONFIRMED') {
-    if (pa.displacement && pa.displacement.isDisplacement === false) {
-      failures.push(`NO DISPLACEMENT: PA shows no real impulse (${pa.displacement.reason}) — CONFIRMED needs displacement or sweep+reversal`);
-    } else if (pa.displacement && pa.displacement.isDisplacement && !pa.displacement.confirmed) {
-      failures.push(`FAKE DISPLACEMENT: impulse without volume confirmation (${pa.displacement.reason})`);
+    const model = String(parsed.entryModel || '').toLowerCase();
+    const hasEngulf = !!pa.engulfing?.type;
+    const hasReject = !!pa.rejection?.type;
+    const hasSweepReversal = !!pa.sweepReversal?.isReversal;
+    const hasAcceptedBreak = !!(pa.breakout?.genuine || parsed.breakoutConfirmation?.confirmed);
+    const hasFollowThrough = !!pa.followThrough?.confirmed;
+    const hasDirectionalPA = hasEngulf || hasReject || hasSweepReversal || hasAcceptedBreak || hasFollowThrough;
+    const hasDisplacement = !!pa.displacement?.isDisplacement;
+    if (!hasDisplacement && !hasDirectionalPA) {
+      failures.push(`INSUFFICIENT PRICE-ACTION CONFIRMATION: no displacement, rejection, engulfing, sweep reversal, accepted breakout or follow-through on the designated confirmation timeframe`);
     }
-    if (pa.sweepReversal && pa.liquidity?.isSweep && !pa.sweepReversal.isReversal) {
-      failures.push(`SWEEP WITHOUT REVERSAL: liquidity swept but no engulfing/rejection yet — wait for reversal candle`);
+    if (hasDisplacement && pa.displacement.confirmed === false && !hasSweepReversal && !hasAcceptedBreak) {
+      failures.push(`DISPLACEMENT NOT VALIDATED: ${pa.displacement.reason || 'volume/quality confirmation unavailable'} — require independent rejection, sweep reversal or accepted break`);
+    }
+    if (pa.sweepReversal && pa.liquidity?.isSweep && !pa.sweepReversal.isReversal && !hasAcceptedBreak) {
+      failures.push('SWEEP WITHOUT REVERSAL: liquidity was taken, but no reversal candle/follow-through has confirmed it');
+    }
+    // Trend pullbacks and breakout retests need not print a sweep; require their own evidence.
+    if ((model.includes('breakout') || model.includes('retest')) && !hasAcceptedBreak && !hasFollowThrough && !hasEngulf && !hasReject) {
+      failures.push('BREAKOUT/RETEST MODEL LACKS ACCEPTANCE OR RETEST PRICE-ACTION CONFIRMATION');
     }
   }
   const againstText = String(parsed.reasoningAgainst || parsed.aiExplanation || '').toLowerCase();
@@ -297,9 +331,9 @@ Do not force trades. Do not manufacture confirmations. Prioritise accuracy, risk
 This is a HARD rule, it applies at EVERY timeframe:
 
 * Entry TF is ALWAYS the higher timeframe. Confirmation TF is ALWAYS one step below the entry TF.
-* 1W entry -> 1D confirmation. 1D entry -> 4H confirmation. 4H entry -> 1H confirmation. 1H entry -> 30M confirmation.
+* 1W entry -> 1D confirmation. 1D entry -> 4H confirmation. 4H entry -> 1H confirmation. 1H entry -> 30M confirmation. 30M entry -> 15M confirmation.
 * Setup TFs are ONLY 1W, 1D, 4H, 1H. There is no setup TF below 1H, because the next step down would be 15M / 5M.
-* 15M and 5M are NEVER confirmation TFs. They are NEVER scored. They are NEVER used to justify CONFIRMED. They are execution-only (where to place a limit inside an already-confirmed zone), and must never appear in your reasoning.
+* 5M is NEVER a confirmation TF and is execution-only. 15M is a valid confirmation TF ONLY when Entry TF = 30M. For 1H and higher entries, 15M/5M must not justify CONFIRMED or contribute to scoring.
 * Higher TFs above the entry TF provide context / bias only, never the entry signal itself.
 * The confirmation TF provides execution evidence: rejection, engulfing, displacement, BOS/CHoCH on that TF.
 * Identify conflicts between timeframes. Do not automatically reject countertrend opportunities, but require stronger evidence.
@@ -312,7 +346,7 @@ Analyse the following timeframes for context:
 * Daily: Overall directional bias, major support/resistance and liquidity.
 * 4H: Major market structure and institutional zones.
 * 1H: Structural confirmation and important trading zones.
-* 30M: Reaction zones and developing price behaviour, and LTF confirmation when entry TF is 1H.
+* 30M: Reaction zones and confirmation when entry TF is 1H. 15M: confirmation only when entry TF is 30M.
 
 3. SMART MONEY CONCEPTS ENGINE
 
@@ -896,6 +930,42 @@ function compressCandles(candles, n = 120) {
   return candles.filter(c => c?.complete !== false).slice(-n).map(c => [c.time, +Number(c.open).toFixed(5), +Number(c.high).toFixed(5), +Number(c.low).toFixed(5), +Number(c.close).toFixed(5)]);
 }
 
+function normalizeEntryZone(raw, activeZone, entry) {
+  const candidate = raw && Number.isFinite(Number(raw.low)) && Number.isFinite(Number(raw.high))
+    ? raw
+    : activeZone && Number.isFinite(Number(activeZone.low)) && Number.isFinite(Number(activeZone.high))
+      ? { low: activeZone.low, high: activeZone.high, source: activeZone.type || activeZone.name || 'activeZone' }
+      : null;
+  if (!candidate) return null;
+  const low = Math.min(Number(candidate.low), Number(candidate.high));
+  const high = Math.max(Number(candidate.low), Number(candidate.high));
+  if (!(high > low)) return null;
+  const mid = Number(candidate.mid ?? candidate.midpoint ?? ((low + high) / 2));
+  // Entry must sit in or very near the declared execution zone. Do not invent
+  // a symmetric percentage band around a single AI-generated entry price.
+  const tolerance = (high - low) * 0.15;
+  if (entry != null && (Number(entry) < low - tolerance || Number(entry) > high + tolerance)) return null;
+  return { low, high, mid: Number.isFinite(mid) ? mid : (low + high) / 2, source: candidate.source || candidate.type || 'identified-zone' };
+}
+
+function validateTradeGeometry(parsed, livePrice, minRR) {
+  const side = toSide(parsed.side || parsed.direction);
+  const entry = Number(parsed.entry), sl = Number(parsed.sl), tp1 = Number(parsed.tp1);
+  const errors = [];
+  if (!side || parsed.entry == null || parsed.sl == null || parsed.tp1 == null || ![entry, sl, tp1].every(Number.isFinite)) return ['Missing side, entry, stop-loss or TP1'];
+  if (side === 'BUY' && !(sl < entry && tp1 > entry)) errors.push('BUY geometry invalid: require SL < entry < TP1');
+  if (side === 'SELL' && !(tp1 < entry && entry < sl)) errors.push('SELL geometry invalid: require TP1 < entry < SL');
+  const risk = Math.abs(entry - sl), reward = Math.abs(tp1 - entry);
+  if (!(risk > 0) || !(reward > 0)) errors.push('Risk or reward distance is zero');
+  else if (reward / risk < minRR) errors.push(`RR ${ (reward / risk).toFixed(2) } is below configured minimum ${minRR}`);
+  if (Number.isFinite(Number(livePrice)) && livePrice > 0) {
+    const live = Number(livePrice);
+    if (side === 'BUY' && sl >= live) errors.push('BUY stop-loss is at/above current market price');
+    if (side === 'SELL' && sl <= live) errors.push('SELL stop-loss is at/below current market price');
+  }
+  return errors;
+}
+
 export async function interpretWithGemini(engineResult, opts = {}) {
   const settings = opts.settings || {};
   const minRR = settings.minRR ?? 2.0;
@@ -937,11 +1007,12 @@ export async function interpretWithGemini(engineResult, opts = {}) {
 ENGINE PROPOSES, YOU DISPOSE. You verify on CHART IMAGE + YOUR SYSTEM PROMPT RULES. If engine is right, CONFIRM it. If engine missed mitigation / fake sweep / HTF block, INVALIDATE it.
 You NEVER invent a zone/score from nothing — you pick from engine proposal, or add only what you clearly see on chart. Only YOU can send CONFIRMED. Engine can NEVER send CONFIRMED.
 USER SETTINGS: minRR = ${minRR} | minScore20 = ${minScore20} | Entry TF = ${entryTf}, Confirmation TF = ${confirmTf}, Setup TF = ${engineResult.setupTf}, SetupLabel = "${engineResult.setupLabel || ''}" | LIVE PRICE = ${opts.livePrice ?? engineResult.price} — ALL entry/SL/TP/zones MUST be within 2% of this (5% for BTC/ETH).
-TF RULE (HARD): Entry TF is ALWAYS higher, confirmation TF is ALWAYS one step below entry TF. This call: Entry = ${entryTf}, Confirmation = ${confirmTf}. 15M and 5M are NEVER confirmation TFs, NEVER scored, NEVER used to justify CONFIRMED.
+TF RULE (HARD): Entry TF = ${entryTf}, Confirmation TF = ${confirmTf}. Confirmation must use completed candles on that TF. 5M is never a confirmation TF. 15M may confirm only a 30M entry; it must not confirm 1H or higher entries.
 ${prior ? `PRIOR_CONFIRMED (LOCKED): ${JSON.stringify({ symbol: prior.symbol, side: prior.side || prior.direction, direction: prior.direction, entry: prior.entry, sl: prior.sl, tp1: prior.tp1, tp2: prior.tp2, rr: prior.rr, score20: prior.score20, entryModel: prior.entryModel, activeZone: prior.activeZone, invalidation: prior.invalidation, confirmedAt: prior.confirmedAt })} — Current price is ${opts.livePrice ?? engineResult.price}. Judge THIS trade first: STILL VALID / INVALIDATED / EXPIRED.` : `PRIOR_CONFIRMED: none — fresh analysis.`}
 ENGINE PROPOSAL (verify on chart, do not blindly copy): ${JSON.stringify(slimHints(engineResult))}
 CANDLES [time, open, high, low, close] — CLOSED CANDLES ONLY, last candle is last CLOSED, not forming:
 30m: ${JSON.stringify(compressCandles(candles['30m'] || candles[engineResult.entryTf] || [], 120))}
+15m: ${JSON.stringify(compressCandles(candles['15m'] || [], 120))}
 1H: ${JSON.stringify(compressCandles(candles['1H'] || [], 120))}
 4H: ${JSON.stringify(compressCandles(candles['4H'] || [], 120))}
 1D: ${JSON.stringify(compressCandles(candles['1D'] || [], 80))}
@@ -956,7 +1027,7 @@ Return STRICT JSON ONLY:
   "side": "BUY | SELL | null",
   "direction": "Bullish | Bearish | Neutral",
   "entryModel": "SR Rejection | OB Mitigation | Breaker Retest | FVG Retracement | Liquidity Sweep Reversal | Breakout Retest | Trend Pullback Continuation | Failed Breakout Reversal | null",
-  "entry": number|null, "sl": number|null, "tp1": number|null, "tp2": number|null, "rr": number|null,
+  "entry": number|null, "entryZone": {"low":number,"high":number,"mid":number,"source":"identified zone id/type"}|null, "sl": number|null, "tp1": number|null, "tp2": number|null, "rr": number|null,
   "invalidation": "exact price action that kills thesis",
   "reasoningFor": "strongest evidence FOR", "reasoningAgainst": "strongest evidence AGAINST", "missingConditions": ["..."],
   "priceActionEvidence": ["..."], "smcEvidence": ["..."],
@@ -971,12 +1042,12 @@ Return STRICT JSON ONLY:
 }
 Rules:
 - ZONES vs SR: reactionZones = BOXES (low-high, predictive, from vision). geminiSR = LINES (single price, historical, from staticSR only). Never copy one into the other.
-- ZONE STRENGTH: Every reactionZone MUST have touches + strength. touches = count of past reactions in that box. NO CAP. 5+ = VERY STRONG, 3-4 = STRONG, 2 = MEDIUM, 1 = WEAK. Never return touches=0. Sort by touches DESC.
+- ZONE METADATA: Report observed touch count only; use 0 or null when unknown. Keep freshness separate from quality. Do not label a fresh zone weak solely because it has not been retested. Evaluate origin, displacement, timeframe, mitigation and observed reactions.
 - STATIC S/R: geminiSR MUST be ONLY levels from ENGINE PROPOSAL > staticSR. If null, geminiSR=[].
 - ORDER BLOCK: If ENGINE PROPOSAL > engineOrderBlocks has OB, MUST include it as reactionZone BULLISH OB / BEARISH OB with exact low/high.
 - side MUST match direction: Bullish -> BUY, Bearish -> SELL, Neutral -> null.
-- CONFIRMED ONLY if: score20 >= ${minScore20} AND RR >= ${minRR} AND entry inside HTF zone AND closed-candle confirmation AND invalidation AND no HTF SR blocking TP1 AND SMC + PA BOTH support it.
-- TF RULE: Entry = ${entryTf}, Confirmation = ${confirmTf}. Confirmation MUST come from ${confirmTf} closed candles. NEVER use 15M or 5M for confirmation, scoring, BOS/CHoCH, or ltfConfirmation. If you mention 15M/5M in reasoning, score ltfConfirmation = 0.
+- CONFIRMED ONLY if: score20 >= ${minScore20} AND RR >= ${minRR} AND entry is located at the valid setup area for its entryModel (HTF SMC zone for mitigation/reversal; broken level/retest area for breakout; pullback area for trend continuation) AND completed-candle confirmation on ${confirmTf} AND structural invalidation AND no opposing HTF S/R blocking TP1 AND the available SMC/PA evidence supports the specific model. Do not force every model to enter inside an order block.
+- TF RULE: Entry = ${entryTf}, Confirmation = ${confirmTf}. Confirmation MUST come from ${confirmTf} completed candles. 5M is never a confirmation TF. 15M is allowed only when entry TF is 30M. Do not use a different lower timeframe to justify confirmation.
 - *** PRICE ACTION — OP RUBRIC, USE ENGINE pa* FIELDS, DO NOT RE-INVENT THEM: ***
 - paStructure: If paStructure.type = BOS/CHoCH and direction matches your side, structure = 2. If paStructure = RANGE / UNKNOWN, structure = max 1. If paStructure direction fights your side, structure = 0 and you MUST put it in reasoningAgainst.
 - paFVG / paOrderBlock: obFvg scoring is EXPLICIT: 2 = FVG + OB BOTH present, unmitigated, in direction of trade, entry inside/near them. 1 = ONE of FVG/OB present and unmitigated. 0 = none, OR mitigated, OR opposite direction. A mitigated OB/FVG = 0, never 1. Do NOT score 2 for "OB exists somewhere".
@@ -987,17 +1058,18 @@ Rules:
 - *** STRUCTURAL SOUNDNESS — HARD RULES. v4.7: NO DOUBLE-PENALTY. Score honestly, gate decides status. ***
 - 1) SL MUST BE BEYOND STRUCTURE: For BUY, SL must be BELOW activeZone.low + buffer (10% of zone height). For SELL, SL must be ABOVE activeZone.high + buffer. If SL is inside the zone or inside noise, status = TESTING. Keep your score honest — do NOT cap to 10, the gate will handle it.
 - 2) HTF ALIGNMENT — COUNTER-TREND ALLOWED: If 4H trend fights your side, this is a COUNTER-TREND trade. You CAN confirm it, but ONLY if score >= 17 AND you have displacement confirmed OR sweep + reversal. If score < 17 or no displacement/sweep, status = TESTING. Put the conflict in reasoningAgainst, do not hide it. Do NOT cap to 10.
-- 3) WEAK ZONE: If activeZone touches <=1 OR strength = WEAK, status = TESTING. 1 touch is not structure. Keep your score honest — do NOT cap to 10, the gate will handle it.
+- 3) ZONE QUALITY: Do NOT equate freshness with weakness. A fresh HTF OB/FVG/SR zone can be high quality if it has a valid origin and displacement. Judge origin, freshness, HTF relevance, width, mitigation and reaction evidence together. Do not require multiple historical touches for a fresh institutional zone.
 - 4) SL ALREADY AT PRICE: If live price is within 0.3% of SL, trade is already invalidated. Status = TESTING / INVALIDATED, never CONFIRMED.
 - 5) ENTRY FAR — SPLIT BY ORDER TYPE: Compute orderType from numbers: BUY+entry>live=BUY STOP, BUY+entry<live=BUY LIMIT, SELL+entry<live=SELL STOP, SELL+entry>live=SELL LIMIT. LIMIT max: 1.5% crypto / 0.8% forex. STOP max: 3% crypto / 1.5% forex. HARD KILL: 5% crypto / 2% forex = INVALIDATED for any type. Do not chase a LIMIT that is too far.
 - 6) SCORE MUST MATCH REASONING: If you list strong evidence AGAINST (weak zone, TP blocked, SL inside zone), you MUST score <=12, EXCEPT HTF conflict alone — a counter-trend trade with displacement/sweep CAN score 17-18 even with HTF bearish in reasoningAgainst. You CANNOT print 16/20 + "weak zone" or "TP blocked" in the same reply. Score and reasoningAgainst must agree.
 - 7) SCORE BREAKDOWN MUST SUM TO score20: score20 = sum of all 10 breakdown fields. If breakdown sums to 13, score20 = 13, not 16. Check your math before returning.
-- Return max 8 reactionZones, HIGH/MEDIUM only, sorted by touches + distance. Zones within 2% of live price (5% BTC/ETH).
+- Return up to 8 evidence-backed reactionZones, including fresh zones when their origin is valid. Include quality and freshness separately. Do not fabricate touches; use 0 or null when unknown. Sort by relevance, then distance. Zones within 2% of live price (5% BTC/ETH).
 - activeZone = zone price is in / nearest to. If nowhere near any zone, activeZone = null and CANNOT be CONFIRMED (reversal/retest).
 - If NO zone is TESTING / REACTION DETECTED / CONFIRMED, validatedStatus must be WAITING / TESTING, never CONFIRMED.
 - If ANY hard rule fails (except HTF conflict alone which has its own 17+ rule above) -> TESTING / WAITING / INVALIDATED, NEVER CONFIRMED. Do NOT double-count: BOS + displacement + FVG from SAME move = ONE event.
 - If entryModel is null or entry/sl/tp1 is null -> CANNOT be CONFIRMED.
-- RR = |tp1-entry| / |entry-sl|. SL must be BEYOND full zone + buffer. TP1 must be BEFORE opposing zone.
+- RR = |tp1-entry| / |entry-sl|. SL must be BEYOND the actual structural invalidation + a volatility-aware buffer. TP1 must be BEFORE the nearest opposing zone.
+- ENTRY ZONE: Return real low/high boundaries from the selected reaction/structure/retest area. The entry must be inside or very near that zone. Never create a fixed +/- percentage band around entry. If no defensible zone exists, entryZone=null and do not CONFIRM.
 - If PRIOR_CONFIRMED exists: judge it first (STILL VALID / INVALIDATED / EXPIRED).
 - If candles insufficient -> NO_TRADE / WAITING, never force a trade.
 - CRITICAL JSON: Return STRICT JSON ONLY. No markdown, no trailing commas. If cut off, shorten reactionZones to 2 zones.
@@ -1042,6 +1114,16 @@ Rules:
     if (parsed.side === 'BUY') parsed.direction = 'Bullish'; else if (parsed.side === 'SELL') parsed.direction = 'Bearish'; else if (!parsed.direction) parsed.direction = 'Neutral';
     const rrOk = parsed.entry != null && parsed.sl != null && parsed.tp1 != null && Math.abs(parsed.entry - parsed.sl) > 0;
     if (rrOk) parsed.rr = +((Math.abs(parsed.tp1 - parsed.entry) / Math.abs(parsed.entry - parsed.sl)).toFixed(2));
+    const geometryErrors = validateTradeGeometry(parsed, opts.livePrice ?? engineResult.price, minRR);
+    if (geometryErrors.length) {
+      parsed.missingConditions = [...(parsed.missingConditions || []), ...geometryErrors];
+      if (parsed.validatedStatus === 'CONFIRMED') parsed.validatedStatus = 'TESTING';
+    }
+    parsed.entryZone = normalizeEntryZone(parsed.entryZone, parsed.activeZone || (parsed.reactionZones || [])[0], parsed.entry);
+    if (parsed.validatedStatus === 'CONFIRMED' && !parsed.entryZone) {
+      parsed.missingConditions = [...(parsed.missingConditions || []), 'No verifiable execution zone returned; provide a real zone boundary rather than a percentage band'];
+      parsed.validatedStatus = 'TESTING';
+    }
     const live = opts.livePrice ?? engineResult.price;
     if (live && parsed.entry != null) parsed.orderType = getOrderType(parsed.side, parsed.entry, live);
     if (live && parsed.entry != null) {
@@ -1069,21 +1151,21 @@ Rules:
       return { ...s, touches: t > 0 ? t : (s.touches || 1), strength: strengthFromTouches(t > 0 ? t : (s.touches || 1)) };
     });
     const enrichedActiveZone = resolveActiveZone(parsed, enrichedZones);
-    if (parsed.scoreBreakdown) {
-      const sum = Object.values(parsed.scoreBreakdown).reduce((a, b) => a + (Number(b) || 0), 0);
-      if (sum !== Number(parsed.score20)) {
-        console.log(`[Gemini] Breakdown sum ${sum} != score20 ${parsed.score20} for ${engineResult.symbol} — clamping to sum`);
-        parsed.score20 = Math.max(0, Math.min(20, sum));
-        if (parsed.validatedStatus === 'CONFIRMED' && parsed.score20 < minScore20) parsed.validatedStatus = 'TESTING';
-      }
+    if (parsed.scoreBreakdown && typeof parsed.scoreBreakdown === 'object') {
+      const scoreKeys = ['htfContext','srLocation','structure','liquidity','obFvg','displacement','candleConfirmation','ltfConfirmation','targetSpace','rrQuality'];
+      for (const key of scoreKeys) parsed.scoreBreakdown[key] = Math.max(0, Math.min(2, Math.round(Number(parsed.scoreBreakdown[key]) || 0)));
+      const sum = scoreKeys.reduce((a, key) => a + parsed.scoreBreakdown[key], 0);
+      if (sum !== Number(parsed.score20)) console.log(`[Gemini] Score normalized to evidence breakdown: ${parsed.score20} -> ${sum} for ${engineResult.symbol}`);
+      parsed.score20 = sum;
+      if (parsed.validatedStatus === 'CONFIRMED' && parsed.score20 < minScore20) parsed.validatedStatus = 'TESTING';
     }
-    const parsedForGate = { ...parsed, reactionZones: enrichedZones, activeZone: enrichedActiveZone, priceAction: engineResult.priceAction || null };
+    const parsedForGate = { ...parsed, reactionZones: enrichedZones, activeZone: enrichedActiveZone, priceAction: { ...(engineResult.priceAction || {}), breakout: engineResult.breakout || null } };
     const gate = enforceStructuralGate(parsedForGate, {
       livePrice: live,
       symbol: engineResult.symbol,
       htfBias: engineResult.htfBias || engineResult.htfDirection,
       candles1H: candles['1H'] || [],
-      priceAction: engineResult.priceAction || null,
+      priceAction: { ...(engineResult.priceAction || {}), breakout: engineResult.breakout || null },
     });
     if (gate.structuralFailures.length > 0) {
       console.log(`[StructuralGate] ${engineResult.symbol} ${parsed.score20} -> ${gate.score20} | ${parsed.validatedStatus} -> ${gate.validatedStatus} | ${gate.structuralFailures.join(' | ')}`);
@@ -1102,7 +1184,7 @@ Rules:
       ...parsed, side: parsed.side || null, score20: parsed.score20 ?? 0, grade: finalGrade,
       entry: parsed.entry, sl: parsed.sl, tp1: parsed.tp1, tp2: parsed.tp2, rr: parsed.rr,
       orderType: parsed.orderType || (live && parsed.entry != null ? getOrderType(parsed.side, parsed.entry, live) : 'MARKET'),
-      reactionZones: enrichedZones, activeZone: enrichedActiveZone,
+      reactionZones: enrichedZones, activeZone: enrichedActiveZone, entryZone: parsed.entryZone,
       signalType: parsed.signalType || null, alertType: parsed.alertType || 'NO ALERT', alertReason: parsed.alertReason || '',
       geminiMTF: parsed.geminiMTF || null, geminiSMC: parsed.geminiSMC || null, geminiSR: enrichedSR,
       source: 'gemini-trader-hybrid-v4.7', _usedModel: usedModel,
