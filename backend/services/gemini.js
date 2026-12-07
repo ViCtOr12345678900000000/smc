@@ -1003,9 +1003,10 @@ export async function interpretWithGemini(engineResult, opts = {}) {
       } catch (e) { console.warn('Chart render failed, falling back to text candles:', e.message); }
     }
 
-    const prompt = `You are the TRADER. Engine is your terminal — it calculated price, zones, structure, liquidity, score from REAL candles.
-ENGINE PROPOSES, YOU DISPOSE. You verify on CHART IMAGE + YOUR SYSTEM PROMPT RULES. If engine is right, CONFIRM it. If engine missed mitigation / fake sweep / HTF block, INVALIDATE it.
-You NEVER invent a zone/score from nothing — you pick from engine proposal, or add only what you clearly see on chart. Only YOU can send CONFIRMED. Engine can NEVER send CONFIRMED.
+    const prompt = `You are an INDEPENDENT SMC + PRICE ACTION TRADER with access to the raw multi-timeframe candles and chart image. The deterministic engine is a second analyst, not your boss.
+Run TWO analyses before deciding: (1) independently scan the raw candles/chart for valid BUY and SELL opportunities, including setups the deterministic engine missed; (2) inspect the engine proposal and decide whether it agrees, disagrees, or adds useful confluence. You are explicitly allowed to originate a trade that is absent from the engine proposal or whose direction differs from the engine. Do not inherit the engine direction by default and do not suppress a valid independent setup just because the engine is neutral or disagrees.
+Every Gemini-originated candidate must cite observable candle/zone/structure evidence from the supplied data, identify the exact setup area, and provide defensible entry, structural SL, TP1/TP2 and invalidation. Never fabricate prices, candles, zones, touch counts or indicators. If evidence is insufficient, return WAITING / NO_TRADE.
+The deterministic structural/risk validator remains the final authority: Gemini may DISCOVER and PROPOSE; only a candidate that passes the same objective validation gates may become CONFIRMED. Never bypass those gates. Only YOU can recommend a candidate; the engine cannot independently mark a trade CONFIRMED.
 USER SETTINGS: minRR = ${minRR} | minScore20 = ${minScore20} | Entry TF = ${entryTf}, Confirmation TF = ${confirmTf}, Setup TF = ${engineResult.setupTf}, SetupLabel = "${engineResult.setupLabel || ''}" | LIVE PRICE = ${opts.livePrice ?? engineResult.price} — ALL entry/SL/TP/zones MUST be within 2% of this (5% for BTC/ETH).
 TF RULE (HARD): Entry TF = ${entryTf}, Confirmation TF = ${confirmTf}. Confirmation must use completed candles on that TF. 5M is never a confirmation TF. 15M may confirm only a 30M entry; it must not confirm 1H or higher entries.
 ${prior ? `PRIOR_CONFIRMED (LOCKED): ${JSON.stringify({ symbol: prior.symbol, side: prior.side || prior.direction, direction: prior.direction, entry: prior.entry, sl: prior.sl, tp1: prior.tp1, tp2: prior.tp2, rr: prior.rr, score20: prior.score20, entryModel: prior.entryModel, activeZone: prior.activeZone, invalidation: prior.invalidation, confirmedAt: prior.confirmedAt })} — Current price is ${opts.livePrice ?? engineResult.price}. Judge THIS trade first: STILL VALID / INVALIDATED / EXPIRED.` : `PRIOR_CONFIRMED: none — fresh analysis.`}
@@ -1026,6 +1027,9 @@ Return STRICT JSON ONLY:
   "finalDecision": "STRONG BUY | BUY | WAIT FOR CONFIRMATION | NO TRADE | SELL | STRONG SELL",
   "side": "BUY | SELL | null",
   "direction": "Bullish | Bearish | Neutral",
+  "signalOrigin": "GEMINI_GENERATED | ENGINE_GENERATED | HYBRID_GENERATED | NONE",
+  "engineAgreement": "AGREES | DISAGREES | ENGINE_NEUTRAL | NO_ENGINE_SETUP",
+  "independentEvidence": ["specific observed candle/structure/zone facts supporting this candidate"],
   "entryModel": "SR Rejection | OB Mitigation | Breaker Retest | FVG Retracement | Liquidity Sweep Reversal | Breakout Retest | Trend Pullback Continuation | Failed Breakout Reversal | null",
   "entry": number|null, "entryZone": {"low":number,"high":number,"mid":number,"source":"identified zone id/type"}|null, "sl": number|null, "tp1": number|null, "tp2": number|null, "rr": number|null,
   "invalidation": "exact price action that kills thesis",
@@ -1045,6 +1049,8 @@ Rules:
 - ZONE METADATA: Report observed touch count only; use 0 or null when unknown. Keep freshness separate from quality. Do not label a fresh zone weak solely because it has not been retested. Evaluate origin, displacement, timeframe, mitigation and observed reactions.
 - STATIC S/R: geminiSR MUST be ONLY levels from ENGINE PROPOSAL > staticSR. If null, geminiSR=[].
 - ORDER BLOCK: If ENGINE PROPOSAL > engineOrderBlocks has OB, MUST include it as reactionZone BULLISH OB / BEARISH OB with exact low/high.
+- SIGNAL ORIGIN: GEMINI_GENERATED = you independently found this setup and the engine did not propose the same directional setup; ENGINE_GENERATED = the engine found it and your analysis independently agrees; HYBRID_GENERATED = both analyses contribute material evidence. NONE = no candidate. Do not label a setup ENGINE_GENERATED merely because engine data was supplied. Report engineAgreement honestly. The origin label is metadata, not a quality score or permission to bypass validation.
+- INDEPENDENT DISCOVERY: You may propose a setup even when engineDirection is Neutral, opposite, or has no entry/zone. Use raw candle data and chart evidence. A Gemini-generated zone must have real observed boundaries and a clear source/timeframe; the structural validator still checks geometry, proximity, stop placement, RR and confirmation.
 - side MUST match direction: Bullish -> BUY, Bearish -> SELL, Neutral -> null.
 - CONFIRMED ONLY if: score20 >= ${minScore20} AND RR >= ${minRR} AND entry is located at the valid setup area for its entryModel (HTF SMC zone for mitigation/reversal; broken level/retest area for breakout; pullback area for trend continuation) AND completed-candle confirmation on ${confirmTf} AND structural invalidation AND no opposing HTF S/R blocking TP1 AND the available SMC/PA evidence supports the specific model. Do not force every model to enter inside an order block.
 - TF RULE: Entry = ${entryTf}, Confirmation = ${confirmTf}. Confirmation MUST come from ${confirmTf} completed candles. 5M is never a confirmation TF. 15M is allowed only when entry TF is 30M. Do not use a different lower timeframe to justify confirmation.
@@ -1187,7 +1193,7 @@ Rules:
       reactionZones: enrichedZones, activeZone: enrichedActiveZone, entryZone: parsed.entryZone,
       signalType: parsed.signalType || null, alertType: parsed.alertType || 'NO ALERT', alertReason: parsed.alertReason || '',
       geminiMTF: parsed.geminiMTF || null, geminiSMC: parsed.geminiSMC || null, geminiSR: enrichedSR,
-      source: 'gemini-trader-hybrid-v4.7', _usedModel: usedModel,
+      source: 'gemini-independent-hybrid-v5', signalOrigin: parsed.signalOrigin || 'NONE', engineAgreement: parsed.engineAgreement || 'UNSPECIFIED', independentEvidence: Array.isArray(parsed.independentEvidence) ? parsed.independentEvidence : [], _usedModel: usedModel,
       entryTf, confirmTf,
     };
   } catch (e) {
@@ -1206,7 +1212,7 @@ Rules:
       activeZone: (eng.orderBlocks || [])[0] || null,
       signalType: null, alertType: 'NO ALERT', alertReason: '',
       geminiMTF: null, geminiSMC: null, geminiSR: null,
-      source: 'engine-hybrid + gemini-pending', geminiError: e.message,
+      source: 'engine-hybrid + gemini-pending', signalOrigin: 'NONE', engineAgreement: 'UNVERIFIED', independentEvidence: [], geminiError: e.message,
       engineProposal: { score20: engScore20, direction: eng.direction, orderBlocks: eng.orderBlocks || [], entry: eng.entry, sl: eng.sl, tp1: eng.tp1, tp2: eng.tp2, rr: eng.rr, entryModel: eng.entryModel },
       entryTf, confirmTf,
     };
