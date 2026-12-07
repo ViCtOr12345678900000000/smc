@@ -12,11 +12,12 @@ export default function Analytics(){
   useEffect(() => {
     try {
       const histRaw = localStorage.getItem('backtestHistory');
-      const hist = histRaw ? JSON.parse(histRaw) : [];
+      const parsed = histRaw ? JSON.parse(histRaw) : [];
+      const hist = Array.isArray(parsed) ? parsed.filter(x => x && typeof x === 'object' && x.result) : [];
       // Fallback: old single-entry format
       if (!hist.length) {
         const saved = localStorage.getItem('lastBacktest');
-        if (saved) hist.push(JSON.parse(saved));
+        if (saved) { const legacy = JSON.parse(saved); if (legacy && legacy.result) hist.push(legacy); }
       }
       setHistory(hist);
       const entry = hist[0];
@@ -39,6 +40,15 @@ export default function Analytics(){
     if (history[idx]) applyEntry(history[idx]);
   };
 
+  const aggregate = useMemo(() => {
+    const results = history.map(h => h?.result || {}).filter(r => Number.isFinite(Number(r.totalTrades)));
+    const totalTrades = results.reduce((sum, r) => sum + (Number(r.totalTrades) || 0), 0);
+    const weightedWins = results.reduce((sum, r) => sum + (Number(r.totalTrades) || 0) * (Number(r.winRate) || 0) / 100, 0);
+    const netR = results.reduce((sum, r) => sum + (Number(r.netR) || 0), 0);
+    const bestRun = results.reduce((best, r) => !best || Number(r.netR || 0) > Number(best.netR || 0) ? r : best, null);
+    return { runs: results.length, totalTrades, winRate: totalTrades ? +(weightedWins / totalTrades * 100).toFixed(1) : 0, netR: +netR.toFixed(2), bestRun: bestRun ? Number(bestRun.netR || 0) : null };
+  }, [history]);
+
   const totalPnl = useMemo(() => {
     if (curve.length < 2) return 0;
     return Math.round((curve[curve.length - 1].equity - curve[0].equity) * 100) / 100;
@@ -53,6 +63,21 @@ export default function Analytics(){
 
   return (
     <div className="space-y-4">
+      {history.length > 0 && (
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          {[
+            ['Saved Runs', aggregate.runs],
+            ['Trades Tested', aggregate.totalTrades],
+            ['Weighted Win Rate', `${aggregate.winRate}%`],
+            ['Combined Net R', `${aggregate.netR > 0 ? '+' : ''}${aggregate.netR}R`],
+          ].map(([label, value]) => (
+            <div key={label} className="card p-4">
+              <p className="text-[10px] uppercase tracking-wider text-[#9A948A] font-bold">{label}</p>
+              <p className="text-[20px] font-semibold text-[#1A1815] mt-1 tabular">{value}</p>
+            </div>
+          ))}
+        </div>
+      )}
       {history.length > 1 && (
         <div className="card p-4 flex flex-wrap items-center gap-2">
           <span className="text-[12px] text-[#6B655A] font-medium">Backtest:</span>
@@ -100,7 +125,7 @@ export default function Analytics(){
               </div>
             ))}
           </div>
-          <p className="text-[11px] text-[#9A948A] mt-3">If A+ does not outperform B, grading needs tuning. Do not trade B live until it proves itself.</p>
+          <p className="text-[11px] text-[#9A948A] mt-3">Compare grades across a meaningful sample. Small sample sizes can produce unstable win rates; this breakdown is descriptive, not predictive.</p>
         </div>
       )}
     </div>
