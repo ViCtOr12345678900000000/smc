@@ -49,7 +49,8 @@ export function lastClosedCandle(candles) {
   for (let i = candles.length - 1; i >= 0; i--) {
     if (candles[i]?.complete !== false) return candles[i];
   }
-  return candles[candles.length - 1] || null;
+  // Never silently promote a forming candle to a closed candle.
+  return null;
 }
 
 // ---- OANDA ----
