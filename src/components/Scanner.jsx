@@ -53,8 +53,13 @@ function mergeAlerts(local, remote) {
 }
 function mapRow(d) {
   const mtf = d.geminiMTF || d.mtf || {}; const byTitle = parseSMC(d); const eng = d.engineProposal || {};
-  // FIX v4.8-minimal: KEEP old isGeminiPending exactly — do NOT add !!d.isGeminiPending like my broken version did.
-  const isGeminiPending = d.source === 'engine-hybrid + gemini-pending' || d.source === 'gemini-down-hybrid' || d.source === 'gemini-off-hybrid' || !!d.geminiError;
+  // INTEGRATED PATCH — ONLY CHANGE IN THIS FILE:
+  // Was: ... || !!d.geminiError
+  // Bug: signalEngine sends geminiError even on success (retry / fallback warning from gemini.js),
+  // so Scanner treated answered Gemini as pending -> geminiDisplay = null -> — *
+  // Live page doesn't use this check, so it showed Gemini correctly.
+  // Now: trust backend's explicit flag d.isGeminiPending. True pending still shows — * correctly.
+  const isGeminiPending = d.isGeminiPending === true || d.source === 'engine-hybrid + gemini-pending' || d.source === 'gemini-down-hybrid' || d.source === 'gemini-off-hybrid';
   const isGeminiOff = isGeminiOffReason(d);
   // FIX v4.8-minimal: KEEP old score logic exactly — score is never null, rows can never disappear.
   const engineScore20 = eng.score20 ?? eng.score?.total ?? null;

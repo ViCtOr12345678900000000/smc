@@ -46,7 +46,10 @@ function Badge({ children, tone }) {
   }[tone || 'gray'];
   return <span className={`px-2.5 py-1 text-[11px] font-bold border rounded-full whitespace-nowrap ${c}`}>{children}</span>;
 }
-function scoreLabel(d) { if (d?.score20 != null) return `${d.score20}/20`; if (d?.score?.total != null) return `${d.score.total}/20`; return '—'; }
+// INTEGRATED PATCH — ONLY CHANGE IN THIS FILE: scoreLabel() is now split-aware.
+// Was: score20 first -> showed Engine score as if Gemini when pending (geminiDownSignal sets score20 = Engine).
+// Now: if pending -> Gemini is —, never Engine disguised as Gemini. If not pending -> prefer geminiScore20, fall back to score20 for old backend rows.
+function scoreLabel(d) { if (d?.isGeminiPending) return d?.geminiScore20 != null ? `${d.geminiScore20}/20` : '—'; if (d?.geminiScore20 != null) return `${d.geminiScore20}/20`; if (d?.score20 != null) return `${d.score20}/20`; if (d?.score?.total != null) return `${d.score.total}/20`; return '—'; }
 function geminiStatus(r) { return r?.validatedStatus || r?.status || 'WAITING'; }
 function isPendingStatus(v) { return String(v?.validatedStatus || v?.status || v || '').toUpperCase().startsWith('PENDING_'); }
 function isConfirmedStatus(v) { return String(v?.validatedStatus || v?.status || '').toUpperCase() === 'CONFIRMED'; }

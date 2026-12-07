@@ -22,7 +22,7 @@ function gradeFromScore20(s) {
 
 // UPGRADED v4.6: TF is now real, not hardcoded to 1H.
 // Entry TF = tf passed in. Setup TF = one step above entry TF. Confirmation TF = one step below entry TF (from gemini.js).
-// 1H entry -> setup 4H, confirm 30M | 4H entry -> setup 1D, confirm 1H | 1D entry -> setup 1H, confirm 1H | 1D entry -> setup 1W, confirm 4H | 1W entry -> setup 1W, confirm 1D
+// 1H entry -> setup 4H, confirm 30M | 4H entry -> setup 1D, confirm 1H | 1D entry -> setup 1W, confirm 4H | 1W entry -> setup 1W, confirm 1D
 function normalizeTf(tf) {
   const t = String(tf || '1H').toUpperCase().trim();
   if (['1W', '1D', '4H', '1H'].includes(t)) return t;
@@ -156,6 +156,9 @@ function geminiDownSignal(sym, currentPrice, dec, reason, eng = null, extras = {
     symbol: sym, side: null, direction: null, bias: eng?.direction || 'Neutral',
     confidence: 0, status: 'TESTING', validatedStatus: 'TESTING', lifecycle: 'LIVE',
     grade: 'C', score20: engScore20, score: { total: engScore20, grade: gradeFromScore20(engScore20), label: 'Engine proposal — awaiting Gemini' },
+    // INTEGRATED PATCH — ADD ONLY: split scores, top-level, for Scanner + App.jsx
+    // Pending: Gemini has not answered -> geminiScore20 = null, engineScore20 = Engine
+    geminiScore20: null, engineScore20: engScore20,
     entry: eng?.entry ?? null, sl: eng?.sl ?? null, stopLoss: eng?.sl ?? null, tp1: eng?.tp1 ?? null, takeProfit: eng?.tp1 ?? null, tp2: eng?.tp2 ?? null, rr: eng?.rr ?? 0,
     orderType: eng?.entry != null ? getOrderType(eng?.direction, eng.entry, currentPrice) : 'MARKET',
     reason, aiExplanation: reason, reasoningFor: null, reasoningAgainst: null, missingConditions: [reason],
@@ -256,7 +259,7 @@ async function _generateSignal(symbol, tf = '1H', opts = {}) {
   let eng = null, engHTF = null, staticSR = null, priceAction = null, reactionZone = null, regime = null, breakout = null;
   try {
     if (typeof runSMCEngine === 'function') {
-      // INTEGRATED PATCH — ONLY CHANGE IN THIS FILE:
+      // INTEGRATED PATCH — ONLY CHANGE IN THIS FILE (from previous fix, kept):
       // Was: eng = runSMCEngine(entryCandles, sym, 'Neutral', entryTf) — HTF bias always Neutral, HTF +3 never fired.
       // Now: compute HTF first, pass its real direction. Gemini still decides.
       engHTF = runSMCEngine(setupCandles, sym, 'Neutral', setupTf);
@@ -361,6 +364,9 @@ async function _generateSignal(symbol, tf = '1H', opts = {}) {
     grade: finalGrade, score20: ai.score20 ?? 0, scoreBreakdown: ai.scoreBreakdown || null,
     validatedScore: ai.validatedScore ?? (ai.score20 ?? 0),
     score: { total: ai.score20 ?? 0, grade: finalGrade, label: ai.finalDecision || '' },
+    // INTEGRATED PATCH — ADD ONLY: split scores, top-level, for Scanner + App.jsx
+    // Success: Gemini answered -> geminiScore20 = Gemini, engineScore20 = Engine proposal
+    geminiScore20: ai.score20 ?? 0, engineScore20: engineProposal?.score20 ?? eng?.score?.total ?? eng?.score20 ?? 0,
     entry: ai.entry ?? null, sl: ai.sl ?? null, stopLoss: ai.sl ?? null, tp1: ai.tp1 ?? null, takeProfit: ai.tp1 ?? null, tp2: ai.tp2 ?? null, rr: ai.rr ?? 0,
     orderType: ai.orderType || getOrderType(side, ai.entry, currentPrice),
     reason: ai.aiExplanation || ai.reasoningFor || 'Gemini decided.', aiExplanation: ai.aiExplanation || '',
