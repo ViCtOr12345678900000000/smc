@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { getHistory, addTrade, updateTradeResult, addPartialResult, moveTradeStopToBE, getStats, deleteTrade, deleteDuplicates, getTradesToday } from '../services/history.js';
+import { getHistory, addTrade, updateTradeResult, getStats, deleteTrade, deleteDuplicates, getTradesToday } from '../services/history.js';
 import { normalizeSymbol } from '../services/alerts.js';
 const router = Router();
 
@@ -31,7 +31,7 @@ router.get('/', async (req, res) => {
   const trades = (await getHistory()).map(normalizeTrade);
   const symbol = req.query.symbol ? normalizeSymbol(req.query.symbol) : null;
   const filtered = symbol ? trades.filter(t => t.symbol === symbol) : trades;
-  res.json({ trades: filtered, data: filtered, stats: calcStats(filtered), count: filtered.length, source: 'local-json' });
+  res.json({ trades: filtered, data: filtered, stats: calcStats(filtered), count: filtered.length, source: 'memory' });
 });
 router.get('/stats', async (req, res) => {
   try {
@@ -71,21 +71,12 @@ router.post('/', async (req, res) => {
   }
 });
 
-router.post('/:id/partial', async (req, res) => {
-  try {
-    const trade = await addPartialResult(req.params.id, req.body || {});
-    res.json(trade || { error: 'not found' });
-  } catch (e) { res.status(400).json({ error: e.message }); }
-});
 router.post('/:id/close', async (req, res) => {
-  try {
-    const { exitPrice, pnlR } = req.body || {};
-    res.json(await updateTradeResult(req.params.id, null, exitPrice, pnlR) || { error: 'not found' });
-  } catch (e) { res.status(400).json({ error: e.message }); }
+  const { result, exitPrice, pnlR } = req.body;
+  res.json(await updateTradeResult(req.params.id, result, exitPrice, pnlR) || { error: 'not found' });
 });
 router.post('/:id/be', async (req, res) => {
-  try { res.json(await moveTradeStopToBE(req.params.id) || { error: 'not found' }); }
-  catch (e) { res.status(400).json({ error: e.message }); }
+  res.json(await updateTradeResult(req.params.id, 'BE', null, null, { moveSLToBE: true }) || { error: 'not found' });
 });
 router.post('/:id/cancel', async (req, res) => {
   res.json(await updateTradeResult(req.params.id, 'CANCELLED', null, 0) || { error: 'not found' });
