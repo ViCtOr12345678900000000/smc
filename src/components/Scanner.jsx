@@ -77,7 +77,10 @@ function mapRow(d) {
   const zoneObj = d.activeZone || d.reactionZones?.[0] || eng.orderBlocks?.[0] || null; const statusRaw = d.validatedStatus || d.status || 'TESTING';
   const isPending = isPendingStatus(statusRaw) || !!d.isPending;
   const displayStatus = isPending ? String(statusRaw).toUpperCase() : (isGeminiPending ? 'TESTING*' : statusRaw);
-  return { symbol: d.symbol, price: d.price ?? d.currentPrice, side, direction, bias4H: /bull/i.test(biasRaw) ? 'UPTREND' : /bear/i.test(biasRaw) ? 'DOWNTREND' : 'NEUTRAL', structure1H, liquidity: shortLiquidity(d), liquidityFull: byTitle['Liquidity']?.map(i => i.label).join(' • ') || d.liquidityLabel || d.liquidity?.swept || '—', zone: zoneObj ? `${zoneObj.name || zoneObj.type || 'Zone'}${zoneObj.id ? ` (${zoneObj.id})` : ''}${zoneObj.low != null ? ` ${fmt(d.symbol, zoneObj.low)}-${fmt(d.symbol, zoneObj.high)}` : ''}` : '—', confirm: isPending ? displayStatus : (isGeminiPending ? 'TESTING*' : statusRaw), status: displayStatus, statusRaw, validatedStatus: String(statusRaw).toUpperCase(), isPending, isGeminiPending, isGeminiOff, engineScore20, geminiScore, lifecycle: lifecycleOf(d), lifecycleReason: pickReason(d), entry: d.entry ?? null, sl: d.sl ?? null, tp1: d.tp1 ?? null, tp2: d.tp2 ?? null, score, scoreLabel: d.finalDecision || d.score?.label || (isGeminiPending ? 'Engine proposal — awaiting Gemini' : 'Avoid'), grade: gradeFromScore20(score), entryModel: d.entryModel || d.entry_model || eng.entryModel || '—', entryTf: d.entryTf || d.tf || '1H', alertType: d.alertType || 'NO ALERT', alertReason: pickReason(d), signalType: d.signalType || '', source: d.source || '', geminiEntryFar: d.geminiEntryFar || false, geminiEntryDistPct: d.geminiEntryDistPct ?? null, geminiDisplay, engineDisplay, engine: { ...d, side, direction, validatedStatus: String(statusRaw).toUpperCase(), lifecycle: lifecycleOf(d) } };
+  const pa = d.priceAction || {};
+  const paTrigger = pa.engulfing?.type || pa.rejection?.type || (pa.followThrough?.confirmed ? `${pa.followThrough.direction} follow-through` : null) || (pa.failedBreakout?.detected ? `Failed break ${pa.failedBreakout.direction}` : null) || '—';
+  const marketRegime = d.regime?.regime || '—';
+  return { symbol: d.symbol, price: d.price ?? d.currentPrice, paTrigger, marketRegime, side, direction, bias4H: /bull/i.test(biasRaw) ? 'UPTREND' : /bear/i.test(biasRaw) ? 'DOWNTREND' : 'NEUTRAL', structure1H, liquidity: shortLiquidity(d), liquidityFull: byTitle['Liquidity']?.map(i => i.label).join(' • ') || d.liquidityLabel || d.liquidity?.swept || '—', zone: zoneObj ? `${zoneObj.name || zoneObj.type || 'Zone'}${zoneObj.id ? ` (${zoneObj.id})` : ''}${zoneObj.low != null ? ` ${fmt(d.symbol, zoneObj.low)}-${fmt(d.symbol, zoneObj.high)}` : ''}` : '—', confirm: isPending ? displayStatus : (isGeminiPending ? 'TESTING*' : statusRaw), status: displayStatus, statusRaw, validatedStatus: String(statusRaw).toUpperCase(), isPending, isGeminiPending, isGeminiOff, engineScore20, geminiScore, lifecycle: lifecycleOf(d), lifecycleReason: pickReason(d), entry: d.entry ?? null, sl: d.sl ?? null, tp1: d.tp1 ?? null, tp2: d.tp2 ?? null, score, scoreLabel: d.finalDecision || d.score?.label || (isGeminiPending ? 'Engine proposal — awaiting Gemini' : 'Avoid'), grade: gradeFromScore20(score), entryModel: d.entryModel || d.entry_model || eng.entryModel || '—', entryTf: d.entryTf || d.tf || '1H', alertType: d.alertType || 'NO ALERT', alertReason: pickReason(d), signalType: d.signalType || '', source: d.source || '', geminiEntryFar: d.geminiEntryFar || false, geminiEntryDistPct: d.geminiEntryDistPct ?? null, geminiDisplay, engineDisplay, engine: { ...d, side, direction, validatedStatus: String(statusRaw).toUpperCase(), lifecycle: lifecycleOf(d) } };
 }
 export default function Scanner({ onSelect, selected }) {
   const [rows, setRows] = useState(() => { try { return JSON.parse(localStorage.getItem(CACHE_KEY) || '[]'); } catch { return []; } });
@@ -157,7 +160,7 @@ export default function Scanner({ onSelect, selected }) {
   const tabs = [{ key: 'LIVE', label: `Live • ${countLive}` }, { key: 'PREVIOUSLY_CONFIRMED', label: `Previously Confirmed • ${countPrev}` }, { key: 'PREVIOUSLY_INVALIDATED', label: `Previously Invalidated • ${countInv}` }];
   const statusFilters = ['All', 'CONFIRMED', 'TESTING', 'PENDING', 'WAITING', 'INVALIDATED', 'NO_TRADE'];
   // FIX v4.8-minimal: only header changed — 1 column -> 2 columns. No logic change.
-  const tableHeaders = ['Instrument', 'Price', '4H Bias', '1H Structure', 'Liquidity', 'Active Zone', 'Entry Model', 'Alert', 'Status', 'Grade', 'Gemini /20', 'Engine /20'];
+  const tableHeaders = ['Instrument', 'Price', '4H Bias', '1H Structure', 'Liquidity', 'Active Zone', 'Entry Model', 'Price Action', 'Regime', 'Alert', 'Status', 'Grade', 'Gemini /20', 'Engine /20'];
   function alertTone(t) { if (t === 'BUY SIGNAL' || t?.includes('BULLISH')) return 'green'; if (t === 'SELL SIGNAL' || t?.includes('BEARISH')) return 'red'; if (t === 'NO ALERT') return 'gray'; return 'amber'; }
   function statusTone(s) { if (s === 'CONFIRMED') return 'green'; if (isPendingStatus(s)) return 'amber'; if (s === 'TESTING' || s === 'TESTING*') return 'amber'; if (s === 'INVALIDATED') return 'red'; return 'gray'; }
   function gradeTone(g) { if (g === 'A+' || g === 'A') return 'green'; if (g === 'B') return 'amber'; return 'gray'; }
@@ -200,7 +203,7 @@ export default function Scanner({ onSelect, selected }) {
       </div>
       {error && rows.length > 0 && (<div className="mx-5 mt-3 p-3 bg-rose-50 border border-rose-200 rounded-2xl text-[12px] text-rose-700 flex items-center justify-between"><span>{error}</span><button onClick={() => load(false)} className="font-bold underline whitespace-nowrap ml-2">Try again ↻</button></div>)}
       <div className="overflow-x-auto">
-        <table className="w-full text-[12px] min-w-[1240px]">
+        <table className="w-full text-[12px] min-w-[1420px]">
           <thead><tr className="text-left text-zinc-400 border-b border-[#F3EEE2] bg-[#FBF9F6]">{tableHeaders.map(h => (<th key={h} className="px-5 py-3 font-bold uppercase tracking-wider text-[11px] whitespace-nowrap">{h}</th>))}</tr></thead>
           <tbody>
             {filtered.map(m => (
@@ -212,6 +215,8 @@ export default function Scanner({ onSelect, selected }) {
                 <td className="px-5 py-4 text-zinc-500 whitespace-nowrap" title={m.liquidityFull}>{m.liquidity}</td>
                 <td className="px-5 py-4 text-zinc-500 whitespace-nowrap" title={m.isGeminiPending ? 'Engine proposal — Gemini pending' : m.zone}>{m.zone}{m.isGeminiPending ? ' *' : ''}</td>
                 <td className="px-5 py-4 text-zinc-500 max-w-[160px] truncate" title={m.entryModel}>{m.entryModel}</td>
+                <td className="px-5 py-4 text-zinc-500 max-w-[170px] truncate" title={m.paTrigger}>{m.paTrigger}</td>
+                <td className="px-5 py-4 text-zinc-500 whitespace-nowrap" title={m.marketRegime}>{String(m.marketRegime).replaceAll('_', ' ')}</td>
                 <td className="px-5 py-4 whitespace-nowrap" title={m.alertReason}><Badge tone={alertTone(m.alertType)}>{m.alertType}</Badge></td>
                 <td className="px-5 py-4"><Badge tone={statusTone(m.status)}>{m.isPending ? `⏳ ${m.status.replace('PENDING_', 'PENDING ')}` : m.status}</Badge></td>
                 <td className="px-5 py-4"><Badge tone={gradeTone(m.grade)}>{m.grade}</Badge></td>
