@@ -17,30 +17,60 @@ export default function TradeTracker() {
   const [review, setReview] = useState(null);
   const [loading, setLoading] = useState(false);
   const [showManual, setShowManual] = useState(false);
+  const [formError, setFormError] = useState('');
+  const [savingManual, setSavingManual] = useState(false);
   const [manual, setManual] = useState({ symbol: 'BTCUSD', side: 'SELL', direction: 'SELL', entry: '56170', sl: '57150', tp1: '53500', tp2: '', status: 'CONFIRMED' });
   const pasteRef = useRef(null);
   const loadHistory = async () => {
     let backendTrades = [];
     try { const h = await fetchHistory(); backendTrades = Array.isArray(h) ? h : (h?.trades || h?.data || h?.history || []); } catch {}
     let local = [];
-    try { local = JSON.parse(localStorage.getItem(LS_KEY) || '[]'); } catch {}
+    try { const parsed = JSON.parse(localStorage.getItem(LS_KEY) || '[]'); local = Array.isArray(parsed) ? parsed : []; } catch {}
+    if (!Array.isArray(backendTrades)) backendTrades = [];
     const seen = new Set();
     const merged = [...backendTrades, ...local].filter(t => { const k = `${t.symbol}-${t.entry}-${t.sl}`; if (seen.has(k)) return false; seen.add(k); return true; });
     setHistory(merged);
   };
   useEffect(() => { loadHistory(); }, []);
   const saveManual = async () => {
-    const side = signalSide(manual) === 'LONG' ? 'BUY' : 'SELL';
-    const trade = { ...manual, side, direction: side, entry: Number(manual.entry), sl: Number(manual.sl), tp1: Number(manual.tp1), tp2: manual.tp2 ? Number(manual.tp2) : null, id: `${manual.symbol}-${manual.entry}-${Date.now()}`, timestamp: new Date().toISOString(), source: 'manual-telegram-restore' };
-    const local = JSON.parse(localStorage.getItem(LS_KEY) || '[]');
-    localStorage.setItem(LS_KEY, JSON.stringify([trade, ...local]));
-    try { await fetch(`${API}/api/history`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(trade) }); } catch {}
-    setShowManual(false); setSelected(trade); loadHistory();
+    setFormError('');
+    const entry = Number(manual.entry), sl = Number(manual.sl), tp1 = Number(manual.tp1);
+    const tp2 = manual.tp2 === '' ? null : Number(manual.tp2);
+    if (!manual.symbol || !Number.isFinite(entry) || entry <= 0 || !Number.isFinite(sl) || sl <= 0 || !Number.isFinite(tp1) || tp1 <= 0 || (tp2 != null && (!Number.isFinite(tp2) || tp2 <= 0))) {
+      setFormError('Enter a valid symbol, positive entry, stop loss and TP1. TP2 is optional.');
+      return;
+    }
+    const isLong = signalSide(manual) === 'LONG';
+    if ((isLong && !(sl < entry && tp1 > entry)) || (!isLong && !(sl > entry && tp1 < entry))) {
+      setFormError('Price levels do not match the trade direction. Long: SL < Entry < TP1. Short: SL > Entry > TP1.');
+      return;
+    }
+    const side = isLong ? 'BUY' : 'SELL';
+    const trade = { ...manual, side, direction: side, entry, sl, tp1, tp2, id: `${manual.symbol}-${entry}-${Date.now()}`, timestamp: new Date().toISOString(), source: 'manual-telegram-restore' };
+    setSavingManual(true);
+    try {
+      let local = [];
+      try { const parsed = JSON.parse(localStorage.getItem(LS_KEY) || '[]'); local = Array.isArray(parsed) ? parsed : []; } catch {}
+      localStorage.setItem(LS_KEY, JSON.stringify([trade, ...local]));
+      try {
+        const response = await fetch(`${API}/api/history`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(trade) });
+        if (!response.ok) setFormError(`Trade saved locally, but backend sync failed (${response.status}).`);
+      } catch { setFormError('Trade saved locally, but backend sync failed.'); }
+      setShowManual(false);
+      setSelected(trade);
+      await loadHistory();
+    } catch (err) {
+      setFormError(err.message || 'Could not save this trade locally.');
+    } finally {
+      setSavingManual(false);
+    }
   };
   const handlePaste = (e) => {
     const item = [...(e.clipboardData?.items || [])].find(i => i.type.startsWith('image/'));
     if (!item) return;
     const file = item.getAsFile();
+    if (!file) return;
+    if (file.size > 5 * 1024 * 1024) { setFormError('Screenshot must be 5 MB or smaller.'); return; }
     const reader = new FileReader();
     reader.onload = () => setImage(reader.result);
     reader.readAsDataURL(file);
@@ -48,6 +78,7 @@ export default function TradeTracker() {
   const handleFile = (e) => {
     const file = e.target.files[0];
     if (!file) return;
+    if (file.size > 5 * 1024 * 1024) { setFormError('Screenshot must be 5 MB or smaller.'); return; }
     const reader = new FileReader();
     reader.onload = () => setImage(reader.result);
     reader.readAsDataURL(file);
@@ -57,9 +88,11 @@ export default function TradeTracker() {
     setLoading(true); setReview(null);
     try {
       const res = await fetch(`${API}/api/trade-review`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ trade: selected, imageBase64: image, question }) });
-      setReview(await res.json());
-    } catch { setReview({ verdict: 'ERROR', reason: 'Backend failed. Check Render logs.' }); }
-    setLoading(false);
+      const payload = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(payload.error || `Trade review failed (${res.status})`);
+      setReview(payload);
+    } catch (err) { setReview({ verdict: 'ERROR', reason: err.message || 'Backend failed. Check the backend logs.' }); }
+    finally { setLoading(false); }
   };
   const verdictColor = { MOVE_TO_BE: 'bg-emerald-500 text-white border-emerald-500', HOLD_SL: 'bg-sky-500 text-white border-sky-500', CLOSE_PARTIAL_THEN_BE: 'bg-violet-500 text-white border-violet-500', CLOSE_NOW: 'bg-rose-500 text-white border-rose-500' };
 
@@ -72,6 +105,7 @@ export default function TradeTracker() {
         </div>
         <button onClick={() => setShowManual(!showManual)} className="px-5 py-2.5 rounded-full bg-gradient-to-r from-[#C9A227] to-[#E7C95C] text-white text-[13px] font-bold shadow-[0_4px_16px_rgba(201,162,39,0.35)] hover:brightness-[1.03] transition">+ Add Telegram Trade Manually</button>
       </div>
+      {formError && <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-[12px] text-rose-700">{formError}</div>}
       {showManual && (
         <div className="bg-white border border-[#EDE6D6] rounded-[22px] p-5 space-y-3 shadow-[0_4px_20px_rgba(0,0,0,0.04)] overflow-hidden relative">
           <div className="absolute top-0 left-0 right-0 h-[3px] bg-gradient-to-r from-[#C9A227] via-sky-400 to-violet-400" />
@@ -83,8 +117,8 @@ export default function TradeTracker() {
               </label>
             ))}
           </div>
-          <button onClick={saveManual} className="w-full py-3 rounded-full bg-gradient-to-r from-emerald-500 to-emerald-600 text-white font-bold text-[13px] shadow hover:brightness-[1.03] transition">Save BTC Trade → Tracker</button>
-          <p className="text-[11px] text-zinc-400">Prefilled with your BTC trade: SELL 56170 / SL 57150 / TP1 53500. Edit if needed, then Save.</p>
+          <button onClick={saveManual} disabled={savingManual} className="w-full py-3 rounded-full bg-gradient-to-r from-emerald-500 to-emerald-600 text-white font-bold text-[13px] shadow hover:brightness-[1.03] transition">{savingManual ? 'Saving…' : 'Save Trade → Tracker'}</button>
+          <p className="text-[11px] text-zinc-400">Enter the trade details exactly as sent. The tracker checks that entry, stop and target are on the correct sides before saving.</p>
         </div>
       )}
       <div className="grid gap-2.5">
@@ -110,7 +144,7 @@ export default function TradeTracker() {
           <div className="absolute top-0 left-0 right-0 h-[3px] bg-gradient-to-r from-[#C9A227] via-sky-400 to-violet-400" />
           <h2 className="font-bold text-[#1A1815]">{selected.symbol} {signalSide(selected)} @ {selected.entry} <span className="text-zinc-500 text-[13px] font-normal">— SL {selected.sl} • TP1 {selected.tp1} • TP2 {selected.tp2}</span></h2>
           <div ref={pasteRef} onPaste={handlePaste} tabIndex={0} onClick={() => pasteRef.current?.focus()} className="border-2 border-dashed border-[#EDE6D6] hover:border-sky-400 rounded-[18px] p-6 text-center cursor-pointer outline-none focus:border-[#C9A227] bg-[#FBF9F6] transition">
-            {image ? <img src={image} alt="trade screenshot" className="max-h-[320px] mx-auto rounded-xl shadow" /> : <div><p className="text-[14px] font-medium text-[#1A1815]">📸 Click here then press <b>Ctrl+V</b> to paste your broker screenshot</p><p className="text-[12px] text-zinc-500 mt-1">Screenshot from Binance — showing price + floating P/L</p></div>}
+            {image ? <img src={image} alt="trade screenshot" className="max-h-[320px] mx-auto rounded-xl shadow" /> : <div><p className="text-[14px] font-medium text-[#1A1815]">📸 Click here then press <b>Ctrl+V</b> to paste your broker screenshot</p><p className="text-[12px] text-zinc-500 mt-1">Broker screenshot showing the current price and floating P/L (max 5 MB)</p></div>}
           </div>
           <div className="flex gap-2 flex-wrap">
             <label className="text-[12px] px-4 py-2.5 rounded-full bg-sky-50 border border-sky-200 text-sky-700 font-bold cursor-pointer hover:bg-sky-100 transition">Or upload image<input type="file" accept="image/*" onChange={handleFile} className="hidden" /></label>
