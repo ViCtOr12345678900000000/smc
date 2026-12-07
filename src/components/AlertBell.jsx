@@ -216,7 +216,8 @@ export default function AlertBell({ symbol, scannerRows = [], liveData, onOpenSi
                         {isConf ? '✅ CONFIRMED' : isPending ? `⏳ ${st.replace('PENDING_', 'PENDING ')}` : isTest ? '👀 TESTING' : '⛔ INVALIDATED'}
                       </span>
                     </div>
-                    <p className={`text-[12px] text-zinc-500 mt-1 leading-relaxed whitespace-pre-wrap break-words ${isOpen ? '' : 'line-clamp-2'}`}>{fullMsg}</p>
+                    {/* FIX — TEXT COMPLETE: removed line-clamp-2. Was cutting text with ... — now shows full text always. No other change. */}
+                    <p className="text-[12px] text-zinc-500 mt-1 leading-relaxed whitespace-pre-wrap break-words">{fullMsg}</p>
                     {isLong && (
                       <span
                         role="button"
