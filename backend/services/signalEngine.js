@@ -22,7 +22,7 @@ function gradeFromScore20(s) {
 
 // UPGRADED v4.6: TF is now real, not hardcoded to 1H.
 // Entry TF = tf passed in. Setup TF = one step above entry TF. Confirmation TF = one step below entry TF (from gemini.js).
-// 1H entry -> setup 4H, confirm 30M | 4H entry -> setup 1D, confirm 1H | 1D entry -> setup 1W, confirm 4H | 1W entry -> setup 1W, confirm 1D
+// 1H entry -> setup 4H, confirm 30M | 4H entry -> setup 1D, confirm 1H | 1D entry -> setup 1H, confirm 1H | 1D entry -> setup 1W, confirm 4H | 1W entry -> setup 1W, confirm 1D
 function normalizeTf(tf) {
   const t = String(tf || '1H').toUpperCase().trim();
   if (['1W', '1D', '4H', '1H'].includes(t)) return t;
@@ -256,9 +256,11 @@ async function _generateSignal(symbol, tf = '1H', opts = {}) {
   let eng = null, engHTF = null, staticSR = null, priceAction = null, reactionZone = null, regime = null, breakout = null;
   try {
     if (typeof runSMCEngine === 'function') {
-      // UPGRADED: engine now runs on entryTf candles, not always h1. Setup engine runs on setupTf candles.
-      eng = runSMCEngine(entryCandles, sym, 'Neutral', entryTf);
+      // INTEGRATED PATCH — ONLY CHANGE IN THIS FILE:
+      // Was: eng = runSMCEngine(entryCandles, sym, 'Neutral', entryTf) — HTF bias always Neutral, HTF +3 never fired.
+      // Now: compute HTF first, pass its real direction. Gemini still decides.
       engHTF = runSMCEngine(setupCandles, sym, 'Neutral', setupTf);
+      eng = runSMCEngine(entryCandles, sym, engHTF?.direction || 'Neutral', entryTf);
     }
   } catch (e) { console.log('Engine proposal fallback:', e.message); }
   try { staticSR = buildStaticSR({ weekly: w1, daily: d1, h1: entryCandles, currentPrice }); } catch {}
