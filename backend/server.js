@@ -647,4 +647,4 @@ setInterval(async () => {
 }, 1800000);
 
 const PORT = process.env.PORT || 3001;
-server.listen(PORT, () => { console.log(`✅ SMC Backend on http://localhost:${PORT} | Hybrid: Engine proposes, Gemini decides | Durable local trade history + manual Exness outcome tracking`); startPriceWS(); });
+server.listen(PORT, () => { console.log(`✅ SMC Backend on http://localhost:${PORT} | Hybrid: Engine proposes, Gemini decides | No Supabase | Alert History in-memory + localStorage`); startPriceWS(); });

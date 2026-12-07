@@ -5,8 +5,7 @@
   "scripts": {
     "dev": "node --watch server.js",
     "start": "node server.js",
-    "test": "node engine/test.js",
-    "test:history": "node --test services/history.test.js"
+    "test": "node engine/test.js"
   },
   "dependencies": {
     "@google/generative-ai": "^0.21.0",
