@@ -1,56 +1,83 @@
 // backend/engine/reactionZone.js
-// INTEGRATED v2: distance ≠ expired. Price inside ≠ TESTING setup.
-// Status here is ZONE status only: INSIDE / APPROACHING / FAR — never TESTING / EXPIRED / INVALIDATED.
-// CONFIRMED-only rule lives in gemini.js / analysis.js, not here. Zones stay on TESTING ideas.
+// Reaction-zone state is deliberately separate from trade-signal state.
+// INSIDE / APPROACHING / FAR describe price location only; they never mean BUY/SELL/CONFIRMED.
+
+const finite = (value) => Number.isFinite(Number(value));
+const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
+
+function zoneDirection(zone = {}) {
+  const raw = String(zone.direction || zone.bias || zone.type || zone.name || '').toLowerCase();
+  if (/bull|demand|support|buy|long/.test(raw)) return 'Bullish';
+  if (/bear|supply|resistance|sell|short/.test(raw)) return 'Bearish';
+  return 'Neutral';
+}
+
+function zoneDistance(price, low, high) {
+  if (price < low) return low - price;
+  if (price > high) return price - high;
+  return 0;
+}
+
+function qualityScore(zone, distanceATR) {
+  const touches = Math.max(0, Number(zone.touches ?? zone.reactions ?? 0) || 0);
+  const strength = String(zone.strength || zone.quality || '').toLowerCase();
+  const strengthPoints = strength.includes('strong') || strength.includes('high') ? 3 : strength.includes('medium') || strength.includes('moderate') ? 2 : 1;
+  const freshness = String(zone.freshness || '').toLowerCase();
+  const freshnessPoints = /fresh|unmitigated|untested/.test(freshness) ? 3 : /mitigated|tested|old/.test(freshness) ? 0 : 1;
+  const proximityPoints = distanceATR <= 0 ? 3 : distanceATR <= 1 ? 2 : distanceATR <= 2 ? 1 : 0;
+  return clamp(Math.round(Math.min(touches, 3) + strengthPoints + freshnessPoints + proximityPoints), 0, 12);
+}
 
 export function runReactionZoneEngine({ price, zones = [], atr = 0 } = {}) {
-  if (!zones.length) return { zones: [], activeZone: null, summary: 'No zones', geminiHint: 'No reaction zones' };
-  if (!Number.isFinite(Number(price))) return { zones: [], activeZone: null, summary: 'No live price', geminiHint: 'No live price for reaction zones' };
+  if (!Array.isArray(zones) || !zones.length) return { zones: [], activeZone: null, summary: 'No zones', geminiHint: 'No reaction zones' };
+  if (!finite(price)) return { zones: [], activeZone: null, summary: 'No live price', geminiHint: 'No live price for reaction zones' };
 
-  // INTEGRATED FIX: was zones.slice(0, 6) BEFORE sorting — kept 6 arbitrary zones, could drop the nearest.
-  // Now: clean + score ALL zones, then take nearest 6.
-  const cleaned = zones
-    .map(z => {
-      const rawLow = z.low ?? z.price;
-      const rawHigh = z.high ?? z.price;
-      if (!Number.isFinite(Number(rawLow)) || !Number.isFinite(Number(rawHigh))) return null;
-      const low = Math.min(Number(rawLow), Number(rawHigh));
-      const high = Math.max(Number(rawLow), Number(rawHigh));
-      if (high <= low) return null;
-      return { ...z, low, high };
-    })
-    .filter(Boolean);
+  const currentPrice = Number(price);
+  const validATR = finite(atr) && Number(atr) > 0 ? Number(atr) : 0;
+  const cleaned = zones.map((zone, index) => {
+    if (!zone || typeof zone !== 'object') return null;
+    const rawLow = zone.low ?? zone.price ?? zone.midpoint ?? zone.mid;
+    const rawHigh = zone.high ?? zone.price ?? zone.midpoint ?? zone.mid;
+    if (!finite(rawLow) || !finite(rawHigh)) return null;
+    const low = Math.min(Number(rawLow), Number(rawHigh));
+    const high = Math.max(Number(rawLow), Number(rawHigh));
+    if (high <= low) return null;
+    return { ...zone, low, high, id: zone.id ?? `${zone.type || zone.name || 'ZONE'}-${low}-${high}-${index}` };
+  }).filter(Boolean);
+
   if (!cleaned.length) return { zones: [], activeZone: null, summary: 'No valid zones', geminiHint: 'No valid reaction zones' };
 
-  const enriched = cleaned.map(z => {
-    const mid = z.midpoint ?? (z.low + z.high) / 2;
-    const dist = Math.abs(Number(price) - mid);
-    const distAtr = atr > 0 ? dist / atr : 999;
-    // INTEGRATED FIX: was price inside = 'TESTING' (conflated with Gemini TESTING idea).
-    // Now: INSIDE. Far = FAR, not EXPIRED — a far zone is still valid structure.
-    let status = 'FAR';
-    if (Number(price) >= z.low && Number(price) <= z.high) status = 'INSIDE';
-    else if (distAtr <= 2) status = 'APPROACHING';
+  const enriched = cleaned.map(zone => {
+    const midpoint = finite(zone.midpoint ?? zone.mid) ? Number(zone.midpoint ?? zone.mid) : (zone.low + zone.high) / 2;
+    const distance = zoneDistance(currentPrice, zone.low, zone.high);
+    const distanceATR = validATR ? distance / validATR : null;
+    const status = distance === 0 ? 'INSIDE' : (validATR && distanceATR <= 2 ? 'APPROACHING' : 'FAR');
+    const touches = Math.max(0, Number(zone.touches ?? zone.reactions ?? 0) || 0);
     return {
-      ...z,
-      low: z.low,
-      high: z.high,
-      midpoint: mid,
-      distanceToPrice: +dist.toFixed(2),
-      distanceATR: +distAtr.toFixed(2),
+      ...zone,
+      midpoint,
+      direction: zoneDirection(zone),
+      distanceToPrice: +distance.toFixed(6),
+      distanceATR: distanceATR == null ? null : +distanceATR.toFixed(2),
       status,
+      zoneStatus: status,
       lifecycle: status,
-      // Keep touches/strength if caller passed them — gemini.js enriches these, don't wipe them.
-      touches: Number(z.touches ?? z.reactions ?? 0) || 0,
-      strength: z.strength || null,
+      touches,
+      strength: zone.strength || null,
+      qualityScore: qualityScore(zone, distanceATR ?? 999),
+      // Keep this explicit so consumers never interpret zone proximity as a trade signal.
+      isTradeSignal: false,
     };
   });
 
-  // INTEGRATED FIX: was enriched.sort() mutating the array in place. Now copy before sorting.
-  const byDistance = [...enriched].sort((a, b) => a.distanceToPrice - b.distanceToPrice);
+  const byDistance = [...enriched].sort((a, b) =>
+    a.distanceToPrice - b.distanceToPrice || b.qualityScore - a.qualityScore
+  );
   const top = byDistance.slice(0, 6);
-  // Active = inside first, else nearest approaching, else nearest overall (for context, not a trade).
-  const activeZone = top.find(z => z.status === 'INSIDE') || top.find(z => z.status === 'APPROACHING') || top[0] || null;
+  const activeZone = top.find(z => z.status === 'INSIDE')
+    || top.find(z => z.status === 'APPROACHING')
+    || top[0]
+    || null;
 
   return {
     zones: top,
@@ -58,10 +85,8 @@ export function runReactionZoneEngine({ price, zones = [], atr = 0 } = {}) {
     summary: activeZone
       ? `Price ${activeZone.status} ${activeZone.name || activeZone.type || 'zone'} ${activeZone.low}-${activeZone.high}`
       : 'Price nowhere near zone',
-    // INTEGRATED FIX: was geminiHint with TESTING/EXPIRED words — Gemini took those as trade status.
-    // Now explicit: this is ZONE status, not trade status.
     geminiHint: activeZone
-      ? `ReactionZone: price ${activeZone.status} ${activeZone.name || ''} DistATR=${activeZone.distanceATR} — zone status only, NOT trade status`
-      : 'ReactionZone: price nowhere near any zone',
+      ? `ReactionZone: price ${activeZone.status} ${activeZone.name || activeZone.type || ''}; edgeDistanceATR=${activeZone.distanceATR ?? 'unavailable'}; quality=${activeZone.qualityScore}/12. ZONE LOCATION ONLY — NOT a trade signal or confirmation.`
+      : 'ReactionZone: price nowhere near any zone; zone status only, NOT trade status',
   };
 }
