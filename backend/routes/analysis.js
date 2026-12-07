@@ -16,6 +16,7 @@ import { runReactionZoneEngine } from '../engine/reactionZone.js';
 import { runRegimeEngine } from '../engine/regime.js';
 import { runBreakoutEngine } from '../engine/breakout.js';
 import { buildStaticSR } from '../engine/srLevels.js';
+import { sendTradeAlert } from '../services/telegram.js';
 // HYBRID: Gemini = TRADER, Engine = TERMINAL. Engine proposes, Gemini disposes. Only Gemini CONFIRMED sends.
 // TELEGRAM: server.js handleStatusChange is the SOLE sender. This file NEVER calls sendTelegram
 // directly — it only returns data + broadcasts the full result to the bell.
@@ -30,6 +31,33 @@ const SETUP_MAP = { '30m': '1H', '1H': '4H', '4H': '1D' };
 // This is what gemini.js draws on the chart image. Without this, prior was always null in gemini.js.
 const PRIOR_CONFIRMED = new Map();
 const priorKey = (symbol, tf) => `${symbol}:${tf}`;
+// Independent engine paper-trade ledger/dedupe. Gemini is never consulted here.
+const ENGINE_SENT = new Map();
+const ENGINE_MIN_SCORE = Number(process.env.ENGINE_MIN_SCORE || 15);
+function engineCandidate(engine, symbol, tf, livePrice, brokerPrice, staticSR, htfBias) {
+  const side = engine?.direction === 'Bullish' ? 'BUY' : engine?.direction === 'Bearish' ? 'SELL' : null;
+  const entry = Number(engine?.entry), sl = Number(engine?.sl), tp1 = Number(engine?.tp1);
+  const risk = Math.abs(entry - sl), reward = Math.abs(tp1 - entry);
+  const rr = risk > 0 ? reward / risk : 0;
+  const structureOK = ['BOS_UP','BOS_DOWN'].includes(engine?.structure?.type);
+  const aligned = htfBias === 'Neutral' || (side === 'BUY' && htfBias === 'Bullish') || (side === 'SELL' && htfBias === 'Bearish');
+  const valid = !!side && Number.isFinite(entry) && Number.isFinite(sl) && Number.isFinite(tp1) && risk > 0 && reward > 0 && rr >= 2 && structureOK && aligned && Number(engine?.score?.total || 0) >= ENGINE_MIN_SCORE;
+  if (!valid) return null;
+  // Avoid stale/chasing entries: entry must be within 0.8% of live price for FX/metals, 1.5% crypto.
+  const maxDist = ['BTCUSD','ETHUSD'].includes(symbol) ? 1.5 : 0.8;
+  const distance = Math.abs(livePrice-entry)/livePrice*100;
+  if (!livePrice || distance > maxDist) return null;
+  const key = `${symbol}:${tf}:${side}:${entry.toFixed(5)}:${sl.toFixed(5)}`;
+  return { id:`ENGINE-${key}`, source:'ENGINE_INDEPENDENT', signalOrigin:'ENGINE', symbol, tf, entryTf:tf, side, direction:side, bias:engine.direction, status:'CONFIRMED', validatedStatus:'CONFIRMED', entry, sl, tp1, tp2:engine.tp2 ?? null, rr:+rr.toFixed(2), score20:Number(engine.score.total), score:{total:Number(engine.score.total),grade:engine.grade,breakdown:engine.score.breakdown}, grade:engine.grade, entryModel:engine.entryModel, activeZone:engine.activeZone, orderBlocks:engine.orderBlocks, liquidity:engine.liquidity, structure:engine.structure, displacement:engine.displacement, livePrice, brokerPrice:brokerPrice||null, distanceFromEntryPct:+distance.toFixed(3), probability:null, alertType:`ENGINE ${side} SIGNAL`, reason:`Independent SMC engine: ${engine.reason}`, aiExplanation:`Independent SMC engine: ${engine.reason}`, confirmedAt:new Date().toISOString(), lifecycle:'LIVE', engineMinScore:ENGINE_MIN_SCORE, staticSR };
+}
+async function publishEngineSignal(signal) {
+  if (!signal) return;
+  const key=signal.id; if (ENGINE_SENT.has(key)) return;
+  ENGINE_SENT.set(key,Date.now()); if(ENGINE_SENT.size>1000) ENGINE_SENT.delete(ENGINE_SENT.keys().next().value);
+  try { await addTrade(signal,{force:true}); } catch(e) { console.warn('[ENGINE HISTORY]',e.message); }
+  try { await sendTradeAlert(signal); } catch(e) { console.warn('[ENGINE TELEGRAM]',e.message); }
+  try { globalThis.__broadcastAlert?.({...signal,type:'alert',newStatus:'CONFIRMED',prevStatus:'FIRST_SEEN',time:Date.now()}); } catch {}
+}
 function setPriorConfirmed(symbol, tf, result) {
   if (!symbol || !tf || !result?.entry) return;
   PRIOR_CONFIRMED.set(priorKey(symbol, tf), {
@@ -163,6 +191,9 @@ router.get('/:symbol', async (req,res)=>{
     const htfZone=setupResult?.orderBlocks?.[0]||null;
     const htfDirection=setupResult?.direction||htfResult?.direction||'Neutral';
     const htfBias=htfResult?.direction||'Neutral';
+    // Independent engine decision: no Gemini response or confidence is used.
+    const engineSignal = engineCandidate(engineContext, symbol, entryTf, livePrice, brokerPrice, staticSR, htfBias);
+    if (engineSignal) await publishEngineSignal(engineSignal);
 
     let reactionZone=null, regime=null, breakout=null;
     try{
@@ -213,7 +244,12 @@ router.get('/:symbol', async (req,res)=>{
       geminiKeyPurpose: 'signals',
       priorConfirmed,
     };
-    const ai = await interpretWithGemini(dataFeed, geminiOpts);
+    const geminiIndependentFeed = { ...dataFeed };
+    delete geminiIndependentFeed.engineContext;
+    delete geminiIndependentFeed.direction; delete geminiIndependentFeed.score;
+    delete geminiIndependentFeed.orderBlocks; delete geminiIndependentFeed.structure; delete geminiIndependentFeed.liquidity;
+    delete geminiIndependentFeed.entry; delete geminiIndependentFeed.sl; delete geminiIndependentFeed.tp1; delete geminiIndependentFeed.tp2; delete geminiIndependentFeed.rr; delete geminiIndependentFeed.entryModel;
+    const ai = await interpretWithGemini(geminiIndependentFeed, geminiOpts);
 
     if(!ai || ai.source==='engine-hybrid + gemini-pending' || ai.geminiError){
       const engScore20 = ai?.engineProposal?.score20 ?? Number(engineContext?.score?.total ?? 0);
@@ -259,7 +295,7 @@ router.get('/:symbol', async (req,res)=>{
     }
 
     const finalResult={
-      ...dataFeed, status:finalStatus, validatedStatus:finalStatus, side, direction:side,
+      ...dataFeed, signalOrigin:'GEMINI', status:finalStatus, validatedStatus:finalStatus, side, direction:side,
       entry:ai.entry??null, sl:ai.sl??null, tp1:ai.tp1??null, tp2:ai.tp2??null, rr:ai.rr??null,
       invalidation:ai.sl??ai.invalidation??null,
       score20:ai.score20??0, score:{total:ai.score20??0, grade:ai.grade||gradeFromScore20(ai.score20), label:ai.finalDecision||''}, grade:ai.grade||gradeFromScore20(ai.score20),
@@ -279,7 +315,7 @@ router.get('/:symbol', async (req,res)=>{
       confirmedAt:finalStatus==='CONFIRMED'?new Date().toISOString():null,
       lifecycle:'LIVE',
       source:ai.source||'gemini-trader-hybrid', geminiError:ai.geminiError||null, geminiModel:ai._usedModel||null,
-      engineProposal:{score20:Number(engineContext?.score?.total ?? 0),direction:engineContext?.direction,orderBlocks:engineContext?.orderBlocks||[],entry:engineContext?.entry,sl:engineContext?.sl,tp1:engineContext?.tp1,tp2:engineContext?.tp2,rr:engineContext?.rr},
+      engineProposal:{score20:Number(engineContext?.score?.total ?? 0),direction:engineContext?.direction,orderBlocks:engineContext?.orderBlocks||[],entry:engineContext?.entry,sl:engineContext?.sl,tp1:engineContext?.tp1,tp2:engineContext?.tp2,rr:engineContext?.rr}, engineSignal,
       mtf:summarizeMTF(mtf),
     };
     finalResult.entryZone=buildEntryZone({...finalResult,entryZone:ai.entryZone||null});
@@ -327,6 +363,12 @@ router.get('/', async (req,res)=>{
         breakout=runBreakoutEngine({candles:h1,srZonesHTF:[...(staticSR?.weekly||[]),...(staticSR?.daily||[]),...(staticSR?.h1||[])]});
       }catch{}
       const engScore20 = Number(eng?.score?.total ?? 0);
+      // Scanner independently evaluates and publishes the engine's own trade candidate.
+      try {
+        const engHtf = runSMCEngine(h4, s, 'Neutral', '4H');
+        const engSignal = engineCandidate(eng, s, '1H', livePrice, null, staticSR, engHtf?.direction || 'Neutral');
+        if (engSignal) await publishEngineSignal(engSignal);
+      } catch (e) { console.warn('[ENGINE SCANNER]', e.message); }
       const engineProposal={score20:engScore20,direction:eng?.direction||null,orderBlocks:eng?.orderBlocks||[],entry:eng?.entry,sl:eng?.sl,tp1:eng?.tp1,tp2:eng?.tp2,rr:eng?.rr,entryModel:eng?.entryModel||null};
       if(!settings.geminiEnabled){
         list.push({symbol:s,price:livePrice,status:'TESTING',validatedStatus:'TESTING',lifecycle:'LIVE',score20:engScore20,score:{total:engScore20,grade:'C'},grade:'C',direction:eng?.direction||null,side:eng?.direction||null,rr:null,source:'gemini-off-hybrid',alertType:'NO ALERT',alertReason:'Gemini OFF - engine proposal, waiting for Gemini',reactionZones:engReaction?.zones||eng?.orderBlocks||[],activeZone:engReaction?.activeZone||eng?.orderBlocks?.[0]||null,staticSR,priceAction,regime,breakout,engineProposal});
