@@ -121,6 +121,10 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis, on
     priceLinesRef.current.forEach(l => { try { seriesRef.current.removePriceLine(l); } catch {} }); priceLinesRef.current = [];
     const add = (price, title, color, lineStyle = 2, lineWidth = 1) => { if (!price) return; const line = seriesRef.current.createPriceLine({ price, color, lineWidth, lineStyle, axisLabelVisible: true, title }); priceLinesRef.current.push(line); };
     if (legit) {
+      if (analysis?.entryZone?.low != null && analysis?.entryZone?.high != null) {
+        add(Number(analysis.entryZone.high), 'ENTRY ZONE HIGH', '#C9A227', 2, 2);
+        add(Number(analysis.entryZone.low), 'ENTRY ZONE LOW', '#C9A227', 2, 2);
+      }
       if (analysis?.entry) add(analysis.entry, `★ ENTRY ${direction || ''} @ ${fmt(symbol, analysis.entry)}`, '#C9A227', 0, 2);
       if (analysis?.sl) add(analysis.sl, `SL @ ${fmt(symbol, analysis.sl)}`, '#F43F5E', 2, 1);
       if (analysis?.tp1) add(analysis.tp1, `TP1 @ ${fmt(symbol, analysis.tp1)}`, '#10B981', 2, 1);
@@ -141,8 +145,17 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis, on
         const color = zoneColor(isBullish, strength, isActive); const lineWidth = zoneWidth(strength, isActive);
         const shortType = String(z.type || 'ZONE').replace('BULLISH ', '').replace('BEARISH ', '').replace('MAJOR ', '');
         const star = strength === 'VERY STRONG' ? ' ⭐' : ''; const label = `${shortType} ${touches}x ${strength}${star}`.slice(0, 30);
-        const mid = z.low && z.high ? (z.low + z.high) / 2 : (z.low || z.high);
-        if (mid && !isZoneDupe(mid)) add(mid, `▭ ${label}`, color, 0, lineWidth);
+        const low = Number(z.low), high = Number(z.high);
+        const mid = Number.isFinite(low) && Number.isFinite(high) ? (low + high) / 2 : (Number(z.low || z.high));
+        if (Number.isFinite(low) && Number.isFinite(high) && high > low) {
+          // Three labelled boundaries make the full reaction band visible even
+          // on lightweight-charts versions without a native rectangle primitive.
+          if (!isZoneDupe(mid)) {
+            add(high, `${shortType} HIGH`, color, 2, isActive ? 2 : 1);
+            add(mid, `▭ ${label}`, color, 0, lineWidth);
+            add(low, `${shortType} LOW`, color, 2, isActive ? 2 : 1);
+          }
+        } else if (mid && !isZoneDupe(mid)) add(mid, `▭ ${label}`, color, 0, lineWidth);
       });
     }
     if (showGeminiSR) {
@@ -159,7 +172,7 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis, on
       if (analysis?.orderBlocks?.[0]) { add(analysis.orderBlocks[0].high, 'OB H (engine)', '#71717A'); add(analysis.orderBlocks[0].low, 'OB L (engine)', '#71717A'); }
       if (analysis?.fvgs?.[0]) { add(analysis.fvgs[0].high, 'FVG T (engine)', '#71717A'); add(analysis.fvgs[0].low, 'FVG B (engine)', '#71717A'); }
     }
-  }, [analysis?.entry, analysis?.sl, analysis?.tp1, analysis?.tp2, analysis?.invalidation, analysis?.reactionZones, analysis?.geminiSR, analysis?.activeZone, analysis?.srZones, analysis?.orderBlocks, analysis?.fvgs, analysis?.status, analysis?.validatedStatus, effectiveStatus, labelTF, showGeminiZones, showGeminiSR, showEngineSR]);
+  }, [analysis?.entry, analysis?.entryZone, analysis?.sl, analysis?.tp1, analysis?.tp2, analysis?.invalidation, analysis?.reactionZones, analysis?.geminiSR, analysis?.activeZone, analysis?.srZones, analysis?.orderBlocks, analysis?.fvgs, analysis?.status, analysis?.validatedStatus, effectiveStatus, labelTF, showGeminiZones, showGeminiSR, showEngineSR]);
   useEffect(() => {
     if (!seriesRef.current || !formatted.length) return;
     const last = formatted[formatted.length - 1];
@@ -168,6 +181,12 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis, on
     try { seriesRef.current.update({ time: last.time, open: last.open, high: Math.max(last.high, close), low: Math.min(last.low, close), close }); } catch {}
   }, [liveTick, formatted]);
   const isLoading = formatted.length === 0; const srConfluence = analysis?.srConfluence; const htfBlocked = analysis?.htfSRBlocked;
+  const pa = analysis?.priceAction || {};
+  const paPatterns = pa.candlePatterns?.patterns || [];
+  const reactionZones = (analysis?.reactionZones || []).slice(0, 5);
+  const regimeLabel = analysis?.regime?.regime || analysis?.regime?.summary || 'Unknown';
+  const zoneStatusLabel = analysis?.reactionZone?.activeZone?.status || analysis?.activeZone?.status || 'No active zone';
+  const paConfirmation = pa.engulfing?.type || pa.rejection?.type || (pa.followThrough?.confirmed ? `${pa.followThrough.direction} follow-through` : null) || (pa.failedBreakout?.detected ? `Failed breakout ${pa.failedBreakout.direction}` : null) || 'No completed-candle trigger';
   const toggleCls = (on) => on ? 'bg-[#1A1815] text-white border-[#1A1815] font-bold' : 'border-[#EDE6D6] text-zinc-400 line-through bg-white';
   return (
     <div className="bg-white border border-[#EDE6D6] rounded-[24px] overflow-hidden shadow-[0_4px_24px_rgba(0,0,0,0.04)]">
@@ -211,6 +230,39 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis, on
         {isLoading && (<div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-[#0B0B0D]/80 pointer-events-none"><div className="w-6 h-6 border-2 border-zinc-700 border-t-[#C9A227] rounded-full animate-spin" /><span className="text-[12px] text-zinc-400">Loading {symbol} {effectiveTf} chart...</span></div>)}
         {entry && (<div className="absolute top-3 left-3 pointer-events-none bg-gradient-to-r from-[#C9A227] to-[#E7C95C] text-white text-[12px] font-bold px-2.5 py-1.5 rounded-lg shadow-lg">★ ENTRY {direction} @ {fmt(symbol, entry)}</div>)}
       </div>
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-3 p-4 border-t border-[#F3EEE2] bg-white">
+        <div className="rounded-2xl border border-[#EDE6D6] bg-[#FBF9F6] p-3">
+          <p className="text-[10px] font-bold uppercase tracking-[0.14em] text-zinc-400">Market regime</p>
+          <p className="mt-1 text-[13px] font-bold text-[#1A1815]">{String(regimeLabel).replaceAll('_', ' ')}</p>
+          <p className="mt-1 text-[11px] text-zinc-500">{analysis?.regime?.volatility ? `Volatility ${analysis.regime.volatility}` : 'Regime is contextual, not an entry trigger.'}{analysis?.regime?.adx != null ? ` • ADX proxy ${analysis.regime.adx}` : ''}</p>
+        </div>
+        <div className="rounded-2xl border border-[#EDE6D6] bg-[#FBF9F6] p-3">
+          <p className="text-[10px] font-bold uppercase tracking-[0.14em] text-zinc-400">Price Action confirmation</p>
+          <p className="mt-1 text-[13px] font-bold text-[#1A1815]">{paConfirmation}</p>
+          <p className="mt-1 text-[11px] text-zinc-500">{paPatterns.length ? paPatterns.join(' • ') : pa.slimHints?.candlePatterns || 'No additional candle pattern detected'}{pa.lastClosedCandleTime ? ` • Last candle ${new Date(Number(pa.lastClosedCandleTime) > 1e11 ? Number(pa.lastClosedCandleTime) : Number(pa.lastClosedCandleTime) * 1000).toLocaleTimeString()}` : ''}</p>
+        </div>
+        <div className="rounded-2xl border border-[#EDE6D6] bg-[#FBF9F6] p-3">
+          <p className="text-[10px] font-bold uppercase tracking-[0.14em] text-zinc-400">Reaction zone monitor</p>
+          <p className="mt-1 text-[13px] font-bold text-[#1A1815]">{zoneStatusLabel}</p>
+          <p className="mt-1 text-[11px] text-zinc-500">{analysis?.reactionZone?.summary || 'Monitoring identified zones; a zone touch alone is not a trade signal.'}</p>
+        </div>
+      </div>
+      {reactionZones.length > 0 && (
+        <div className="px-4 pb-4 bg-white">
+          <div className="flex items-center justify-between mb-2"><p className="text-[10px] font-bold uppercase tracking-[0.14em] text-zinc-400">AI reaction zones</p><span className="text-[10px] text-zinc-400">Location ≠ confirmation</span></div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-2">
+            {reactionZones.map((z, i) => {
+              const active = z.id && z.id === analysis?.activeZone?.id;
+              const bull = String(z.direction || z.type || '').toLowerCase().includes('bull') || String(z.type || '').toLowerCase().includes('demand') || String(z.type || '').toLowerCase().includes('support');
+              return <div key={z.id || `${z.type}-${i}`} className={`rounded-xl border p-2.5 ${active ? 'border-[#C9A227] bg-[#FEF9E7]' : 'border-[#EDE6D6] bg-[#FBF9F6]'}`}>
+                <div className="flex items-center justify-between gap-2"><span className="text-[11px] font-bold text-[#1A1815] truncate">{z.name || z.type || 'Reaction zone'}</span><span className={`text-[9px] font-bold ${bull ? 'text-emerald-700' : 'text-rose-700'}`}>{z.direction || (bull ? 'Bullish' : 'Bearish')}</span></div>
+                <p className="text-[12px] font-mono font-bold text-[#1A1815] mt-1">{fmt(symbol, z.low)} – {fmt(symbol, z.high)}</p>
+                <p className="text-[10px] text-zinc-500 mt-1">{z.timeframe || z.tf || '—'} • {z.quality || z.strength || 'Unrated'} • {z.freshness || `${z.touches ?? 0} touches`} • {z.status || 'FAR'}</p>
+              </div>;
+            })}
+          </div>
+        </div>
+      )}
       <div className="flex flex-wrap gap-4 px-4 py-2.5 text-[11px] text-zinc-500 border-t border-[#F3EEE2] bg-[#FBF9F6]">
         <span><i className="text-[#C9A227] not-italic font-bold">■</i> Entry (Gemini)</span>
         <span><i className="text-rose-500 not-italic font-bold">■</i> SL / Invalidation</span>
