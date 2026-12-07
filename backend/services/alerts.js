@@ -55,13 +55,20 @@ export function calcProbability(r) {
   return Math.max(35, Math.min(82, Math.round(p)));
 }
 export function buildEntryZone(r) {
-  if (r.entryZone?.low && r.entryZone?.high) return r.entryZone;
-  const z = r.activeZone;
-  if (z?.low && z?.high) return { low: Number(z.low), high: Number(z.high), mid: Number(r.entry ?? z.midpoint ?? (Number(z.low) + Number(z.high)) / 2) };
-  if (r.entry != null) {
-    const buf = Math.abs(Number(r.entry)) * 0.002;
-    return { low: Number(r.entry) - buf, high: Number(r.entry) + buf, mid: Number(r.entry) };
+  const supplied = r?.entryZone;
+  if (supplied && Number.isFinite(Number(supplied.low)) && Number.isFinite(Number(supplied.high))) {
+    const low = Math.min(Number(supplied.low), Number(supplied.high));
+    const high = Math.max(Number(supplied.low), Number(supplied.high));
+    if (high > low) return { ...supplied, low, high, mid: Number(supplied.mid ?? supplied.midpoint ?? ((low + high) / 2)) };
   }
+  const z = r?.activeZone;
+  if (z && Number.isFinite(Number(z.low)) && Number.isFinite(Number(z.high))) {
+    const low = Math.min(Number(z.low), Number(z.high));
+    const high = Math.max(Number(z.low), Number(z.high));
+    if (high > low) return { low, high, mid: Number(r.entry ?? z.midpoint ?? ((low + high) / 2)), source: z.type || z.name || 'activeZone' };
+  }
+  // No fabricated +/- percentage zone. A missing zone remains missing and
+  // the caller must keep the setup in TESTING until a real execution area exists.
   return null;
 }
 // ===== FIXED: tick wick != invalidation. Only a CLOSED candle beyond SL invalidates. =====
