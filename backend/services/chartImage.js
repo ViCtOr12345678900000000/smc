@@ -95,10 +95,11 @@ export function renderChartImage({ candles, zones = [], srZones = [], symbol = '
   const x = (i) => PAD_L + (i / Math.max(data.length - 1, 1)) * (W - PAD_L - PAD_R);
   const y = (p) => PAD_T + (1 - (p - lo) / (hi - lo)) * (H - PAD_T - PAD_B);
 
-  // Zones (OB) — light fills — STAY on TESTING, you asked to leave zones there
+  // Primary mapped reaction zones — separate from OB/BB confluence zones.
   for (const z of zones) {
     if (!z.low || !z.high) continue;
-    const col = z.type === 'Bullish' ? '#D6E8D6' : '#F0D6D6';
+    const bullish = String(z.direction || z.type || '').toLowerCase().includes('bull') || String(z.type || '').toUpperCase().includes('SUPPORT');
+    const col = bullish ? '#D6E8D6' : '#F0D6D6';
     fillRect(PAD_L, y(z.high), W - PAD_R, y(z.low), col);
   }
   // SR lines

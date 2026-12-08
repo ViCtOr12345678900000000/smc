@@ -6,6 +6,7 @@ import { updateLifecycle } from './signalLifecycle.js';
 import { buildStaticSR } from '../engine/srLevels.js';
 import { analyzePriceAction } from '../engine/priceAction.js';
 import { runReactionZoneEngine } from '../engine/reactionZone.js';
+import { buildMarketLocations } from '../engine/marketLocations.js';
 import { runRegimeEngine } from '../engine/regime.js';
 import { runBreakoutEngine } from '../engine/breakout.js';
 import { calcATR as calcATREngine } from '../engine/zones.js';
@@ -144,37 +145,26 @@ function validateGeminiNumbers(ai, currentPrice, sym, minRR) {
 }
 
 function geminiDownSignal(sym, currentPrice, dec, reason, eng = null, extras = {}) {
-  const engScore20 = eng?.score?.total ?? eng?.score20 ?? 0;
-  const engineProposal = eng ? {
-    score20: engScore20,
-    direction: eng.direction || null,
-    orderBlocks: eng.orderBlocks || [],
-    entry: eng.entry ?? null, sl: eng.sl ?? null, tp1: eng.tp1 ?? null, tp2: eng.tp2 ?? null, rr: eng.rr ?? null,
-    entryModel: eng.entryModel || null, structure: eng.structure || null, liquidity: eng.liquidity || null,
-  } : null;
+  const marketLocations = extras.marketLocations || eng?.marketLocations || null;
   return {
-    symbol: sym, side: null, direction: null, bias: eng?.direction || 'Neutral',
-    confidence: 0, status: 'TESTING', validatedStatus: 'TESTING', lifecycle: 'LIVE',
-    grade: 'C', score20: engScore20, score: { total: engScore20, grade: gradeFromScore20(engScore20), label: 'Engine proposal — awaiting Gemini' },
-    // INTEGRATED PATCH — ADD ONLY: split scores, top-level, for Scanner + App.jsx
-    // Pending: Gemini has not answered -> geminiScore20 = null, engineScore20 = Engine
-    geminiScore20: null, engineScore20: engScore20,
-    entry: eng?.entry ?? null, sl: eng?.sl ?? null, stopLoss: eng?.sl ?? null, tp1: eng?.tp1 ?? null, takeProfit: eng?.tp1 ?? null, tp2: eng?.tp2 ?? null, rr: eng?.rr ?? 0,
-    orderType: eng?.entry != null ? getOrderType(eng?.direction, eng.entry, currentPrice) : 'MARKET',
-    reason, aiExplanation: reason, reasoningFor: null, reasoningAgainst: null, missingConditions: [reason],
-    smcEvidence: [], priceActionEvidence: [], entryModel: eng?.entryModel || null, finalDecision: 'WAIT FOR CONFIRMATION', invalidation: null,
-    reactionZones: eng?.orderBlocks || [],
-    activeZone: eng?.orderBlocks?.[0] || null,
-    structure: eng?.structure || null, structure1H: eng?.structure?.type || '—',
-    liquidity: eng?.liquidity || null, liquidityLabel: eng?.liquidity?.swept || '—',
-    zoneSource: 'ENGINE-PROPOSAL',
-    signalType: null, alertType: 'NO ALERT', alertReason: 'Gemini down - engine proposal, waiting for Gemini',
+    symbol: sym, side: null, direction: 'Neutral', bias: 'Neutral',
+    confidence: 0, status: 'WAITING', validatedStatus: 'WAITING', lifecycle: 'LIVE',
+    grade: 'C', score20: 0, score: { total: 0, grade: 'C', label: 'Waiting for location reaction' },
+    geminiScore20: null, engineScore20: null,
+    entry: null, sl: null, stopLoss: null, tp1: null, takeProfit: null, tp2: null, rr: 0,
+    orderType: 'MARKET', reason, aiExplanation: reason, reasoningFor: null, reasoningAgainst: null,
+    missingConditions: [reason], smcEvidence: [], priceActionEvidence: [], entryModel: null,
+    finalDecision: 'WAIT FOR LOCATION REACTION', invalidation: null,
+    reactionZones: marketLocations?.reactionZones || [], activeZone: marketLocations?.activeZone || null,
+    structure: null, structure1H: '—', liquidity: null, liquidityLabel: '—',
+    zoneSource: 'MARKET-LOCATIONS', signalType: null, alertType: 'NO ALERT',
+    alertReason: 'Gemini unavailable — no trade is generated without its location-reaction assessment.',
     geminiMTF: null, geminiSMC: null, geminiSR: null, mtf: null,
     currentPrice: +currentPrice.toFixed(dec), price: +currentPrice.toFixed(dec),
-    timestamp: new Date().toISOString(), source: 'engine-hybrid + gemini-pending', geminiError: reason, live: true,
-    isGeminiPending: true, engineProposal,
+    timestamp: new Date().toISOString(), source: 'gemini-unavailable-waiting', geminiError: reason, live: true,
+    isGeminiPending: false, engineProposal: null,
     staticSR: extras.staticSR || null, priceAction: extras.priceAction || null,
-    reactionZone: extras.reactionZone || null, regime: extras.regime || null, breakout: extras.breakout || null,
+    reactionZone: extras.reactionZone || null, marketLocations, regime: extras.regime || null, breakout: extras.breakout || null,
   };
 }
 
@@ -256,7 +246,7 @@ async function _generateSignal(symbol, tf = '1H', opts = {}) {
   const atr = calcATR(entryCandles, 14);
   const prevDay = lastClosedCandle(d1);
   const prevWeek = lastClosedCandle(w1);
-  let eng = null, engHTF = null, staticSR = null, priceAction = null, reactionZone = null, regime = null, breakout = null;
+  let eng = null, engHTF = null, staticSR = null, priceAction = null, reactionZone = null, marketLocations = null, regime = null, breakout = null;
   try {
     if (typeof runSMCEngine === 'function') {
       // INTEGRATED PATCH — ONLY CHANGE IN THIS FILE (from previous fix, kept):
@@ -265,22 +255,18 @@ async function _generateSignal(symbol, tf = '1H', opts = {}) {
       engHTF = runSMCEngine(setupCandles, sym, 'Neutral', setupTf);
       eng = runSMCEngine(entryCandles, sym, engHTF?.direction || 'Neutral', entryTf);
     }
-  } catch (e) { console.log('Engine proposal fallback:', e.message); }
+  } catch (e) { console.log('SMC context fallback:', e.message); }
   try { staticSR = buildStaticSR({ weekly: w1, daily: d1, h1: entryCandles, currentPrice }); } catch {}
   try { priceAction = analyzePriceAction(entryCandles, { symbol: sym }); } catch {}
   try {
-    reactionZone = runReactionZoneEngine({ price: currentPrice, zones: [...(eng?.orderBlocks || []), ...(staticSR?.daily || []), ...(staticSR?.weekly || [])], atr });
+    marketLocations = buildMarketLocations(entryCandles, { price: currentPrice, tf: entryTf, atr });
+    reactionZone = runReactionZoneEngine({ price: currentPrice, zones: [...(staticSR?.daily || []), ...(staticSR?.weekly || []), ...(staticSR?.h1 || [])], atr });
     regime = runRegimeEngine({ candles1H: entryCandles, candles4H: setupCandles, candles1D: d1 });
     breakout = runBreakoutEngine({ candles: entryCandles, srZonesHTF: [...(staticSR?.weekly || []), ...(staticSR?.daily || [])] });
   } catch {}
-  const engineProposal = eng ? {
-    score20: eng?.score?.total ?? eng?.score20 ?? 0,
-    direction: eng.direction || null, orderBlocks: eng.orderBlocks || [],
-    entry: eng.entry ?? null, sl: eng.sl ?? null, tp1: eng.tp1 ?? null, tp2: eng.tp2 ?? null, rr: eng.rr ?? null,
-    entryModel: eng.entryModel || null, structure: eng.structure || null, liquidity: eng.liquidity || null,
-  } : null;
+
   if (!settings.geminiEnabled) {
-    return geminiDownSignal(sym, currentPrice, dec, 'Gemini OFF - engine proposal visible, waiting for Gemini trader. No setup without Gemini.', eng, { staticSR, priceAction, reactionZone, regime, breakout });
+    return geminiDownSignal(sym, currentPrice, dec, 'Gemini OFF — mapping market locations only; no setup without confirmed location reaction.', eng, { staticSR, priceAction, reactionZone, marketLocations, regime, breakout });
   }
   const dataFeed = {
     symbol: sym, tf: entryTf, entryTf, setupTf,
@@ -290,20 +276,14 @@ async function _generateSignal(symbol, tf = '1H', opts = {}) {
     atr, pdh: prevDay?.high ?? null, pdl: prevDay?.low ?? null,
     pwh: prevWeek?.high ?? null, pwl: prevWeek?.low ?? null,
     candles: entryCandles,
-    staticSR, priceAction, reactionZone, regime, breakout,
-    htfBias: engHTF?.direction || eng?.direction || 'Neutral',
-    htfDirection: engHTF?.direction || eng?.direction || 'Neutral',
+    staticSR, priceAction, reactionZone, marketLocations, regime, breakout,
+    // Gemini receives location maps plus non-directional SMC evidence only.
+    // It must independently decide whether a reaction at a location can produce a setup.
+    marketLocations,
     engineContext: {
-      direction: eng?.direction || null, trend: eng?.trend || null, structure: eng?.structure || null,
-      liquidity: eng?.liquidity || null, displacement: eng?.displacement || null,
-      orderBlocks: eng?.orderBlocks || [], fvgs: eng?.fvgs || [], score: eng?.score || null,
-      entry: eng?.entry ?? null, sl: eng?.sl ?? null, tp1: eng?.tp1 ?? null, tp2: eng?.tp2 ?? null, rr: eng?.rr ?? null,
-      entryModel: eng?.entryModel || null,
+      orderBlocks: eng?.orderBlocks || [], fvgs: eng?.fvgs || [],
+      breakers: eng?.breakers || [],
     },
-    direction: eng?.direction || null, score: eng?.score || null, orderBlocks: eng?.orderBlocks || [],
-    structure: eng?.structure || null, liquidity: eng?.liquidity || null,
-    entry: eng?.entry ?? null, sl: eng?.sl ?? null, tp1: eng?.tp1 ?? null, tp2: eng?.tp2 ?? null, rr: eng?.rr ?? null,
-    entryModel: eng?.entryModel || null,
   };
   let ai = null;
   try {
@@ -317,11 +297,11 @@ async function _generateSignal(symbol, tf = '1H', opts = {}) {
     });
   } catch (e) {
     console.log(`Gemini call failed for ${sym} [${purpose}]: ${e.message}`);
-    return geminiDownSignal(sym, currentPrice, dec, `Gemini failed: ${e.message}. Engine proposal visible, waiting for Gemini.`, eng, { staticSR, priceAction, reactionZone, regime, breakout });
+    return geminiDownSignal(sym, currentPrice, dec, `Gemini failed: ${e.message}. Waiting for a Gemini location-reaction assessment.`, eng, { staticSR, priceAction, reactionZone, marketLocations, regime, breakout });
   }
-  if (!ai || ai.source === 'gemini-failed-hold' || ai.source === 'engine-hybrid + gemini-pending' || (ai.geminiError && isQuotaError(ai.geminiError))) {
-    console.log(`Gemini exhausted for ${sym} [${purpose}] - engine proposal, waiting`);
-    return geminiDownSignal(sym, currentPrice, dec, `Gemini quota / overloaded (503/429): ${ai?.geminiError || '429/404/503'}. Engine proposal visible, waiting for Gemini.`, eng, { staticSR, priceAction, reactionZone, regime, breakout });
+  if (!ai || ai.source === 'gemini-failed-hold' || (ai.geminiError && isQuotaError(ai.geminiError))) {
+    console.log(`Gemini unavailable for ${sym} [${purpose}] - no trade generated`);
+    return geminiDownSignal(sym, currentPrice, dec, `Gemini quota / overloaded (503/429): ${ai?.geminiError || '429/404/503'}. No trade generated; waiting for Gemini.`, eng, { staticSR, priceAction, reactionZone, marketLocations, regime, breakout });
   }
   // v4.7 INTEGRATED: was ?? 2.0 / ?? 15 — old frozen standard. Now ?? 1.5 / ?? 12, matching settings.js frozenRules.
   // If settings loads late / null, this fallback must NOT snap back to 15 / 2.0 and kill 12 / 1.5 setups.
@@ -365,8 +345,8 @@ async function _generateSignal(symbol, tf = '1H', opts = {}) {
     validatedScore: ai.validatedScore ?? (ai.score20 ?? 0),
     score: { total: ai.score20 ?? 0, grade: finalGrade, label: ai.finalDecision || '' },
     // INTEGRATED PATCH — ADD ONLY: split scores, top-level, for Scanner + App.jsx
-    // Success: Gemini answered -> geminiScore20 = Gemini, engineScore20 = Engine proposal
-    geminiScore20: ai.score20 ?? 0, engineScore20: engineProposal?.score20 ?? eng?.score?.total ?? eng?.score20 ?? 0,
+    // Gemini is the sole signal origin in V5; structural engine output is non-directional confluence only.
+    geminiScore20: ai.score20 ?? 0, engineScore20: null,
     entry: ai.entry ?? null, sl: ai.sl ?? null, stopLoss: ai.sl ?? null, tp1: ai.tp1 ?? null, takeProfit: ai.tp1 ?? null, tp2: ai.tp2 ?? null, rr: ai.rr ?? 0,
     orderType: ai.orderType || getOrderType(side, ai.entry, currentPrice),
     reason: ai.aiExplanation || ai.reasoningFor || 'Gemini decided.', aiExplanation: ai.aiExplanation || '',
@@ -387,7 +367,7 @@ async function _generateSignal(symbol, tf = '1H', opts = {}) {
     currentPrice: +currentPrice.toFixed(dec), price: +currentPrice.toFixed(dec),
     timestamp: new Date().toISOString(), source: ai.source || 'gemini-trader-hybrid', geminiError: ai.geminiError || null, geminiModel: ai._usedModel || null,
     live: true,
-    engineProposal, staticSR, priceAction, reactionZone, regime, breakout,
+    engineProposal: null, staticSR, priceAction, reactionZone, marketLocations, regime, breakout,
     isGeminiPending: false,
     // v4.6: TF pair that produced this signal — frontend / logs can show Entry 4H / Confirm 1H.
     entryTf, setupTf, confirmTf,

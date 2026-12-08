@@ -39,12 +39,12 @@ export async function getHistory() {
 }
 
 export async function addTrade(trade, opts = {}) {
-  // HYBRID GUARD: Engine proposal / pending can NEVER create a history trade.
+  // V5 GUARD: only a valid Gemini-confirmed location-reaction setup can create a history trade.
   // Only exception is explicit manual restore via routes/history POST with force:true + isSample, or a test-setup sample.
   if (!opts.force && !isGeminiConfirmed(trade)) {
     // Allow SAMPLE trades (test-setup) — they are marked isSample and are Gemini CONFIRMED samples
     if (!trade?.isSample) {
-      console.log(`[HISTORY BLOCKED] ${trade?.symbol} not Gemini CONFIRMED (status=${trade?.status}/${trade?.validatedStatus}, pending=${trade?.isGeminiPending}) — engine proposal not saved`);
+      console.log(`[HISTORY BLOCKED] ${trade?.symbol} not Gemini CONFIRMED (status=${trade?.status}/${trade?.validatedStatus}, pending=${trade?.isGeminiPending}) — non-confirmed record not saved`);
       return null;
     }
   }

@@ -118,7 +118,7 @@ export async function checkAndAlert(engineResult, force = false, opts = {}) {
   // UPGRADED: was engineResult.status only — server.js uses validatedStatus. Now validatedStatus wins.
   const currEarly = String(engineResult.validatedStatus || engineResult.status || '').toUpperCase();
   if (!force && (currEarly === 'TESTING' || currEarly === 'WAITING')) {
-    console.log(`🔕 Alert blocked ${engineResult.symbol}: ${currEarly} — engine proposal, waiting for Gemini CONFIRMED`);
+    console.log(`🔕 Alert blocked ${engineResult.symbol}: ${currEarly} — no confirmed location reaction / Gemini decision yet`);
     return null;
   }
   if (!force && (engineResult.source === 'gemini-failed-hold' || engineResult.source === 'local-engine-fallback' || engineResult.source === 'engine-hybrid + gemini-pending' || engineResult.isGeminiPending || engineResult.geminiError)) {
