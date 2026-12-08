@@ -1,3 +1,4 @@
+import { buildMarketLocations } from './marketLocations.js';
 // engine/index.js - HYBRID: Engine = TERMINAL, proposes real setup. Gemini = TRADER, decides.
 // Engine now SCORES (0-20) + proposes entry/SL/TP + entryModel. It can NEVER send CONFIRMED.
 // Only Gemini CONFIRMED sends. Engine TESTING only.
@@ -48,7 +49,7 @@ export function runSMCEngine(candles = [], symbol = 'XAUUSD', htfBias = 'Neutral
       entry: null, sl: null, tp1: null, tp2: null, rr: 0, invalidation: null,
       score: { total: 0, grade: 'C', label: 'No data' }, grade: 'C',
       reason: 'No candles', explanation: 'No candles',
-      entryModel: null, activeZone: null, zoneSource: 'ENGINE-PROPOSAL',
+      entryModel: null, activeZone: null, zoneSource: 'MARKET-LOCATION-REACTION',
       displacement: { isDisplacement: false, bodyRatio: 0 },
     };
   }
@@ -64,13 +65,11 @@ export function runSMCEngine(candles = [], symbol = 'XAUUSD', htfBias = 'Neutral
   // Now prior swing = swing before hi/lo, from the same 30-candle window, excluding hi/lo themselves.
   const prevHi = swingHigh(priorCandles.filter((_, i) => i !== hi.idx), 30);
   const prevLo = swingLow(priorCandles.filter((_, i) => i !== lo.idx), 30);
-  let direction = 'Neutral';
-  let trend = 'Neutral';
   let structureType = 'RANGE';
-  if (price > hi.price && hi.price > prevHi.price) { direction = 'Bullish'; trend = 'Bullish'; structureType = 'BOS_UP'; }
-  else if (price < lo.price && lo.price < prevLo.price) { direction = 'Bearish'; trend = 'Bearish'; structureType = 'BOS_DOWN'; }
-  else if (price > hi.price) { direction = 'Bullish'; trend = 'Bullish'; structureType = 'BOS_UP'; }
-  else if (price < lo.price) { direction = 'Bearish'; trend = 'Bearish'; structureType = 'BOS_DOWN'; }
+  if (price > hi.price && hi.price > prevHi.price) structureType = 'BOS_UP';
+  else if (price < lo.price && lo.price < prevLo.price) structureType = 'BOS_DOWN';
+  else if (price > hi.price) structureType = 'BOS_UP';
+  else if (price < lo.price) structureType = 'BOS_DOWN';
   // INTEGRATED FIX: was else if (htfBias === 'Bullish') direction = 'Bullish' — HTF bias became a fake BOS.
   // No BOS = Neutral, even if HTF is Bullish. HTF only scores +3 when a real BOS agrees with it. Gemini decides.
 
@@ -123,91 +122,98 @@ export function runSMCEngine(candles = [], symbol = 'XAUUSD', htfBias = 'Neutral
   const lastBody = Math.abs(last.close - last.open);
   const bodyRatio = avgBody ? lastBody / avgBody : 0;
   const closePos = (last.high - last.low) ? (last.close - last.low) / (last.high - last.low) : 0.5;
-  const strongClose = direction === 'Bullish' ? closePos >= 0.8 : direction === 'Bearish' ? closePos <= 0.2 : false;
-  const isDisplacement = bodyRatio >= 1.5 && strongClose && lastBody > atr * 0.7;
+  const isDisplacement = bodyRatio >= 1.5 && lastBody > atr * 0.7;
 
-  let score = 0;
-  const breakdown = {};
-  if (structureType === 'BOS_UP' || structureType === 'BOS_DOWN') { score += 4; breakdown.structure = 4; }
-  else if (direction !== 'Neutral') { score += 1; breakdown.structure = 1; }
-  else breakdown.structure = 0;
-  if (liquiditySwept) {
-    const sweepBull = /sell-side/i.test(swept);
-    const sweepBear = /buy-side/i.test(swept);
-    if ((direction === 'Bullish' && sweepBull) || (direction === 'Bearish' && sweepBear)) { score += 4; breakdown.liquidity = 4; }
-    else { score += 1; breakdown.liquidity = 1; }
-  } else breakdown.liquidity = 0;
-  if (isDisplacement) { score += 3; breakdown.displacement = 3; }
-  else if (bodyRatio > 1.2) { score += 1; breakdown.displacement = 1; }
-  else breakdown.displacement = 0;
-  // INTEGRATED PATCH — ONLY CHANGE IN THIS FILE:
-  // Was: validOBs = [] when direction === 'Neutral' -> OB 0, FVG 0, even with a live zone on screen.
-  // Now: Neutral + live OB -> infer direction from nearest OB for scoring only.
-  // No BOS still = structure 0, no fake BOS. Gemini still decides.
-  let validOBs = liveOBs.filter(ob => (direction === 'Bullish' && ob.type === 'DEMAND') || (direction === 'Bearish' && ob.type === 'SUPPLY'));
-  if (direction === 'Neutral' && liveOBs.length) {
-    validOBs = liveOBs;
-    const nearestAny = liveOBs.reduce((b, ob) => !b || Math.abs(price - ob.mid) < Math.abs(price - b.mid) ? ob : b, null);
-    if (nearestAny) direction = nearestAny.type === 'DEMAND' ? 'Bullish' : 'Bearish';
-  }
+  // Primary decision path: mapped support/resistance + reaction. OB/BB/FVG are confluence,
+  // never automatic entries. A touch/approach is not a trade; only a closed-candle rejection
+  // at a mapped location can create a reversal candidate.
+  const marketLocations = buildMarketLocations(candles, { price, tf, atr });
+  const activeZone = marketLocations.activeZone;
+  const interaction = marketLocations.interaction || { confirmed:false, direction:'Neutral', status:'WAITING' };
+  let direction = interaction.confirmed ? interaction.direction : 'Neutral';
+  let trend = structureType === 'BOS_UP' ? 'Bullish' : structureType === 'BOS_DOWN' ? 'Bearish' : 'Neutral';
+
+  const validOBs = liveOBs.filter(ob =>
+    (direction === 'Bullish' && ob.type === 'DEMAND') ||
+    (direction === 'Bearish' && ob.type === 'SUPPLY')
+  );
   const nearestOB = validOBs.reduce((best, ob) => {
     if (!best) return ob;
     return Math.abs(price - ob.mid) < Math.abs(price - best.mid) ? ob : best;
   }, null);
-  let obDistATR = null;
-  if (nearestOB) {
-    obDistATR = Math.abs(price - nearestOB.mid) / atr;
-    if (obDistATR <= 1.5) { score += 4; breakdown.orderBlock = 4; }
-    else if (obDistATR <= 3) { score += 1; breakdown.orderBlock = 1; }
-    else breakdown.orderBlock = 0;
-  } else breakdown.orderBlock = 0;
-  const hasFVG = liveFVGs.some(f => (direction === 'Bullish' && f.type === 'BULLISH_FVG') || (direction === 'Bearish' && f.type === 'BEARISH_FVG'));
-  if (hasFVG) { score += 2; breakdown.fvg = 2; } else breakdown.fvg = 0;
+  const obDistATR = nearestOB ? Math.abs(price - nearestOB.mid) / atr : null;
+  const hasOBConfluence = !!(nearestOB && obDistATR <= 1.5);
+  const hasFVG = liveFVGs.some(f =>
+    (direction === 'Bullish' && f.type === 'BULLISH_FVG') ||
+    (direction === 'Bearish' && f.type === 'BEARISH_FVG')
+  );
   const htfBull = htfBias === 'Bullish' || htfBias === 'BUY';
   const htfBear = htfBias === 'Bearish' || htfBias === 'SELL';
-  if ((direction === 'Bullish' && htfBull) || (direction === 'Bearish' && htfBear)) { score += 3; breakdown.htf = 3; }
-  else if (htfBias === 'Neutral' || !htfBias) breakdown.htf = 0;
-  else breakdown.htf = 0;
+  const htfAligned = (direction === 'Bullish' && htfBull) || (direction === 'Bearish' && htfBear);
+  const opposingSR = marketLocations.supportResistance.find(z =>
+    z.status !== 'BROKEN' && ((direction === 'Bullish' && z.type === 'RESISTANCE' && z.price > price) || (direction === 'Bearish' && z.type === 'SUPPORT' && z.price < price))
+  ) || null;
 
+  const breakdown = {
+    reactionLocation: interaction.confirmed ? 4 : 0,
+    structure: ['BOS_UP','BOS_DOWN'].includes(structureType) ? 3 : 0,
+    liquidity: liquiditySwept ? 2 : 0,
+    displacement: isDisplacement ? 3 : (bodyRatio > 1.2 ? 1 : 0),
+    orderBlock: hasOBConfluence ? 2 : 0,
+    fvg: hasFVG ? 2 : 0,
+    htf: htfAligned ? 2 : 0,
+    supportResistance: activeZone ? 2 : 0,
+  };
+  let score = Object.values(breakdown).reduce((a,b)=>a+b,0);
   score = Math.max(0, Math.min(20, score));
   const grade = gradeFrom20(score);
 
-  let entry = null, sl = null, tp1 = null, tp2 = null, rr = 0, entryModel = null, activeZone = null;
-  if (direction !== 'Neutral' && nearestOB && score >= 12) {
-    activeZone = nearestOB;
+  let entry = null, sl = null, tp1 = null, tp2 = null, rr = 0, entryModel = null;
+  // Do not generate an entry from an OB midpoint. The setup is born only after the
+  // mapped reaction location prints a confirmed rejection on the completed candle.
+  if (interaction.confirmed && activeZone && score >= 12) {
+    entry = price;
+    const buffer = atr * 0.2;
     if (direction === 'Bullish') {
-      entry = nearestOB.mid;
-      sl = nearestOB.low - (atr * 0.2);
+      sl = activeZone.low - buffer;
       const risk = entry - sl;
-      tp1 = entry + risk * 2;
+      const target = opposingSR?.price && opposingSR.price > entry ? opposingSR.price : entry + risk * 2;
+      tp1 = target;
       tp2 = entry + risk * 3;
       rr = risk > 0 ? (tp1 - entry) / risk : 0;
-      entryModel = liquiditySwept ? 'Sweep + OB + Displacement' : 'OB Retest + BOS';
-    } else {
-      entry = nearestOB.mid;
-      sl = nearestOB.high + (atr * 0.2);
+    } else if (direction === 'Bearish') {
+      sl = activeZone.high + buffer;
       const risk = sl - entry;
-      tp1 = entry - risk * 2;
+      const target = opposingSR?.price && opposingSR.price < entry ? opposingSR.price : entry - risk * 2;
+      tp1 = target;
       tp2 = entry - risk * 3;
       rr = risk > 0 ? (entry - tp1) / risk : 0;
-      entryModel = liquiditySwept ? 'Sweep + OB + Displacement' : 'OB Retest + BOS';
     }
-  } else {
-    activeZone = validOBs[0] || liveOBs[0] || null;
+    entryModel = interaction.status === 'BREAKOUT_RETEST_CONFIRMED'
+      ? 'Support/Resistance Breakout Retest'
+      : (activeZone.type === 'BULLISH_REACTION' || activeZone.type === 'BEARISH_REACTION' ? 'Reaction Zone Rejection' : 'Support/Resistance Rejection');
+    if (!(rr >= 2)) { entry = null; sl = null; tp1 = null; tp2 = null; rr = 0; entryModel = null; }
+  }
+  if (!interaction.confirmed && nearestOB && direction !== 'Neutral') {
+    breakdown.orderBlock = hasOBConfluence ? 2 : 0;
   }
 
-  const reason = score >= 12
-    ? `Engine proposal: ${structureType} ${direction} • Score ${score}/20 • ${entryModel} • Entry ${entry?.toFixed(2) ?? '—'} — Gemini decides.`
-    : `Engine: ${structureType} ${direction} • Score ${score}/20 — too weak to propose entry, waiting for better structure. Gemini decides.`;
+  const reason = interaction.confirmed && entry != null
+    ? `Confirmed ${direction} rejection at ${activeZone.name || activeZone.type} • ${structureType} • Score ${score}/20 • ${entryModel} • RR ${rr.toFixed(2)}R.`
+    : `Watching market locations: ${interaction.status}. ${interaction.reason || 'No confirmed reaction yet'} • Score ${score}/20. OB/BB/FVG remain confluence, not automatic entries.`;
 
   return {
     symbol, tf, entryTf: tf, setupTf: '4H',
     price, direction, trend, bias: direction,
     status: 'TESTING', validatedStatus: 'TESTING',
-    noTrade: direction === 'Neutral' || score < 12,
+    noTrade: !interaction.confirmed || entry == null || score < 12,
     structure: { type: structureType, label: structureType, bias: direction, valid: structureType === 'BOS_UP' || structureType === 'BOS_DOWN' },
     liquidity: { swept, liquiditySwept, sweepReversal: { isReversal: liquiditySwept, type: swept } },
     orderBlocks: liveOBs.slice(0, 10),
+    marketLocations,
+    reactionZones: marketLocations.reactionZones,
+    reactionEvent: interaction,
+    reactionConfirmed: !!interaction.confirmed,
     breakers: [],
     fvgs: liveFVGs.slice(-5),
     srZones: [
@@ -219,12 +225,12 @@ export function runSMCEngine(candles = [], symbol = 'XAUUSD', htfBias = 'Neutral
       { price: lo.price, type: 'SUPPORT', touches: 1, strength: 'Medium', tf, source: 'SWING_LOW' },
     ],
     entry, sl, tp1, tp2, rr, invalidation: sl,
-    score: { total: score, grade, label: `Engine proposal ${score}/20`, breakdown }, grade,
+    score: { total: score, grade, label: `Location-first SMC analysis ${score}/20`, breakdown }, grade,
     score20: score, scoreBreakdown: breakdown,
     reason, explanation: reason,
     entryModel,
     activeZone,
-    zoneSource: 'ENGINE-PROPOSAL',
+    zoneSource: 'MARKET-LOCATION-REACTION',
     displacement: { isDisplacement, bodyRatio: +bodyRatio.toFixed(2) },
     atr,
   };
