@@ -1,21 +1,24 @@
 {
-  "name": "smc-backend",
+  "name": "smc-intelligence",
   "version": "1.0.0",
   "type": "module",
   "scripts": {
-    "dev": "node --watch server.js",
-    "start": "node server.js",
-    "test": "node engine/test.js && node --test engine/marketLocations.test.js services/history.test.js services/independence.test.js services/locationTaxonomy.test.js",
-    "test:history": "node --test services/history.test.js",
-    "test:architecture": "node --test services/independence.test.js"
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview"
   },
   "dependencies": {
-    "@google/generative-ai": "^0.21.0",
     "@supabase/supabase-js": "^2.120.0",
-    "axios": "^1.7.7",
-    "cors": "^2.8.5",
-    "dotenv": "^16.4.5",
-    "express": "^4.21.1",
-    "ws": "^8.18.0"
+    "lightweight-charts": "^4.2.0",
+    "lucide-react": "^0.453.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "recharts": "^2.15.4"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.3.5",
+    "@vitejs/plugin-react": "^4.3.1",
+    "tailwindcss": "^4.3.5",
+    "vite": "^5.4.8"
   }
 }
