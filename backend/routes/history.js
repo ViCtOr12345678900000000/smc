@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { getHistory, addTrade, updateTradeResult, addPartialResult, moveTradeStopToBE, getStats, deleteTrade, deleteDuplicates, getTradesToday } from '../services/history.js';
 import { normalizeSymbol } from '../services/alerts.js';
+import { importLegacyHistory, migrateLocalHistoryFile } from '../services/history.js';
 const router = Router();
 
 function normalizeTrade(t) {
@@ -38,21 +39,34 @@ function calcStats(trades) {
 }
 
 router.get('/', async (req, res) => {
-  const trades = (await getHistory()).map(normalizeTrade);
-  const symbol = req.query.symbol ? normalizeSymbol(req.query.symbol) : null;
-  const filtered = symbol ? trades.filter(t => t.symbol === symbol) : trades;
-  res.json({ trades: filtered, data: filtered, stats: calcStats(filtered), count: filtered.length, source: 'local-json' });
+  try {
+    const trades = (await getHistory()).map(normalizeTrade);
+    const symbol = req.query.symbol ? normalizeSymbol(req.query.symbol) : null;
+    const filtered = symbol ? trades.filter(t => t.symbol === symbol) : trades;
+    res.json({ trades: filtered, data: filtered, stats: calcStats(filtered), count: filtered.length, source: 'supabase' });
+  } catch (e) { res.status(503).json({ error: e.message, source: 'supabase-unavailable' }); }
 });
 router.get('/stats', async (req, res) => {
   try {
     const stats = await getStats();
-    res.json({ data: stats, stats });
+    res.json({ data: stats, stats, source: 'supabase' });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 router.get('/today/:symbol', async (req, res) => {
   try {
     const list = (await getTradesToday(normalizeSymbol(req.params.symbol))).map(normalizeTrade);
     res.json({ data: list, trades: list, count: list.length });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// One-time protected import. Send the exported /api/history response or { trades: [...] }.
+router.post('/migrate', async (req, res) => {
+  try {
+    const expected = process.env.HISTORY_MIGRATION_TOKEN;
+    if (!expected || req.get('x-history-migration-token') !== expected) return res.status(401).json({ error: 'Unauthorized migration request.' });
+    const incoming = Array.isArray(req.body?.trades) ? req.body.trades : Array.isArray(req.body?.data) ? req.body.data : null;
+    const result = incoming ? await importLegacyHistory(incoming) : await migrateLocalHistoryFile();
+    res.json({ ok: true, ...result, source: 'supabase' });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
