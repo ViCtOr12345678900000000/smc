@@ -19,6 +19,7 @@ import { buildStaticSR } from '../engine/srLevels.js';
 import { sendTradeAlert } from '../services/telegram.js';
 import { getLatestPrice } from '../services/priceWS.js';
 import { recordSystemEvaluation } from '../services/evaluations.js';
+import { saveStaticSR, saveZoneSnapshot, saveScanner } from '../services/persist.js';
 // V7: SMC ENGINE and GEMINI are independent traders. Each owns its own signal, lifecycle and ledger.
 // TELEGRAM: confirmed system signals are tagged with their origin before publication.
 
@@ -370,6 +371,7 @@ async function buildIndependentScannerResults() {
       const livePrice=Number.isFinite(wsPrice?.price) && Date.now()-wsPrice.time < 120000 ? wsPrice.price : (Number.isFinite(candlePrice) && candlePrice > 0 ? candlePrice : null);
       const atr=calcATR(h1,14);
       let staticSR=null; try{ staticSR=buildStaticSR({weekly:w1,daily:d1,h1:h1,currentPrice:livePrice}); }catch{}
+      if (staticSR) { await saveStaticSR(s, staticSR); await saveZoneSnapshot(s, { staticSR, capturedAt: new Date().toISOString() }); }
       const isForexList = !['BTCUSD','ETHUSD'].includes(s);
       let priceAction=null; try{ priceAction=analyzePriceAction(m30,{isForex: isForexList, timeframe:'30m'}); }catch{}
       let eng=null, engReaction=null, regime=null, breakout=null;
@@ -462,7 +464,7 @@ router.get('/', async (req,res)=>{
   if (scannerInFlight) { try { return res.json(await scannerInFlight); } catch {} }
   const job = buildIndependentScannerResults();
   scannerInFlight = job;
-  try { const result = await job; scannerCache=result; scannerCacheAt=Date.now(); return res.json(result); }
+  try { const result = await job; scannerCache=result; scannerCacheAt=Date.now(); try { await saveScanner({ data: result, timestamp: scannerCacheAt }); } catch (persistError) { console.error('[Scanner persistence]', persistError.message); } return res.json(result); }
   catch(e) { console.error('[V7 SCANNER]',e); return res.status(500).json({error:e.message}); }
   finally { if (scannerInFlight === job) scannerInFlight=null; }
 });
