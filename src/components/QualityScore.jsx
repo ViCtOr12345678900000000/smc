@@ -33,7 +33,8 @@ export function deriveFromGemini(result = {}) {
   const liqItems = smcByTitle['Liquidity'] || []; const liqOk = liqItems.find(i => i?.ok);
   const structItems = smcByTitle['Market Structure'] || []; const structOk = structItems.find(i => i?.ok);
   const tf4H = mtf['4H'] || mtf['4h'] || {}; const tf1H = mtf['1H'] || mtf['1h'] || {};
-  const engineScore20 = result.engineScore20 ?? null;
+  const engineScore20 = result.engineScore20 ?? result.engineProposal?.score20 ?? result.engineContext?.score20 ?? result.engineContext?.score?.total ?? null;
+  const engineScoreBreakdown = result.engineScoreBreakdown ?? result.engineProposal?.scoreBreakdown ?? result.engineContext?.scoreBreakdown ?? result.engineContext?.score?.breakdown ?? null;
   const engineZones = result.marketLocations?.reactionZones || eng.marketLocations?.reactionZones || []; 
   const isGeminiPending = result.isGeminiPending === true;
   const score20 = ai.score20 ?? result.score20 ?? null;
@@ -87,7 +88,7 @@ export function deriveFromGemini(result = {}) {
 
   return {
     score20, scoreBreakdown: ai.scoreBreakdown ?? result.scoreBreakdown ?? null, grade,
-    engineScore20, engineDirection: eng.direction || null, engineZones, engineEntryModel: eng.entryModel || null, isGeminiPending, geminiError: result.geminiError || ai.geminiError || null, source: result.source || ai.source || '',
+    engineScore20, engineScoreBreakdown, engineDirection: eng.direction || null, engineZones, engineEntryModel: eng.entryModel || null, isGeminiPending, geminiError: result.geminiError || ai.geminiError || null, source: result.source || ai.source || '',
     alertStatus: ai.validatedStatus ?? result.validatedStatus ?? result.status ?? 'WAITING', alertType: ai.alertType ?? result.alertType ?? 'NO ALERT',
     alertReason: ai.alertReason ?? ai.finalDecision ?? result.alertReason ?? result.aiExplanation ?? '',
     bias4H: tf4H.direction || ai.bias4H || result.bias4H || result.htfBias || result.setupDirection || eng.direction || 'Neutral',
@@ -124,14 +125,15 @@ export default function QualityScore({ result, q, score20: score20Prop, scoreBre
       <div className="absolute top-0 left-0 right-0 h-[3px] bg-gradient-to-r from-[#C9A227] via-sky-400 to-violet-400" />
       <div className="flex items-end justify-between gap-3 flex-wrap">
         <div>
-          <p className="text-[11px] uppercase tracking-[0.14em] text-zinc-400 font-bold">Location-first Setup Quality</p>
+          <p className="text-[11px] uppercase tracking-[0.14em] text-zinc-400 font-bold">Gemini Setup Quality</p>
           <p className="text-[11px] text-zinc-500 mt-1.5 leading-relaxed">{d.isGeminiPending ? 'Gemini unavailable — no trade generated.' : hasGeminiScore ? 'Gemini score. Model estimate, not a probability of winning.' : 'Waiting for a confirmed reaction at a mapped location.'}</p>
-          <p className="text-[11px] text-zinc-500 mt-1">Location map: <span className="font-bold text-sky-700">{d.engineZones.length} reaction zones</span>{'  '} | {'  '} Gemini: <span className={`font-bold ${d.alertStatus === 'CONFIRMED' ? 'text-emerald-700' : d.alertStatus === 'TESTING' ? 'text-[#A68A2E]' : 'text-violet-700'}`}>{d.alertStatus} {hasGeminiScore ? `${total}/20` : ''}</span>{d.source ? <span className="text-zinc-400"> • {d.source}</span> : null}</p>
+          <p className="text-[11px] text-zinc-500 mt-1">Location map: <span className="font-bold text-sky-700">{d.engineZones.length} reaction zones</span>{'  '} | {'  '} Gemini: <span className={`font-bold ${d.alertStatus === 'CONFIRMED' ? 'text-emerald-700' : d.alertStatus === 'TESTING' ? 'text-[#A68A2E]' : 'text-violet-700'}`}>{d.alertStatus} {hasGeminiScore ? `${total}/20` : '—/20'}</span>{'  '} | {'  '} Engine: <span className="font-bold text-sky-700">{d.engineScore20 == null ? '—/20' : `${d.engineScore20}/20`}</span>{d.source ? <span className="text-zinc-400"> • {d.source}</span> : null}</p>
         </div>
         <div className="text-right"><span className="text-[32px] font-bold leading-none tracking-tight text-[#1A1815]">{total}</span><span className="text-zinc-400"> / {max}</span><p className={`text-[12px] font-bold ${isGood ? 'text-[#1A1815]' : 'text-zinc-400'}`}>{d.isGeminiPending ? 'Unavailable' : label}</p></div>
       </div>
       <div className="grid grid-cols-2 md:grid-cols-4 gap-2 mt-4">
         <Info label="Alert Status — Gemini" value={d.alertStatus} sub={d.alertType} />
+        <Info label="SMC Engine Score" value={d.engineScore20 == null ? 'Not available' : `${d.engineScore20}/20`} sub={d.engineScoreBreakdown ? Object.entries(d.engineScoreBreakdown).map(([k,v]) => `${k}: ${v}`).join(' • ') : 'Engine confluence score; supplied as supporting evidence to Gemini'} />
         <Info label="Grade — Gemini" value={displayGrade} sub={`${total}/${max} ${label}`} />
         <Info label="Order Type" value={d.orderType} sub={d.orderHint} />
         <Info label="4H Bias" value={d.bias4H} sub={d.structure1HDetail?.trend || ''} />
