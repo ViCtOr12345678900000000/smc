@@ -122,9 +122,13 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis, on
     // INTEGRATED: legit = CONFIRMED only, from validatedStatus. Zones below still draw on TESTING.
     const eng = analysis?.systems?.engine || analysis?.engineSignal || null; const gem = analysis?.systems?.gemini || (analysis?.signalOrigin === 'GEMINI' ? analysis : null); const engOk = String(eng?.validatedStatus || eng?.status || '').toUpperCase() === 'CONFIRMED'; const gemOk = String(gem?.validatedStatus || gem?.status || '').toUpperCase() === 'CONFIRMED'; const legit = engOk || gemOk || String(analysis?.validatedStatus || analysis?.status || '').toUpperCase() === 'CONFIRMED';
     const geminiZones = analysis?.reactionZones || []; const geminiSR = analysis?.geminiSR || [];
+    const engineStaticSR = eng?.staticSR || analysis?.systems?.engine?.staticSR || analysis?.staticSR || analysis?.analysis?.staticSR || {};
+    const asLevels = (value) => Array.isArray(value) ? value : Array.isArray(value?.levels) ? value.levels : Array.isArray(value?.zones) ? value.zones : [];
+    const engineSR = [...asLevels(engineStaticSR.weekly || analysis?.srWeekly), ...asLevels(engineStaticSR.daily || analysis?.srDaily), ...asLevels(engineStaticSR.h1 || analysis?.srZones)].filter(z => z && Number.isFinite(Number(z.price)));
+    const uniqueEngineSR = [...new Map(engineSR.map(z => [`${z.tf||''}:${z.type||''}:${Number(z.price).toFixed(8)}`, z])).values()];
     const srKey = geminiZones.map(z => `${z.id}-${z.low}-${z.high}-${z.status}-${z.touches}-${z.strength}`).join('|');
     const gemSRKey = geminiSR.map(z => `${z.price}-${z.type}-${z.touches}-${z.strength}`).join('|');
-    const engineFallbackKey = [...(analysis?.srZones||[]),...(analysis?.srDaily||[]),...(analysis?.srWeekly||[])].map(z=>`${z.price}-${z.touches}-${z.type}`).join('|') + `-${eng?.entry}-${eng?.sl}-${eng?.tp1}-${eng?.activeZone?.id||''}`;
+    const engineFallbackKey = uniqueEngineSR.map(z=>`${z.tf}-${z.price}-${z.touches}-${z.type}-${z.status}`).join('|') + `-${eng?.entry}-${eng?.sl}-${eng?.tp1}-${eng?.activeZone?.id||''}`;
     const levelsKey = [labelTF,engOk?eng?.entry:null,engOk?eng?.sl:null,engOk?eng?.tp1:null,gemOk?gem?.entry:null,gemOk?gem?.sl:null,gemOk?gem?.tp1:null,legit?analysis?.entry:null,srKey,gemSRKey,engineFallbackKey,effectiveStatus,analysis?.activeZone?.id,showGeminiZones,showGeminiSR,showEngineSR].join('|');
     if (levelsKey === lastLevelsKey.current) return; lastLevelsKey.current = levelsKey;
     priceLinesRef.current.forEach(l => { try { seriesRef.current.removePriceLine(l); } catch {} }); priceLinesRef.current = [];
@@ -185,15 +189,15 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis, on
       });
     }
     if (showEngineSR) {
-      const engineLevels=[...(analysis?.srWeekly||[]),...(analysis?.srDaily||[]),...(analysis?.srZones||[])];
-      engineLevels.slice(0,4).forEach(z=>add(z.price,`ENGINE ${z.tf||''} ${z.type||'SR'} ${z.touches||1}x`,'#71717A',2,1));
+      // Engine static S/R is rendered independently from Gemini S/R. Keep its own colour family and labels.
+      uniqueEngineSR.filter(z => Number.isFinite(Number(z.price)) && z.status !== 'INVALIDATED').slice(0,12).forEach(z=>add(Number(z.price),`ENGINE ${z.tf||''} ${z.type||'SR'} ${z.touches||1}x`,'#F59E0B',2,2));
       const engineReactionZones=eng?.marketLocations?.reactionZones||eng?.reactionZones||[];
       engineReactionZones.slice(0,3).forEach(z=>{add(z.high,`ENGINE ${z.direction||''} REACTION HIGH`,'#0D9488',2,1);add(z.low,`ENGINE ${z.direction||''} REACTION LOW`,'#0D9488',2,1);});
       const ob=eng?.orderBlocks?.[0]||analysis?.orderBlocks?.[0];
       if(ob){add(ob.high,'ENGINE OB CONFLUENCE HIGH','#A78BFA',2,1);add(ob.low,'ENGINE OB CONFLUENCE LOW','#A78BFA',2,1);}
       const fvg=eng?.fvgs?.[0]||analysis?.fvgs?.[0]; if(fvg){add(fvg.high,'ENGINE FVG HIGH','#71717A',2,1);add(fvg.low,'ENGINE FVG LOW','#71717A',2,1);}
     }
-  }, [analysis?.systems, analysis?.engineSignal, analysis?.srWeekly, analysis?.srDaily, analysis?.entry, analysis?.entryZone, analysis?.sl, analysis?.tp1, analysis?.tp2, analysis?.invalidation, analysis?.reactionZones, analysis?.geminiSR, analysis?.activeZone, analysis?.srZones, analysis?.orderBlocks, analysis?.fvgs, analysis?.status, analysis?.validatedStatus, effectiveStatus, labelTF, showGeminiZones, showGeminiSR, showEngineSR]);
+  }, [analysis?.systems, analysis?.staticSR, analysis?.engineSignal, analysis?.srWeekly, analysis?.srDaily, analysis?.entry, analysis?.entryZone, analysis?.sl, analysis?.tp1, analysis?.tp2, analysis?.invalidation, analysis?.reactionZones, analysis?.geminiSR, analysis?.activeZone, analysis?.srZones, analysis?.orderBlocks, analysis?.fvgs, analysis?.status, analysis?.validatedStatus, effectiveStatus, labelTF, showGeminiZones, showGeminiSR, showEngineSR]);
   useEffect(() => {
     if (!seriesRef.current || !formatted.length) return;
     const last = formatted[formatted.length - 1];
@@ -229,7 +233,7 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis, on
         <div className="flex gap-1.5 text-[12px]">
           <button onClick={() => setShowGeminiZones(v => !v)} className={`px-2.5 py-1.5 border rounded-lg ${toggleCls(showGeminiZones)}`}>▭ Gemini Zones</button>
           <button onClick={() => setShowGeminiSR(v => !v)} className={`px-2.5 py-1.5 border rounded-lg ${toggleCls(showGeminiSR)}`}>— Gemini SR</button>
-          <button onClick={() => setShowEngineSR(v => !v)} className={`px-2.5 py-1.5 border rounded-lg ${toggleCls(showEngineSR)}`}>SR: {showEngineSR ? 'ON' : 'OFF'}</button>
+          <button onClick={() => setShowEngineSR(v => !v)} className={`px-2.5 py-1.5 border rounded-lg ${toggleCls(showEngineSR)}`}>— Engine SR {showEngineSR ? 'ON' : 'OFF'}</button>
         </div>
       </div>
       {entry ? (
