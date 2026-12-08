@@ -24,6 +24,29 @@ import { saveStaticSR, saveZoneSnapshot, saveScanner } from '../services/persist
 // TELEGRAM: confirmed system signals are tagged with their origin before publication.
 
 const router = Router();
+
+// Persist the same S/R snapshot used by the chart, regardless of whether the
+// response came from a fresh analysis or the in-memory analysis cache.
+async function persistAnalysisSR(symbol, staticSR, context = {}) {
+  if (!staticSR) return;
+  const snapshot = {
+    staticSR,
+    reactionZone: context.reactionZone || null,
+    regime: context.regime || null,
+    breakout: context.breakout || null,
+    capturedAt: new Date().toISOString(),
+  };
+  try {
+    await Promise.all([
+      saveStaticSR(symbol, staticSR),
+      saveZoneSnapshot(symbol, snapshot),
+    ]);
+    console.info(`[S/R persistence] Saved ${symbol} weekly=${staticSR.weekly?.length || 0} daily=${staticSR.daily?.length || 0} 1H=${staticSR.h1?.length || 0}`);
+  } catch (error) {
+    // Persistence failure must not disable the independent Engine or chart.
+    console.error(`[S/R persistence] ${symbol} save failed:`, error.message);
+  }
+}
 // INTEGRATED FIX: was missing USDJPY. Frontend Quick Pick + FALLBACK_SYMBOLS already had it, backend scanner didn't.
 const SYMBOLS = ['XAUUSD','XAGUSD','BTCUSD','ETHUSD','GBPUSD','EURUSD','AUDUSD','USDJPY'];
 const ALLOWED_ENTRY_TFS = ['30m', '1H', '4H'];
@@ -159,7 +182,16 @@ router.get('/:symbol', async (req,res)=>{
   if(!ALLOWED_ENTRY_TFS.includes(entryTf)) entryTf='30m';
   const setupTf=SETUP_MAP[entryTf]||'4H';
   const cacheKey=`${symbol}:${entryTf}:setup-${setupTf}:v7-independent-dual`; 
-  const cached=getCached(cacheKey); if(cached) return res.json({...cached,cached:true});
+  const cached=getCached(cacheKey);
+  if(cached) {
+    // Cached chart data must also be recoverable from Supabase after a restart.
+    await persistAnalysisSR(symbol, cached.staticSR, {
+      reactionZone: cached.reactionZone,
+      regime: cached.regime,
+      breakout: cached.breakout,
+    });
+    return res.json({...cached,cached:true});
+  }
   try{
     const settings=await getSettings();
     const dec=decimalsFor(symbol);
@@ -180,13 +212,10 @@ router.get('/:symbol', async (req,res)=>{
     const atr=calcATR(candles,14);
     let ema={emaAligned:false}; try{ ema=getEMAAlignment(candles); }catch{}
     const session=getSession();
-    let staticSR=null; try{ staticSR=buildStaticSR({weekly:weeklyCandles,daily:dailyCandles,h1:h1Candles,currentPrice:livePrice}); }catch(e){ console.warn(`[Static S/R] Build failed for ${symbol}:`, e.message); }
-    // Persist S/R on the individual analysis path as well as the scanner path.
-    // Keep the three timeframe records independent so one timeframe refresh cannot erase another.
-    if (staticSR) {
-      try { await saveStaticSR(symbol, staticSR); }
-      catch (e) { console.error(`[Static S/R persistence] ${symbol}:`, e.message); }
-    }
+    let staticSR=null; try{ staticSR=buildStaticSR({weekly:weeklyCandles,daily:dailyCandles,h1:h1Candles,currentPrice:livePrice}); }catch{}
+    // Save Engine S/R immediately after calculation. This runs even when Gemini
+    // is offline, disabled, rate-limited, or returns an unavailable response.
+    await persistAnalysisSR(symbol, staticSR);
     const isForex = !['BTCUSD','ETHUSD'].includes(symbol);
     let priceAction=null; try{ priceAction=analyzePriceAction(confirmationCandles,{isForex, timeframe:confirmationTf}); }catch{}
 
@@ -210,10 +239,7 @@ router.get('/:symbol', async (req,res)=>{
       reactionZone=runReactionZoneEngine({price:livePrice,zones:[...(staticSR?.daily||[]),...(staticSR?.weekly||[]),...(staticSR?.h1||[])],atr});
       regime=runRegimeEngine({candles1H:h1Candles,candles4H:h4Candles,candles1D:dailyCandles});
       breakout=runBreakoutEngine({candles:h1Candles,srZonesHTF:[...(staticSR?.weekly||[]),...(staticSR?.daily||[])]});
-    }catch(e){ console.warn(`[Market zones] Analysis failed for ${symbol}:`, e.message); }
-    // Save the actual reaction/market-zone context, not only the Static S/R object.
-    try { await saveZoneSnapshot(symbol, { staticSR, reactionZone, priceAction, regime, breakout, capturedAt: new Date().toISOString() }); }
-    catch (e) { console.error(`[Zone persistence] ${symbol}:`, e.message); }
+    }catch{}
 
     let srPrevious=[];
     try{
