@@ -69,3 +69,28 @@ button, .text-\[11px\], .text-\[10px\], .text-xs {
 ::-webkit-scrollbar { width: 6px; height: 6px; }
 ::-webkit-scrollbar-thumb { background: #D8CFC0; border-radius: 99px; }
 ::-webkit-scrollbar-track { background: transparent; }
+/* Mobile-first layout and scrolling safeguards */
+html { min-width: 320px; width: 100%; overflow-x: clip; scroll-behavior: smooth; -webkit-text-size-adjust: 100%; }
+body, #root { width: 100%; min-width: 0; min-height: 100%; overflow-x: clip; }
+body { overscroll-behavior-y: contain; }
+button, input, select, textarea { touch-action: manipulation; }
+button { min-height: 40px; }
+main { min-width: 0; }
+main > * , section, article { min-width: 0; }
+.overflow-x-auto { max-width: 100%; -webkit-overflow-scrolling: touch; overscroll-behavior-x: contain; scrollbar-width: thin; }
+table { border-collapse: separate; border-spacing: 0; }
+input, select, textarea { max-width: 100%; }
+img, svg, canvas { max-width: 100%; }
+@media (max-width: 767px) {
+  body { font-size: 14px; }
+  main { padding-left: 12px !important; padding-right: 12px !important; padding-bottom: calc(92px + env(safe-area-inset-bottom)) !important; }
+  main > * { max-width: 100%; }
+  .card, section[class*="rounded-"] { border-radius: 18px; }
+  .scanner-mobile-list button { min-height: 0; }
+  .overflow-x-auto { border-radius: 0 0 16px 16px; }
+  nav.fixed.bottom-0 { padding-bottom: calc(8px + env(safe-area-inset-bottom)); min-height: calc(60px + env(safe-area-inset-bottom)); }
+  [role="dialog"], .fixed.inset-x-3 { max-height: calc(100dvh - 24px); }
+  details > summary { min-height: 44px; display: flex; align-items: center; }
+  .text-\[11px\] { line-height: 1.45; }
+}
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; } }
