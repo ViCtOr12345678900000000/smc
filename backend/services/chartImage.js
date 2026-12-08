@@ -11,7 +11,7 @@ function encodePNG(width, height, rgb) {
   for (let y = 0; y < height; y++) {
     const dst = y * (width * 3 + 1);
     raw[dst] = 0;
-    rgb.copy(raw, dst + 1, y * width * 3, (y + 1) * width * 3);
+    raw.set(rgb.subarray(y * width * 3, (y + 1) * width * 3), dst + 1);
   }
   const compressed = zlib.deflateSync(raw);
   const chunk = (type, data) => {
