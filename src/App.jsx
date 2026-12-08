@@ -175,8 +175,12 @@ export default function App() {
   const isLegit = isConfirmedStatus(liveData) || String(liveData?.systems?.engine?.validatedStatus||liveData?.systems?.engine?.status||'').toUpperCase()==='CONFIRMED';
   const mtfData = liveData?.geminiMTF || liveData?.mtf || null;
   const isGeminiMTF = !!liveData?.geminiMTF;
-  const srData = liveData?.geminiSR || null;
-  const isGeminiSR = !!liveData?.geminiSR?.length;
+  const srData = Array.isArray(liveData?.geminiSR) ? liveData.geminiSR : [];
+  const engineStaticSR = liveData?.systems?.engine?.staticSR || liveData?.engineSignal?.staticSR || liveData?.staticSR || liveData?.analysis?.staticSR || {};
+  const asLevels = (value) => Array.isArray(value) ? value : Array.isArray(value?.levels) ? value.levels : Array.isArray(value?.zones) ? value.zones : [];
+  const engineSRData = [...asLevels(engineStaticSR.weekly || liveData?.srWeekly), ...asLevels(engineStaticSR.daily || liveData?.srDaily), ...asLevels(engineStaticSR.h1 || liveData?.srZones)].filter(z => z && Number.isFinite(Number(z.price)));
+  const uniqueEngineSR = [...new Map(engineSRData.map(z => [`${z.tf||''}:${z.type||''}:${Number(z.price).toFixed(8)}`, z])).values()];
+  const isGeminiSR = srData.length > 0;
   const smcData = liveData?.geminiSMC || null;
   const isGeminiSMC = !!liveData?.geminiSMC?.length;
   const isVision = !!isGeminiMTF || !!isGeminiSR || !!isGeminiSMC;
@@ -379,15 +383,16 @@ export default function App() {
                       <div key={tfName} className="border border-[#EDE6D6] rounded-2xl p-3.5 bg-[#FBF9F6]"><div className="flex justify-between items-center"><span className="font-bold text-[13px] text-[#1A1815]">{tfName}</span><Badge tone={r.direction === 'Bullish' ? 'green' : r.direction === 'Bearish' ? 'red' : 'gray'}>{r.direction || '—'}</Badge></div><p className="text-[12px] text-zinc-500 mt-1.5">{r.trend || '—'} • {r.structure || '—'}</p>{r.note ? <p className="text-[11px] text-zinc-500 mt-1 leading-relaxed">{r.note}</p> : <p className="text-[11px] text-zinc-400 mt-1 tabular">{isGeminiMTF ? 'Gemini — from chart' : `Engine hint — Score: ${r.score ?? 0}/20`}</p>}</div>
                     )) : <p className="text-[12px] text-zinc-500 mt-3">Gemini is reading the chart...</p>}</div>
                   </div>
-                  <div className="bg-white border border-[#EDE6D6] rounded-[24px] p-5 shadow-sm"><h3 className="font-bold text-[15px] tracking-tight">Support / Resistance {isGeminiSR && <span className="text-[11px] text-violet-600 font-bold">• Gemini Vision</span>}</h3>
+                  <div className="bg-white border border-[#EDE6D6] rounded-[24px] p-5 shadow-sm"><h3 className="font-bold text-[15px] tracking-tight">Support / Resistance — Independent Systems</h3>
                     {isLegit && liveData?.htfSRBlocked && <div className="mt-3 p-3 bg-rose-50 border border-rose-200 rounded-2xl text-[12px] text-rose-700 font-medium">⛔ {liveData.srWarning || 'HTF SR blocks TP - DO NOT TAKE'}</div>}
                     {isLegit && liveData?.srConfluence?.atSR && <div className="mt-3 p-3 bg-emerald-50 border border-emerald-200 rounded-2xl text-[12px] text-emerald-700 font-medium">★ SR + OB Confluence: {liveData.srConfluence.type} {fmt(selected.symbol, liveData.srConfluence.zone?.price)} ({liveData.srConfluence.touches}x {liveData.srConfluence.strength})</div>}
-                    <div className="mt-4 space-y-2">
-                      {isGeminiSR ? srData.map((z,i) => <div key={`g-${i}`} className="flex justify-between text-[12px]"><span className={z.type === 'RESISTANCE' ? 'text-rose-600 font-semibold' : 'text-emerald-600 font-semibold'}>Gemini {z.tf || ''} {z.type}</span><span className="font-mono tabular text-zinc-600">{fmt(selected.symbol, z.price)} • {z.touches || 0}x • {z.strength || ''}</span></div>) : (<>
-                        {(liveData?.srWeekly || []).map((z,i) => <div key={`w-${i}`} className="flex justify-between text-[12px]"><span className="text-violet-600 font-semibold">Weekly {z.type} (market level)</span><span className="font-mono tabular text-zinc-600">{fmt(selected.symbol, z.price)} • {z.touches}x • {z.strength}</span></div>)}
-                        {(liveData?.srDaily || []).map((z,i) => <div key={`d-${i}`} className="flex justify-between text-[12px]"><span className="text-sky-600 font-semibold">Daily {z.type} (market level)</span><span className="font-mono tabular text-zinc-600">{fmt(selected.symbol, z.price)} • {z.touches}x • {z.strength}</span></div>)}
-                      </>)}
-                      {!(isGeminiSR || liveData?.srZones?.length || liveData?.srDaily?.length || liveData?.srWeekly?.length) && <p className="text-[12px] text-zinc-500">No relevant system-derived S/R levels were returned for this chart.</p>}
+                    <div className="mt-4 grid grid-cols-1 xl:grid-cols-2 gap-3">
+                      <section className="rounded-2xl border border-violet-200 bg-violet-50/40 p-3"><div className="flex items-center justify-between mb-2"><h4 className="text-[12px] font-extrabold text-violet-800">SMC Engine S/R</h4><span className="text-[10px] font-bold text-violet-600">ENGINE-CALCULATED</span></div>
+                        {uniqueEngineSR.length ? uniqueEngineSR.map((z,i) => <div key={`e-${z.tf||'sr'}-${z.type}-${z.price}-${i}`} className="flex justify-between gap-2 py-1.5 border-t border-violet-100 text-[12px]"><span className={z.type === 'RESISTANCE' ? 'text-rose-600 font-semibold' : 'text-emerald-700 font-semibold'}>{z.tf || '1H'} {z.type || 'LEVEL'} <span className="text-zinc-400 font-normal">{z.status || 'ACTIVE'}</span></span><span className="font-mono tabular text-zinc-700 text-right">{fmt(selected.symbol, z.price)} • {z.touches || 0}x • {z.strength || '—'}</span></div>) : <p className="text-[11px] text-zinc-500">No Engine S/R levels returned for this symbol/timeframe.</p>}
+                      </section>
+                      <section className="rounded-2xl border border-fuchsia-200 bg-fuchsia-50/40 p-3"><div className="flex items-center justify-between mb-2"><h4 className="text-[12px] font-extrabold text-fuchsia-800">Gemini S/R</h4><span className="text-[10px] font-bold text-fuchsia-600">GEMINI-IDENTIFIED</span></div>
+                        {isGeminiSR ? srData.map((z,i) => <div key={`g-${i}`} className="flex justify-between gap-2 py-1.5 border-t border-fuchsia-100 text-[12px]"><span className={z.type === 'RESISTANCE' ? 'text-rose-600 font-semibold' : 'text-emerald-700 font-semibold'}>{z.tf || ''} {z.type}</span><span className="font-mono tabular text-zinc-700 text-right">{fmt(selected.symbol, z.price)} • {z.touches || 0}x • {z.strength || '—'}</span></div>) : <p className="text-[11px] text-zinc-500">Gemini S/R is unavailable for this analysis.</p>}
+                      </section>
                     </div>
                   </div>
                 </div>
