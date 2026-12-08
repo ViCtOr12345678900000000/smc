@@ -1,5 +1,6 @@
 import { useEffect, useState, useMemo } from 'react';
 import { AreaChart, Area, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from 'recharts';
+import { fetchHistory } from '../lib/api';
 
 export default function Analytics(){
   const [curve, setCurve] = useState([]);
@@ -8,8 +9,10 @@ export default function Analytics(){
   const [loading, setLoading] = useState(true);
   const [history, setHistory] = useState([]);
   const [selectedIdx, setSelectedIdx] = useState(0);
+  const [tradeLedger, setTradeLedger] = useState([]);
 
   useEffect(() => {
+    fetchHistory().then(j => setTradeLedger(Array.isArray(j) ? j : (j?.trades || []))).catch(() => {});
     try {
       const histRaw = localStorage.getItem('backtestHistory');
       const parsed = histRaw ? JSON.parse(histRaw) : [];
@@ -49,6 +52,17 @@ export default function Analytics(){
     return { runs: results.length, totalTrades, winRate: totalTrades ? +(weightedWins / totalTrades * 100).toFixed(1) : 0, netR: +netR.toFixed(2), bestRun: bestRun ? Number(bestRun.netR || 0) : null };
   }, [history]);
 
+  const systemStats = useMemo(() => Object.fromEntries(['ENGINE','GEMINI'].map(system => {
+    const rows = tradeLedger.filter(t => String(t.signalOrigin || (t.source === 'ENGINE_INDEPENDENT' ? 'ENGINE' : 'GEMINI')).toUpperCase() === system);
+    const closed = rows.filter(t => ['WIN','LOSS','BE'].includes(String(t.result || '').toUpperCase()));
+    const wins = closed.filter(t => t.result === 'WIN').length;
+    const losses = closed.filter(t => t.result === 'LOSS').length;
+    const netR = closed.reduce((sum,t)=>sum+(Number(t.pnlR)||0),0);
+    const grossWin = closed.filter(t=>Number(t.pnlR)>0).reduce((sum,t)=>sum+Number(t.pnlR),0);
+    const grossLoss = Math.abs(closed.filter(t=>Number(t.pnlR)<0).reduce((sum,t)=>sum+Number(t.pnlR),0));
+    return [system,{signals:rows.length,closed:closed.length,winRate:closed.length?+(wins/closed.length*100).toFixed(1):null,profitFactor:grossLoss?+(grossWin/grossLoss).toFixed(2):grossWin?Infinity:null,expectancy:closed.length?+(netR/closed.length).toFixed(2):null,netR:+netR.toFixed(2),wins,losses}];
+  })),[tradeLedger]);
+
   const totalPnl = useMemo(() => {
     if (curve.length < 2) return 0;
     return Math.round((curve[curve.length - 1].equity - curve[0].equity) * 100) / 100;
@@ -63,6 +77,12 @@ export default function Analytics(){
 
   return (
     <div className="space-y-4">
+      <section className="space-y-3">
+        <div><h3 className="font-semibold text-[16px]">Independent live-trading performance</h3><p className="text-[11px] text-zinc-400 mt-1">Only manually resolved signal records are used. ENGINE and GEMINI remain separate.</p></div>
+        <div className="grid md:grid-cols-2 gap-3">
+          {['ENGINE','GEMINI'].map(system=>{const x=systemStats[system];const engine=system==='ENGINE';return <div key={system} className={`rounded-2xl border p-4 ${engine?'border-violet-200 bg-violet-50/40':'border-amber-200 bg-amber-50/40'}`}><p className={`text-xs font-extrabold ${engine?'text-violet-700':'text-amber-800'}`}>{engine?'SMC ENGINE':'GEMINI'}</p><div className="mt-3 grid grid-cols-3 gap-2 text-[11px]"><div><p className="text-zinc-400">Signals</p><b>{x.signals}</b></div><div><p className="text-zinc-400">Win rate</p><b>{x.winRate==null?'—':`${x.winRate}%`}</b></div><div><p className="text-zinc-400">Profit factor</p><b>{x.profitFactor==null?'—':x.profitFactor===Infinity?'∞':`${x.profitFactor}x`}</b></div><div><p className="text-zinc-400">Expectancy</p><b>{x.expectancy==null?'—':`${x.expectancy}R`}</b></div><div><p className="text-zinc-400">Net R</p><b className={x.netR>=0?'text-emerald-700':'text-rose-700'}>{x.netR>0?'+':''}{x.netR}R</b></div><div><p className="text-zinc-400">W / L</p><b>{x.wins} / {x.losses}</b></div></div></div>})}
+        </div>
+      </section>
       {history.length > 0 && (
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
           {[

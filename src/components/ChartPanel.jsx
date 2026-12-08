@@ -36,17 +36,24 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis, on
   const setTf = (next) => { const n = normalizeTf(next); setLocalTf(n); setPolledCandles([]); setKeptCandles([]); lastCandleKey.current = ''; lastLevelsKey.current = ''; fittedRef.current = false; if (onTfChange) onTfChange(n); };
   // INTEGRATED FIX: was analysis?.status only. /api/signal + scanner rows can carry status != validatedStatus.
   // Validated wins — a PENDING_SL with status CONFIRMED no longer draws ENTRY/SL/TP as a clean trade.
+  const engineSignal = analysis?.systems?.engine || analysis?.engineSignal || null;
+  const geminiSignal = analysis?.systems?.gemini || (analysis?.signalOrigin === 'GEMINI' ? analysis : null);
+  const engineStatus = String(engineSignal?.validatedStatus || engineSignal?.status || '').toUpperCase();
+  const geminiStatus = String(geminiSignal?.validatedStatus || geminiSignal?.status || '').toUpperCase();
   const effectiveStatus = String(analysis?.validatedStatus || analysis?.status || '').toUpperCase();
   const isPending = effectiveStatus.startsWith('PENDING_');
-  const isConfirmed = effectiveStatus === 'CONFIRMED';
+  const engineConfirmed = engineStatus === 'CONFIRMED';
+  const geminiConfirmed = geminiStatus === 'CONFIRMED';
+  const isConfirmed = engineConfirmed || geminiConfirmed || effectiveStatus === 'CONFIRMED';
   const isLegitTrade = isConfirmed;
+  const primarySignal = geminiConfirmed ? geminiSignal : engineConfirmed ? engineSignal : analysis;
   const labelTF = effectiveTf.toUpperCase(); const symbolTfKey = `${symbol}:${labelTF}`;
-  const isVision = analysis?.source === 'gemini-decider-vision' || analysis?.source === 'gemini-decider-vision-v2-smc-pa' || analysis?.source === 'gemini-trader-hybrid-v4' || !!analysis?.geminiMTF || !!analysis?.geminiSR;
-  const entry = isConfirmed ? Number(analysis?.entry) || null : null;
-  const sl = isConfirmed ? Number(analysis?.sl) || null : null;
-  const tp1 = isConfirmed ? Number(analysis?.tp1) || null : null;
-  const tp2 = isConfirmed ? Number(analysis?.tp2) || null : null;
-  const direction = analysis?.direction; const displayPrice = liveTick ?? analysis?.price;
+  const isVision = !!analysis?.geminiMTF || !!analysis?.geminiSR;
+  const entry = isConfirmed ? Number(primarySignal?.entry) || null : null;
+  const sl = isConfirmed ? Number(primarySignal?.sl) || null : null;
+  const tp1 = isConfirmed ? Number(primarySignal?.tp1) || null : null;
+  const tp2 = isConfirmed ? Number(primarySignal?.tp2) || null : null;
+  const direction = primarySignal?.direction || primarySignal?.side; const displayPrice = liveTick ?? analysis?.price;
   const distToEntry = entry && displayPrice ? displayPrice - entry : null;
   const distLabel = distToEntry == null ? null : Math.abs(distToEntry) < (Math.abs(entry) * 0.0005) ? '● AT ENTRY' : direction === 'BUY' ? (distToEntry < 0 ? `▼ ${fmt(symbol, Math.abs(distToEntry))} BELOW entry — wait for pullback up` : `▲ ${fmt(symbol, distToEntry)} ABOVE entry — already past it`) : (distToEntry > 0 ? `▼ ${fmt(symbol, Math.abs(distToEntry))} ABOVE entry — wait for pullback down` : `▲ ${fmt(symbol, Math.abs(distToEntry))} BELOW entry — already past it`);
   const goToEntry = () => { if (!chartRef.current || !entry) return; try { chartRef.current.timeScale().fitContent(); } catch {} };
@@ -111,25 +118,33 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis, on
   useEffect(() => {
     if (!seriesRef.current) return;
     // INTEGRATED: legit = CONFIRMED only, from validatedStatus. Zones below still draw on TESTING.
-    const legit = String(analysis?.validatedStatus || analysis?.status || '').toUpperCase() === 'CONFIRMED';
-    const geminiZones = analysis?.reactionZones?.length ? analysis.reactionZones : (analysis?.marketLocations?.reactionZones || []); const geminiSR = analysis?.geminiSR?.length ? analysis.geminiSR : (analysis?.marketLocations?.supportResistance || []);
+    const eng = analysis?.systems?.engine || analysis?.engineSignal || null; const gem = analysis?.systems?.gemini || (analysis?.signalOrigin === 'GEMINI' ? analysis : null); const engOk = String(eng?.validatedStatus || eng?.status || '').toUpperCase() === 'CONFIRMED'; const gemOk = String(gem?.validatedStatus || gem?.status || '').toUpperCase() === 'CONFIRMED'; const legit = engOk || gemOk || String(analysis?.validatedStatus || analysis?.status || '').toUpperCase() === 'CONFIRMED';
+    const geminiZones = analysis?.reactionZones || []; const geminiSR = analysis?.geminiSR || [];
     const srKey = geminiZones.map(z => `${z.id}-${z.low}-${z.high}-${z.status}-${z.touches}-${z.strength}`).join('|');
     const gemSRKey = geminiSR.map(z => `${z.price}-${z.type}-${z.touches}-${z.strength}`).join('|');
-    const engineFallbackKey = (!geminiZones.length && !geminiSR.length) ? (analysis?.marketLocations?.supportResistance || analysis?.srZones || []).map(z => `${z.price}-${z.touches}`).join('|') : ''; 
-    const levelsKey = [labelTF, legit ? analysis?.entry : null, legit ? analysis?.sl : null, legit ? analysis?.tp1 : null, legit ? analysis?.tp2 : null, legit ? analysis?.invalidation : null, srKey, gemSRKey, engineFallbackKey, effectiveStatus, analysis?.activeZone?.id, showGeminiZones, showGeminiSR, showEngineSR].join('|');
+    const engineFallbackKey = [...(analysis?.srZones||[]),...(analysis?.srDaily||[]),...(analysis?.srWeekly||[])].map(z=>`${z.price}-${z.touches}-${z.type}`).join('|') + `-${eng?.entry}-${eng?.sl}-${eng?.tp1}-${eng?.activeZone?.id||''}`;
+    const levelsKey = [labelTF,engOk?eng?.entry:null,engOk?eng?.sl:null,engOk?eng?.tp1:null,gemOk?gem?.entry:null,gemOk?gem?.sl:null,gemOk?gem?.tp1:null,legit?analysis?.entry:null,srKey,gemSRKey,engineFallbackKey,effectiveStatus,analysis?.activeZone?.id,showGeminiZones,showGeminiSR,showEngineSR].join('|');
     if (levelsKey === lastLevelsKey.current) return; lastLevelsKey.current = levelsKey;
     priceLinesRef.current.forEach(l => { try { seriesRef.current.removePriceLine(l); } catch {} }); priceLinesRef.current = [];
     const add = (price, title, color, lineStyle = 2, lineWidth = 1) => { if (!price) return; const line = seriesRef.current.createPriceLine({ price, color, lineWidth, lineStyle, axisLabelVisible: true, title }); priceLinesRef.current.push(line); };
-    if (legit) {
-      if (analysis?.entryZone?.low != null && analysis?.entryZone?.high != null) {
-        add(Number(analysis.entryZone.high), 'ENTRY ZONE HIGH', '#C9A227', 2, 2);
-        add(Number(analysis.entryZone.low), 'ENTRY ZONE LOW', '#C9A227', 2, 2);
-      }
+    if (engOk) {
+      add(eng.entry, `SMC ENGINE ENTRY ${eng.side||eng.direction||''} @ ${fmt(symbol,eng.entry)}`, '#A78BFA', 0, 2);
+      add(eng.sl, `ENGINE SL @ ${fmt(symbol,eng.sl)}`, '#F43F5E', 2, 1);
+      add(eng.tp1, `ENGINE TP1 @ ${fmt(symbol,eng.tp1)}`, '#8B5CF6', 2, 1);
+      if(eng.tp2) add(eng.tp2, `ENGINE TP2 @ ${fmt(symbol,eng.tp2)}`, '#8B5CF6', 2, 1);
+    }
+    if (gemOk) {
+      add(gem.entry, `GEMINI ENTRY ${gem.side||gem.direction||''} @ ${fmt(symbol,gem.entry)}`, '#C9A227', 0, 2);
+      add(gem.sl, `GEMINI SL @ ${fmt(symbol,gem.sl)}`, '#F43F5E', 2, 1);
+      add(gem.tp1, `GEMINI TP1 @ ${fmt(symbol,gem.tp1)}`, '#10B981', 2, 1);
+      if(gem.tp2) add(gem.tp2, `GEMINI TP2 @ ${fmt(symbol,gem.tp2)}`, '#10B981', 2, 1);
+    }
+    if (!engOk && !gemOk && legit) {
+      if (analysis?.entryZone?.low != null && analysis?.entryZone?.high != null) { add(Number(analysis.entryZone.high), 'ENTRY ZONE HIGH', '#C9A227', 2, 2); add(Number(analysis.entryZone.low), 'ENTRY ZONE LOW', '#C9A227', 2, 2); }
       if (analysis?.entry) add(analysis.entry, `★ ENTRY ${direction || ''} @ ${fmt(symbol, analysis.entry)}`, '#C9A227', 0, 2);
       if (analysis?.sl) add(analysis.sl, `SL @ ${fmt(symbol, analysis.sl)}`, '#F43F5E', 2, 1);
       if (analysis?.tp1) add(analysis.tp1, `TP1 @ ${fmt(symbol, analysis.tp1)}`, '#10B981', 2, 1);
       if (analysis?.tp2) add(analysis.tp2, `TP2 @ ${fmt(symbol, analysis.tp2)}`, '#10B981', 2, 1);
-      if (analysis?.invalidation) add(analysis.invalidation, 'INVALIDATION', '#F43F5E', 2, 1);
     }
     // v4.7 INTEGRATED — ZONE MERGE: was slice(0,8) x 2 lines = up to 16 lines, all stacking at 1.30.
     // Now: max 4 zones total, 1 line per zone (midpoint), merged if within 0.15% (~15 pips GBPUSD).
@@ -167,12 +182,16 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis, on
         add(z.price, `Gemini ${z.tf || ''} ${z.type === 'SUPPORT' ? 'SUP' : 'RES'} ${t}x ${short}`, z.type === 'SUPPORT' ? '#38BDF8' : '#A78BFA', 2, 1);
       });
     }
-    if (showEngineSR && !geminiZones.length && !geminiSR.length) {
-      (analysis?.srZones || []).slice(0, 4).forEach(z => add(z.price, `SR ${z.tf} (engine) ${z.touches || 1}x`, '#71717A', 2, 1));
-      if (analysis?.orderBlocks?.[0]) { add(analysis.orderBlocks[0].high, 'OB confluence HIGH', '#A78BFA'); add(analysis.orderBlocks[0].low, 'OB confluence LOW', '#A78BFA'); }
-      if (analysis?.fvgs?.[0]) { add(analysis.fvgs[0].high, 'FVG T (engine)', '#71717A'); add(analysis.fvgs[0].low, 'FVG B (engine)', '#71717A'); }
+    if (showEngineSR) {
+      const engineLevels=[...(analysis?.srWeekly||[]),...(analysis?.srDaily||[]),...(analysis?.srZones||[])];
+      engineLevels.slice(0,4).forEach(z=>add(z.price,`ENGINE ${z.tf||''} ${z.type||'SR'} ${z.touches||1}x`,'#71717A',2,1));
+      const engineReactionZones=eng?.marketLocations?.reactionZones||eng?.reactionZones||[];
+      engineReactionZones.slice(0,3).forEach(z=>{add(z.high,`ENGINE ${z.direction||''} REACTION HIGH`,'#0D9488',2,1);add(z.low,`ENGINE ${z.direction||''} REACTION LOW`,'#0D9488',2,1);});
+      const ob=eng?.orderBlocks?.[0]||analysis?.orderBlocks?.[0];
+      if(ob){add(ob.high,'ENGINE OB CONFLUENCE HIGH','#A78BFA',2,1);add(ob.low,'ENGINE OB CONFLUENCE LOW','#A78BFA',2,1);}
+      const fvg=eng?.fvgs?.[0]||analysis?.fvgs?.[0]; if(fvg){add(fvg.high,'ENGINE FVG HIGH','#71717A',2,1);add(fvg.low,'ENGINE FVG LOW','#71717A',2,1);}
     }
-  }, [analysis?.entry, analysis?.entryZone, analysis?.sl, analysis?.tp1, analysis?.tp2, analysis?.invalidation, analysis?.reactionZones, analysis?.marketLocations, analysis?.geminiSR, analysis?.activeZone, analysis?.srZones, analysis?.orderBlocks, analysis?.fvgs, analysis?.status, analysis?.validatedStatus, effectiveStatus, labelTF, showGeminiZones, showGeminiSR, showEngineSR]);
+  }, [analysis?.systems, analysis?.engineSignal, analysis?.srWeekly, analysis?.srDaily, analysis?.entry, analysis?.entryZone, analysis?.sl, analysis?.tp1, analysis?.tp2, analysis?.invalidation, analysis?.reactionZones, analysis?.geminiSR, analysis?.activeZone, analysis?.srZones, analysis?.orderBlocks, analysis?.fvgs, analysis?.status, analysis?.validatedStatus, effectiveStatus, labelTF, showGeminiZones, showGeminiSR, showEngineSR]);
   useEffect(() => {
     if (!seriesRef.current || !formatted.length) return;
     const last = formatted[formatted.length - 1];
