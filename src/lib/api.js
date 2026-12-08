@@ -1,4 +1,4 @@
-// INTEGRATED api.js — HYBRID Option A: Scanner = /api/scanner (server.js), Detail = /api/analysis/:symbol
+// V7 independent dual-system API: scanner and detail responses contain separate ENGINE and GEMINI results.
 // Single source for all frontend <-> backend calls
 // BACKGROUND ALERTS: site bell gets TESTING + CONFIRMED + INVALIDATED + EXPIRED + TP2_HIT.
 // Telegram stays CONFIRMED-only in backend telegram.js — frontend does NOT filter TESTING here.
@@ -19,7 +19,7 @@ async function fetchWithTimeout(url, opts = {}, ms = 15000) {
 }
 export function clearScannerCache() { scannerCache = null; scannerCacheTime = 0; }
 
-// Scanner — hits server.js /api/scanner (hybrid). NOT /api/analysis.
+// Scanner — /api/scanner is mounted to the V7 independent dual-system analysis router.
 export async function fetchScanner(force = false) {
   if (force) {
     scannerCache = null; scannerCacheTime = 0;
@@ -39,33 +39,20 @@ export async function fetchScanner(force = false) {
   return scannerInflight;
 }
 
-// Backend /api/signals returns ONLY printed Gemini CONFIRMED signals.
-export async function fetchSignals() {
-  const r = await fetchWithTimeout(`${BASE}/signals`, {}, 30000);
-  if (!r.ok) throw new Error(`Signals ${r.status}`);
-  const j = await r.json();
-  return Array.isArray(j) ? j : (j?.data || []);
-}
-export async function fetchScannerLast() {
-  const r = await fetchWithTimeout(`${BASE}/scanner/last`, {}, 30000);
-  if (!r.ok) throw new Error(`ScannerLast ${r.status}`);
-  return r.json();
-}
-// Detail — hits analysis.js hybrid router /api/analysis/:symbol
 export async function fetchAnalysis(symbol, tf = '1H') {
   const safeTf = ['5m','15m','30m','1H','4H'].includes(tf) ? tf : '1H';
   const r = await fetchWithTimeout(`${BASE}/analysis/${symbol}?tf=${safeTf}`, {}, 90000);
   if (!r.ok) throw new Error(`Analysis ${r.status}`);
   return r.json();
 }
-export async function fetchSignal(symbol) {
-  const r = await fetchWithTimeout(`${BASE}/signal/${symbol}`, {}, 90000);
-  if (!r.ok) throw new Error(`Signal ${r.status}`);
-  return r.json();
-}
 export async function fetchCandles(symbol, tf = '1H') {
   const r = await fetchWithTimeout(`${BASE}/candles/${symbol}?tf=${tf}`, {}, 30000);
   if (!r.ok) throw new Error(`Candles ${r.status}`);
+  return r.json();
+}
+export async function fetchSystemEvaluations(limit = 500) {
+  const r = await fetchWithTimeout(`${BASE}/dual-system/evaluations?limit=${limit}`, {}, 30000);
+  if (!r.ok) throw new Error(`Evaluations ${r.status}`);
   return r.json();
 }
 export async function fetchHistory() {
@@ -190,7 +177,7 @@ function ensureLiveWS() {
         return;
       }
       // 'update' carries full decided object — Scanner must NOT take status/score/zone from it.
-      // Only extract price, or WS will overwrite location-first WAITING / TESTING state.
+      // Only extract price from update events; independent system records are updated through their own signal events.
       if (msg.type === 'update') {
         const symbol = msg.symbol;
         const price = Number(msg.price ?? msg.currentPrice);
