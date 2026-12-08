@@ -62,13 +62,13 @@ function mapRow(d) {
   const isGeminiPending = d.isGeminiPending === true;
   const isGeminiOff = isGeminiOffReason(d);
   // FIX v4.8-minimal: KEEP old score logic exactly — score is never null, rows can never disappear.
-  const engineScore20 = null;
+  const engineScore20 = d.engineScore20 ?? d.engineProposal?.score20 ?? null;
   const geminiScore = d.score20 ?? d.score?.total ?? null; const score = geminiScore ?? 0;
   // ADD ONLY — display-only, never used for score / grade / filter / alerts:
   // If new backend is running, it sends geminiScore20 / engineScore20. If old backend, fall back safely.
   // When Gemini pending + new backend: geminiDisplay = null -> shows — . When old backend: geminiDisplay = null too, shows —, but `score` above still shows Engine so row stays.
   const geminiDisplay = d.geminiScore20 ?? (isGeminiPending ? null : geminiScore);
-  const engineDisplay = null;
+  const engineDisplay = engineScore20;
   const biasRaw = d.bias || d.htfBias || mtf['4H']?.direction || mtf['4H']?.trend || mtf['1H']?.direction || mtf.trend || d.direction || eng.direction || 'Neutral';
   const side = signalSideFrom(d) || (eng.direction ? signalSideFrom({ direction: eng.direction }) : null);
   const direction = side === 'LONG' ? 'BUY' : side === 'SHORT' ? 'SELL' : d.direction;
@@ -202,7 +202,25 @@ export default function Scanner({ onSelect, selected }) {
         {tab === 'PREVIOUSLY_INVALIDATED' && 'SL hit / TP2 hit / Expired. History only.'}
       </div>
       {error && rows.length > 0 && (<div className="mx-5 mt-3 p-3 bg-rose-50 border border-rose-200 rounded-2xl text-[12px] text-rose-700 flex items-center justify-between"><span>{error}</span><button onClick={() => load(false)} className="font-bold underline whitespace-nowrap ml-2">Try again ↻</button></div>)}
-      <div className="overflow-x-auto">
+      <div className="scanner-mobile-list md:hidden px-3 py-3 space-y-3">
+        {filtered.map(m => (
+          <button type="button" key={m.symbol} onClick={() => onSelect(m)} className={`w-full text-left rounded-2xl border p-3.5 bg-white active:scale-[.99] transition ${selected?.symbol === m.symbol ? 'border-[#C9A227] bg-[#FEF9E7]/50' : 'border-[#EDE6D6]'}`}>
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-2 min-w-0"><span className="font-bold text-[14px] text-[#1A1815]">{m.symbol}</span><Badge tone={statusTone(m.status)}>{m.isPending ? `PENDING` : m.status}</Badge></div>
+              <span className="font-mono text-[13px] font-bold tabular">{fmt(m.symbol,m.price)}</span>
+            </div>
+            <div className="grid grid-cols-2 gap-2 mt-3 text-[11px]">
+              <div className="rounded-xl bg-[#FBF9F6] p-2"><span className="block text-zinc-400">4H Bias</span><b className="text-zinc-700">{m.bias4H}</b></div>
+              <div className="rounded-xl bg-[#FBF9F6] p-2"><span className="block text-zinc-400">1H Structure</span><b className="text-zinc-700">{m.structure1H}</b></div>
+              <div className="rounded-xl bg-[#FBF9F6] p-2"><span className="block text-zinc-400">Gemini score</span><b className="font-mono">{m.geminiDisplay == null ? '—' : `${m.geminiDisplay}/20`}</b></div>
+              <div className="rounded-xl bg-[#FBF9F6] p-2"><span className="block text-zinc-400">Engine score</span><b className="font-mono">{m.engineDisplay == null ? '—' : `${m.engineDisplay}/20`}</b></div>
+            </div>
+            <p className="mt-2 text-[11px] text-zinc-500 break-words">{m.zone || 'No active location'} · {m.alertType || 'NO ALERT'}</p>
+            <span className="mt-2 inline-flex text-[11px] font-bold text-[#A98A4A]">Open instrument analysis →</span>
+          </button>
+        ))}
+      </div>
+      <div className="hidden md:block overflow-x-auto overscroll-x-contain">
         <table className="w-full text-[12px] min-w-[1420px]">
           <thead><tr className="text-left text-zinc-400 border-b border-[#F3EEE2] bg-[#FBF9F6]">{tableHeaders.map(h => (<th key={h} className="px-5 py-3 font-bold uppercase tracking-wider text-[11px] whitespace-nowrap">{h}</th>))}</tr></thead>
           <tbody>
@@ -224,7 +242,7 @@ export default function Scanner({ onSelect, selected }) {
                 {/* With OLD backend: Gemini column shows — when pending (because old backend has no geminiScore20), Engine shows Engine score, main behaviour unchanged. */}
                 {/* With NEW backend: Gemini column shows true Gemini score, Engine shows true Engine score. */}
                 <td className="px-5 py-4 font-mono font-bold tabular whitespace-nowrap text-[#1A1815]" title={m.isGeminiPending ? 'Gemini unavailable' : `Gemini ${m.geminiDisplay ?? m.score}/20`}>{m.geminiDisplay == null ? '—' : `${m.geminiDisplay}/20`}{m.isGeminiPending ? ' — unavailable' : ''}</td>
-                <td className="px-5 py-4 font-mono font-bold tabular whitespace-nowrap text-zinc-400" title="Engine does not generate a separate V5 trade score">{m.engineDisplay == null ? '—' : `${m.engineDisplay}/20`}</td>
+                <td className="px-5 py-4 font-mono font-bold tabular whitespace-nowrap text-zinc-400" title="Independent SMC engine confluence score; Gemini remains the V5 decision-maker">{m.engineDisplay == null ? '—' : `${m.engineDisplay}/20`}</td>
               </tr>
             ))}
           </tbody>
