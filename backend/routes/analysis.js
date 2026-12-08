@@ -24,29 +24,6 @@ import { saveStaticSR, saveZoneSnapshot, saveScanner } from '../services/persist
 // TELEGRAM: confirmed system signals are tagged with their origin before publication.
 
 const router = Router();
-
-// Persist the same S/R snapshot used by the chart, regardless of whether the
-// response came from a fresh analysis or the in-memory analysis cache.
-async function persistAnalysisSR(symbol, staticSR, context = {}) {
-  if (!staticSR) return;
-  const snapshot = {
-    staticSR,
-    reactionZone: context.reactionZone || null,
-    regime: context.regime || null,
-    breakout: context.breakout || null,
-    capturedAt: new Date().toISOString(),
-  };
-  try {
-    await Promise.all([
-      saveStaticSR(symbol, staticSR),
-      saveZoneSnapshot(symbol, snapshot),
-    ]);
-    console.info(`[S/R persistence] Saved ${symbol} weekly=${staticSR.weekly?.length || 0} daily=${staticSR.daily?.length || 0} 1H=${staticSR.h1?.length || 0}`);
-  } catch (error) {
-    // Persistence failure must not disable the independent Engine or chart.
-    console.error(`[S/R persistence] ${symbol} save failed:`, error.message);
-  }
-}
 // INTEGRATED FIX: was missing USDJPY. Frontend Quick Pick + FALLBACK_SYMBOLS already had it, backend scanner didn't.
 const SYMBOLS = ['XAUUSD','XAGUSD','BTCUSD','ETHUSD','GBPUSD','EURUSD','AUDUSD','USDJPY'];
 const ALLOWED_ENTRY_TFS = ['30m', '1H', '4H'];
@@ -56,6 +33,27 @@ const SETUP_MAP = { '30m': '1H', '1H': '4H', '4H': '1D' };
 // This is what gemini.js draws on the chart image. Without this, prior was always null in gemini.js.
 const PRIOR_CONFIRMED = new Map();
 const priorKey = (symbol, tf) => `${symbol}:${tf}`;
+
+// Persist the exact Static S/R snapshot used by the analysis response. This is
+// deliberately independent of Gemini availability: Engine S/R must survive a
+// Gemini outage and a Render restart. Persistence errors are logged but must
+// never prevent chart analysis from being returned.
+async function persistAnalysisLocations(symbol, staticSR, source = 'analysis') {
+  if (!symbol || !staticSR) return false;
+  try {
+    const capturedAt = new Date().toISOString();
+    await Promise.all([
+      saveStaticSR(symbol, staticSR),
+      saveZoneSnapshot(symbol, { staticSR, capturedAt, source }),
+    ]);
+    console.info(`[S/R persistence] Saved ${String(symbol).toUpperCase()} WEEKLY, DAILY and 1H snapshots (${source})`);
+    return true;
+  } catch (error) {
+    console.error(`[S/R persistence] Failed ${String(symbol).toUpperCase()} (${source}): ${error.message}`);
+    return false;
+  }
+}
+
 // Independent engine paper-trade ledger/dedupe. Gemini is never consulted here.
 const ENGINE_SENT = new Map();
 const ENGINE_MIN_SCORE = Number(process.env.ENGINE_MIN_SCORE || 15);
@@ -184,12 +182,9 @@ router.get('/:symbol', async (req,res)=>{
   const cacheKey=`${symbol}:${entryTf}:setup-${setupTf}:v7-independent-dual`; 
   const cached=getCached(cacheKey);
   if(cached) {
-    // Cached chart data must also be recoverable from Supabase after a restart.
-    await persistAnalysisSR(symbol, cached.staticSR, {
-      reactionZone: cached.reactionZone,
-      regime: cached.regime,
-      breakout: cached.breakout,
-    });
+    // A cache hit is still a response serving these levels. Re-save the
+    // snapshot so cached chart requests cannot bypass Supabase persistence.
+    await persistAnalysisLocations(symbol, cached.staticSR, 'analysis-cache');
     return res.json({...cached,cached:true});
   }
   try{
@@ -212,10 +207,10 @@ router.get('/:symbol', async (req,res)=>{
     const atr=calcATR(candles,14);
     let ema={emaAligned:false}; try{ ema=getEMAAlignment(candles); }catch{}
     const session=getSession();
-    let staticSR=null; try{ staticSR=buildStaticSR({weekly:weeklyCandles,daily:dailyCandles,h1:h1Candles,currentPrice:livePrice}); }catch{}
-    // Save Engine S/R immediately after calculation. This runs even when Gemini
-    // is offline, disabled, rate-limited, or returns an unavailable response.
-    await persistAnalysisSR(symbol, staticSR);
+    let staticSR=null; try{ staticSR=buildStaticSR({weekly:weeklyCandles,daily:dailyCandles,h1:h1Candles,currentPrice:livePrice}); }catch(e){ console.warn(`[S/R calculation] ${symbol}: ${e.message}`); }
+    // Persist immediately after calculation, before any Gemini call or early
+    // response. Engine fallback levels therefore save even when Gemini is down.
+    await persistAnalysisLocations(symbol, staticSR, 'analysis-calculation');
     const isForex = !['BTCUSD','ETHUSD'].includes(symbol);
     let priceAction=null; try{ priceAction=analyzePriceAction(confirmationCandles,{isForex, timeframe:confirmationTf}); }catch{}
 
