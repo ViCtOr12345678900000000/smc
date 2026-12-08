@@ -116,6 +116,29 @@ export function strengthFromTouches(touches) {
   if (touches === 2) return 'MEDIUM';
   return 'WEAK';
 }
+const REACTION_TYPES = new Set(['BULLISH_REACTION','BEARISH_REACTION']);
+const SR_TYPES = new Set(['SUPPORT','RESISTANCE']);
+function validBounds(z) { const low=Number(z?.low), high=Number(z?.high); return Number.isFinite(low)&&Number.isFinite(high)&&high>low; }
+export function normalizeLocationTaxonomy(parsed) {
+  const reactionZones=[], geminiSR=[], orderBlocks=[...(Array.isArray(parsed.orderBlocks)?parsed.orderBlocks:[])], breakerBlocks=[...(Array.isArray(parsed.breakerBlocks)?parsed.breakerBlocks:[])], fairValueGaps=[...(Array.isArray(parsed.fairValueGaps)?parsed.fairValueGaps:[])];
+  for (const z of (Array.isArray(parsed.reactionZones)?parsed.reactionZones:[])) {
+    const type=String(z?.type||'').toUpperCase().replace(/\s+/g,'_');
+    if (!validBounds(z)) continue;
+    if (REACTION_TYPES.has(type)) reactionZones.push({...z,type});
+    else if (SR_TYPES.has(type) || type.includes('SUPPORT') || type.includes('RESISTANCE')) geminiSR.push({...z,type:type.includes('RESISTANCE')?'RESISTANCE':'SUPPORT',source:'RECLASSIFIED_FROM_INVALID_REACTION_ZONE'});
+    else if (type.includes('OB') || type==='DEMAND' || type==='SUPPLY') orderBlocks.push({...z,type:type.includes('BEAR')||type==='SUPPLY'?'BEARISH_OB':'BULLISH_OB'});
+    else if (type.includes('BREAKER')) breakerBlocks.push({...z,type:type.includes('BEAR')?'BEARISH_BREAKER':'BULLISH_BREAKER'});
+    else if (type.includes('FVG')) fairValueGaps.push({...z,type:type.includes('BEAR')?'BEARISH_FVG':'BULLISH_FVG'});
+  }
+  parsed.reactionZones=reactionZones;
+  parsed.geminiSR=[...(Array.isArray(parsed.geminiSR)?parsed.geminiSR:[]),...geminiSR].filter(z=>validBounds(z)||Number.isFinite(Number(z.price))).map(z=>({...z,type:String(z.type||'').toUpperCase().includes('RESISTANCE')?'RESISTANCE':'SUPPORT'}));
+  parsed.orderBlocks=orderBlocks.filter(validBounds); parsed.breakerBlocks=breakerBlocks.filter(validBounds); parsed.fairValueGaps=fairValueGaps.filter(validBounds);
+  const az=parsed.activeZone; const azType=String(az?.type||'').toUpperCase().replace(/\s+/g,'_');
+  if (az && !REACTION_TYPES.has(azType) && !SR_TYPES.has(azType)) parsed.activeZone=null;
+  else if (az && !validBounds(az)) parsed.activeZone=null;
+  return parsed;
+}
+
 export function enrichZonesWithStrength(zones, candles) {
   if (!zones?.length) return [];
   return zones.map(z => {
@@ -141,12 +164,13 @@ export function enrichZonesWithStrength(zones, candles) {
   });
 }
 function resolveActiveZone(parsed, enrichedZones) {
-  if (!parsed?.activeZone) return enrichedZones[0] || null;
+  if (!parsed?.activeZone) return null;
   const id = parsed.activeZone.id, name = parsed.activeZone.name;
+  const type = String(parsed.activeZone.type || '').toUpperCase().replace(/\s+/g, '_');
   const found = enrichedZones.find(z => (id && z.id === id) || (name && z.name === name));
   if (found) return found;
-  if (enrichedZones[0]) return { ...enrichedZones[0], id: id || enrichedZones[0].id, name: name || enrichedZones[0].name };
-  return { ...parsed.activeZone };
+  if (['SUPPORT','RESISTANCE'].includes(type)) return { ...parsed.activeZone, type };
+  return null;
 }
 
 export function enforceStructuralGate(parsed, opts = {}) {
@@ -175,7 +199,7 @@ export function enforceStructuralGate(parsed, opts = {}) {
       failures.push(`PA STRUCTURE CONFLICT: PA structure is ${pa.structure.type} ${pa.structure.direction} (${pa.structure.trend}) — fights SELL`);
     }
   }
-  const az = parsed.activeZone || (parsed.reactionZones || [])[0];
+  const az = parsed.activeZone || null;
   const azTouches = Number(az?.touches ?? az?.reactions ?? 0);
   const azStrength = String(az?.strength || '').toUpperCase();
   const azQuality = String(az?.quality || '').toUpperCase();
@@ -887,42 +911,27 @@ The confirmation engine determines WHEN a trade is justified.
 The risk engine determines WHETHER the trade is worth taking.
 `;
 
-function slimHints(e) {
-  const eng = e.engineContext || e;
+export function slimHints(e) {
+  const eng = e.engineContext || {};
   const pa = e.priceAction || {};
   return {
     symbol: e.symbol,
-    engineDirection: eng.direction,
-    engineTrend: eng.trend,
-    engineScore20: eng.score?.total,
-    engineGrade: eng.score?.grade,
-    engineEntry: eng.entry, engineSL: eng.sl, engineTP1: eng.tp1, engineTP2: eng.tp2, engineRR: eng.rr,
-    engineStructure: eng.structure,
-    engineLiquidity: eng.liquidity,
-    engineDisplacement: eng.displacement,
-    engineEntryModel: eng.entryModel,
-    secondaryOrderBlocks: (eng.orderBlocks || []).slice(0, 4).map(ob => ({ type: ob.type, direction: ob.direction, low: ob.low, high: ob.high, midpoint: ob.midpoint ?? ((ob.low + ob.high) / 2), tf: ob.tf || ob.timeframe, status: ob.status || ob.freshness, touches: ob.touches })),
-    engineReactionZone: e.reactionZone || null,
-    engineRegime: e.regime || null,
-    engineBreakout: e.breakout || null,
+    // Numerical quality assessment is shared; directional decision and proposed trade geometry are not.
+    engineScore20: Number(eng.score20 ?? eng.score?.total ?? 0),
+    engineGrade: eng.score?.grade || null,
+    engineScoreBreakdown: eng.scoreBreakdown || eng.score?.breakdown || {},
+    engineStructureEvidence: eng.structure || null,
+    engineLiquidityEvidence: eng.liquidity || null,
+    engineDisplacementEvidence: eng.displacement || null,
+    secondaryOrderBlocks: (eng.orderBlocks || []).slice(0, 4).map(ob => ({ type: ob.type, low: ob.low, high: ob.high, midpoint: ob.midpoint ?? ((ob.low + ob.high) / 2), tf: ob.tf || ob.timeframe, status: ob.status || ob.freshness, touches: ob.touches })),
     engineFVGs: (eng.fvgs || []).slice(0, 2),
     entryTf: e.entryTf || e.tf, setupTf: e.setupTf, setupLabel: e.setupLabel,
-    htfBias: e.htfBias, htfDirection: e.htfDirection,
     paStructure: pa.structure || e.paStructure || null,
     paDisplacement: pa.displacement || e.paDisplacement || null,
     paEngulfing: pa.engulfing || null,
     paRejection: pa.rejection || null,
     paSweep: pa.liquidity || e.paSweepReversal || null,
     paSweepReversal: pa.sweepReversal || null,
-    paVolume: pa.volume || null,
-    paSession: pa.session || null,
-    paATR: pa.atr ?? null,
-    paFVG: pa.fvg || e.fvg || null,
-    paOrderBlock: pa.orderBlock || e.orderBlockPA || null,
-    paGates: pa.gates || null,
-    paSlimHints: pa.slimHints || null,
-    priceAction: pa,
-    staticSR: e.staticSR ? { weekly: e.staticSR.slimHints?.weekly || e.staticSR.weekly, daily: e.staticSR.slimHints?.daily || e.staticSR.daily, immediateAbove: e.staticSR.slimHints?.immediateAbove || e.staticSR.immediate?.above, immediateBelow: e.staticSR.slimHints?.immediateBelow || e.staticSR.immediate?.below, invalidated: e.staticSR.slimHints?.invalidated || [], nearest: e.staticSR.nearest || null } : null,
   };
 }
 function compressCandles(candles, n = 120) {
@@ -1003,13 +1012,13 @@ export async function interpretWithGemini(engineResult, opts = {}) {
       } catch (e) { console.warn('Chart render failed, falling back to text candles:', e.message); }
     }
 
-    const prompt = `You are an INDEPENDENT SMC + PRICE ACTION TRADER with access to the raw multi-timeframe candles and chart image. The deterministic engine supplies non-directional structural context only. Independently scan the raw candles/chart, map bullish and bearish reaction zones plus support and resistance, then monitor price interaction. Your primary job is to decide whether a setup can be born when price reaches one of those locations and prints a rejection or accepted breakout/retest. Do not inherit any engine direction or entry proposal.
+    const prompt = `You are an INDEPENDENT SMC + PRICE ACTION TRADER with access to the raw multi-timeframe candles and chart image. The deterministic engine supplies a numerical confluence score and supporting evidence only; it does not supply a directional decision or proposed trade geometry. Independently scan the raw candles/chart, map bullish and bearish reaction zones plus support and resistance, then monitor price interaction. Your primary job is to decide whether a setup can be born when price reaches one of those locations and prints a rejection or accepted breakout/retest. Do not inherit any engine direction or entry proposal.
 Every Gemini-originated candidate must cite observable candle/zone/structure evidence from the supplied data, identify the exact setup area, and provide defensible entry, structural SL, TP1/TP2 and invalidation. Never fabricate prices, candles, zones, touch counts or indicators. If evidence is insufficient, return WAITING / NO_TRADE.
 The deterministic structural/risk validator remains the final authority: Gemini may DISCOVER and PROPOSE; only a candidate that passes the same objective validation gates may become CONFIRMED. Never bypass those gates. Only YOU can recommend a candidate; the engine cannot independently mark a trade CONFIRMED.
 USER SETTINGS: minRR = ${minRR} | minScore20 = ${minScore20} | Entry TF = ${entryTf}, Confirmation TF = ${confirmTf}, Setup TF = ${engineResult.setupTf}, SetupLabel = "${engineResult.setupLabel || ''}" | LIVE PRICE = ${opts.livePrice ?? engineResult.price} — ALL entry/SL/TP/zones MUST be within 2% of this (5% for BTC/ETH).
 TF RULE (HARD): Entry TF = ${entryTf}, Confirmation TF = ${confirmTf}. Confirmation must use completed candles on that TF. 5M is never a confirmation TF. 15M may confirm only a 30M entry; it must not confirm 1H or higher entries.
 ${prior ? `PRIOR_CONFIRMED (LOCKED): ${JSON.stringify({ symbol: prior.symbol, side: prior.side || prior.direction, direction: prior.direction, entry: prior.entry, sl: prior.sl, tp1: prior.tp1, tp2: prior.tp2, rr: prior.rr, score20: prior.score20, entryModel: prior.entryModel, activeZone: prior.activeZone, invalidation: prior.invalidation, confirmedAt: prior.confirmedAt })} — Current price is ${opts.livePrice ?? engineResult.price}. Judge THIS trade first: STILL VALID / INVALIDATED / EXPIRED.` : `PRIOR_CONFIRMED: none — fresh analysis.`}
-NON-DIRECTIONAL STRUCTURAL CONTEXT (OB/FVG/structure only; not a trade proposal): ${JSON.stringify(slimHints(engineResult))}
+ENGINE QUALITY CONTEXT (numerical confluence score + evidence only; engine direction and proposed entry/SL/TP are deliberately withheld): ${JSON.stringify(slimHints(engineResult))}
 MARKET LOCATIONS: ${JSON.stringify(engineResult.marketLocations || {})}
 CANDLES [time, open, high, low, close] — CLOSED CANDLES ONLY, last candle is last CLOSED, not forming:
 30m: ${JSON.stringify(compressCandles(candles['30m'] || candles[engineResult.entryTf] || [], 120))}
@@ -1038,18 +1047,21 @@ Return STRICT JSON ONLY:
   "geminiMTF": {"30m":{"direction":"...","trend":"...","structure":"...","note":"..."},"1H":{"direction":"...","trend":"...","structure":"...","note":"..."},"4H":{"direction":"...","trend":"...","structure":"...","note":"..."}},
   "geminiSMC": [{"title":"Market Structure","items":[{"label":"...","ok":true|false}]},{"title":"Liquidity","items":[{"label":"...","ok":true|false}]},{"title":"Institutional Zones","items":[{"label":"...","ok":true|false}]},{"title":"Support / Resistance","items":[{"label":"...","ok":true|false}]},{"title":"Confirmation","items":[{"label":"...","ok":true|false}]},{"title":"Price Action","items":[{"label":"...","ok":true|false}]}],
   "geminiSR": [{"price":number,"low":number,"high":number,"type":"SUPPORT | RESISTANCE","touches":number,"strength":"Very Strong | Strong | Medium | Weak","tf":"Weekly | Daily | 1H","status":"ACTIVE | INVALIDATED","source":"staticSR — LINES ONLY"}],
-  "reactionZones": [{"id":"HTF-DEMAND-1","name":"HTF DEMAND ZONE","type":"DEMAND | SUPPLY | BULLISH OB | BEARISH OB | BULLISH BREAKER | BEARISH BREAKER | BULLISH FVG | BEARISH FVG | MAJOR SUPPORT | MAJOR RESISTANCE","direction":"Bullish | Bearish | Neutral","low":number,"high":number,"midpoint":number,"timeframe":"1H | 4H | 1D | 1W","quality":"HIGH | MEDIUM | LOW","strength":"VERY STRONG | STRONG | MEDIUM | WEAK","touches":number,"reactions":number,"status":"APPROACHING | TESTING | REACTION DETECTED | CONFIRMED | BROKEN | INVALIDATED | EXPIRED","freshness":"Fresh | Tested 1x | Tested 2x | Tested 3x+ | Tested 5x+ FORTRESS | Mitigated","distanceToPrice":number,"whyItMatters":"1 sentence"}],
-  "activeZone": {"id":"...","name":"...","status":"APPROACHING | TESTING | REACTION DETECTED | BREAKOUT WAITING RETEST | CONFIRMED | BROKEN"} | null,
+  "reactionZones": [{"id":"HTF-DEMAND-1","name":"HTF DEMAND ZONE","type":"BULLISH_REACTION | BEARISH_REACTION","direction":"Bullish | Bearish | Neutral","low":number,"high":number,"midpoint":number,"timeframe":"1H | 4H | 1D | 1W","quality":"HIGH | MEDIUM | LOW","strength":"VERY STRONG | STRONG | MEDIUM | WEAK","touches":number,"reactions":number,"status":"APPROACHING | TESTING | REACTION DETECTED | CONFIRMED | BROKEN | INVALIDATED | EXPIRED","freshness":"Fresh | Tested 1x | Tested 2x | Tested 3x+ | Tested 5x+ FORTRESS | Mitigated","distanceToPrice":number,"whyItMatters":"1 sentence"}],
+  "orderBlocks": [{"id":"...","type":"BULLISH_OB | BEARISH_OB","low":number,"high":number,"timeframe":"...","status":"FRESH | MITIGATED | INVALIDATED"}],
+  "breakerBlocks": [{"id":"...","type":"BULLISH_BREAKER | BEARISH_BREAKER","low":number,"high":number,"timeframe":"..."}],
+  "fairValueGaps": [{"id":"...","type":"BULLISH_FVG | BEARISH_FVG","low":number,"high":number,"timeframe":"..."}],
+  "activeZone": {"id":"...","name":"...","type":"BULLISH_REACTION | BEARISH_REACTION | SUPPORT | RESISTANCE","low":number,"high":number,"status":"APPROACHING | TESTING | REACTION DETECTED | BREAKOUT WAITING RETEST | CONFIRMED | BROKEN"} | null,
   "reactionConfirmed": true|false, "reactionEvidence": "completed-candle rejection or breakout/retest evidence",
   "signalType": "Reversal | Continuation | Retest | null",
   "alertType": "ZONE APPROACHING | ZONE TESTED | BULLISH REJECTION | BEARISH REJECTION | BULLISH BREAKOUT | BEARISH BREAKDOWN | BUY SIGNAL | SELL SIGNAL | ZONE INVALIDATED | NO ALERT",
   "alertReason": "1 sentence"
 }
 Rules:
-- ZONES vs SR: reactionZones = BOXES (low-high, predictive, from vision). geminiSR = LINES (single price, historical, from staticSR only). Never copy one into the other.
+- STRICT TAXONOMY: reactionZones may contain ONLY BULLISH_REACTION or BEARISH_REACTION price-reaction-origin boxes. geminiSR contains ONLY SUPPORT or RESISTANCE levels/areas. orderBlocks, breakerBlocks and fairValueGaps are separate arrays. Never place OB/BB/FVG/SR inside reactionZones, even when price boundaries overlap. A location may overlap geometrically but must retain its own category and ID.
 - ZONE METADATA: Report observed touch count only; use 0 or null when unknown. Keep freshness separate from quality. Do not label a fresh zone weak solely because it has not been retested. Evaluate origin, displacement, timeframe, mitigation and observed reactions.
 - STATIC S/R: independently identify support and resistance from raw candles. Keep these as distinct horizontal/area levels, not automatically as reaction zones.
-- OB/BB: identify OBs and breaker blocks independently as secondary confluence. NEVER automatically convert every OB/BB into a reaction zone, and NEVER create a trade merely because price is inside an OB/BB.
+- OB/BB/FVG: identify independently in their own arrays as secondary confluence. NEVER convert OB/BB/FVG/SR into reactionZones. Never create a trade merely because price is inside an OB/BB/FVG.
 - SIGNAL ORIGIN: GEMINI_GENERATED = you independently found this setup and the engine did not propose the same directional setup; ENGINE_GENERATED = the engine found it and your analysis independently agrees; HYBRID_GENERATED = both analyses contribute material evidence. NONE = no candidate. Do not label a setup ENGINE_GENERATED merely because engine data was supplied. Report engineAgreement honestly. The origin label is metadata, not a quality score or permission to bypass validation.
 - INDEPENDENT DISCOVERY: You may propose a setup even when engineDirection is Neutral, opposite, or has no entry/zone. Use raw candle data and chart evidence. A Gemini-generated zone must have real observed boundaries and a clear source/timeframe; the structural validator still checks geometry, proximity, stop placement, RR and confirmation.
 - side MUST match direction: Bullish -> BUY, Bearish -> SELL, Neutral -> null.
@@ -1119,6 +1131,7 @@ Rules:
       usedModel = repairModel;
       try { parsed = safeParseGeminiJSON(rawText); } catch (e2) { throw new Error(`Gemini returned broken JSON [${usedModel}]: ${e2.message}`); }
     }
+    parsed = normalizeLocationTaxonomy(parsed);
     parsed.side = toSide(parsed.side || parsed.direction || parsed.finalDecision);
     if (parsed.side === 'BUY') parsed.direction = 'Bullish'; else if (parsed.side === 'SELL') parsed.direction = 'Bearish'; else if (!parsed.direction) parsed.direction = 'Neutral';
     const activeLocationStatus = String(parsed.activeZone?.status || '').toUpperCase();
@@ -1135,7 +1148,16 @@ Rules:
       parsed.missingConditions = [...(parsed.missingConditions || []), ...geometryErrors];
       if (parsed.validatedStatus === 'CONFIRMED') parsed.validatedStatus = 'TESTING';
     }
-    parsed.entryZone = normalizeEntryZone(parsed.entryZone, parsed.activeZone || (parsed.reactionZones || [])[0], parsed.entry);
+    parsed.entryZone = normalizeEntryZone(parsed.entryZone, parsed.activeZone, parsed.entry);
+    if (parsed.validatedStatus === 'CONFIRMED') {
+      const az = parsed.activeZone, ez = parsed.entryZone;
+      const overlaps = az && ez && Number(ez.low) <= Number(az.high) && Number(ez.high) >= Number(az.low);
+      if (!overlaps) {
+        parsed.validatedStatus = 'TESTING';
+        parsed.alertType = 'NO ALERT';
+        parsed.missingConditions = [...(parsed.missingConditions || []), 'Entry zone must overlap the explicitly classified active reaction zone or support/resistance location; OB/FVG/BB cannot silently replace it.'];
+      }
+    }
     if (parsed.validatedStatus === 'CONFIRMED' && !parsed.entryZone) {
       parsed.missingConditions = [...(parsed.missingConditions || []), 'No verifiable execution zone returned; provide a real zone boundary rather than a percentage band'];
       parsed.validatedStatus = 'TESTING';
