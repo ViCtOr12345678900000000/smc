@@ -180,7 +180,13 @@ router.get('/:symbol', async (req,res)=>{
     const atr=calcATR(candles,14);
     let ema={emaAligned:false}; try{ ema=getEMAAlignment(candles); }catch{}
     const session=getSession();
-    let staticSR=null; try{ staticSR=buildStaticSR({weekly:weeklyCandles,daily:dailyCandles,h1:h1Candles,currentPrice:livePrice}); }catch{}
+    let staticSR=null; try{ staticSR=buildStaticSR({weekly:weeklyCandles,daily:dailyCandles,h1:h1Candles,currentPrice:livePrice}); }catch(e){ console.warn(`[Static S/R] Build failed for ${symbol}:`, e.message); }
+    // Persist S/R on the individual analysis path as well as the scanner path.
+    // Keep the three timeframe records independent so one timeframe refresh cannot erase another.
+    if (staticSR) {
+      try { await saveStaticSR(symbol, staticSR); }
+      catch (e) { console.error(`[Static S/R persistence] ${symbol}:`, e.message); }
+    }
     const isForex = !['BTCUSD','ETHUSD'].includes(symbol);
     let priceAction=null; try{ priceAction=analyzePriceAction(confirmationCandles,{isForex, timeframe:confirmationTf}); }catch{}
 
@@ -204,7 +210,10 @@ router.get('/:symbol', async (req,res)=>{
       reactionZone=runReactionZoneEngine({price:livePrice,zones:[...(staticSR?.daily||[]),...(staticSR?.weekly||[]),...(staticSR?.h1||[])],atr});
       regime=runRegimeEngine({candles1H:h1Candles,candles4H:h4Candles,candles1D:dailyCandles});
       breakout=runBreakoutEngine({candles:h1Candles,srZonesHTF:[...(staticSR?.weekly||[]),...(staticSR?.daily||[])]});
-    }catch{}
+    }catch(e){ console.warn(`[Market zones] Analysis failed for ${symbol}:`, e.message); }
+    // Save the actual reaction/market-zone context, not only the Static S/R object.
+    try { await saveZoneSnapshot(symbol, { staticSR, reactionZone, priceAction, regime, breakout, capturedAt: new Date().toISOString() }); }
+    catch (e) { console.error(`[Zone persistence] ${symbol}:`, e.message); }
 
     let srPrevious=[];
     try{
