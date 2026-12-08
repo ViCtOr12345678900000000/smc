@@ -150,7 +150,8 @@ function geminiDownSignal(sym, currentPrice, dec, reason, eng = null, extras = {
     symbol: sym, side: null, direction: 'Neutral', bias: 'Neutral',
     confidence: 0, status: 'WAITING', validatedStatus: 'WAITING', lifecycle: 'LIVE',
     grade: 'C', score20: 0, score: { total: 0, grade: 'C', label: 'Waiting for location reaction' },
-    geminiScore20: null, engineScore20: null,
+    geminiScore20: null, engineScore20: Number(eng?.score?.total ?? eng?.score20 ?? 0),
+    engineScoreBreakdown: eng?.score?.breakdown || {},
     entry: null, sl: null, stopLoss: null, tp1: null, takeProfit: null, tp2: null, rr: 0,
     orderType: 'MARKET', reason, aiExplanation: reason, reasoningFor: null, reasoningAgainst: null,
     missingConditions: [reason], smcEvidence: [], priceActionEvidence: [], entryModel: null,
@@ -346,7 +347,11 @@ async function _generateSignal(symbol, tf = '1H', opts = {}) {
     score: { total: ai.score20 ?? 0, grade: finalGrade, label: ai.finalDecision || '' },
     // INTEGRATED PATCH — ADD ONLY: split scores, top-level, for Scanner + App.jsx
     // Gemini is the sole signal origin in V5; structural engine output is non-directional confluence only.
-    geminiScore20: ai.score20 ?? 0, engineScore20: null,
+    geminiScore20: ai.score20 ?? 0,
+    // V5 keeps Gemini as the sole trade decision-maker, but exposes the independently
+    // calculated SMC engine score to the scanner as a separate diagnostic metric.
+    engineScore20: Number(eng?.score?.total ?? eng?.score20 ?? 0),
+    engineScoreBreakdown: eng?.score?.breakdown || {},
     entry: ai.entry ?? null, sl: ai.sl ?? null, stopLoss: ai.sl ?? null, tp1: ai.tp1 ?? null, takeProfit: ai.tp1 ?? null, tp2: ai.tp2 ?? null, rr: ai.rr ?? 0,
     orderType: ai.orderType || getOrderType(side, ai.entry, currentPrice),
     reason: ai.aiExplanation || ai.reasoningFor || 'Gemini decided.', aiExplanation: ai.aiExplanation || '',
