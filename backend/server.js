@@ -21,6 +21,7 @@ import { startPriceWS, onPriceTick, getPriceFeedHealth } from './services/priceW
 import { getSettings } from './services/settings.js';
 import { renderChartImage } from './services/chartImage.js';
 import { getSystemEvaluations } from './services/evaluations.js';
+import { persistSet, loadServerAlertState, saveServerAlertState, isSupabaseConfigured } from './services/persist.js';
 
 const app = express();
 const ALLOWED_ORIGINS = [
@@ -49,13 +50,16 @@ function loadPersistedAlerts() {
 let _persistTimer = null;
 function persistAlerts() {
   if (_persistTimer) return;
-  _persistTimer = setTimeout(() => {
+  _persistTimer = setTimeout(async () => {
     _persistTimer = null;
+    const state = { history: alertHistory.slice(0, 100), lastStatus: Object.fromEntries(lastStatus) };
     try {
-      fs.writeFileSync(ALERT_FILE, JSON.stringify({ history: alertHistory.slice(0, 100), lastStatus: Object.fromEntries(lastStatus), savedAt: new Date().toISOString() }));
-    } catch (e) { console.log('Persist alerts failed:', e.message); }
+      if (isSupabaseConfigured) await saveServerAlertState(state);
+      else fs.writeFileSync(ALERT_FILE, JSON.stringify({ ...state, savedAt: new Date().toISOString() }));
+    } catch (e) { console.error('[Alerts] Supabase persistence failed:', e.message); }
   }, 1000);
 }
+
 
 const _persisted = loadPersistedAlerts();
 let alertHistory = _persisted.history || [];
@@ -287,7 +291,7 @@ app.get('/api/broker-price/:symbol', (req, res) => {
 app.get('/api/alerts/history', (req, res) => {
   const filter = req.query.symbol ? normalizeSymbol(req.query.symbol) : null;
   const list = filter ? alertHistory.filter(a => normalizeSymbol(a.symbol) === filter) : alertHistory;
-  res.json({ data: list.map(normalizeSide), count: list.length, source: 'memory+localStorage' });
+  res.json({ data: list.map(normalizeSide), count: list.length, source: isSupabaseConfigured ? 'supabase' : 'local-json' });
 });
 app.get('/api/test-setup', async (req, res) => {
   try {
@@ -355,4 +359,26 @@ onPriceTick(({ symbol, price, source }) => {
 
 
 const PORT = process.env.PORT || 3001;
-server.listen(PORT, () => { console.log(`✅ SMC Backend on http://localhost:${PORT} | V7 independent SMC Engine + Gemini | Manual Exness outcome tracking`); startPriceWS(); });
+async function bootstrapPersistentState() {
+  if (!isSupabaseConfigured) return;
+  try {
+    const cloud = await loadServerAlertState();
+    if (cloud && typeof cloud === 'object') {
+      alertHistory = Array.isArray(cloud.history) ? cloud.history : alertHistory;
+      lastStatus.clear();
+      for (const [key, value] of Object.entries(cloud.lastStatus || {})) lastStatus.set(key, value);
+      console.log(`[Persistence] Restored ${alertHistory.length} alerts and ${lastStatus.size} alert states from Supabase.`);
+      return;
+    }
+    // One-time migration of an existing local alert file, without deleting it.
+    if (_persisted.history?.length || Object.keys(_persisted.lastStatus || {}).length) {
+      await saveServerAlertState({ history: _persisted.history || [], lastStatus: _persisted.lastStatus || {} });
+      console.log('[Persistence] Migrated legacy alertHistory.json into Supabase.');
+    }
+  } catch (error) {
+    console.error('[Persistence] Could not restore alert state from Supabase:', error.message);
+  }
+}
+bootstrapPersistentState().finally(() => {
+  server.listen(PORT, () => { console.log(`✅ SMC Backend on http://localhost:${PORT} | V7 independent SMC Engine + Gemini | Manual Exness outcome tracking`); startPriceWS(); });
+});
