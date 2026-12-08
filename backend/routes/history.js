@@ -5,7 +5,9 @@ import { importLegacyHistory, migrateLocalHistoryFile } from '../services/histor
 const router = Router();
 
 function normalizeTrade(t) {
-  const score20 = t.score20 ?? (typeof t.score === 'number' ? Math.round((t.score / 16) * 20) : t.score?.total) ?? 0;
+  const candidates = [t.score20, t.score?.total, t.scoreTotal, t.validatedScore, typeof t.score === 'number' ? t.score : null].map(Number).filter(Number.isFinite);
+  const raw = candidates.find(v => v > 0) ?? candidates[0] ?? 0;
+  const score20 = Math.max(0, Math.min(20, Math.round(raw)));
   return { ...t, score20, score: { total: score20, grade: t.grade || t.score?.grade || 'C', label: t.finalDecision || t.score?.label || '' } };
 }
 function calcStats(trades) {
