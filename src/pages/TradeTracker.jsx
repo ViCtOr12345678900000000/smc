@@ -19,7 +19,7 @@ export default function TradeTracker() {
   const [showManual, setShowManual] = useState(false);
   const [formError, setFormError] = useState('');
   const [savingManual, setSavingManual] = useState(false);
-  const [manual, setManual] = useState({ symbol: 'BTCUSD', side: 'SELL', direction: 'SELL', entry: '56170', sl: '57150', tp1: '53500', tp2: '', status: 'CONFIRMED' });
+  const [manual, setManual] = useState({ symbol: 'BTCUSD', side: 'SELL', direction: 'SELL', entry: '56170', sl: '57150', tp1: '53500', tp2: '', status: 'CONFIRMED', signalOrigin: 'GEMINI' });
   const pasteRef = useRef(null);
   const loadHistory = async () => {
     let backendTrades = [];
@@ -28,7 +28,7 @@ export default function TradeTracker() {
     try { const parsed = JSON.parse(localStorage.getItem(LS_KEY) || '[]'); local = Array.isArray(parsed) ? parsed : []; } catch {}
     if (!Array.isArray(backendTrades)) backendTrades = [];
     const seen = new Set();
-    const merged = [...backendTrades, ...local].filter(t => { const k = `${t.symbol}-${t.entry}-${t.sl}`; if (seen.has(k)) return false; seen.add(k); return true; });
+    const merged = [...backendTrades, ...local].filter(t => { const k = `${String(t.signalOrigin || 'GEMINI').toUpperCase()}-${t.symbol}-${t.entry}-${t.sl}`; if (seen.has(k)) return false; seen.add(k); return true; });
     setHistory(merged);
   };
   useEffect(() => { loadHistory(); }, []);
@@ -46,7 +46,7 @@ export default function TradeTracker() {
       return;
     }
     const side = isLong ? 'BUY' : 'SELL';
-    const trade = { ...manual, side, direction: side, entry, sl, tp1, tp2, id: `${manual.symbol}-${entry}-${Date.now()}`, timestamp: new Date().toISOString(), source: 'manual-telegram-restore' };
+    const trade = { ...manual, side, direction: side, system:manual.signalOrigin, signalOrigin:manual.signalOrigin, entry, sl, tp1, tp2, id: `${manual.symbol}-${entry}-${Date.now()}`, timestamp: new Date().toISOString(), source: 'manual-telegram-restore' };
     setSavingManual(true);
     try {
       let local = [];
@@ -103,14 +103,15 @@ export default function TradeTracker() {
           <h1 className="font-bold tracking-tight text-[22px] text-[#1A1815]">📋 Trade Tracker</h1>
           <p className="text-[13px] text-zinc-500 mt-1">Click a trade → paste screenshot → ask Gemini if you should move to BE.</p>
         </div>
-        <button onClick={() => setShowManual(!showManual)} className="px-5 py-2.5 rounded-full bg-gradient-to-r from-[#C9A227] to-[#E7C95C] text-white text-[13px] font-bold shadow-[0_4px_16px_rgba(201,162,39,0.35)] hover:brightness-[1.03] transition">+ Add Telegram Trade Manually</button>
+        <button onClick={() => setShowManual(!showManual)} className="px-5 py-2.5 rounded-full bg-gradient-to-r from-[#C9A227] to-[#E7C95C] text-white text-[13px] font-bold shadow-[0_4px_16px_rgba(201,162,39,0.35)] hover:brightness-[1.03] transition">+ Restore a Signal</button>
       </div>
       {formError && <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-[12px] text-rose-700">{formError}</div>}
       {showManual && (
         <div className="bg-white border border-[#EDE6D6] rounded-[22px] p-5 space-y-3 shadow-[0_4px_20px_rgba(0,0,0,0.04)] overflow-hidden relative">
           <div className="absolute top-0 left-0 right-0 h-[3px] bg-gradient-to-r from-[#C9A227] via-sky-400 to-violet-400" />
-          <p className="text-[13.5px] font-bold text-[#1A1815]">Restore a trade Telegram sent but History lost (after redeploy)</p>
+          <p className="text-[13.5px] font-bold text-[#1A1815]">Restore a confirmed signal into its correct system ledger</p>
           <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+            <label className="text-[12px] text-zinc-500 font-medium">SYSTEM ORIGIN<select value={manual.signalOrigin} onChange={e=>setManual({...manual,signalOrigin:e.target.value})} className="w-full mt-1.5 bg-[#FBF9F6] border border-[#EDE6D6] rounded-xl px-3.5 py-2.5 text-[13px] text-black"><option value="ENGINE">SMC Engine</option><option value="GEMINI">Gemini</option></select></label>
             {['symbol', 'direction', 'entry', 'sl', 'tp1', 'tp2'].map(k => (
               <label key={k} className="text-[12px] text-zinc-500 font-medium">{k.toUpperCase()}
                 <input value={manual[k]} onChange={e => setManual({ ...manual, [k]: e.target.value, side: e.target.value })} className="w-full mt-1.5 bg-[#FBF9F6] border border-[#EDE6D6] rounded-xl px-3.5 py-2.5 text-[13px] text-black outline-none focus:border-[#C9A227] focus:bg-white transition" />
@@ -122,13 +123,13 @@ export default function TradeTracker() {
         </div>
       )}
       <div className="grid gap-2.5">
-        {history.length === 0 && <p className="text-zinc-500 text-[13px] bg-white border border-[#EDE6D6] rounded-[20px] p-5">No trades yet. Tap “+ Add Telegram Trade Manually” to restore the BTC one.</p>}
+        {history.length === 0 && <p className="text-zinc-500 text-[13px] bg-white border border-[#EDE6D6] rounded-[20px] p-5">No trades yet. Tap “+ Restore a Signal” to restore the BTC one.</p>}
         {history.map((t, i) => {
           const key = t.id || `${t.symbol}-${t.entry}-${i}`;
           const active = selected && (selected.id === t.id || (selected.symbol === t.symbol && String(selected.entry) === String(t.entry)));
           return (
             <button key={key} onClick={() => { setSelected(t); setReview(null); setImage(null); }} className={`text-left p-4 rounded-[18px] border flex flex-wrap gap-3 items-center transition ${active ? 'border-[#C9A227] bg-white shadow-[0_4px_20px_rgba(201,162,39,0.15)] ring-1 ring-[#C9A227]/20' : 'border-[#EDE6D6] bg-white hover:border-[#C9A227]/30 hover:shadow-sm'}`}>
-              <span className="font-bold text-[#1A1815]">{t.symbol}</span>
+              <span className="font-bold text-[#1A1815]">{t.symbol}</span><span className={`text-[10px] px-2 py-1 rounded-full font-bold ${String(t.signalOrigin||'GEMINI').toUpperCase()==='ENGINE'?'bg-violet-50 text-violet-700':'bg-amber-50 text-amber-800'}`}>{String(t.signalOrigin||'GEMINI').toUpperCase()==='ENGINE'?'SMC ENGINE':'GEMINI'}</span>
               <span className={`text-[12px] px-2.5 py-1 rounded-full font-bold border ${signalSide(t) === 'SHORT' ? 'bg-rose-50 text-rose-700 border-rose-200' : 'bg-emerald-50 text-emerald-700 border-emerald-200'}`}>{signalSide(t)}</span>
               <span className="text-[12px] text-zinc-500">Entry <span className="text-black font-semibold">{t.entry}</span></span>
               <span className="text-[12px] text-zinc-500">SL <span className="text-black font-semibold">{t.sl}</span></span>

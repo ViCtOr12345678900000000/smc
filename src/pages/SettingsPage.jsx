@@ -175,8 +175,8 @@ export default function SettingsPage() {
           {s.rulesFrozen && <p className="text-[11.5px] text-zinc-500">Frozen = Min Score {s.minScore} • Min RR {s.minRR} • Max 2/day • Sweep + Displacement + HTF + Fresh Zone required. To change anything, unfreeze first (voids test).</p>}
         </div>
       </Field>
-      <Field label="Gemini AI" help="Gemini 3.5 Flash Lite interprets engine output." accent="bg-gradient-to-r from-violet-400 to-violet-300">
-        <div className="flex items-center justify-between"><span className="text-[13px] font-medium">Gemini Decider <span className="ml-1 px-2 py-0.5 rounded-full bg-violet-100 text-violet-700 text-[10px] font-bold">VISION</span></span><Toggle checked={s.geminiEnabled} onChange={v => update({ geminiEnabled: v })} /></div>
+      <Field label="Gemini AI" help="Gemini independently analyzes the same raw market candles. Disabling Gemini does not stop the SMC Engine." accent="bg-gradient-to-r from-violet-400 to-violet-300">
+        <div className="flex items-center justify-between"><span className="text-[13px] font-medium">Gemini Independent Trader <span className="ml-1 px-2 py-0.5 rounded-full bg-violet-100 text-violet-700 text-[10px] font-bold">INDEPENDENT</span></span><Toggle checked={s.geminiEnabled} onChange={v => update({ geminiEnabled: v })} /></div>
       </Field>
       <Field label="Alerts — You Control Them" help="Master switch first. Telegram is ALWAYS ON. Then pick which statuses ping you." accent="bg-gradient-to-r from-[#C9A227] to-sky-400">
         <div className="space-y-1 text-[13px]">
