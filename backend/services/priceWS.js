@@ -26,6 +26,7 @@ let lastOandaOkAt = 0;
 let lastOandaError = '';
 let oandaFailCount = 0;
 const listeners = new Set();
+const latestPrices = new Map();
 
 export function normalizeSymbol(s) {
   const v = String(s || '').toUpperCase().replace(/[^A-Z]/g, '');
@@ -34,9 +35,11 @@ export function normalizeSymbol(s) {
   return v || String(s || '').toUpperCase();
 }
 export function onPriceTick(cb) { listeners.add(cb); return () => listeners.delete(cb); }
+export function getLatestPrice(symbol) { const row = latestPrices.get(normalizeSymbol(symbol)); return row || null; }
 function emit(symbol, price, source = '') {
   symbol = normalizeSymbol(symbol);
   if (!symbol || price == null || !Number.isFinite(Number(price))) return;
+  latestPrices.set(symbol, { price: Number(price), time: Date.now(), source });
   for (const cb of listeners) { try { cb({ symbol, price: Number(price), time: Date.now(), source }); } catch {} }
 }
 

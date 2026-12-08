@@ -79,7 +79,7 @@ export function hardMaxEntryDistFor(symbol) {
 export function pickReason(obj) {
   return obj?.aiExplanation || obj?.alertReason || obj?.reasoningFor || obj?.reason || '—';
 }
-// UPGRADED: was 15+ -> A+, 12+ -> A. Now matches signalEngine / gemini / settings: 18+=A+, 15+=A, 12+=B, 8+=C? No — 12+=B, else C.
+// UPGRADED: was 15+ -> A+, 12+ -> A. Now matches SMC Engine / Gemini / settings: 18+=A+, 15+=A, 12+=B, 8+=C? No — 12+=B, else C.
 export function gradeFromScore20(score20) {
   const s = Number(score20 ?? 0);
   if (s >= 18) return 'A+';
@@ -236,7 +236,7 @@ export function buildTelegramMessage(signal, kind = 'signal') {
     }
   }
   const prob = signal.probability ?? calcProbability({ ...signal, symbol: normalizeSymbol(signal.symbol) });
-  if (prob < 50) return null;
+  // Confirmed setups are always delivered; low scores are labelled for manual selection.
   return formatSignalAlert(signal, signal.symbol);
 }
 
@@ -307,7 +307,6 @@ export function formatSignalAlert(signal, symbol) {
   const validated = signal.validatedStatus || signal.status;
   if (validated !== 'CONFIRMED') return null;
   if (signal.structuralFailures?.length) return null;
-  if ((signal.probability ?? calcProbability({ ...signal, symbol: sym })) < 50) return null;
   if (signal.entry == null || signal.sl == null || signal.tp1 == null) return null;
   if (isContradictoryConfirmed(signal)) return null;
   const liveForOrder = signal.livePrice ?? signal.currentPrice ?? signal.price;
@@ -333,7 +332,7 @@ export function formatSignalAlert(signal, symbol) {
     const reward = Math.abs(Number(tp1) - Number(entry));
     if (risk > 0) rr = reward / risk;
   }
-  // UPGRADED: was getSettings()?.minRR — sync call on async fn, always fell back to 2.0. Now just use 2.0 directly (settings minRR is enforced in signalEngine/gemini, not here).
+  // UPGRADED: was getSettings()?.minRR — sync call on async fn, always fell back to 2.0. Now just use 2.0 directly (settings minRR is enforced in SMC Engine/Gemini, not here).
   if (!Number.isFinite(rr)) rr = 2.0;
   const { lines, prob } = sharedLines({ ...signal, symbol: sym, side, rr, orderType });
   const grade = gradeFromScore20(signal.score20 ?? signal.score?.total);
@@ -345,8 +344,11 @@ export function formatSignalAlert(signal, symbol) {
     : orderType.includes('LIMIT')
     ? `Place ${orderType} at Entry — wait for pullback to entry, do NOT enter early`
     : `Price at entry — enter now`;
-  let out = `<b>${emoji} ${sym} — ${dirLabel} SIGNAL • ${escapeHtml(alertType)} — ${prob}% Probability${isReconfirm}</b>\n\n` +
-    `<b>Status:</b> ✅ CONFIRMED — ENTER NOW • Grade ${grade}\n` +
+  const originLabel = signal.signalOrigin === 'ENGINE' ? 'ENGINE SIGNAL' : signal.signalOrigin === 'GEMINI' ? 'GEMINI SIGNAL' : 'GEMINI SIGNAL';
+  const score20 = Number(signal.score20 ?? signal.score?.total ?? 0);
+  const scoreWarning = score20 < 15 ? `\n<b>⚠️ QUALITY WARNING: ${score20}/20 — BELOW 15/20. Review carefully; manual selection recommended.</b>` : '';
+  let out = `<b>${emoji} ${sym} — ${originLabel} • ${dirLabel} • ${escapeHtml(alertType)} — ${prob}% Probability${isReconfirm}</b>\n\n` +
+    `<b>Status:</b> ✅ CONFIRMED — REVIEW SETUP • Grade ${grade}${scoreWarning}\n` +
     `<b>Bias:</b> ${biasEmoji} ${escapeHtml(signal.bias || side)}\n` +
     lines.join('\n') + `\n` +
     `<b>Reason:</b> ${reasonText}\n` +
@@ -378,7 +380,7 @@ export async function sendTradeAlert(signal) {
   const status = String(signal.validatedStatus || signal.status || '').toUpperCase();
   if (isPendingStatus(signal)) return false;
   if (status === 'CONFIRMED') {
-    const key = `CONFIRMED:${sym}:${signal.entry}`;
+    const key = `CONFIRMED:${signal.signalOrigin || 'GEMINI'}:${sym}:${signal.entry}`;
     if (_sentTrade.has(key)) return false;
     const msg = buildTelegramMessage(signal, 'signal');
     if (!msg) return false;
