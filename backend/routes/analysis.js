@@ -19,7 +19,7 @@ import { buildStaticSR } from '../engine/srLevels.js';
 import { sendTradeAlert } from '../services/telegram.js';
 import { getLatestPrice } from '../services/priceWS.js';
 import { recordSystemEvaluation } from '../services/evaluations.js';
-import { saveStaticSR, saveZoneSnapshot, saveScanner } from '../services/persist.js';
+import { saveStaticSR, saveZoneSnapshot, saveScanner, loadStaticSR, loadZoneSnapshot, loadScanner } from '../services/persist.js';
 // V7: SMC ENGINE and GEMINI are independent traders. Each owns its own signal, lifecycle and ledger.
 // TELEGRAM: confirmed system signals are tagged with their origin before publication.
 
@@ -38,15 +38,48 @@ const priorKey = (symbol, tf) => `${symbol}:${tf}`;
 // deliberately independent of Gemini availability: Engine S/R must survive a
 // Gemini outage and a Render restart. Persistence errors are logged but must
 // never prevent chart analysis from being returned.
+function hasSRLevels(sr) {
+  return !!sr && ['weekly', 'daily', 'h1'].some(k => Array.isArray(sr[k]) && sr[k].length > 0);
+}
+
+function mergeSRWithSaved(current, saved) {
+  const next = { ...(current || {}) };
+  for (const key of ['weekly', 'daily', 'h1']) {
+    if (!Array.isArray(next[key]) || next[key].length === 0) {
+      const fallback = saved?.[key] ?? saved?.[key.toUpperCase()];
+      if (Array.isArray(fallback) && fallback.length) next[key] = fallback;
+    }
+  }
+  return hasSRLevels(next) ? next : null;
+}
+
+async function restoreAnalysisLocations(symbol, calculatedSR) {
+  const complete = ['weekly', 'daily', 'h1'].every(k => Array.isArray(calculatedSR?.[k]) && calculatedSR[k].length > 0);
+  if (complete) return calculatedSR;
+  try {
+    const [zoneRecord, latestSR] = await Promise.all([
+      loadZoneSnapshot(symbol),
+      loadStaticSR(symbol, 'LATEST'),
+    ]);
+    const savedSR = zoneRecord?.snapshot?.staticSR || latestSR?.snapshot || null;
+    const restored = mergeSRWithSaved(calculatedSR, savedSR);
+    if (restored) console.info(`[S/R persistence] Restored saved ${String(symbol).toUpperCase()} S/R snapshot`);
+    return restored;
+  } catch (error) {
+    console.error(`[S/R persistence] Restore failed ${String(symbol).toUpperCase()}: ${error.message}`);
+    return hasSRLevels(calculatedSR) ? calculatedSR : null;
+  }
+}
+
 async function persistAnalysisLocations(symbol, staticSR, source = 'analysis') {
-  if (!symbol || !staticSR) return false;
+  if (!symbol || !hasSRLevels(staticSR)) return false;
   try {
     const capturedAt = new Date().toISOString();
     await Promise.all([
       saveStaticSR(symbol, staticSR),
       saveZoneSnapshot(symbol, { staticSR, capturedAt, source }),
     ]);
-    console.info(`[S/R persistence] Saved ${String(symbol).toUpperCase()} WEEKLY, DAILY and 1H snapshots (${source})`);
+    console.info(`[S/R persistence] Saved ${String(symbol).toUpperCase()} S/R snapshot (${source})`);
     return true;
   } catch (error) {
     console.error(`[S/R persistence] Failed ${String(symbol).toUpperCase()} (${source}): ${error.message}`);
@@ -208,8 +241,10 @@ router.get('/:symbol', async (req,res)=>{
     let ema={emaAligned:false}; try{ ema=getEMAAlignment(candles); }catch{}
     const session=getSession();
     let staticSR=null; try{ staticSR=buildStaticSR({weekly:weeklyCandles,daily:dailyCandles,h1:h1Candles,currentPrice:livePrice}); }catch(e){ console.warn(`[S/R calculation] ${symbol}: ${e.message}`); }
-    // Persist immediately after calculation, before any Gemini call or early
-    // response. Engine fallback levels therefore save even when Gemini is down.
+    // If fresh candles are unavailable/incomplete, recover the last valid S/R
+    // snapshot instead of returning empty levels or overwriting good data.
+    staticSR = await restoreAnalysisLocations(symbol, staticSR);
+    // Persist valid fresh/merged levels before Gemini is called.
     await persistAnalysisLocations(symbol, staticSR, 'analysis-calculation');
     const isForex = !['BTCUSD','ETHUSD'].includes(symbol);
     let priceAction=null; try{ priceAction=analyzePriceAction(confirmationCandles,{isForex, timeframe:confirmationTf}); }catch{}
@@ -388,6 +423,7 @@ router.get('/:symbol', async (req,res)=>{
 let scannerCache = null;
 let scannerCacheAt = 0;
 let scannerInFlight = null;
+let scannerCacheHydrated = false;
 const SCANNER_CACHE_TTL = 300000;
 
 async function buildIndependentScannerResults() {
@@ -395,13 +431,15 @@ async function buildIndependentScannerResults() {
   const list=[];
   for (const s of symbols) {
     try{
-      const [candles,h1,h4,d1,w1,m30]=await Promise.all([getCandles(s,'1H',120),getCandles(s,'1H',120),getCandles(s,'4H',120),getCandles(s,'1D',80),getCandles(s,'1W',60),getCandles(s,'30m',160)]);
+      const [h1,h4,d1,w1,m30]=await Promise.all([getCandles(s,'1H',120),getCandles(s,'4H',120),getCandles(s,'1D',80),getCandles(s,'1W',60),getCandles(s,'30m',160)]);
+      const candles = h1;
       const candlePrice=Number(h1[h1.length-1]?.close);
       const wsPrice=getLatestPrice(s);
       const livePrice=Number.isFinite(wsPrice?.price) && Date.now()-wsPrice.time < 120000 ? wsPrice.price : (Number.isFinite(candlePrice) && candlePrice > 0 ? candlePrice : null);
       const atr=calcATR(h1,14);
       let staticSR=null; try{ staticSR=buildStaticSR({weekly:w1,daily:d1,h1:h1,currentPrice:livePrice}); }catch{}
-      if (staticSR) { await saveStaticSR(s, staticSR); await saveZoneSnapshot(s, { staticSR, capturedAt: new Date().toISOString() }); }
+      staticSR = await restoreAnalysisLocations(s, staticSR);
+      if (hasSRLevels(staticSR)) await persistAnalysisLocations(s, staticSR, 'scanner');
       const isForexList = !['BTCUSD','ETHUSD'].includes(s);
       let priceAction=null; try{ priceAction=analyzePriceAction(m30,{isForex: isForexList, timeframe:'30m'}); }catch{}
       let eng=null, engReaction=null, regime=null, breakout=null;
@@ -412,16 +450,17 @@ async function buildIndependentScannerResults() {
         breakout=runBreakoutEngine({candles:h1,srZonesHTF:[...(staticSR?.weekly||[]),...(staticSR?.daily||[]),...(staticSR?.h1||[])]});
       }catch{}
       const engScore20 = Number(eng?.score?.total ?? 0);
+      let engHtf = null;
+      try { engHtf = runSMCEngine(h4, s, 'Neutral', '4H'); } catch {}
       // Scanner independently evaluates and publishes the engine's own trade candidate.
       try {
-        const engHtf = runSMCEngine(h4, s, 'Neutral', '4H');
         const engSignal = engineCandidate(eng, s, '1H', livePrice, null, staticSR, engHtf?.direction || 'Neutral');
         if (engSignal) await publishEngineSignal(engSignal);
       } catch (e) { console.warn('[ENGINE SCANNER]', e.message); }
-      const scannerEngineSignal=engineCandidate(eng,s,'1H',livePrice,null,staticSR,runSMCEngine(h4,s,'Neutral','4H')?.direction||'Neutral')||{system:'ENGINE',signalOrigin:'ENGINE',symbol:s,status:'WAITING',validatedStatus:'WAITING',direction:eng?.direction||'Neutral',score20:engScore20,entry:null,sl:null,tp1:null,tp2:null,rr:null,reason:'No candidate passed the engine rules.'};
+      const scannerEngineSignal=engineCandidate(eng,s,'1H',livePrice,null,staticSR,engHtf?.direction||'Neutral')||{system:'ENGINE',signalOrigin:'ENGINE',symbol:s,status:'WAITING',validatedStatus:'WAITING',direction:eng?.direction||'Neutral',score20:engScore20,entry:null,sl:null,tp1:null,tp2:null,rr:null,reason:'No candidate passed the engine rules.'};
       await recordSystemEvaluation('ENGINE', { ...scannerEngineSignal, symbol:s, tf:'1H', livePrice });
       if(!settings.geminiEnabled){
-        const engHtfOff=runSMCEngine(h4,s,'Neutral','4H'); const independentEngine=engineCandidate(eng,s,'1H',livePrice,null,staticSR,engHtfOff?.direction||'Neutral')||{system:'ENGINE',signalOrigin:'ENGINE',symbol:s,status:'WAITING',validatedStatus:'WAITING',direction:eng?.direction||'Neutral',score20:engScore20,entry:null,sl:null,tp1:null,tp2:null,rr:null}; list.push({symbol:s,price:livePrice,status:'WAITING',validatedStatus:'WAITING',lifecycle:'LIVE',systems:{engine:independentEngine,gemini:{system:'GEMINI',signalOrigin:'GEMINI',status:'OFF',validatedStatus:'OFF',score20:null}},systemResults:{ENGINE:independentEngine,GEMINI:{system:'GEMINI',signalOrigin:'GEMINI',status:'OFF',validatedStatus:'OFF',score20:null}},engineSignal:independentEngine,staticSR,priceAction,regime,breakout,source:'v7-independent-dual'});
+        const independentEngine=engineCandidate(eng,s,'1H',livePrice,null,staticSR,engHtf?.direction||'Neutral')||{system:'ENGINE',signalOrigin:'ENGINE',symbol:s,status:'WAITING',validatedStatus:'WAITING',direction:eng?.direction||'Neutral',score20:engScore20,entry:null,sl:null,tp1:null,tp2:null,rr:null}; list.push({symbol:s,price:livePrice,status:'WAITING',validatedStatus:'WAITING',lifecycle:'LIVE',systems:{engine:independentEngine,gemini:{system:'GEMINI',signalOrigin:'GEMINI',status:'OFF',validatedStatus:'OFF',score20:null}},systemResults:{ENGINE:independentEngine,GEMINI:{system:'GEMINI',signalOrigin:'GEMINI',status:'OFF',validatedStatus:'OFF',score20:null}},engineSignal:independentEngine,staticSR,priceAction,regime,breakout,source:'v7-independent-dual'});
       } else {
         const dataFeed={
           symbol:s,price:livePrice,livePrice,tf:'1H',entryTf:'1H',setupTf:'4H',candles:h1,staticSR,priceAction,
@@ -482,7 +521,6 @@ async function buildIndependentScannerResults() {
     }catch(e){
       list.push({symbol:s,price:null,status:'WAITING',validatedStatus:'WAITING',lifecycle:'LIVE',systems:{engine:{system:'ENGINE',signalOrigin:'ENGINE',status:'UNAVAILABLE'},gemini:{system:'GEMINI',signalOrigin:'GEMINI',status:'UNAVAILABLE',validatedStatus:'UNAVAILABLE',score20:null,reason:e.message}},source:'v7-independent-dual',geminiError:e.message});
     }
-    await new Promise(r=>setTimeout(r,8000));
   }
   list.sort((a,b)=>{ const rank={CONFIRMED:0,TESTING:1,WAITING:2,INVALIDATED:3,NO_TRADE:4}; if(rank[a.status]!==rank[b.status]) return rank[a.status]-rank[b.status]; if((b.score20??0)!==(a.score20??0)) return (b.score20??0)-(a.score20??0); return (b.rr||0)-(a.rr||0); });
   return list.slice(0,20);
@@ -490,6 +528,17 @@ async function buildIndependentScannerResults() {
 
 router.get('/', async (req,res)=>{
   const force = req.query.force === 'true';
+  if (!scannerCacheHydrated) {
+    scannerCacheHydrated = true;
+    try {
+      const saved = await loadScanner();
+      if (saved?.data?.length) {
+        scannerCache = saved.data;
+        scannerCacheAt = Number(saved.timestamp) || Date.now();
+        console.info(`[Scanner cache] Restored ${scannerCache.length} symbols from Supabase`);
+      }
+    } catch (error) { console.warn('[Scanner cache] Restore failed:', error.message); }
+  }
   if (!force && scannerCache && Date.now()-scannerCacheAt < SCANNER_CACHE_TTL) return res.json(scannerCache);
   if (scannerInFlight) { try { return res.json(await scannerInFlight); } catch {} }
   const job = buildIndependentScannerResults();
