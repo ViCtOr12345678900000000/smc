@@ -55,8 +55,8 @@ function analyze(list, keyFn) {
   })).sort((a, b) => b.totalR - a.totalR);
 }
 
-router.get('/', (req, res) => {
-  const list = getHistory();
+router.get('/', async (req, res) => {
+  const list = await getHistory();
   const closed = list.filter(t => t.result !== 'OPEN');
   // Out-of-sample: First 50% = In-sample (tuning), Last 50% = Out-of-sample (validation)
   // If OOS is also profitable, system is real, not curve-fitted
