@@ -264,6 +264,27 @@ app.get('/', (req, res) => res.json({ status: 'ok', service: 'smc-backend', time
 app.get('/health', (req, res) => res.json({ status: 'ok', model: 'v7-independent-dual-system', time: new Date().toISOString(), priceFeed: getPriceFeedHealth() }));
 app.get('/api/health', (req, res) => res.json({ status: 'ok', model: 'v7-independent-dual-system', time: new Date().toISOString(), priceFeed: getPriceFeedHealth() }));
 
+// Chart candle endpoint: serve the exact requested timeframe (30m / 1H / 4H).
+// The previous frontend called this path, but no route was registered, so ChartPanel
+// silently fell back to analysis.candles (normally 30m) for every selection.
+app.get('/api/candles/:symbol', async (req, res) => {
+  const symbol = normalizeSymbol(req.params.symbol);
+  const requestedTf = String(req.query.tf || '30m').trim().toLowerCase();
+  const tfMap = { '30m': '30m', '1h': '1h', '4h': '4h' };
+  const tf = tfMap[requestedTf];
+  if (!symbol || !tf) return res.status(400).json({ error: 'Unsupported symbol or timeframe', allowedTimeframes: ['30m', '1H', '4H'] });
+  const rawLimit = Number(req.query.limit ?? req.query.count ?? 1000);
+  const limit = Number.isFinite(rawLimit) ? Math.max(50, Math.min(Math.floor(rawLimit), 1000)) : 1000;
+  try {
+    const candles = await getCandles(symbol, tf, limit);
+    res.set('Cache-Control', 'no-store');
+    res.json(Array.isArray(candles) ? candles : []);
+  } catch (error) {
+    console.error(`[Candles] ${symbol} ${tf}:`, error.message);
+    res.status(502).json({ error: 'Unable to load candles for requested timeframe', symbol, timeframe: tf });
+  }
+});
+
 app.use('/api/optimization', optimizationRouter);
 app.use('/api/analysis', analysisRouter);
 // V7 scanner uses the same independent dual-system pipeline as single-symbol analysis.
