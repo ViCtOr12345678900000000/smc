@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { getHistory, addTrade, updateTradeResult, getStats, deleteTrade, deleteDuplicates, getTradesToday } from '../services/history.js';
+import { getHistory, addTrade, updateTradeResult, addPartialResult, moveTradeStopToBE, getStats, deleteTrade, deleteDuplicates, getTradesToday } from '../services/history.js';
 import { normalizeSymbol } from '../services/alerts.js';
 const router = Router();
 
@@ -8,13 +8,23 @@ function normalizeTrade(t) {
   return { ...t, score20, score: { total: score20, grade: t.grade || t.score?.grade || 'C', label: t.finalDecision || t.score?.label || '' } };
 }
 function calcStats(trades) {
-  const closed = trades.filter(t => ['WIN', 'LOSS', 'BE', 'CANCELLED'].includes(t.result));
+  const closed = trades.filter(t => ['WIN', 'LOSS', 'BE'].includes(t.result));
   const open = trades.filter(t => !t.result || t.result === 'OPEN');
   const wins = closed.filter(t => t.result === 'WIN').length;
   const losses = closed.filter(t => t.result === 'LOSS').length;
   const totalRClosed = closed.reduce((a, t) => a + (Number(t.pnlR) || 0), 0);
   const openPotentialR = open.reduce((a, t) => a + (Number(t.rr) || 0), 0);
+  const bySystem = Object.fromEntries(['ENGINE','GEMINI'].map(system => {
+    const rows = trades.filter(t => String(t.signalOrigin || (t.source === 'ENGINE_INDEPENDENT' ? 'ENGINE' : 'GEMINI')).toUpperCase() === system);
+    const done = rows.filter(t => ['WIN','LOSS','BE'].includes(String(t.result || '').toUpperCase()));
+    const winsForSystem = done.filter(t => t.result === 'WIN').length;
+    const grossWin = done.filter(t => Number(t.pnlR) > 0).reduce((a,t)=>a+Number(t.pnlR),0);
+    const grossLoss = Math.abs(done.filter(t => Number(t.pnlR) < 0).reduce((a,t)=>a+Number(t.pnlR),0));
+    const netR = done.reduce((a,t)=>a+Number(t.pnlR||0),0);
+    return [system,{signals:rows.length,closed:done.length,open:rows.filter(t=>!t.result||t.result==='OPEN').length,wins:winsForSystem,losses:done.filter(t=>t.result==='LOSS').length,winRate:done.length?+(winsForSystem/done.length*100).toFixed(1):null,profitFactor:grossLoss?+(grossWin/grossLoss).toFixed(2):grossWin?null:0,expectancy:done.length?+(netR/done.length).toFixed(3):null,totalR:+netR.toFixed(3)}];
+  }));
   return {
+    bySystem,
     total: trades.length,
     open: open.length,
     closed: closed.length,
@@ -31,7 +41,7 @@ router.get('/', async (req, res) => {
   const trades = (await getHistory()).map(normalizeTrade);
   const symbol = req.query.symbol ? normalizeSymbol(req.query.symbol) : null;
   const filtered = symbol ? trades.filter(t => t.symbol === symbol) : trades;
-  res.json({ trades: filtered, data: filtered, stats: calcStats(filtered), count: filtered.length, source: 'memory' });
+  res.json({ trades: filtered, data: filtered, stats: calcStats(filtered), count: filtered.length, source: 'local-json' });
 });
 router.get('/stats', async (req, res) => {
   try {
@@ -50,10 +60,10 @@ router.post('/', async (req, res) => {
   try {
     const t = req.body;
     if (!t?.symbol || t?.entry == null) return res.status(400).json({ error: 'symbol + entry required' });
-    // HYBRID: Manual POST is for Telegram restore / sample only.
-    // Block engine TESTING* / pending from becoming a history trade via API.
-    if (t.isGeminiPending || t.geminiError || (t.validatedStatus && t.validatedStatus !== 'CONFIRMED' && t.status !== 'CONFIRMED' && !t.isSample)) {
-      return res.status(400).json({ error: 'Only Gemini CONFIRMED can be saved to history. Engine TESTING* / pending blocked.' });
+    const origin = String(t.signalOrigin || (t.source === 'ENGINE_INDEPENDENT' ? 'ENGINE' : 'GEMINI')).toUpperCase();
+    if (!['ENGINE','GEMINI'].includes(origin)) return res.status(400).json({ error: 'signalOrigin must be ENGINE or GEMINI' });
+    if (t.isGeminiPending || t.geminiError || String(t.validatedStatus || t.status || '').toUpperCase() !== 'CONFIRMED') {
+      return res.status(400).json({ error: 'Only independently CONFIRMED signals can be saved.' });
     }
     const saved = await addTrade({
       ...t,
@@ -63,7 +73,7 @@ router.post('/', async (req, res) => {
       timestamp: t.timestamp || new Date().toISOString(),
       source: t.source || 'manual-telegram-restore',
     }, { force: true });
-    if (!saved) return res.status(400).json({ error: 'Blocked: not Gemini CONFIRMED' });
+    if (!saved) return res.status(400).json({ error: 'Signal was not accepted into history.' });
     res.json({ ok: true, trade: normalizeTrade(saved) });
   } catch (e) {
     console.error('Manual add trade:', e.message);
@@ -71,12 +81,21 @@ router.post('/', async (req, res) => {
   }
 });
 
+router.post('/:id/partial', async (req, res) => {
+  try {
+    const trade = await addPartialResult(req.params.id, req.body || {});
+    res.json(trade || { error: 'not found' });
+  } catch (e) { res.status(400).json({ error: e.message }); }
+});
 router.post('/:id/close', async (req, res) => {
-  const { result, exitPrice, pnlR } = req.body;
-  res.json(await updateTradeResult(req.params.id, result, exitPrice, pnlR) || { error: 'not found' });
+  try {
+    const { exitPrice, pnlR } = req.body || {};
+    res.json(await updateTradeResult(req.params.id, null, exitPrice, pnlR) || { error: 'not found' });
+  } catch (e) { res.status(400).json({ error: e.message }); }
 });
 router.post('/:id/be', async (req, res) => {
-  res.json(await updateTradeResult(req.params.id, 'BE', null, null, { moveSLToBE: true }) || { error: 'not found' });
+  try { res.json(await moveTradeStopToBE(req.params.id) || { error: 'not found' }); }
+  catch (e) { res.status(400).json({ error: e.message }); }
 });
 router.post('/:id/cancel', async (req, res) => {
   res.json(await updateTradeResult(req.params.id, 'CANCELLED', null, 0) || { error: 'not found' });
