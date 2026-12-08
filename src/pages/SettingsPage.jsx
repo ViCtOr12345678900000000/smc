@@ -137,7 +137,7 @@ export default function SettingsPage() {
   );
 
   return (
-    <div className="space-y-4 max-w-[820px]">
+    <div className="space-y-4 w-full max-w-[820px] min-w-0">
       <div>
         <h2 className="font-bold tracking-tight text-[24px] text-[#1A1815]">Settings</h2>
         <p className="text-[12.5px] text-zinc-500 mt-1">Control your risk, alerts and Telegram. Gold = saved & active.</p>
