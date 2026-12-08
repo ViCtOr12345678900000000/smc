@@ -353,14 +353,14 @@ export default function App() {
               <div className="grid lg:grid-cols-[1fr_320px] gap-4">
                 <div className="min-w-0">
                   {!liveData && loading ? <div className="bg-white border border-[#EDE6D6] rounded-[24px] h-[360px] sm:h-[460px] flex items-center justify-center text-zinc-500 text-[13px] px-4 text-center">Loading live candles from {selected.symbol}...</div> : <ChartPanel symbol={selected.symbol} tf={tf} analysis={liveData} />}
-                  {liveData?.reactionZones?.length > 0 && (
+                  {(liveData?.reactionZones?.length > 0 || liveData?.marketLocations?.reactionZones?.length > 0) && (
                     <details className="bg-white border border-[#EDE6D6] rounded-[24px] p-5 mt-4 group shadow-sm" open>
                       <summary className="flex justify-between items-center cursor-pointer list-none"><span className="font-bold text-[15px] tracking-tight">Reaction Zones — Live</span>{liveData?.alertType && liveData.alertType !== 'NO ALERT' && <Badge tone={liveData.alertType.includes('BULLISH') || liveData.alertType === 'BUY SIGNAL' ? 'green' : 'amber'}>{liveData.alertType}</Badge>}</summary>
                       {liveData?.alertReason && <p className="text-[12px] text-zinc-500 mt-2 leading-relaxed">{liveData.alertReason}</p>}
                       <p className="text-[10.5px] text-zinc-400 mt-2">Zone location is not a trade signal. Wait for directional price-action confirmation and a valid risk/reward setup.</p>
-                      <div className="mt-3 space-y-2">{liveData.reactionZones.map(z => (
+                      <div className="mt-3 space-y-2">{(liveData.reactionZones?.length ? liveData.reactionZones : liveData.marketLocations?.reactionZones || []).map(z => (
                         <div key={z.id} className={`flex justify-between gap-3 border rounded-2xl p-3.5 text-[12px] ${liveData.activeZone?.id === z.id ? 'border-[#C9A227]/50 bg-[#FEF9E7]' : 'border-[#EDE6D6] bg-[#FBF9F6]'}`}>
-                          <div className="min-w-0"><p className="font-bold text-[#1A1815] truncate">{z.name} <span className="text-zinc-400 font-normal">• {z.timeframe}</span></p><p className="text-zinc-500 mt-0.5 truncate">{z.whyItMatters}</p><p className="text-[11px] text-zinc-400 mt-0.5">Touches: {z.touches ?? 0} • {z.freshness || 'Freshness unknown'} • Edge distance: {fmt(selected.symbol, z.distanceToPrice)}{z.distanceATR != null ? ` (${z.distanceATR} ATR)` : ''}</p></div>
+                          <div className="min-w-0"><p className="font-bold text-[#1A1815] truncate">{z.name} <span className="text-zinc-400 font-normal">• {z.timeframe || z.tf}</span></p><p className="text-zinc-500 mt-0.5 truncate">{z.whyItMatters}</p><p className="text-[11px] text-zinc-400 mt-0.5">Touches: {z.touches ?? 0} • {z.freshness || 'Freshness unknown'} • Edge distance: {fmt(selected.symbol, z.distanceToPrice)}{z.distanceATR != null ? ` (${z.distanceATR} ATR)` : ''}</p></div>
                           <div className="text-right shrink-0"><Badge tone={z.direction === 'Bullish' ? 'green' : z.direction === 'Bearish' ? 'red' : 'gray'}>{z.status}</Badge><p className="font-mono tabular mt-1.5 text-[#1A1815]">{fmt(selected.symbol, z.low)} — {fmt(selected.symbol, z.high)}</p><p className="text-[11px] text-zinc-400">{z.quality || (z.qualityScore != null ? `Zone quality ${z.qualityScore}/12` : 'Quality not scored')} • Mid {fmt(selected.symbol, z.midpoint)}</p></div>
                         </div>
                       ))}</div>
@@ -380,8 +380,9 @@ export default function App() {
                       {isGeminiSR ? srData.map((z,i) => <div key={`g-${i}`} className="flex justify-between text-[12px]"><span className={z.type === 'RESISTANCE' ? 'text-rose-600 font-semibold' : 'text-emerald-600 font-semibold'}>Gemini {z.tf || ''} {z.type}</span><span className="font-mono tabular text-zinc-600">{fmt(selected.symbol, z.price)} • {z.touches || 0}x • {z.strength || ''}</span></div>) : (<>
                         {(liveData?.srWeekly || []).map((z,i) => <div key={`w-${i}`} className="flex justify-between text-[12px]"><span className="text-violet-600 font-semibold">Weekly {z.type} (engine)</span><span className="font-mono tabular text-zinc-600">{fmt(selected.symbol, z.price)} • {z.touches}x • {z.strength}</span></div>)}
                         {(liveData?.srDaily || []).map((z,i) => <div key={`d-${i}`} className="flex justify-between text-[12px]"><span className="text-sky-600 font-semibold">Daily {z.type} (engine)</span><span className="font-mono tabular text-zinc-600">{fmt(selected.symbol, z.price)} • {z.touches}x • {z.strength}</span></div>)}
+                        {(!liveData?.srWeekly?.length && !liveData?.srDaily?.length) && (liveData?.marketLocations?.supportResistance || []).slice(0,6).map((z,i) => <div key={`ml-${i}`} className="flex justify-between text-[12px]"><span className={z.type==='RESISTANCE'?'text-rose-600 font-semibold':'text-emerald-600 font-semibold'}>Mapped {z.tf} {z.type}</span><span className="font-mono tabular text-zinc-600">{fmt(selected.symbol,z.price)} • {z.touches}x • {z.strength}</span></div>)}
                       </>)}
-                      {!(isGeminiSR || liveData?.srZones?.length || liveData?.srDaily?.length || liveData?.srWeekly?.length) && <p className="text-[12px] text-zinc-500">Gemini found no SR that matters on this chart.</p>}
+                      {!(isGeminiSR || liveData?.srZones?.length || liveData?.srDaily?.length || liveData?.srWeekly?.length || liveData?.marketLocations?.supportResistance?.length) && <p className="text-[12px] text-zinc-500">Gemini found no SR that matters on this chart.</p>}
                     </div>
                   </div>
                 </div>
@@ -389,13 +390,13 @@ export default function App() {
               <div className="grid lg:grid-cols-[1fr_380px] gap-4">
                 <div className="space-y-3 min-w-0">
                   {liveData && <QualityScore result={liveData} />}
-                  {showTesting && (<div className="bg-[#FEF9E7] border border-[#F3D97A]/60 rounded-[20px] p-4 text-[12px] text-[#8A6D1B] font-medium">Engine proposal — awaiting Gemini. Status: {liveData.status} • Score: {scoreLabel(liveData)} • {liveData.alertReason || ''}</div>)}
+                  {showTesting && (<div className="bg-[#FEF9E7] border border-[#F3D97A]/60 rounded-[20px] p-4 text-[12px] text-[#8A6D1B] font-medium">Waiting for a confirmed reaction at a mapped location. Status: {liveData.status} • Score: {scoreLabel(liveData)} • {liveData.alertReason || ''}</div>)}
                 </div>
                 <div className="bg-white border border-[#EDE6D6] rounded-[24px] p-5 h-fit shadow-sm"><h3 className="font-bold text-[15px] tracking-tight">SMC Breakdown — {selected.symbol} {isGeminiSMC && <span className="text-[11px] text-violet-600 font-bold">• Gemini Vision</span>}</h3>
                   {isGeminiSMC ? smcData.map(group => (
                     <div key={group.title} className="mt-5"><p className="text-[11px] uppercase tracking-[0.14em] text-zinc-400 font-bold">{group.title}</p><div className="mt-2.5 space-y-2">{(group.items || []).map(i => <div key={i.label} className="flex items-center gap-2 text-[12px]">{i.ok ? <Check size={14} className="text-emerald-600" /> : <X size={14} className="text-zinc-300" />}<span className={i.ok ? 'text-zinc-700' : 'text-zinc-400'}>{i.label}</span></div>)}</div></div>
                   )) : <p className="text-[12px] text-zinc-500 mt-3">Engine hints — Gemini has not returned SMC yet.</p>}
-                  <div className="mt-5 flex gap-2 p-3 bg-sky-50 border border-sky-200 rounded-2xl text-[11px] text-sky-800 leading-relaxed"><AlertTriangle size={14} className="shrink-0 mt-0.5" /> Gemini is the decider — it sees the live chart image. Engine is hints only. Not a trade recommendation.</div>
+                  <div className="mt-5 flex gap-2 p-3 bg-sky-50 border border-sky-200 rounded-2xl text-[11px] text-sky-800 leading-relaxed"><AlertTriangle size={14} className="shrink-0 mt-0.5" /> Reaction zones and support/resistance define where to watch. Price-action confirmation decides whether a setup can form; OB/BB/FVG are confluence, not automatic entries.</div>
                 </div>
               </div>
               <details className="bg-white border border-[#EDE6D6] rounded-[24px] p-5 shadow-sm"><summary className="cursor-pointer font-bold text-[15px] tracking-tight list-none flex justify-between">All Instruments — Engine vs Gemini <span className="text-[12px] font-sans font-medium text-zinc-400">Tap to expand ↓</span></summary><div className="mt-4"><QualityScoreList items={displayRows} selected={selected.symbol} onSelect={(symbol) => { const row = displayRows.find(r => r.symbol === symbol); handleSelect({ symbol, price: row?.price ?? row?.currentPrice ?? 0 }); }} /></div></details>
