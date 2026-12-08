@@ -283,7 +283,7 @@ export default function App() {
     <div className="min-h-screen bg-[#FBF9F6] text-[#1A1815] flex font-sans pb-20 lg:pb-0">
       <aside className="hidden lg:flex w-[264px] shrink-0 flex-col bg-white border-r border-[#EDE6D6] p-5 sticky top-0 h-screen">{sidebarContent}</aside>
       {menuOpen && (<><div className="fixed inset-0 bg-black/40 backdrop-blur-sm z-40 lg:hidden" onClick={() => setMenuOpen(false)} /><aside className="fixed left-0 top-0 bottom-0 w-[280px] max-w-[85vw] bg-white z-50 p-5 flex flex-col lg:hidden shadow-2xl border-r border-[#EDE6D6]">{sidebarContent}</aside></>)}
-      <div className="flex-1 min-w-0">
+      <div className="flex-1 min-w-0 overflow-x-clip">
         <header className="sticky top-0 z-30 bg-[#FBF9F6]/85 backdrop-blur-xl border-b border-[#EDE6D6] px-3 sm:px-4 lg:px-6 py-3.5 flex items-center gap-2 sm:gap-3">
           <button onClick={() => setMenuOpen(true)} className="lg:hidden w-9 h-9 shrink-0 flex items-center justify-center rounded-full bg-white border border-[#EDE6D6]"><Menu size={18} /></button>
           <div className="flex items-center gap-2 bg-white border border-[#EDE6D6] rounded-full px-3.5 py-2.5 flex-1 max-w-[440px] min-w-0 focus-within:border-[#C9A227]/50 focus-within:ring-2 focus-within:ring-[#C9A227]/10 transition shadow-sm">
@@ -297,7 +297,7 @@ export default function App() {
           <div className="ml-auto shrink-0"><AlertBell symbol={selected.symbol} scannerRows={scannerRows} liveData={liveData} onOpenSignal={(a) => { setSelected({ symbol: a.symbol, price: a.entry || a.price || selected.price }); setOpenSignal(null); setPage('live'); window.scrollTo({ top: 0 }); }} /></div>
           <div className="w-9 h-9 shrink-0 rounded-full bg-gradient-to-br from-sky-400 to-violet-400 flex items-center justify-center text-white text-[13px] font-bold">V</div>
         </header>
-        <main className="p-3 sm:p-4 lg:p-6 max-w-[1480px] mx-auto space-y-5">
+        <main className="p-3 sm:p-4 lg:p-6 pb-24 lg:pb-6 max-w-[1480px] mx-auto space-y-5 min-w-0">
           {page === 'overview' && (
             <>
               <div className="flex flex-wrap items-end justify-between gap-2">
