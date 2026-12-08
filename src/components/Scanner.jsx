@@ -59,28 +59,28 @@ function mapRow(d) {
   // so Scanner treated answered Gemini as pending -> geminiDisplay = null -> — *
   // Live page doesn't use this check, so it showed Gemini correctly.
   // Now: trust backend's explicit flag d.isGeminiPending. True pending still shows — * correctly.
-  const isGeminiPending = d.isGeminiPending === true || d.source === 'engine-hybrid + gemini-pending' || d.source === 'gemini-down-hybrid' || d.source === 'gemini-off-hybrid';
+  const isGeminiPending = d.isGeminiPending === true;
   const isGeminiOff = isGeminiOffReason(d);
   // FIX v4.8-minimal: KEEP old score logic exactly — score is never null, rows can never disappear.
-  const engineScore20 = eng.score20 ?? eng.score?.total ?? null;
-  const geminiScore = d.score20 ?? d.score?.total ?? null; const score = isGeminiPending ? (engineScore20 ?? geminiScore ?? 0) : (geminiScore ?? 0);
+  const engineScore20 = null;
+  const geminiScore = d.score20 ?? d.score?.total ?? null; const score = geminiScore ?? 0;
   // ADD ONLY — display-only, never used for score / grade / filter / alerts:
   // If new backend is running, it sends geminiScore20 / engineScore20. If old backend, fall back safely.
   // When Gemini pending + new backend: geminiDisplay = null -> shows — . When old backend: geminiDisplay = null too, shows —, but `score` above still shows Engine so row stays.
   const geminiDisplay = d.geminiScore20 ?? (isGeminiPending ? null : geminiScore);
-  const engineDisplay = d.engineScore20 ?? d.engineProposal?.engineScore20 ?? engineScore20;
+  const engineDisplay = null;
   const biasRaw = d.bias || d.htfBias || mtf['4H']?.direction || mtf['4H']?.trend || mtf['1H']?.direction || mtf.trend || d.direction || eng.direction || 'Neutral';
   const side = signalSideFrom(d) || (eng.direction ? signalSideFrom({ direction: eng.direction }) : null);
   const direction = side === 'LONG' ? 'BUY' : side === 'SHORT' ? 'SELL' : d.direction;
   const structItems = byTitle['Market Structure'] || [];
   const structure1H = mtf['1H']?.structure || structItems.find(i => i?.ok)?.label || structItems[0]?.label || d.structure1H || d.structure?.type || '—';
-  const zoneObj = d.activeZone || d.reactionZones?.[0] || eng.orderBlocks?.[0] || null; const statusRaw = d.validatedStatus || d.status || 'TESTING';
+  const zoneObj = d.activeZone || d.reactionZones?.[0] || eng.marketLocations?.activeZone || eng.reactionZones?.[0] || null; const statusRaw = d.validatedStatus || d.status || 'TESTING';
   const isPending = isPendingStatus(statusRaw) || !!d.isPending;
   const displayStatus = isPending ? String(statusRaw).toUpperCase() : (isGeminiPending ? 'TESTING*' : statusRaw);
   const pa = d.priceAction || {};
   const paTrigger = pa.engulfing?.type || pa.rejection?.type || (pa.followThrough?.confirmed ? `${pa.followThrough.direction} follow-through` : null) || (pa.failedBreakout?.detected ? `Failed break ${pa.failedBreakout.direction}` : null) || '—';
   const marketRegime = d.regime?.regime || '—';
-  return { symbol: d.symbol, price: d.price ?? d.currentPrice, paTrigger, marketRegime, side, direction, bias4H: /bull/i.test(biasRaw) ? 'UPTREND' : /bear/i.test(biasRaw) ? 'DOWNTREND' : 'NEUTRAL', structure1H, liquidity: shortLiquidity(d), liquidityFull: byTitle['Liquidity']?.map(i => i.label).join(' • ') || d.liquidityLabel || d.liquidity?.swept || '—', zone: zoneObj ? `${zoneObj.name || zoneObj.type || 'Zone'}${zoneObj.id ? ` (${zoneObj.id})` : ''}${zoneObj.low != null ? ` ${fmt(d.symbol, zoneObj.low)}-${fmt(d.symbol, zoneObj.high)}` : ''}` : '—', confirm: isPending ? displayStatus : (isGeminiPending ? 'TESTING*' : statusRaw), status: displayStatus, statusRaw, validatedStatus: String(statusRaw).toUpperCase(), isPending, isGeminiPending, isGeminiOff, engineScore20, geminiScore, lifecycle: lifecycleOf(d), lifecycleReason: pickReason(d), entry: d.entry ?? null, sl: d.sl ?? null, tp1: d.tp1 ?? null, tp2: d.tp2 ?? null, score, scoreLabel: d.finalDecision || d.score?.label || (isGeminiPending ? 'Engine proposal — awaiting Gemini' : 'Avoid'), grade: gradeFromScore20(score), entryModel: d.entryModel || d.entry_model || eng.entryModel || '—', entryTf: d.entryTf || d.tf || '1H', alertType: d.alertType || 'NO ALERT', alertReason: pickReason(d), signalType: d.signalType || '', source: d.source || '', geminiEntryFar: d.geminiEntryFar || false, geminiEntryDistPct: d.geminiEntryDistPct ?? null, geminiDisplay, engineDisplay, engine: { ...d, side, direction, validatedStatus: String(statusRaw).toUpperCase(), lifecycle: lifecycleOf(d) } };
+  return { symbol: d.symbol, price: d.price ?? d.currentPrice, paTrigger, marketRegime, side, direction, bias4H: /bull/i.test(biasRaw) ? 'UPTREND' : /bear/i.test(biasRaw) ? 'DOWNTREND' : 'NEUTRAL', structure1H, liquidity: shortLiquidity(d), liquidityFull: byTitle['Liquidity']?.map(i => i.label).join(' • ') || d.liquidityLabel || d.liquidity?.swept || '—', zone: zoneObj ? `${zoneObj.name || zoneObj.type || 'Zone'}${zoneObj.id ? ` (${zoneObj.id})` : ''}${zoneObj.low != null ? ` ${fmt(d.symbol, zoneObj.low)}-${fmt(d.symbol, zoneObj.high)}` : ''}` : '—', confirm: isPending ? displayStatus : (isGeminiPending ? 'TESTING*' : statusRaw), status: displayStatus, statusRaw, validatedStatus: String(statusRaw).toUpperCase(), isPending, isGeminiPending, isGeminiOff, engineScore20, geminiScore, lifecycle: lifecycleOf(d), lifecycleReason: pickReason(d), entry: d.entry ?? null, sl: d.sl ?? null, tp1: d.tp1 ?? null, tp2: d.tp2 ?? null, score, scoreLabel: d.finalDecision || d.score?.label || (isGeminiPending ? 'Gemini unavailable' : 'Waiting for location reaction'), grade: gradeFromScore20(score), entryModel: d.entryModel || d.entry_model || eng.entryModel || '—', entryTf: d.entryTf || d.tf || '1H', alertType: d.alertType || 'NO ALERT', alertReason: pickReason(d), signalType: d.signalType || '', source: d.source || '', geminiEntryFar: d.geminiEntryFar || false, geminiEntryDistPct: d.geminiEntryDistPct ?? null, geminiDisplay, engineDisplay, engine: { ...d, side, direction, validatedStatus: String(statusRaw).toUpperCase(), lifecycle: lifecycleOf(d) } };
 }
 export default function Scanner({ onSelect, selected }) {
   const [rows, setRows] = useState(() => { try { return JSON.parse(localStorage.getItem(CACHE_KEY) || '[]'); } catch { return []; } });
@@ -171,7 +171,7 @@ export default function Scanner({ onSelect, selected }) {
       <div className="h-[3px] bg-gradient-to-r from-[#C9A227] via-sky-400 to-violet-400" />
       <div className="flex flex-wrap items-center gap-3 px-5 py-4 border-b border-[#F3EEE2]">
         <h2 className="font-bold tracking-tight text-[16px] text-[#1A1815]">Market Scanner</h2>
-        <span className={`text-[11px] px-3 py-1.5 rounded-full border font-bold ${status === 'live' ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-rose-50 text-rose-700 border-rose-200'}`}>{status === 'live' ? `● LIVE • Engine proposes, Gemini decides${busy ? ' • Updating…' : ''}` : '○ OFFLINE • Backend not reachable - showing localStorage (24h)'}</span>
+        <span className={`text-[11px] px-3 py-1.5 rounded-full border font-bold ${status === 'live' ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-rose-50 text-rose-700 border-rose-200'}`}>{status === 'live' ? `● LIVE • Monitoring reaction zones + S/R${busy ? ' • Updating…' : ''}` : '○ OFFLINE • Backend not reachable - showing localStorage (24h)'}</span>
         <button onClick={() => load(false)} disabled={busy} className="px-4 py-2 rounded-full bg-gradient-to-r from-[#C9A227] to-[#E7C95C] text-white text-[12px] font-bold disabled:opacity-50 flex items-center gap-1.5 shadow hover:brightness-[1.03] transition"><span className={refreshing ? 'animate-spin inline-block' : 'inline-block'}>↻</span>{refreshing ? 'Refreshing...' : 'Refresh'}</button>
         <button onClick={() => load(true)} disabled={busy} title="Full Gemini re-scan of all 8 symbols. Slow, ~60s. Only use if data looks stale." className="px-4 py-2 rounded-full border border-[#EDE6D6] bg-[#FBF9F6] text-[12px] font-bold text-zinc-600 disabled:opacity-50 flex items-center gap-1.5 hover:border-[#C9A227]/40 transition"><span className={forceScanning ? 'animate-spin inline-block' : 'inline-block'}>⟳</span>{forceScanning ? 'Rescanning...' : 'Force Rescan (slow)'}</button>
         {lastUpdated && <span className="text-[11px] text-zinc-400">Updated {lastUpdated.toLocaleTimeString()}</span>}
@@ -197,7 +197,7 @@ export default function Scanner({ onSelect, selected }) {
         {tabs.map(t => (<button key={t.key} onClick={() => setTab(t.key)} className={`px-3.5 py-1.5 text-[12px] font-bold rounded-full border whitespace-nowrap transition ${tab === t.key ? 'bg-[#1A1815] text-white border-[#1A1815] shadow' : 'bg-[#FBF9F6] text-zinc-500 border-[#EDE6D6] hover:text-black'}`}>{t.label}</button>))}
       </div>
       <div className="px-5 pt-2 pb-1 text-[11px] text-zinc-400">
-        {tab === 'LIVE' && 'Engine proposes zones/score, Gemini decides CONFIRMED / TESTING / WAITING / INVALIDATED. TESTING* = engine proposal, Gemini pending. ⏳ PENDING = wick touched SL/TP, waiting for 1H candle close — still tracking, not invalidated. Gemini /20 is the only score that can CONFIRM (≥12). Engine /20 never confirms.'}
+        {tab === 'LIVE' && 'Monitor bullish/bearish reaction zones and support/resistance first. A touch is not a trade: wait for rejection or accepted breakout/retest and completed-candle confirmation. OB/BB/FVG are confluence, not standalone triggers. ⏳ PENDING = wick touched SL/TP; wait for candle close.'}
         {tab === 'PREVIOUSLY_CONFIRMED' && 'Old CONFIRMED signals being tracked for TP1 / TP2 / SL. They do NOT block Live scanner.'}
         {tab === 'PREVIOUSLY_INVALIDATED' && 'SL hit / TP2 hit / Expired. History only.'}
       </div>
@@ -213,7 +213,7 @@ export default function Scanner({ onSelect, selected }) {
                 <td className="px-5 py-4"><Badge tone={m.bias4H === 'UPTREND' ? 'green' : m.bias4H === 'DOWNTREND' ? 'red' : 'gray'}>{m.bias4H}</Badge></td>
                 <td className="px-5 py-4 text-zinc-500 whitespace-nowrap">{m.structure1H}</td>
                 <td className="px-5 py-4 text-zinc-500 whitespace-nowrap" title={m.liquidityFull}>{m.liquidity}</td>
-                <td className="px-5 py-4 text-zinc-500 whitespace-nowrap" title={m.isGeminiPending ? 'Engine proposal — Gemini pending' : m.zone}>{m.zone}{m.isGeminiPending ? ' *' : ''}</td>
+                <td className="px-5 py-4 text-zinc-500 whitespace-nowrap" title={m.isGeminiPending ? 'Gemini unavailable — no trade generated' : m.zone}>{m.zone}{m.isGeminiPending ? ' — unavailable' : ''}</td>
                 <td className="px-5 py-4 text-zinc-500 max-w-[160px] truncate" title={m.entryModel}>{m.entryModel}</td>
                 <td className="px-5 py-4 text-zinc-500 max-w-[170px] truncate" title={m.paTrigger}>{m.paTrigger}</td>
                 <td className="px-5 py-4 text-zinc-500 whitespace-nowrap" title={m.marketRegime}>{String(m.marketRegime).replaceAll('_', ' ')}</td>
@@ -223,8 +223,8 @@ export default function Scanner({ onSelect, selected }) {
                 {/* FIX: display-only. Old `m.score` logic untouched above, so rows can't disappear. */}
                 {/* With OLD backend: Gemini column shows — when pending (because old backend has no geminiScore20), Engine shows Engine score, main behaviour unchanged. */}
                 {/* With NEW backend: Gemini column shows true Gemini score, Engine shows true Engine score. */}
-                <td className="px-5 py-4 font-mono font-bold tabular whitespace-nowrap text-[#1A1815]" title={m.isGeminiPending ? 'Gemini pending — has not decided yet' : `Gemini ${m.geminiDisplay ?? m.score}/20 — only this score can CONFIRM (≥12)`}>{m.geminiDisplay == null ? '—' : `${m.geminiDisplay}/20`}{m.isGeminiPending ? ' *' : ''}</td>
-                <td className="px-5 py-4 font-mono font-bold tabular whitespace-nowrap text-zinc-400" title={`Engine proposal ${m.engineDisplay ?? '—'}/20 — never confirms, Gemini decides`}>{m.engineDisplay == null ? '—' : `${m.engineDisplay}/20`}</td>
+                <td className="px-5 py-4 font-mono font-bold tabular whitespace-nowrap text-[#1A1815]" title={m.isGeminiPending ? 'Gemini unavailable' : `Gemini ${m.geminiDisplay ?? m.score}/20`}>{m.geminiDisplay == null ? '—' : `${m.geminiDisplay}/20`}{m.isGeminiPending ? ' — unavailable' : ''}</td>
+                <td className="px-5 py-4 font-mono font-bold tabular whitespace-nowrap text-zinc-400" title="Engine does not generate a separate V5 trade score">{m.engineDisplay == null ? '—' : `${m.engineDisplay}/20`}</td>
               </tr>
             ))}
           </tbody>
