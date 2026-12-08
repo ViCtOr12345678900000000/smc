@@ -1,7 +1,6 @@
 import { buildMarketLocations } from './marketLocations.js';
-// engine/index.js - HYBRID: Engine = TERMINAL, proposes real setup. Gemini = TRADER, decides.
+// V7 deterministic SMC trader. Its own signal qualification is evaluated independently from Gemini.
 // Engine now SCORES (0-20) + proposes entry/SL/TP + entryModel. It can NEVER send CONFIRMED.
-// Only Gemini CONFIRMED sends. Engine TESTING only.
 function lastCandle(candles) {
   return candles?.length ? candles[candles.length - 1] : null;
 }
@@ -49,7 +48,7 @@ export function runSMCEngine(candles = [], symbol = 'XAUUSD', htfBias = 'Neutral
       entry: null, sl: null, tp1: null, tp2: null, rr: 0, invalidation: null,
       score: { total: 0, grade: 'C', label: 'No data' }, grade: 'C',
       reason: 'No candles', explanation: 'No candles',
-      entryModel: null, activeZone: null, zoneSource: 'MARKET-LOCATION-REACTION',
+      entryModel: null, activeZone: null, zoneSource: 'SMC-ENGINE',
       displacement: { isDisplacement: false, bodyRatio: 0 },
     };
   }
@@ -71,7 +70,7 @@ export function runSMCEngine(candles = [], symbol = 'XAUUSD', htfBias = 'Neutral
   else if (price > hi.price) structureType = 'BOS_UP';
   else if (price < lo.price) structureType = 'BOS_DOWN';
   // INTEGRATED FIX: was else if (htfBias === 'Bullish') direction = 'Bullish' — HTF bias became a fake BOS.
-  // No BOS = Neutral, even if HTF is Bullish. HTF only scores +3 when a real BOS agrees with it. Gemini decides.
+  // No BOS = Neutral, even if HTF is Bullish. HTF only scores +3 when a real BOS agrees with it. The SMC engine evaluates its own setup.
 
   const orderBlocks = [];
   for (let i = Math.max(1, candles.length - 30); i < candles.length; i++) {
@@ -198,9 +197,9 @@ export function runSMCEngine(candles = [], symbol = 'XAUUSD', htfBias = 'Neutral
     breakdown.orderBlock = hasOBConfluence ? 2 : 0;
   }
 
-  const reason = interaction.confirmed && entry != null
-    ? `Confirmed ${direction} rejection at ${activeZone.name || activeZone.type} • ${structureType} • Score ${score}/20 • ${entryModel} • RR ${rr.toFixed(2)}R.`
-    : `Watching market locations: ${interaction.status}. ${interaction.reason || 'No confirmed reaction yet'} • Score ${score}/20. OB/BB/FVG remain confluence, not automatic entries.`;
+  const reason = score >= 12
+    ? `SMC engine candidate: ${structureType} ${direction} • Score ${score}/20 • ${entryModel} • Entry ${entry?.toFixed(2) ?? '—'} — The SMC engine evaluates its own setup.`
+    : `Engine: ${structureType} ${direction} • Score ${score}/20 — too weak to propose entry, waiting for better structure. The SMC engine evaluates its own setup.`;
 
   return {
     symbol, tf, entryTf: tf, setupTf: '4H',
@@ -225,12 +224,12 @@ export function runSMCEngine(candles = [], symbol = 'XAUUSD', htfBias = 'Neutral
       { price: lo.price, type: 'SUPPORT', touches: 1, strength: 'Medium', tf, source: 'SWING_LOW' },
     ],
     entry, sl, tp1, tp2, rr, invalidation: sl,
-    score: { total: score, grade, label: `Location-first SMC analysis ${score}/20`, breakdown }, grade,
+    score: { total: score, grade, label: `SMC engine score ${score}/20`, breakdown }, grade,
     score20: score, scoreBreakdown: breakdown,
     reason, explanation: reason,
     entryModel,
     activeZone,
-    zoneSource: 'MARKET-LOCATION-REACTION',
+    zoneSource: 'SMC-ENGINE',
     displacement: { isDisplacement, bodyRatio: +bodyRatio.toFixed(2) },
     atr,
   };
