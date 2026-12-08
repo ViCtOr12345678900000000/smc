@@ -235,7 +235,7 @@ async function handleStatusChange(decided, livePrice, brokerPrice) {
   try { await sendTelegramGuarded(decided, livePrice ?? decided.currentPrice, brokerPrice ?? null); } catch (e) { console.log('Telegram send failed:', e.message); }
 
   if (finalStatus === 'CONFIRMED' && decided.entry && !decided._staleConfirmed && !decided.isGeminiPending && !decided.geminiError) {
-    try { await addTrade({ ...decided, score20: decided.score20 ?? 0, score: { total: decided.score20 ?? 0, grade: decided.grade || 'C', label: '' }, id: `${sym}-${decided.entry}-${Date.now()}` }); } catch {}
+    try { const scoreCandidates = [decided.score20, decided.score?.total, decided.scoreTotal, decided.validatedScore].map(Number).filter(Number.isFinite); const rawScore = scoreCandidates.find(v => v > 0) ?? scoreCandidates[0]; const score20 = rawScore != null ? Math.max(0, Math.min(20, Math.round(rawScore))) : null; await addTrade({ ...decided, ...(score20 == null ? {} : { score20, score: { ...(typeof decided.score === 'object' ? decided.score : {}), total: score20, grade: decided.grade || decided.score?.grade || 'C' } }), id: `${sym}-${decided.entry}-${Date.now()}` }); } catch (e) { console.warn('[HISTORY] confirmed signal persistence failed:', e.message); }
   }
   return alert;
 }
