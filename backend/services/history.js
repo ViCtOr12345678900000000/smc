@@ -1,54 +1,63 @@
-// V7 independent trade ledger. ENGINE and GEMINI confirmations are stored as distinct records.
-// ENGINE and GEMINI outcomes are stored in separate, origin-tagged trade records.
+// V7 manual trade ledger: Supabase is the single source of truth.
+// Full trade objects are retained in trades.details (JSONB); indexed columns support filtering/reporting.
 import fs from 'node:fs';
 import path from 'node:path';
+import { supabase } from '../lib/supabase.js';
 
 const DATA_DIR = process.env.DATA_DIR || path.resolve(process.cwd(), 'data');
 const HISTORY_FILE = path.join(DATA_DIR, 'tradeHistory.json');
+const TABLE = 'trades';
+const CLOSED = ['WIN', 'LOSS', 'BE', 'EXPIRED', 'CANCELLED'];
 
-function loadTrades() {
-  try {
-    const parsed = JSON.parse(fs.readFileSync(HISTORY_FILE, 'utf8'));
-    return Array.isArray(parsed?.trades) ? parsed.trades : [];
-  } catch { return []; }
+function requireSupabase() {
+  if (!supabase) throw new Error('Supabase is not configured. Trade history was not saved. Set SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY (or SUPABASE_ANON_KEY with suitable table permissions).');
+  return supabase;
 }
-let _trades = loadTrades();
-function persistTrades() {
-  try {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
-    const tmp = `${HISTORY_FILE}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify({ version: 1, savedAt: new Date().toISOString(), trades: _trades }, null, 2));
-    fs.renameSync(tmp, HISTORY_FILE);
-  } catch (error) {
-    console.error('[HISTORY PERSISTENCE] Could not save trade history:', error.message);
-  }
-}
-
-
 function normalizeDirection(v) {
   if (!v) return v;
   const s = String(v).toLowerCase();
-  if (['bullish', 'buy', 'long', 'up', 'uptrend'].includes(s)) return 'BUY';
-  if (['bearish', 'sell', 'short', 'down', 'downtrend'].includes(s)) return 'SELL';
+  if (['bullish','buy','long','up','uptrend'].includes(s)) return 'BUY';
+  if (['bearish','sell','short','down','downtrend'].includes(s)) return 'SELL';
   return v;
 }
-function isGeminiConfirmed(t) {
-  if (!t || typeof t !== 'object') return false;
-  if (t.isGeminiPending || t.geminiError) return false;
-  const st = t.validatedStatus || t.status;
-  return st === 'CONFIRMED' && t.entry != null;
-}
-
 function normalizeRow(t) {
-  const d = t.details || t;
-  const row = { ...d, id: t.id || d.id };
-  // V7: preserve system identity and lifecycle fields through every read
-  if (row.score20 != null) return { ...row, direction: normalizeDirection(row.direction), score: { ...(typeof row.score === 'object' ? row.score : {}), total: row.score20 } };
-  const raw = typeof row.score === 'number' ? row.score : row.score?.total ?? row.validatedScore ?? 0;
-  const score20 = raw > 16 ? Math.round(raw) : Math.round((raw / 16) * 20);
-  return { ...row, direction: normalizeDirection(row.direction), score20, score: { ...(typeof row.score === 'object' ? row.score : {}), total: score20 } };
+  const d = t.details && typeof t.details === 'object' ? t.details : {};
+  const row = { ...d, id: t.id || d.id, symbol: t.symbol || d.symbol,
+    direction: normalizeDirection(t.direction || t.type || d.direction),
+    entry: t.entry ?? d.entry, sl: t.sl ?? d.sl, tp1: t.tp1 ?? d.tp1, tp2: t.tp2 ?? d.tp2,
+    status: t.status || d.status || 'OPEN', result: t.result || d.result || 'OPEN',
+    pnlR: t.pnl_r ?? d.pnlR ?? null, createdAt: t.created_at || d.createdAt };
+  const raw = row.score20 ?? (typeof row.score === 'number' ? row.score : row.score?.total) ?? row.validatedScore ?? t.score ?? 0;
+  const score20 = Number(raw) > 16 ? Math.round(Number(raw)) : Math.round((Number(raw) / 16) * 20);
+  return { ...row, score20, score: { ...(typeof row.score === 'object' ? row.score : {}), total: score20 } };
 }
-
+function toDb(t) {
+  const row = normalizeRow(t);
+  return {
+    id: String(row.id), symbol: String(row.symbol || '').toUpperCase(), type: row.direction || null,
+    direction: row.direction || null, entry: row.entry ?? null, sl: row.sl ?? null,
+    tp1: row.tp1 ?? null, tp2: row.tp2 ?? null,
+    zone_low: row.activeZone?.low ?? row.zone_low ?? null,
+    zone_high: row.activeZone?.high ?? row.zone_high ?? null,
+    score: Number.isFinite(Number(row.score20)) ? Math.round(Number(row.score20)) : null,
+    status: row.status || 'OPEN', gemini_reason: row.aiExplanation || row.explanation || row.reasoningFor || null,
+    created_at: row.createdAt || row.created_at || new Date().toISOString(),
+    details: row, result: row.result || 'OPEN', pnl_r: row.pnlR ?? row.pnl_r ?? null,
+  };
+}
+async function readRows() {
+  const client = requireSupabase();
+  const { data, error } = await client.from(TABLE).select('*').order('created_at', { ascending: false }).limit(2000);
+  if (error) throw new Error(`Supabase history read failed: ${error.message}`);
+  return (data || []).map(normalizeRow);
+}
+async function writeRow(trade) {
+  const client = requireSupabase();
+  const payload = toDb(trade);
+  const { data, error } = await client.from(TABLE).upsert(payload, { onConflict: 'id' }).select('*').single();
+  if (error) throw new Error(`Supabase history write failed: ${error.message}`);
+  return normalizeRow(data);
+}
 export function getSession(date = new Date()) {
   const h = date.getUTCHours();
   if (h >= 7 && h < 12) return 'London';
@@ -56,211 +65,109 @@ export function getSession(date = new Date()) {
   if (h >= 17 && h < 22) return 'New York';
   return 'Asia';
 }
-export async function getHistory() {
-  return _trades.map(normalizeRow);
+export async function getHistory() { return readRows(); }
+
+// One-time safe import helper. Uses stable IDs and upsert, so retries never duplicate trades.
+export async function importLegacyHistory(trades = []) {
+  if (!Array.isArray(trades)) throw new Error('trades must be an array');
+  const client = requireSupabase();
+  const clean = trades.filter(t => t && t.id && t.symbol && t.entry != null);
+  if (!clean.length) return { imported: 0, skipped: trades.length };
+  const payload = clean.map(t => toDb({ ...t, result: t.result || 'OPEN', status: t.status || 'OPEN' }));
+  const { data, error } = await client.from(TABLE).upsert(payload, { onConflict: 'id' }).select('id');
+  if (error) throw new Error(`Legacy history import failed: ${error.message}`);
+  return { imported: data?.length || payload.length, skipped: trades.length - clean.length, ids: (data || []).map(x => x.id) };
 }
 
 export async function addTrade(trade, opts = {}) {
-  // V7: each independent system may record its own confirmed signal. Pending/testing signals are not trades.
   const origin = String(trade?.signalOrigin || (trade?.source === 'ENGINE_INDEPENDENT' ? 'ENGINE' : 'GEMINI')).toUpperCase();
-  const confirmed = ['CONFIRMED', 'TP1_HIT'].includes(String(trade?.validatedStatus || trade?.status || '').toUpperCase()) && trade?.entry != null;
-  if (!opts.force && !confirmed && !trade?.isSample) {
-    console.log(`[HISTORY BLOCKED] ${trade?.symbol} ${origin} is not confirmed; not saved as a trade`);
-    return null;
-  }
+  const confirmed = ['CONFIRMED','TP1_HIT'].includes(String(trade?.validatedStatus || trade?.status || '').toUpperCase()) && trade?.entry != null;
+  if (!opts.force && !confirmed && !trade?.isSample) return null;
   const list = await getHistory();
-  const direction = normalizeDirection(trade.direction);
-  const today = new Date().toISOString().slice(0, 10);
-
+  const direction = normalizeDirection(trade.direction || trade.side);
   if (!opts.force) {
-    const exists = list.find(t =>
-      t.symbol === trade.symbol &&
-      String(t.signalOrigin || 'GEMINI') === String(trade.signalOrigin || (trade.source === 'ENGINE_INDEPENDENT' ? 'ENGINE' : 'GEMINI')) &&
-      Math.abs(Number(t.entry) - Number(trade.entry)) < 0.01 &&
-      normalizeDirection(t.direction) === direction &&
-      (t.createdAt?.startsWith(today) || (!t.result || t.result === 'OPEN'))
-    );
+    const exists = list.find(t => t.symbol === trade.symbol && String(t.signalOrigin || 'GEMINI').toUpperCase() === origin && Math.abs(Number(t.entry)-Number(trade.entry)) < 0.01 && normalizeDirection(t.direction) === direction && (t.result === 'OPEN' || t.createdAt?.slice(0,10) === new Date().toISOString().slice(0,10)));
     if (exists) return exists;
-    if (trade.id && list.find(t => t.id === trade.id)) return list.find(t => t.id === trade.id);
+    if (trade.id && list.some(t => t.id === trade.id)) return list.find(t => t.id === trade.id);
   }
-
-  const resolvedScore20 = trade.score20 ?? (typeof trade.score === 'number' ? trade.score : trade.score?.total) ?? 0;
-  // Independent origins are retained as separate records; never merge their scores or outcomes.
+  const score20 = trade.score20 ?? (typeof trade.score === 'number' ? trade.score : trade.score?.total) ?? 0;
   const entry = {
-    id: trade.id || `${trade.symbol}-${Date.now()}`,
-    symbol: trade.symbol,
-    signalOrigin: origin,
-    setupType: trade.structure?.type || (typeof trade.structure === 'string' ? trade.structure : null) || trade.entryModel || 'Unknown',
-    zoneType: trade.orderBlocks?.[0]?.type || trade.breakers?.[0]?.type || trade.activeZone?.type || 'Unknown',
-    timeframe: trade.tf || trade.entryTf || '1H',
-    setupTf: trade.setupTf || null,
-    entryTf: trade.entryTf || trade.tf || '1H',
-    setupLabel: trade.setupLabel || null,
-    zoneKey: trade.htfZone ? `${trade.htfZone.low.toFixed(2)}-${trade.htfZone.high.toFixed(2)}` : (trade.activeZone ? `${trade.activeZone.id || trade.activeZone.name || ''}` : null),
-    session: getSession(),
-    marketConditions: {
-      trend: trade.trend,
-      htfBias: trade.htfBias || trade.bias || 'Unknown',
-      liquiditySwept: trade.liquidity?.liquiditySwept || false,
-      sweepType: trade.liquidity?.swept || trade.liquidityLabel || 'None',
-      displacement: trade.displacement?.isDisplacement || false,
-      displacementRatio: trade.displacement?.bodyRatio || 0,
-      hasFVG: (trade.fvgs?.length || 0) > 0,
-      hasBreaker: (trade.breakers?.length || 0) > 0,
-      engulfing: trade.engulfing?.type || 'None',
-      rejection: trade.rejection?.bullish || trade.rejection?.bearish || false,
-    },
-    direction, entry: trade.entry, sl: trade.sl, tp1: trade.tp1, tp2: trade.tp2, rr: trade.rr,
-    score20: resolvedScore20,
-    validatedScore: trade.validatedScore ?? Math.round((resolvedScore20 / 20) * 16),
-    score: { total: resolvedScore20, grade: trade.grade || 'C', label: trade.finalDecision || '' },
-    grade: trade.grade || 'C',
-    scoreBreakdown: trade.scoreBreakdown || trade.score?.breakdown || {},
-    entryModel: trade.entryModel || null,
-    finalDecision: trade.finalDecision || null,
-    reasoningFor: trade.reasoningFor || null,
-    reasoningAgainst: trade.reasoningAgainst || null,
-    invalidation: trade.invalidation || null,
-    activeZone: trade.activeZone || null,
-    reactionZones: trade.reactionZones || [],
-    zoneSource: trade.zoneSource || (origin === 'ENGINE' ? 'SMC-ENGINE' : 'GEMINI'),
-    signalType: trade.signalType || null,
-    alertType: trade.alertType || 'NO ALERT',
-    alertReason: trade.alertReason || '',
-    source: trade.source || '',
-    status: trade.status,
-    validatedStatus: trade.validatedStatus || trade.status,
-    explanation: trade.aiExplanation || trade.explanation,
-    aiExplanation: trade.aiExplanation || trade.explanation || '',
-    isSample: trade.isSample || false,
+    ...trade, id: trade.id || `${origin}-${trade.symbol}-${trade.entry}-${Date.now()}`,
+    symbol: String(trade.symbol).toUpperCase(), signalOrigin: origin, direction,
+    score20, score: { ...(typeof trade.score === 'object' ? trade.score : {}), total: score20 },
+    session: trade.session || getSession(), status: 'OPEN', validatedStatus: trade.validatedStatus || 'CONFIRMED',
+    result: 'OPEN', pnlR: null, rrAchieved: null, exitPrice: null,
     confirmedAt: trade.confirmedAt || new Date().toISOString(),
-    createdAt: new Date().toISOString(),
-    result: 'OPEN', exitPrice: null, pnlR: null, rrAchieved: null, beAt: null
+    createdAt: trade.createdAt || trade.timestamp || new Date().toISOString(),
+    partials: Array.isArray(trade.partials) ? trade.partials : [],
   };
-
-  _trades.unshift(entry);
-  _trades = _trades.slice(0, 2000);
-  persistTrades();
-  return entry;
+  return writeRow(entry);
 }
-
+async function mutate(id, updater) {
+  const rows = await getHistory();
+  const current = rows.find(t => String(t.id) === String(id));
+  if (!current) return null;
+  if (CLOSED.includes(String(current.result || '').toUpperCase())) throw new Error('Trade is already closed');
+  const next = await updater({ ...current });
+  next.updatedAt = new Date().toISOString();
+  return writeRow(next);
+}
 export async function addPartialResult(id, { exitPrice, pnlR, percentClosed }) {
-  const t = _trades.find(x => x.id === id);
-  if (!t) return null;
-  if (['WIN', 'LOSS', 'BE', 'EXPIRED', 'CANCELLED'].includes(String(t.result || '').toUpperCase())) throw new Error('Trade is already closed');
-  const price = Number(exitPrice), r = Number(pnlR), pct = Number(percentClosed);
-  if (!Number.isFinite(price) || !Number.isFinite(r) || !Number.isFinite(pct) || pct <= 0 || pct > 100) throw new Error('Enter a valid exit price, realized R and closed percentage (1–100)');
-  t.partials = Array.isArray(t.partials) ? t.partials : [];
-  const alreadyClosed = t.partials.reduce((sum, p) => sum + Number(p.percentClosed || 0), 0);
-  if (alreadyClosed + pct > 100.0001) throw new Error('Total closed percentage cannot exceed 100%');
-  t.partials.push({ exitPrice: price, pnlR: r, percentClosed: pct, closedAt: new Date().toISOString() });
-  t.realizedPartialR = t.partials.reduce((sum, p) => sum + (Number(p.pnlR || 0) * Number(p.percentClosed || 0) / 100), 0);
-  t.updatedAt = new Date().toISOString();
-  persistTrades();
-  return t;
+  const price=Number(exitPrice), r=Number(pnlR), pct=Number(percentClosed);
+  if (!Number.isFinite(price)||!Number.isFinite(r)||!Number.isFinite(pct)||pct<=0||pct>100) throw new Error('Enter a valid exit price, realized R and closed percentage (1–100)');
+  return mutate(id, t => {
+    t.partials = Array.isArray(t.partials) ? t.partials : [];
+    const already=t.partials.reduce((s,p)=>s+Number(p.percentClosed||0),0);
+    if (already+pct>100.0001) throw new Error('Total closed percentage cannot exceed 100%');
+    t.partials.push({ exitPrice:price, pnlR:r, percentClosed:pct, closedAt:new Date().toISOString() });
+    t.realizedPartialR=t.partials.reduce((s,p)=>s+Number(p.pnlR||0)*Number(p.percentClosed||0)/100,0);
+    return t;
+  });
 }
-
 export async function moveTradeStopToBE(id) {
-  const t = _trades.find(x => x.id === id);
-  if (!t) return null;
-  if (['WIN', 'LOSS', 'BE', 'EXPIRED', 'CANCELLED'].includes(String(t.result || '').toUpperCase())) throw new Error('Trade is already closed');
-  t.sl = t.entry;
-  t.stopMovedToBEAt = new Date().toISOString();
-  t.updatedAt = new Date().toISOString();
-  persistTrades();
-  return t;
+  return mutate(id, t => { t.sl=t.entry; t.stopMovedToBEAt=new Date().toISOString(); return t; });
 }
-
 export async function updateTradeResult(id, result, exitPrice, pnlR, opts = {}) {
-  const t = _trades.find(x => x.id === id);
-  if (!t) return null;
   if (result === 'CANCELLED') {
-    t.result = 'CANCELLED'; t.status = 'CANCELLED'; t.pnlR = 0; t.rrAchieved = 0;
-    t.cancelledAt = new Date().toISOString(); t.closedAt = new Date().toISOString();
-  } else {
-    const finalR = Number(pnlR);
-    if (!Number.isFinite(finalR) || !Number.isFinite(Number(exitPrice))) throw new Error('A valid final exit price and realized R are required');
-    const partialR = (t.partials || []).reduce((sum, p) => sum + (Number(p.pnlR || 0) * Number(p.percentClosed || 0) / 100), 0);
-    const closedPct = (t.partials || []).reduce((sum, p) => sum + Number(p.percentClosed || 0), 0);
-    const remainingPct = Math.max(0, 100 - closedPct);
-    if (remainingPct <= 0) throw new Error('All position size has already been closed in partial exits');
-    const totalR = partialR + (finalR * remainingPct / 100);
-    t.exitPrice = Number(exitPrice);
-    t.finalLegR = finalR;
-    t.remainingPercentClosed = remainingPct;
-    t.pnlR = Math.round(totalR * 10000) / 10000;
-    t.rrAchieved = t.pnlR;
-    t.result = t.pnlR > 0 ? 'WIN' : t.pnlR < 0 ? 'LOSS' : 'BE';
-    t.status = t.result;
-    t.closedAt = new Date().toISOString();
+    const rows=await getHistory(), t=rows.find(x=>String(x.id)===String(id)); if(!t)return null;
+    t.result='CANCELLED'; t.status='CANCELLED'; t.pnlR=0; t.rrAchieved=0; t.cancelledAt=new Date().toISOString(); t.closedAt=t.cancelledAt; t.updatedAt=t.cancelledAt; return writeRow(t);
   }
-  t.updatedAt = new Date().toISOString();
-  persistTrades();
-  return t;
+  return mutate(id, t => {
+    const finalR=Number(pnlR), price=Number(exitPrice);
+    if(!Number.isFinite(finalR)||!Number.isFinite(price)) throw new Error('A valid final exit price and realized R are required');
+    const partialR=(t.partials||[]).reduce((s,p)=>s+Number(p.pnlR||0)*Number(p.percentClosed||0)/100,0);
+    const closedPct=(t.partials||[]).reduce((s,p)=>s+Number(p.percentClosed||0),0);
+    const remaining=Math.max(0,100-closedPct); if(remaining<=0)throw new Error('All position size has already been closed in partial exits');
+    t.exitPrice=price; t.finalLegR=finalR; t.remainingPercentClosed=remaining;
+    t.pnlR=Math.round((partialR+finalR*remaining/100)*10000)/10000; t.rrAchieved=t.pnlR;
+    t.result=t.pnlR>0?'WIN':t.pnlR<0?'LOSS':'BE'; t.status=t.result; t.closedAt=new Date().toISOString(); return t;
+  });
 }
 export async function deleteTrade(id) {
-  _trades = _trades.filter(t => t.id !== id);
-  persistTrades();
-  return await getHistory();
+  const client=requireSupabase(); const {error}=await client.from(TABLE).delete().eq('id',String(id));
+  if(error)throw new Error(`Supabase delete failed: ${error.message}`);
+  return getHistory();
 }
 export async function deleteDuplicates() {
-  const list = await getHistory();
-  const seen = new Set(); const clean = [];
-  for (const t of list) {
-    const key = `${String(t.signalOrigin || 'GEMINI').toUpperCase()}-${t.symbol}-${t.entry}-${normalizeDirection(t.direction)}-${t.createdAt?.slice(0, 10)}`;
-    if (seen.has(key)) continue;
-    seen.add(key); clean.push(t);
-  }
-  const removed = list.length - clean.length;
-  _trades = clean;
-  persistTrades();
-  return { removed, trades: clean };
+  const list=await getHistory(), seen=new Set(), remove=[];
+  for(const t of list){const key=`${String(t.signalOrigin||'GEMINI').toUpperCase()}-${t.symbol}-${t.entry}-${normalizeDirection(t.direction)}-${t.createdAt?.slice(0,10)}`;if(seen.has(key))remove.push(t.id);else seen.add(key);}
+  if(remove.length){const {error}=await requireSupabase().from(TABLE).delete().in('id',remove);if(error)throw new Error(`Supabase duplicate cleanup failed: ${error.message}`);}
+  return { removed:remove.length, trades:await getHistory() };
 }
-export async function getTradesToday(symbol) {
-  const today = new Date().toISOString().slice(0, 10);
-  return (await getHistory()).filter(t => t.symbol === symbol && t.createdAt?.startsWith(today) && t.result !== 'CANCELLED');
-}
-export async function getTradesForZone(symbol, zoneKey) {
-  if (!zoneKey) return [];
-  return (await getHistory()).filter(t => t.symbol === symbol && t.zoneKey === zoneKey && t.result !== 'CANCELLED');
-}
+export async function getTradesToday(symbol) { const today=new Date().toISOString().slice(0,10); return (await getHistory()).filter(t=>t.symbol===symbol&&t.createdAt?.startsWith(today)&&t.result!=='CANCELLED'); }
+export async function getTradesForZone(symbol,zoneKey) { if(!zoneKey)return[]; return (await getHistory()).filter(t=>t.symbol===symbol&&t.zoneKey===zoneKey&&t.result!=='CANCELLED'); }
 export async function getStats() {
-  const list = await getHistory();
-  const closed = list.filter(t => ['WIN', 'LOSS', 'BE'].includes(t.result));
-  const open = list.filter(t => !t.result || t.result === 'OPEN');
-  const wins = closed.filter(t => t.result === 'WIN');
-  const losses = closed.filter(t => t.result === 'LOSS');
-  const breakevens = closed.filter(t => t.result === 'BE');
-  const avgWin = wins.length ? wins.reduce((a, t) => a + (t.pnlR || 0), 0) / wins.length : 0;
-  const avgLoss = losses.length ? Math.abs(losses.reduce((a, t) => a + (t.pnlR || 0), 0) / losses.length) : 0;
-  const winRate = closed.length ? wins.length / closed.length : null;
-  const expectancy = winRate == null ? 0 : (winRate * avgWin) - ((1 - winRate) * avgLoss);
-  const totalRClosed = closed.reduce((a, t) => a + (t.pnlR || 0), 0);
-  const openPotentialR = open.reduce((a, t) => a + (Number(t.rr) || 0), 0);
-  const bySystem = Object.fromEntries(['ENGINE', 'GEMINI'].map(system => {
-    const rows = list.filter(t => String(t.signalOrigin || 'GEMINI').toUpperCase() === system);
-    const done = rows.filter(t => ['WIN', 'LOSS', 'BE'].includes(t.result));
-    const w = done.filter(t => t.result === 'WIN').length;
-    const l = done.filter(t => t.result === 'LOSS').length;
-    const gp = done.filter(t => Number(t.pnlR) > 0).reduce((a,t)=>a+Number(t.pnlR),0);
-    const gl = Math.abs(done.filter(t => Number(t.pnlR) < 0).reduce((a,t)=>a+Number(t.pnlR),0));
-    const net = done.reduce((a,t)=>a+Number(t.pnlR||0),0);
-    return [system, { signals: rows.length, closed: done.length, open: rows.filter(t => !t.result || t.result === 'OPEN').length, wins:w, losses:l, winRate:done.length ? +(w/done.length*100).toFixed(1) : null, profitFactor:gl ? +(gp/gl).toFixed(2) : (gp ? null : 0), expectancy:done.length ? +(net/done.length).toFixed(3) : null, totalR:+net.toFixed(3) }];
-  }));
-  return {
-    bySystem,
-    total: list.length, closed: closed.length, open: open.length,
-    wins: wins.length, losses: losses.length, breakevens: breakevens.length,
-    winRate: winRate == null ? null : Math.round(winRate * 1000) / 10,
-    winRateLabel: winRate == null ? '—' : `${(winRate * 100).toFixed(1)}%`,
-    avgWin: Math.round(avgWin * 100) / 100, avgLoss: Math.round(avgLoss * 100) / 100,
-    expectancy: Math.round(expectancy * 100) / 100,
-    totalR: Math.round(totalRClosed * 100) / 100,
-    openPotentialR: Math.round(openPotentialR * 100) / 100,
-    projection100: {
-      conservative: { winRate: 40, net: 40 * 2 * 50 - 60 * 50 },
-      moderate: { winRate: 45, net: 45 * 2 * 50 - 55 * 50 },
-      yourActual: { winRate: winRate == null ? 0 : Math.round(winRate * 100), net: Math.round(expectancy * 50 * 100) }
-    }
-  };
+  const list=await getHistory(), closed=list.filter(t=>['WIN','LOSS','BE'].includes(t.result)), open=list.filter(t=>!t.result||t.result==='OPEN');
+  const wins=closed.filter(t=>t.result==='WIN'), losses=closed.filter(t=>t.result==='LOSS'), totalR=closed.reduce((s,t)=>s+Number(t.pnlR||0),0);
+  const winRate=closed.length?wins.length/closed.length:null, avgWin=wins.length?wins.reduce((s,t)=>s+Number(t.pnlR||0),0)/wins.length:0, avgLoss=losses.length?Math.abs(losses.reduce((s,t)=>s+Number(t.pnlR||0),0)/losses.length):0;
+  const bySystem=Object.fromEntries(['ENGINE','GEMINI'].map(system=>{const rows=list.filter(t=>String(t.signalOrigin||'GEMINI').toUpperCase()===system),done=rows.filter(t=>['WIN','LOSS','BE'].includes(t.result)),w=done.filter(t=>t.result==='WIN').length,gp=done.filter(t=>Number(t.pnlR)>0).reduce((s,t)=>s+Number(t.pnlR),0),gl=Math.abs(done.filter(t=>Number(t.pnlR)<0).reduce((s,t)=>s+Number(t.pnlR),0)),net=done.reduce((s,t)=>s+Number(t.pnlR||0),0);return[system,{signals:rows.length,closed:done.length,open:rows.filter(t=>!t.result||t.result==='OPEN').length,wins:w,losses:done.filter(t=>t.result==='LOSS').length,winRate:done.length?+(w/done.length*100).toFixed(1):null,profitFactor:gl?+(gp/gl).toFixed(2):(gp?null:0),expectancy:done.length?+(net/done.length).toFixed(3):null,totalR:+net.toFixed(3)}];}));
+  return {bySystem,total:list.length,closed:closed.length,open:open.length,wins:wins.length,losses:losses.length,breakevens:closed.filter(t=>t.result==='BE').length,winRate:winRate==null?null:+(winRate*100).toFixed(1),winRateLabel:winRate==null?'—':`${(winRate*100).toFixed(1)}%`,avgWin:+avgWin.toFixed(2),avgLoss:+avgLoss.toFixed(2),expectancy:closed.length?+((winRate*avgWin-(1-winRate)*avgLoss)).toFixed(2):0,totalR:+totalR.toFixed(2),openPotentialR:+open.reduce((s,t)=>s+Number(t.rr||0),0).toFixed(2)};
+}
+
+// Reads the legacy JSON only for an explicit one-time migration; it never becomes a write fallback.
+export async function migrateLocalHistoryFile() {
+  if (!fs.existsSync(HISTORY_FILE)) return { imported:0, skipped:0, message:'No legacy local history file found.' };
+  const parsed=JSON.parse(fs.readFileSync(HISTORY_FILE,'utf8'));
+  const trades=Array.isArray(parsed?.trades)?parsed.trades:[];
+  return importLegacyHistory(trades);
 }
