@@ -80,7 +80,7 @@ export function stillValidCheck(r, live, opts = {}) {
   if (!r?.entry || !live) return { valid: false, reason: 'No entry/live price' };
   const distPct = Math.abs(Number(live) - Number(r.entry)) / Number(live);
   // UPGRADED: was flat 0.003 XAU / 0.005 others. Now order-type aware — a 1.3% BUY STOP is normal, a 1.3% BUY LIMIT is far.
-  // Uses telegram.js maxEntryDistFor so alerts.js + telegram.js + signalEngine + gemini all agree.
+  // Uses telegram.js maxEntryDistFor so alerts.js + telegram.js + Gemini validation use the same execution-distance guard.
   const orderType = r.orderType || getOrderType(r.side || r.direction, r.entry, live);
   const maxDist = maxEntryDistFor(orderType, r.symbol);
   if (distPct > maxDist) return { valid: false, reason: `Price left entry zone — ${(distPct * 100).toFixed(2)}% from entry ${r.entry}, now ${live} (max for ${orderType} ${(maxDist * 100).toFixed(1)}%)` };
@@ -118,15 +118,10 @@ export async function checkAndAlert(engineResult, force = false, opts = {}) {
   // UPGRADED: was engineResult.status only — server.js uses validatedStatus. Now validatedStatus wins.
   const currEarly = String(engineResult.validatedStatus || engineResult.status || '').toUpperCase();
   if (!force && (currEarly === 'TESTING' || currEarly === 'WAITING')) {
-    console.log(`🔕 Alert blocked ${engineResult.symbol}: ${currEarly} — no confirmed location reaction / Gemini decision yet`);
+    console.log(`🔕 Alert blocked ${engineResult.symbol}: ${currEarly} — non-confirmed result; independent system signals are tracked separately`);
     return null;
   }
-  if (!force && (engineResult.source === 'gemini-failed-hold' || engineResult.source === 'local-engine-fallback' || engineResult.source === 'engine-hybrid + gemini-pending' || engineResult.isGeminiPending || engineResult.geminiError)) {
-    if (!(engineResult.validatedStatus === 'CONFIRMED' && engineResult.entry && !engineResult._staleConfirmed && !engineResult.isGeminiPending)) {
-      console.log(`🔕 Alert blocked ${engineResult.symbol}: source=${engineResult.source} — not a real setup`);
-      return null;
-    }
-  }
+  if (!force && (engineResult.isPending || String(currEarly).startsWith('PENDING_'))) return null;
   if (currEarly === 'CONFIRMED' && (engineResult.entry == null || engineResult.sl == null || engineResult.tp1 == null)) {
     console.log(`🚫 Alert blocked ${engineResult.symbol}: CONFIRMED but entry/sl/tp1 missing — half-signal`);
     return null;

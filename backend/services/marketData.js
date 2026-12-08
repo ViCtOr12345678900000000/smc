@@ -6,7 +6,7 @@ import axios from 'axios';
 // If both fail -> return last-good candles, never Yahoo
 // UPGRADED: candles now carry `complete` — OANDA forming candle is NO LONGER filtered out.
 // Before, OANDA filtered complete===false, Binance didn't. So h1[-1] was closed for forex but forming for crypto,
-// and signalEngine's h1[-2] = last-closed assumption was wrong for forex (1 candle stale).
+// and the old signal coordinator's h1[-2] = last-closed assumption was wrong for forex (1 candle stale).
 
 const cache = new Map();
 const lastGood = new Map();
@@ -42,7 +42,7 @@ function queuedCall(fn) {
 }
 function normalizeTf(tf) { return String(tf || '30m').toLowerCase().trim(); }
 
-// UPGRADED: shared helper — callers (signalEngine) should use this, not guess with [-2].
+// UPGRADED: shared helper — callers (analysis systems) should use this, not guess with [-2].
 // Returns the last candle with complete !== false, or null.
 export function lastClosedCandle(candles) {
   if (!Array.isArray(candles) || !candles.length) return null;
@@ -148,7 +148,7 @@ async function getBinanceCandles(symbol, tf, outputsize) {
 // ---- MAIN ----
 export async function getCandles(symbol, tf = '30m', outputsize = 1000) {
   // v4.7 INTEGRATED: was outputsize = 100. Any caller that forgot to pass a count (like /api/candles route) got 100 = 2 days on 30m.
-  // Now default is 1000 = ~20 days on 30m. Explicit callers (signalEngine: 1000/800/500/300/120) still override this.
+  // Now default is 1000 = ~20 days on 30m. Explicit callers (analysis routes: 1000/800/500/300/120) still override this.
   symbol = cleanSymbol(symbol);
   // Clamp: OANDA max 5000, Binance max 1000. If caller asks 2000 for BTC, Binance will give 1000, OANDA path not used.
   const wanted = Math.max(1, Math.min(Number(outputsize) || 1000, 5000));
@@ -185,7 +185,7 @@ export async function getCandles(symbol, tf = '30m', outputsize = 1000) {
 export async function getMTFCandles(symbol) {
   symbol = cleanSymbol(symbol);
   // v4.7 INTEGRATED: was 100 / 100 / 100. That's the wall — 100 x 30m = 2 days.
-  // Now matches signalEngine: 30m 1000 (~20 days), 1H 800 (~33 days), 4H 500 (~83 days).
+  // Now matches the analysis route: 30m 1000 (~20 days), 1H 800 (~33 days), 4H 500 (~83 days).
   const [m30, h1, h4] = await Promise.all([getCandles(symbol, '30m', 1000), getCandles(symbol, '1h', 800), getCandles(symbol, '4h', 500)]);
   return { '30m': m30, '1H': h1, '4H': h4, '1h': h1, '4h': h4 };
 }

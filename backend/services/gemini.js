@@ -1,4 +1,4 @@
-// V5 location-first: Gemini evaluates price reactions at mapped market locations; SMC patterns are secondary confluence.
+// V7: Gemini is an independent market analyst and trader. No SMC-engine output is supplied.
 // v4.7: FIXED DOUBLE-PENALTY + COUNTER-TREND ALLOWED
 // - enforceStructuralGate NO LONGER does score -= 6/4/3. Gemini already scored it. Gate only decides CONFIRMED vs TESTING.
 // - HTF conflict is NOT a hard block. Counter-trend reversal is valid if score >= 17 + displacement confirmed OR sweep + reversal.
@@ -83,8 +83,8 @@ export function hardMaxEntryDistFor(symbol) {
   const isCrypto = ['BTCUSD', 'ETHUSD'].includes(String(symbol || '').toUpperCase());
   return isCrypto ? 0.05 : 0.02;
 }
-function htfDirectionFromStructured(parsed, engineResult) {
-  const raw = parsed?.geminiMTF?.['4H']?.direction || parsed?.geminiMTF?.['4H']?.trend || parsed?.htfBias || engineResult?.htfBias || engineResult?.htfDirection || '';
+function htfDirectionFromStructured(parsed, marketData) {
+  const raw = parsed?.geminiMTF?.['4H']?.direction || parsed?.geminiMTF?.['4H']?.trend || parsed?.htfBias || marketData?.htfBias || marketData?.htfDirection || '';
   const s = String(raw).toLowerCase();
   if (s.includes('bear')) return 'BEARISH';
   if (s.includes('bull')) return 'BULLISH';
@@ -911,29 +911,7 @@ The confirmation engine determines WHEN a trade is justified.
 The risk engine determines WHETHER the trade is worth taking.
 `;
 
-export function slimHints(e) {
-  const eng = e.engineContext || {};
-  const pa = e.priceAction || {};
-  return {
-    symbol: e.symbol,
-    // Numerical quality assessment is shared; directional decision and proposed trade geometry are not.
-    engineScore20: Number(eng.score20 ?? eng.score?.total ?? 0),
-    engineGrade: eng.score?.grade || null,
-    engineScoreBreakdown: eng.scoreBreakdown || eng.score?.breakdown || {},
-    engineStructureEvidence: eng.structure || null,
-    engineLiquidityEvidence: eng.liquidity || null,
-    engineDisplacementEvidence: eng.displacement || null,
-    secondaryOrderBlocks: (eng.orderBlocks || []).slice(0, 4).map(ob => ({ type: ob.type, low: ob.low, high: ob.high, midpoint: ob.midpoint ?? ((ob.low + ob.high) / 2), tf: ob.tf || ob.timeframe, status: ob.status || ob.freshness, touches: ob.touches })),
-    engineFVGs: (eng.fvgs || []).slice(0, 2),
-    entryTf: e.entryTf || e.tf, setupTf: e.setupTf, setupLabel: e.setupLabel,
-    paStructure: pa.structure || e.paStructure || null,
-    paDisplacement: pa.displacement || e.paDisplacement || null,
-    paEngulfing: pa.engulfing || null,
-    paRejection: pa.rejection || null,
-    paSweep: pa.liquidity || e.paSweepReversal || null,
-    paSweepReversal: pa.sweepReversal || null,
-  };
-}
+// Gemini receives market data only. No SMC-engine direction, levels, zones, score or proposal is passed here.
 function compressCandles(candles, n = 120) {
   if (!candles?.length) return [];
   return candles.filter(c => c?.complete !== false).slice(-n).map(c => [c.time, +Number(c.open).toFixed(5), +Number(c.high).toFixed(5), +Number(c.low).toFixed(5), +Number(c.close).toFixed(5)]);
@@ -975,7 +953,7 @@ function validateTradeGeometry(parsed, livePrice, minRR) {
   return errors;
 }
 
-export async function interpretWithGemini(engineResult, opts = {}) {
+export async function interpretWithGemini(marketData, opts = {}) {
   const settings = opts.settings || {};
   const minRR = settings.minRR ?? 2.0;
   const minScore20 = settings.minScore20 ?? 15;
@@ -983,27 +961,27 @@ export async function interpretWithGemini(engineResult, opts = {}) {
   const prior = opts.priorConfirmed || null;
   const purpose = opts.geminiKeyPurpose || opts.geminiPurpose || 'signals';
   const geminiKey = opts.geminiKey || keyFor(purpose);
-  const entryTf = String(engineResult.entryTf || engineResult.tf || '1H').toUpperCase();
+  const entryTf = String(marketData.entryTf || marketData.tf || '1H').toUpperCase();
   const confirmTf = confirmationTfFor(entryTf);
   try {
     let chartB64 = null;
     if (purpose !== 'scanner') {
       try {
-        const chartCandles = candles[engineResult.entryTf] || candles['1H'] || candles['30m'] || [];
+        const chartCandles = candles[marketData.entryTf] || candles['1H'] || candles['30m'] || [];
         const priorIsConfirmed = String(prior?.validatedStatus || prior?.status || '').toUpperCase() === 'CONFIRMED';
         const chartBuf = renderChartImage({
           candles: chartCandles,
-          zones: engineResult.marketLocations?.reactionZones || [],
-          srZones: engineResult.staticSR ? [...(engineResult.staticSR.weekly || []), ...(engineResult.staticSR.daily || []), ...(engineResult.staticSR.h1 || [])] : (engineResult.srZonesHTF || engineResult.srZones || []),
-          symbol: engineResult.symbol || '', tf: engineResult.entryTf || engineResult.tf || '1H',
-          livePrice: opts.livePrice ?? engineResult.price ?? null,
+          zones: [],
+          srZones: [],
+          symbol: marketData.symbol || '', tf: marketData.entryTf || marketData.tf || '1H',
+          livePrice: opts.livePrice ?? marketData.price ?? null,
           entryLines: priorIsConfirmed && prior?.entry != null ? {
             entry: prior.entry,
             sl: prior.sl,
             tp1: prior.tp1,
             tp2: prior.tp2,
             side: prior.side || prior.direction,
-            priceSource: opts.priceSource || engineResult.priceSource || null,
+            priceSource: opts.priceSource || marketData.priceSource || null,
             entryZone: prior.activeZone ? { low: prior.activeZone.low, high: prior.activeZone.high } : null,
             status: 'CONFIRMED',
           } : null,
@@ -1012,16 +990,15 @@ export async function interpretWithGemini(engineResult, opts = {}) {
       } catch (e) { console.warn('Chart render failed, falling back to text candles:', e.message); }
     }
 
-    const prompt = `You are an INDEPENDENT SMC + PRICE ACTION TRADER with access to the raw multi-timeframe candles and chart image. The deterministic engine supplies a numerical confluence score and supporting evidence only; it does not supply a directional decision or proposed trade geometry. Independently scan the raw candles/chart, map bullish and bearish reaction zones plus support and resistance, then monitor price interaction. Your primary job is to decide whether a setup can be born when price reaches one of those locations and prints a rejection or accepted breakout/retest. Do not inherit any engine direction or entry proposal.
-Every Gemini-originated candidate must cite observable candle/zone/structure evidence from the supplied data, identify the exact setup area, and provide defensible entry, structural SL, TP1/TP2 and invalidation. Never fabricate prices, candles, zones, touch counts or indicators. If evidence is insufficient, return WAITING / NO_TRADE.
-The deterministic structural/risk validator remains the final authority: Gemini may DISCOVER and PROPOSE; only a candidate that passes the same objective validation gates may become CONFIRMED. Never bypass those gates. Only YOU can recommend a candidate; the engine cannot independently mark a trade CONFIRMED.
-USER SETTINGS: minRR = ${minRR} | minScore20 = ${minScore20} | Entry TF = ${entryTf}, Confirmation TF = ${confirmTf}, Setup TF = ${engineResult.setupTf}, SetupLabel = "${engineResult.setupLabel || ''}" | LIVE PRICE = ${opts.livePrice ?? engineResult.price} — ALL entry/SL/TP/zones MUST be within 2% of this (5% for BTC/ETH).
+    const prompt = `You are an INDEPENDENT SMC + PRICE ACTION TRADING SYSTEM. You are one of two competing traders. You must make your own decision using ONLY the raw market data, candle data, chart image, and non-directional market context supplied in this request. You are NOT given another system's analysis and must not assume another system exists.
+Independently scan for valid BUY and SELL opportunities. Determine your own market structure, liquidity, institutional zones, support/resistance, confirmation, entry, stop loss, targets and invalidation. Do not infer a directional bias from another system. Every candidate must cite observable evidence from the supplied data. Never fabricate prices, candles, zones, touch counts or indicators. If evidence is insufficient, return WAITING / NO_TRADE.
+You are solely responsible for your own signal decision. Apply the objective structural and risk validation gates below; never bypass them. Your output must stand alone and must not refer to, agree with, disagree with, or copy another system.
+USER SETTINGS: minRR = ${minRR} | minScore20 = ${minScore20} | Entry TF = ${entryTf}, Confirmation TF = ${confirmTf}, Setup TF = ${marketData.setupTf}, SetupLabel = "${marketData.setupLabel || ''}" | LIVE PRICE = ${opts.livePrice ?? marketData.price} — ALL entry/SL/TP/zones MUST be within 2% of this (5% for BTC/ETH).
 TF RULE (HARD): Entry TF = ${entryTf}, Confirmation TF = ${confirmTf}. Confirmation must use completed candles on that TF. 5M is never a confirmation TF. 15M may confirm only a 30M entry; it must not confirm 1H or higher entries.
-${prior ? `PRIOR_CONFIRMED (LOCKED): ${JSON.stringify({ symbol: prior.symbol, side: prior.side || prior.direction, direction: prior.direction, entry: prior.entry, sl: prior.sl, tp1: prior.tp1, tp2: prior.tp2, rr: prior.rr, score20: prior.score20, entryModel: prior.entryModel, activeZone: prior.activeZone, invalidation: prior.invalidation, confirmedAt: prior.confirmedAt })} — Current price is ${opts.livePrice ?? engineResult.price}. Judge THIS trade first: STILL VALID / INVALIDATED / EXPIRED.` : `PRIOR_CONFIRMED: none — fresh analysis.`}
-ENGINE QUALITY CONTEXT (numerical confluence score + evidence only; engine direction and proposed entry/SL/TP are deliberately withheld): ${JSON.stringify(slimHints(engineResult))}
-MARKET LOCATIONS: ${JSON.stringify(engineResult.marketLocations || {})}
+${prior ? `PRIOR_CONFIRMED (LOCKED): ${JSON.stringify({ symbol: prior.symbol, side: prior.side || prior.direction, direction: prior.direction, entry: prior.entry, sl: prior.sl, tp1: prior.tp1, tp2: prior.tp2, rr: prior.rr, score20: prior.score20, entryModel: prior.entryModel, activeZone: prior.activeZone, invalidation: prior.invalidation, confirmedAt: prior.confirmedAt })} — Current price is ${opts.livePrice ?? marketData.price}. Judge THIS trade first: STILL VALID / INVALIDATED / EXPIRED.` : `PRIOR_CONFIRMED: none — fresh analysis.`}
+INDEPENDENT MARKET CONTEXT: ${JSON.stringify({symbol:marketData.symbol, entryTf:marketData.entryTf||marketData.tf, setupTf:marketData.setupTf, setupLabel:marketData.setupLabel, livePrice:opts.livePrice ?? marketData.price})}. No calculated indicators, zones, structure, directional bias or other-system output is supplied; derive your own from the raw candles.
 CANDLES [time, open, high, low, close] — CLOSED CANDLES ONLY, last candle is last CLOSED, not forming:
-30m: ${JSON.stringify(compressCandles(candles['30m'] || candles[engineResult.entryTf] || [], 120))}
+30m: ${JSON.stringify(compressCandles(candles['30m'] || candles[marketData.entryTf] || [], 120))}
 15m: ${JSON.stringify(compressCandles(candles['15m'] || [], 120))}
 1H: ${JSON.stringify(compressCandles(candles['1H'] || [], 120))}
 4H: ${JSON.stringify(compressCandles(candles['4H'] || [], 120))}
@@ -1036,17 +1013,17 @@ Return STRICT JSON ONLY:
   "finalDecision": "STRONG BUY | BUY | WAIT FOR CONFIRMATION | NO TRADE | SELL | STRONG SELL",
   "side": "BUY | SELL | null",
   "direction": "Bullish | Bearish | Neutral",
-  "signalOrigin": "GEMINI_GENERATED | ENGINE_GENERATED | HYBRID_GENERATED | NONE",
-  "engineAgreement": "AGREES | DISAGREES | ENGINE_NEUTRAL | NO_ENGINE_SETUP",
+  "signalOrigin": "GEMINI",
   "independentEvidence": ["specific observed candle/structure/zone facts supporting this candidate"],
   "entryModel": "SR Rejection | OB Mitigation | Breaker Retest | FVG Retracement | Liquidity Sweep Reversal | Breakout Retest | Trend Pullback Continuation | Failed Breakout Reversal | null",
   "entry": number|null, "entryZone": {"low":number,"high":number,"mid":number,"source":"identified zone id/type"}|null, "sl": number|null, "tp1": number|null, "tp2": number|null, "rr": number|null,
   "invalidation": "exact price action that kills thesis",
   "reasoningFor": "strongest evidence FOR", "reasoningAgainst": "strongest evidence AGAINST", "missingConditions": ["..."],
   "priceActionEvidence": ["..."], "smcEvidence": ["..."],
+  "priceAction": {"structure":{"type":"BOS | CHOCH | RANGE | UNKNOWN","direction":"Bullish | Bearish | Neutral","trend":"..."},"displacement":{"isDisplacement":true,"confirmed":true,"reason":"..."},"engulfing":{"type":"Bullish Engulfing | Bearish Engulfing | null"},"rejection":{"type":"Bullish Rejection | Bearish Rejection | null"},"sweepReversal":{"isReversal":true,"reason":"..."},"liquidity":{"isSweep":true,"swept":"Buy-side | Sell-side | null"},"breakout":{"genuine":true},"followThrough":{"confirmed":true}},
   "geminiMTF": {"30m":{"direction":"...","trend":"...","structure":"...","note":"..."},"1H":{"direction":"...","trend":"...","structure":"...","note":"..."},"4H":{"direction":"...","trend":"...","structure":"...","note":"..."}},
   "geminiSMC": [{"title":"Market Structure","items":[{"label":"...","ok":true|false}]},{"title":"Liquidity","items":[{"label":"...","ok":true|false}]},{"title":"Institutional Zones","items":[{"label":"...","ok":true|false}]},{"title":"Support / Resistance","items":[{"label":"...","ok":true|false}]},{"title":"Confirmation","items":[{"label":"...","ok":true|false}]},{"title":"Price Action","items":[{"label":"...","ok":true|false}]}],
-  "geminiSR": [{"price":number,"low":number,"high":number,"type":"SUPPORT | RESISTANCE","touches":number,"strength":"Very Strong | Strong | Medium | Weak","tf":"Weekly | Daily | 1H","status":"ACTIVE | INVALIDATED","source":"staticSR — LINES ONLY"}],
+  "geminiSR": [{"price":number,"low":number,"high":number,"type":"SUPPORT | RESISTANCE","touches":number,"strength":"Very Strong | Strong | Medium | Weak","tf":"Weekly | Daily | 1H","status":"ACTIVE | INVALIDATED","source":"RAW-CANDLE DERIVED — LINES ONLY"}],
   "reactionZones": [{"id":"HTF-DEMAND-1","name":"HTF DEMAND ZONE","type":"BULLISH_REACTION | BEARISH_REACTION","direction":"Bullish | Bearish | Neutral","low":number,"high":number,"midpoint":number,"timeframe":"1H | 4H | 1D | 1W","quality":"HIGH | MEDIUM | LOW","strength":"VERY STRONG | STRONG | MEDIUM | WEAK","touches":number,"reactions":number,"status":"APPROACHING | TESTING | REACTION DETECTED | CONFIRMED | BROKEN | INVALIDATED | EXPIRED","freshness":"Fresh | Tested 1x | Tested 2x | Tested 3x+ | Tested 5x+ FORTRESS | Mitigated","distanceToPrice":number,"whyItMatters":"1 sentence"}],
   "orderBlocks": [{"id":"...","type":"BULLISH_OB | BEARISH_OB","low":number,"high":number,"timeframe":"...","status":"FRESH | MITIGATED | INVALIDATED"}],
   "breakerBlocks": [{"id":"...","type":"BULLISH_BREAKER | BEARISH_BREAKER","low":number,"high":number,"timeframe":"..."}],
@@ -1060,22 +1037,23 @@ Return STRICT JSON ONLY:
 Rules:
 - STRICT TAXONOMY: reactionZones may contain ONLY BULLISH_REACTION or BEARISH_REACTION price-reaction-origin boxes. geminiSR contains ONLY SUPPORT or RESISTANCE levels/areas. orderBlocks, breakerBlocks and fairValueGaps are separate arrays. Never place OB/BB/FVG/SR inside reactionZones, even when price boundaries overlap. A location may overlap geometrically but must retain its own category and ID.
 - ZONE METADATA: Report observed touch count only; use 0 or null when unknown. Keep freshness separate from quality. Do not label a fresh zone weak solely because it has not been retested. Evaluate origin, displacement, timeframe, mitigation and observed reactions.
-- STATIC S/R: independently identify support and resistance from raw candles. Keep these as distinct horizontal/area levels, not automatically as reaction zones.
-- OB/BB/FVG: identify independently in their own arrays as secondary confluence. NEVER convert OB/BB/FVG/SR into reactionZones. Never create a trade merely because price is inside an OB/BB/FVG.
-- SIGNAL ORIGIN: GEMINI_GENERATED = you independently found this setup and the engine did not propose the same directional setup; ENGINE_GENERATED = the engine found it and your analysis independently agrees; HYBRID_GENERATED = both analyses contribute material evidence. NONE = no candidate. Do not label a setup ENGINE_GENERATED merely because engine data was supplied. Report engineAgreement honestly. The origin label is metadata, not a quality score or permission to bypass validation.
-- INDEPENDENT DISCOVERY: You may propose a setup even when engineDirection is Neutral, opposite, or has no entry/zone. Use raw candle data and chart evidence. A Gemini-generated zone must have real observed boundaries and a clear source/timeframe; the structural validator still checks geometry, proximity, stop placement, RR and confirmation.
+- PRIMARY LOCATION-FIRST PROCESS: independently map bullish reaction zones, bearish reaction zones, support and resistance from raw candles/chart. Keep reaction zones and S/R separately classified; they may overlap but are not interchangeable. Identify the first relevant location price is approaching/testing, then wait for its reaction. A mapped/approached/touched zone is NOT a trade.
+- REJECTION PATH: only evaluate a reversal setup after price reaches a mapped bullish/bearish reaction zone or S/R area and a completed ${confirmTf} candle shows directional rejection with a meaningful close/follow-through.
+- BREAKOUT PATH: if price decisively closes through support/resistance, mark the level BROKEN and wait for accepted continuation or a successful retest/hold before evaluating a breakout setup. Do not treat a single wick as a breakout.
+- ORDER BLOCK / BREAKER / FVG: identify independently as secondary confluence. Do not automatically convert OB/BB/FVG into the primary reaction-zone map, and never signal merely because price entered one. They may contribute only after price reaches the relevant area and the same rejection/acceptance + confirmation sequence is present.
+- SIGNAL ORIGIN: always return GEMINI. This system must make a standalone decision and must not reference another system.
+- INDEPENDENT DISCOVERY: derive every setup from the raw candle data, chart evidence, and non-directional context in this request. A Gemini-generated zone must have real observed boundaries and a clear source/timeframe; the structural validator still checks geometry, proximity, stop placement, RR and confirmation.
 - side MUST match direction: Bullish -> BUY, Bearish -> SELL, Neutral -> null.
-- PRIMARY LOCATION-FIRST RULE: first map bullish reaction zones, bearish reaction zones, support and resistance. Monitor the nearest relevant location. A zone being identified, approached or touched is NOT a setup. A reversal setup may be born only after price reaches a mapped location and a completed ${confirmTf} candle shows directional rejection/acceptance with follow-through. A breakout setup may be born only after a decisive close through support/resistance, then a successful retest/hold or clear continuation confirmation.
-- CONFIRMED ONLY if: score20 >= ${minScore20} AND RR >= ${minRR} AND price has interacted with a specific mapped location AND the required rejection or breakout/retest confirmation is present on completed ${confirmTf} candles AND structural invalidation AND no opposing HTF S/R blocks TP1. If price has only approached/touched the zone without confirmation, return WAITING/TESTING with no entry/SL/TP.
-- OB/BB/FVG/liquidity/BOS/CHOCH are secondary confluence and validation tools. They can strengthen a location-based setup, but their mere presence cannot trigger a trade. An OB/BB can be a location candidate only when price reaches it and produces the same explicit rejection/acceptance + confirmation sequence; it must not bypass the location-first process.
+- CONFIRMED ONLY if: score20 >= ${minScore20} AND RR >= ${minRR} AND a specific mapped location has actually been reached AND a completed-candle rejection or accepted breakout/retest is confirmed on ${confirmTf} AND structural invalidation AND no opposing HTF S/R blocks TP1. If price is merely approaching or testing without rejection/acceptance, return WAITING/TESTING with no executable entry/SL/TP.
+- All setup models, including OB mitigation, breaker retest and FVG retracement, must pass the same location-interaction and confirmation sequence. OB/BB/FVG/structure/liquidity are confluence, not standalone triggers.
 - TF RULE: Entry = ${entryTf}, Confirmation = ${confirmTf}. Confirmation MUST come from ${confirmTf} completed candles. 5M is never a confirmation TF. 15M is allowed only when entry TF is 30M. Do not use a different lower timeframe to justify confirmation.
-- *** PRICE ACTION — OP RUBRIC, USE ENGINE pa* FIELDS, DO NOT RE-INVENT THEM: ***
-- paStructure: If paStructure.type = BOS/CHoCH and direction matches your side, structure = 2. If paStructure = RANGE / UNKNOWN, structure = max 1. If paStructure direction fights your side, structure = 0 and you MUST put it in reasoningAgainst.
-- paFVG / paOrderBlock: obFvg scoring is EXPLICIT: 2 = FVG + OB BOTH present, unmitigated, in direction of trade, entry inside/near them. 1 = ONE of FVG/OB present and unmitigated. 0 = none, OR mitigated, OR opposite direction. A mitigated OB/FVG = 0, never 1. Do NOT score 2 for "OB exists somewhere".
-- paDisplacement: displacement scoring: 2 = isDisplacement=true AND confirmed=true (volume confirmed). 1 = isDisplacement=true but volume weak (forex tick volume = soft, not a kill). 0 = no displacement AND no sweep+reversal. If displacement=0 and sweepReversal=false, you CANNOT CONFIRM — it's chop.
-- paSweepReversal: If paSweep.isSweep=true AND sweepReversal.isReversal=true (sweep + engulfing/rejection), liquidity = 2, candleConfirmation = 2. If sweep without reversal, liquidity = 1, candleConfirmation = 0, status = TESTING — wait for reversal candle. If no sweep, liquidity comes from zone touches only.
-- paEngulfing / paRejection: candleConfirmation: 2 = engulfing (bigger body than prev) OR rejection (wick >55% of range) IN direction of trade, at the zone. 1 = weak wick / small engulfing. 0 = no confirmation candle. Do NOT count a doji as rejection.
-- paSession: Asia / Off-hours = max 1 for ltfConfirmation. London / London+NY / NY = up to 2. Do NOT CONFIRM an Asia chop trade on PA alone.
+- *** PRICE ACTION — derive and return your own priceAction object from the raw candles. Do not use another module's precomputed PA fields. ***
+- priceAction.structure: If type = BOS/CHoCH and direction matches your side, structure = 2. If RANGE / UNKNOWN, structure = max 1. If direction fights your side, structure = 0 and you MUST put it in reasoningAgainst.
+- FVG / order block evidence: obFvg scoring is EXPLICIT: 2 = FVG + OB BOTH present, unmitigated, in direction of trade, entry inside/near them. 1 = ONE of FVG/OB present and unmitigated. 0 = none, OR mitigated, OR opposite direction. A mitigated OB/FVG = 0, never 1. Do NOT score 2 for "OB exists somewhere".
+- priceAction.displacement: displacement scoring: 2 = isDisplacement=true AND confirmed=true (volume confirmed). 1 = isDisplacement=true but volume weak (forex tick volume = soft, not a kill). 0 = no displacement AND no sweep+reversal. If displacement=0 and sweepReversal=false, you CANNOT CONFIRM — it's chop.
+- priceAction.sweepReversal: If priceAction.liquidity.isSweep=true AND sweepReversal.isReversal=true (sweep + engulfing/rejection), liquidity = 2, candleConfirmation = 2. If sweep without reversal, liquidity = 1, candleConfirmation = 0, status = TESTING — wait for reversal candle. If no sweep, liquidity comes from zone touches only.
+- priceAction.engulfing / priceAction.rejection: candleConfirmation: 2 = engulfing (bigger body than prev) OR rejection (wick >55% of range) IN direction of trade, at the zone. 1 = weak wick / small engulfing. 0 = no confirmation candle. Do NOT count a doji as rejection.
+- Session: infer from candle timestamps. Asia / Off-hours = max 1 for ltfConfirmation. London / London+NY / NY = up to 2. Do NOT CONFIRM an Asia chop trade on PA alone.
 - *** STRUCTURAL SOUNDNESS — HARD RULES. v4.7: NO DOUBLE-PENALTY. Score honestly, gate decides status. ***
 - 1) SL MUST BE BEYOND STRUCTURE: For BUY, SL must be BELOW activeZone.low + buffer (10% of zone height). For SELL, SL must be ABOVE activeZone.high + buffer. If SL is inside the zone or inside noise, status = TESTING. Keep your score honest — do NOT cap to 10, the gate will handle it.
 - 2) HTF ALIGNMENT — COUNTER-TREND ALLOWED: If 4H trend fights your side, this is a COUNTER-TREND trade. You CAN confirm it, but ONLY if score >= 17 AND you have displacement confirmed OR sweep + reversal. If score < 17 or no displacement/sweep, status = TESTING. Put the conflict in reasoningAgainst, do not hide it. Do NOT cap to 10.
@@ -1085,7 +1063,7 @@ Rules:
 - 6) SCORE MUST MATCH REASONING: If you list strong evidence AGAINST (weak zone, TP blocked, SL inside zone), you MUST score <=12, EXCEPT HTF conflict alone — a counter-trend trade with displacement/sweep CAN score 17-18 even with HTF bearish in reasoningAgainst. You CANNOT print 16/20 + "weak zone" or "TP blocked" in the same reply. Score and reasoningAgainst must agree.
 - 7) SCORE BREAKDOWN MUST SUM TO score20: score20 = sum of all 10 breakdown fields. If breakdown sums to 13, score20 = 13, not 16. Check your math before returning.
 - Return up to 8 evidence-backed reactionZones, including fresh zones when their origin is valid. Include quality and freshness separately. Do not fabricate touches; use 0 or null when unknown. Sort by relevance, then distance. Zones within 2% of live price (5% BTC/ETH).
-- activeZone = the specific location currently being tested/rejected/broken, otherwise nearest relevant location. Include a lifecycle state. If no location interaction and confirmed rejection/breakout-retest exists, CANNOT be CONFIRMED.
+- activeZone = the specific location currently being tested/rejected/broken, otherwise nearest relevant location. Report lifecycle state accurately. No confirmed location interaction = no CONFIRMED signal.
 - If no mapped zone is TESTING / REACTION DETECTED / CONFIRMED and no valid breakout-retest is confirmed, validatedStatus must be WAITING / TESTING, never CONFIRMED.
 - If ANY hard rule fails (except HTF conflict alone which has its own 17+ rule above) -> TESTING / WAITING / INVALIDATED, NEVER CONFIRMED. Do NOT double-count: BOS + displacement + FVG from SAME move = ONE event.
 - If entryModel is null or entry/sl/tp1 is null -> CANNOT be CONFIRMED.
@@ -1132,6 +1110,11 @@ Rules:
       try { parsed = safeParseGeminiJSON(rawText); } catch (e2) { throw new Error(`Gemini returned broken JSON [${usedModel}]: ${e2.message}`); }
     }
     parsed = normalizeLocationTaxonomy(parsed);
+    if (!parsed.priceAction || typeof parsed.priceAction !== 'object') {
+      parsed.priceAction = null;
+      parsed.missingConditions = [...(parsed.missingConditions || []), 'Gemini must return its own candle-derived priceAction validation object'];
+      if (parsed.validatedStatus === 'CONFIRMED') parsed.validatedStatus = 'TESTING';
+    }
     parsed.side = toSide(parsed.side || parsed.direction || parsed.finalDecision);
     if (parsed.side === 'BUY') parsed.direction = 'Bullish'; else if (parsed.side === 'SELL') parsed.direction = 'Bearish'; else if (!parsed.direction) parsed.direction = 'Neutral';
     const activeLocationStatus = String(parsed.activeZone?.status || '').toUpperCase();
@@ -1143,7 +1126,7 @@ Rules:
     }
     const rrOk = parsed.entry != null && parsed.sl != null && parsed.tp1 != null && Math.abs(parsed.entry - parsed.sl) > 0;
     if (rrOk) parsed.rr = +((Math.abs(parsed.tp1 - parsed.entry) / Math.abs(parsed.entry - parsed.sl)).toFixed(2));
-    const geometryErrors = validateTradeGeometry(parsed, opts.livePrice ?? engineResult.price, minRR);
+    const geometryErrors = validateTradeGeometry(parsed, opts.livePrice ?? marketData.price, minRR);
     if (geometryErrors.length) {
       parsed.missingConditions = [...(parsed.missingConditions || []), ...geometryErrors];
       if (parsed.validatedStatus === 'CONFIRMED') parsed.validatedStatus = 'TESTING';
@@ -1162,11 +1145,11 @@ Rules:
       parsed.missingConditions = [...(parsed.missingConditions || []), 'No verifiable execution zone returned; provide a real zone boundary rather than a percentage band'];
       parsed.validatedStatus = 'TESTING';
     }
-    const live = opts.livePrice ?? engineResult.price;
+    const live = opts.livePrice ?? marketData.price;
     if (live && parsed.entry != null) parsed.orderType = getOrderType(parsed.side, parsed.entry, live);
     if (live && parsed.entry != null) {
       const distPct = Math.abs(Number(parsed.entry) - Number(live)) / Number(live);
-      const maxPct = hardMaxEntryDistFor(engineResult.symbol);
+      const maxPct = hardMaxEntryDistFor(marketData.symbol);
       if (distPct > maxPct) { parsed.validatedStatus = 'INVALIDATED'; parsed.missingConditions = [...(parsed.missingConditions || []), `Hallucinated entry ${parsed.entry} rejected — ${(distPct * 100).toFixed(2)}% away from live ${live}`]; parsed.entry = null; parsed.sl = null; parsed.tp1 = null; parsed.tp2 = null; parsed.rr = 0; parsed.score20 = 0; }
     }
     if (prior && parsed.validatedStatus === 'CONFIRMED' && prior.entry && parsed.entry && Math.abs(parsed.entry - prior.entry) / Math.abs(prior.entry) < 0.002 && !parsed.missingConditions?.some(m => /INVALIDATED|EXPIRED/i.test(m))) {
@@ -1182,7 +1165,7 @@ Rules:
     }
     if (parsed.validatedStatus === 'INVALIDATED' && (parsed.score20 ?? 0) >= 12) parsed.score20 = 0;
     const grade = (parsed.score20 ?? 0) >= 18 ? 'A+' : (parsed.score20 ?? 0) >= 15 ? 'A' : (parsed.score20 ?? 0) >= 12 ? 'B' : 'C';
-    const strengthCandles = candles['1H'] || candles['30m'] || candles[engineResult.entryTf] || [];
+    const strengthCandles = candles['1H'] || candles['30m'] || candles[marketData.entryTf] || [];
     const enrichedZones = enrichZonesWithStrength(parsed.reactionZones || [], strengthCandles);
     const enrichedSR = (parsed.geminiSR || []).map(s => {
       const t = countZoneTouches(strengthCandles, s.low || s.price, s.high || s.price, s.type);
@@ -1193,20 +1176,20 @@ Rules:
       const scoreKeys = ['htfContext','srLocation','structure','liquidity','obFvg','displacement','candleConfirmation','ltfConfirmation','targetSpace','rrQuality'];
       for (const key of scoreKeys) parsed.scoreBreakdown[key] = Math.max(0, Math.min(2, Math.round(Number(parsed.scoreBreakdown[key]) || 0)));
       const sum = scoreKeys.reduce((a, key) => a + parsed.scoreBreakdown[key], 0);
-      if (sum !== Number(parsed.score20)) console.log(`[Gemini] Score normalized to evidence breakdown: ${parsed.score20} -> ${sum} for ${engineResult.symbol}`);
+      if (sum !== Number(parsed.score20)) console.log(`[Gemini] Score normalized to evidence breakdown: ${parsed.score20} -> ${sum} for ${marketData.symbol}`);
       parsed.score20 = sum;
       if (parsed.validatedStatus === 'CONFIRMED' && parsed.score20 < minScore20) parsed.validatedStatus = 'TESTING';
     }
-    const parsedForGate = { ...parsed, reactionZones: enrichedZones, activeZone: enrichedActiveZone, priceAction: { ...(engineResult.priceAction || {}), breakout: engineResult.breakout || null } };
+    const parsedForGate = { ...parsed, reactionZones: enrichedZones, activeZone: enrichedActiveZone, priceAction: parsed.priceAction || null };
     const gate = enforceStructuralGate(parsedForGate, {
       livePrice: live,
-      symbol: engineResult.symbol,
-      htfBias: engineResult.htfBias || engineResult.htfDirection,
+      symbol: marketData.symbol,
+      htfBias: null,
       candles1H: candles['1H'] || [],
-      priceAction: { ...(engineResult.priceAction || {}), breakout: engineResult.breakout || null },
+      priceAction: parsed.priceAction || null,
     });
     if (gate.structuralFailures.length > 0) {
-      console.log(`[StructuralGate] ${engineResult.symbol} ${parsed.score20} -> ${gate.score20} | ${parsed.validatedStatus} -> ${gate.validatedStatus} | ${gate.structuralFailures.join(' | ')}`);
+      console.log(`[StructuralGate] ${marketData.symbol} ${parsed.score20} -> ${gate.score20} | ${parsed.validatedStatus} -> ${gate.validatedStatus} | ${gate.structuralFailures.join(' | ')}`);
       parsed.score20 = gate.score20;
       parsed.validatedStatus = gate.validatedStatus;
       parsed.probability = gate.probability;
@@ -1225,21 +1208,20 @@ Rules:
       reactionZones: enrichedZones, activeZone: enrichedActiveZone, entryZone: parsed.entryZone,
       signalType: parsed.signalType || null, alertType: parsed.alertType || 'NO ALERT', alertReason: parsed.alertReason || '',
       geminiMTF: parsed.geminiMTF || null, geminiSMC: parsed.geminiSMC || null, geminiSR: enrichedSR,
-      source: 'gemini-independent-hybrid-v5', signalOrigin: parsed.signalOrigin || 'NONE', engineAgreement: parsed.engineAgreement || 'UNSPECIFIED', independentEvidence: Array.isArray(parsed.independentEvidence) ? parsed.independentEvidence : [], _usedModel: usedModel,
+      source: 'gemini-independent-v7', system:'GEMINI', signalOrigin:'GEMINI', independentEvidence: Array.isArray(parsed.independentEvidence) ? parsed.independentEvidence : [], _usedModel: usedModel,
       entryTf, confirmTf,
     };
   } catch (e) {
-    console.error('Gemini failed, NO fallback to engine CONFIRMED:', e.message);
-    const locations = engineResult?.marketLocations || {};
+    console.error('Gemini failed; independent Gemini channel unavailable:', e.message);
     return {
-      aiExplanation: 'Gemini unavailable — market locations remain mapped, but no trade is generated without an independent rejection/breakout assessment.',
-      score20: 0, grade: 'C', validatedStatus: 'WAITING', finalDecision: 'WAIT FOR LOCATION REACTION',
-      side: null, direction: 'Neutral', entryModel: null, entry: null, sl: null, tp1: null, tp2: null, rr: null,
-      orderType: 'MARKET', missingConditions: ['Gemini unavailable — no location-reaction assessment'],
-      reactionZones: locations.reactionZones || [], activeZone: locations.activeZone || null,
-      reactionConfirmed: false, signalType: null, alertType: 'NO ALERT', alertReason: '',
-      geminiMTF: null, geminiSMC: null, geminiSR: [], source: 'gemini-unavailable-waiting', signalOrigin: 'NONE',
-      independentEvidence: [], geminiError: e.message, engineProposal: null, entryTf, confirmTf,
+      system:'GEMINI', signalOrigin:'GEMINI',
+      aiExplanation:'Gemini is temporarily unavailable. The SMC engine operates independently and is not affected.',
+      score20:null, grade:null, validatedStatus:'UNAVAILABLE', finalDecision:'UNAVAILABLE',
+      side:null, direction:'Neutral', entryModel:null, entry:null, sl:null, tp1:null, tp2:null, rr:null,
+      orderType:'MARKET', missingConditions:['Gemini API unavailable; retry Gemini independently.'],
+      reactionZones:[], activeZone:null, signalType:null, alertType:'NO ALERT', alertReason:'',
+      geminiMTF:null, geminiSMC:null, geminiSR:null,
+      source:'gemini-unavailable-v7', geminiError:e.message, entryTf, confirmTf,
     };
   }
 }
