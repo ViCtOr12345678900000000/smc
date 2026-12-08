@@ -93,8 +93,8 @@ function tagSplitScores(d, engineProposal) {
   if (!d || typeof d !== 'object') return d;
   const engScore = engineProposal?.score20 ?? engineProposal?.score?.total ?? d.engineProposal?.score20 ?? d.engineProposal?.score?.total ?? null;
   if (d.isGeminiPending || d.geminiError) {
-    // Gemini is unavailable — no trade or engine-proposal score is shown.
-    // Keep Gemini score blank while the system is unavailable.
+    // Gemini has NOT decided — Gemini display must be null (Scanner shows —), Engine display = engine proposal.
+    // score20 itself is NOT touched here — caller keeps old logic: score20 = eng.score20 when pending.
     if (d.geminiScore20 == null) d.geminiScore20 = null;
     if (engScore != null) d.engineScore20 = engScore;
   } else {
@@ -346,9 +346,20 @@ async function applyConfirmedMemory(symbol, decided) {
   if (prev) lastConfirmed.delete(symbol);
   return decided;
 }
+async function buildEngineProposal(symbol) {
+  try {
+    if (typeof runSMCEngine !== 'function') return null;
+    const c = await getCandles(symbol, '1H', 500);
+    if (!c?.length) return null;
+    const eng = runSMCEngine(c, symbol, 'Neutral', '1H');
+    if (!eng) return null;
+    const score20 = eng?.score?.total ?? eng?.score20 ?? 0;
+    return { score20, engineScore20: score20, direction: eng?.direction || null, orderBlocks: eng?.orderBlocks || [], entry: eng?.entry ?? null, sl: eng?.sl ?? null, tp1: eng?.tp1 ?? null, tp2: eng?.tp2 ?? null, rr: eng?.rr ?? null, entryModel: eng?.entryModel || null, structure: eng?.structure || null, liquidity: eng?.liquidity || null };
+  } catch (e) { console.log('Engine proposal fallback:', e.message); return null; }
+}
 function engineFallbackRow(symbol, errMsg) {
   // INTEGRATE ONLY — display fields added, score20 stays 0 exactly as old. Scanner shows Gemini — / Engine — or Engine score via fallback below.
-  return { symbol, side: null, direction: 'Neutral', bias: 'Neutral', status: 'WAITING', validatedStatus: 'WAITING', price: livePrices.get(symbol) || 0, score20: 0, geminiScore20: null, engineScore20: null, score: { total: 0, label: 'Waiting for location reaction' }, grade: 'C', reason: `Gemini unavailable: ${errMsg}. No trade generated.`, source: 'gemini-unavailable-waiting', geminiError: errMsg, isGeminiPending: false, alertType: 'NO ALERT', probability: null, reactionZones: [], activeZone: null, zoneSource: 'MARKET-LOCATIONS', engineProposal: null };
+  return { symbol, side: null, direction: null, bias: 'Neutral', status: 'TESTING', validatedStatus: 'TESTING', price: livePrices.get(symbol) || 0, score20: 0, geminiScore20: null, engineScore20: null, score: { total: 0, label: 'Waiting Gemini' }, grade: 'C', reason: `Gemini down: ${errMsg}. Waiting.`, source: 'engine-hybrid + gemini-pending', geminiError: errMsg, isGeminiPending: true, alertType: 'NO ALERT', probability: null, reactionZones: [], activeZone: null, zoneSource: 'ENGINE-PROPOSAL', engineProposal: null };
 }
 async function geminiSignal(symbol, tf = '1H', purpose = 'scanner') {
   const live = livePrices.get(symbol);
@@ -356,7 +367,7 @@ async function geminiSignal(symbol, tf = '1H', purpose = 'scanner') {
   const sig = await generateSignal(symbol, tf, { geminiPurpose: purpose, livePrice: live ?? undefined, priorConfirmed });
   const price = live ?? sig.price ?? sig.currentPrice;
   if (price) { sig.price = price; sig.currentPrice = price; sig.livePrice = price; }
-  sig.isGeminiPending = false; // V5 no longer displays engine proposals as pending trades.
+  if (sig.source === 'engine-hybrid + gemini-pending' || sig.geminiError) sig.isGeminiPending = true;
   // INTEGRATE ONLY — tag display scores BEFORE normalizeSide. score20 is Gemini's here, so tag it. Never overwrites score20.
   if (!sig.isGeminiPending && sig.score20 != null) sig.geminiScore20 = sig.score20;
   if (sig.engineProposal?.score20 != null) sig.engineScore20 = sig.engineProposal.score20;
@@ -364,8 +375,8 @@ async function geminiSignal(symbol, tf = '1H', purpose = 'scanner') {
 }
 
 app.get('/', (req, res) => res.json({ status: 'ok', service: 'smc-backend', time: new Date().toISOString() }));
-app.get('/health', (req, res) => res.json({ status: 'ok', model: 'gemini-location-first', time: new Date().toISOString(), priceFeed: getPriceFeedHealth() }));
-app.get('/api/health', (req, res) => res.json({ status: 'ok', model: 'gemini-location-first', time: new Date().toISOString(), priceFeed: getPriceFeedHealth() }));
+app.get('/health', (req, res) => res.json({ status: 'ok', model: 'gemini-trader-hybrid', time: new Date().toISOString(), priceFeed: getPriceFeedHealth() }));
+app.get('/api/health', (req, res) => res.json({ status: 'ok', model: 'gemini-trader-hybrid', time: new Date().toISOString(), priceFeed: getPriceFeedHealth() }));
 
 app.use('/api/optimization', optimizationRouter);
 app.use('/api/analysis', analysisRouter);
@@ -414,7 +425,21 @@ app.get('/api/scanner', async (req, res) => {
         try {
           const decidedRaw = await geminiSignal(symbol, '1H', 'scanner');
           const decided = await applyConfirmedMemory(symbol, decidedRaw);
-          if (!decided.isGeminiPending && !decided.geminiError) {
+          if (decided.isGeminiPending || decided.geminiError || decided.source === 'engine-hybrid + gemini-pending') {
+            const eng = await buildEngineProposal(symbol);
+            if (eng) {
+              decided.engineProposal = eng;
+              // OLD LOGIC UNTOUCHED: score20 = Engine when pending — Scanner depends on this to keep row.
+              decided.score20 = eng.score20;
+              // INTEGRATE ONLY — display-only tags. geminiScore20 = null (pending), engineScore20 = eng.
+              decided.geminiScore20 = null;
+              decided.engineScore20 = eng.score20;
+              decided.score = { total: eng.score20, label: 'Engine proposal — awaiting Gemini' };
+              decided.reactionZones = eng.orderBlocks;
+              decided.activeZone = eng.orderBlocks?.[0] || null;
+              decided.status = 'TESTING'; decided.validatedStatus = 'TESTING';
+            }
+          } else {
             // INTEGRATE ONLY — Gemini answered, tag display scores. score20 already = Gemini, do not change it.
             tagSplitScores(decided, decided.engineProposal);
           }
@@ -428,11 +453,21 @@ app.get('/api/scanner', async (req, res) => {
           if (prev && isStillValidConfirmed(prev, livePrices.get(symbol))) {
             results.push({ ...normalizeSide({ ...prev.signal }), currentPrice: livePrices.get(symbol), validatedStatus: prev.signal.validatedStatus || prev.signal.status || 'CONFIRMED', status: prev.signal.status || 'CONFIRMED', lifecycle: 'LIVE' });
           } else {
+            const eng = await buildEngineProposal(symbol);
             const base = engineFallbackRow(symbol, e.message);
-            base.score20 = 0; base.score = { total: 0, label: 'Waiting for location reaction' };
-            base.geminiScore20 = null; base.engineScore20 = null;
-            base.entry = null; base.sl = null; base.tp1 = null; base.tp2 = null; base.rr = null;
-            base.reactionZones = []; base.activeZone = null; base.side = null; base.direction = 'Neutral';
+            if (eng) {
+              base.engineProposal = eng;
+              // OLD LOGIC UNTOUCHED: score20 = eng.score20
+              base.score20 = eng.score20;
+              // INTEGRATE ONLY — display-only.
+              base.geminiScore20 = null;
+              base.engineScore20 = eng.score20;
+              base.score = { total: eng.score20, label: 'Engine proposal — awaiting Gemini' };
+              base.reactionZones = eng.orderBlocks;
+              base.activeZone = eng.orderBlocks?.[0] || null;
+              base.bias = eng.direction || 'Neutral';
+              base.side = eng.direction || null; base.direction = eng.direction || null;
+            }
             results.push(base);
           }
         }
@@ -440,7 +475,7 @@ app.get('/api/scanner', async (req, res) => {
       }
       const rank = { CONFIRMED: 0, TESTING: 1, WAITING: 2, INVALIDATED: 3, NO_TRADE: 4 };
       results.sort((a, b) => (rank[a.status] ?? 5) - (rank[b.status] ?? 5) || (b.score20 ?? 0) - (a.score20 ?? 0));
-      const payload = { data: results, source: 'gemini-location-first', timestamp: Date.now(), cached: false };
+      const payload = { data: results, source: 'gemini-trader-hybrid', timestamp: Date.now(), cached: false };
       scannerCache = payload; scannerCacheTime = Date.now();
       res.json(payload);
     } finally { scanning = false; }
@@ -455,7 +490,21 @@ app.get('/api/signal/:symbol', async (req, res) => {
     const tf = req.query.tf || '1H';
     const signalRaw = await geminiSignal(sym, tf, 'signals');
     const signal = await applyConfirmedMemory(sym, normalizeSide({ ...signalRaw, brokerPrice: brokerPrice || signalRaw.brokerPrice || null }));
-    if (!signal.isGeminiPending && !signal.geminiError) tagSplitScores(signal, signal.engineProposal);
+    if (signal.isGeminiPending || signal.geminiError) {
+      const eng = await buildEngineProposal(sym);
+      if (eng && !signal.engineProposal) {
+        signal.engineProposal = eng;
+        // OLD LOGIC UNTOUCHED: score20 = score20 ?? eng.score20
+        signal.score20 = signal.score20 ?? eng.score20;
+        // INTEGRATE ONLY — display-only.
+        signal.geminiScore20 = null;
+        signal.engineScore20 = eng.score20;
+        signal.reactionZones = signal.reactionZones?.length ? signal.reactionZones : eng.orderBlocks;
+        signal.activeZone = signal.activeZone || eng.orderBlocks?.[0] || null;
+      }
+    } else {
+      tagSplitScores(signal, signal.engineProposal);
+    }
     if (!signal.isGeminiPending && !signal.geminiError) {
       await handleStatusChange(signal, livePrices.get(sym) ?? signal.currentPrice, brokerPrice || null);
     }
@@ -485,7 +534,7 @@ app.get('/api/chart/:symbol', async (req, res) => {
     } catch (e) { console.log('Chart engine fallback:', e.message); }
     const confirmed = lastConfirmed.get(symbol)?.signal;
     const entryLines = confirmed?.entry ? { entry: confirmed.entry, sl: confirmed.sl, tp1: confirmed.tp1, tp2: confirmed.tp2, side: confirmed.side || confirmed.direction, entryZone: confirmed.entryZone || confirmed.activeZone || null, priceSource: livePriceSources.get(symbol) || 'OANDA' } : null;
-    const img = renderChartImage({ candles, zones: engine.marketLocations?.reactionZones || [], srZones: engine.srZonesHTF || engine.srZones || [], symbol, tf, livePrice: live ?? engine.price ?? null, entryLines });
+    const img = renderChartImage({ candles, zones: engine.orderBlocks || [], srZones: engine.srZonesHTF || engine.srZones || [], symbol, tf, livePrice: live ?? engine.price ?? null, entryLines });
     res.set('Content-Type', 'image/jpeg'); res.set('Cache-Control', 'no-cache'); res.send(img);
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
@@ -590,7 +639,7 @@ setInterval(async () => {
   if (scanning) return;
   try {
     const settings = await getSettings();
-    console.log('🔄 Background scan (Location-first: reaction zones + support/resistance, then confirmation):', settings.symbols.join(', '));
+    console.log('🔄 Background scan (Hybrid: Engine proposes, Gemini decides):', settings.symbols.join(', '));
     for (const raw of settings.symbols) { await runGeminiFor(normalizeSymbol(raw), '1H'); await new Promise(r => setTimeout(r, 8000)); }
     scannerCache = null;
     scannerCacheTime = 0;
@@ -598,4 +647,4 @@ setInterval(async () => {
 }, 1800000);
 
 const PORT = process.env.PORT || 3001;
-server.listen(PORT, () => { console.log(`✅ SMC Backend on http://localhost:${PORT} | Location-first: reaction zones + support/resistance, then confirmation | No Supabase | Alert History in-memory + localStorage`); startPriceWS(); });
+server.listen(PORT, () => { console.log(`✅ SMC Backend on http://localhost:${PORT} | Hybrid: Engine proposes, Gemini decides | No Supabase | Alert History in-memory + localStorage`); startPriceWS(); });
