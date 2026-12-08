@@ -190,7 +190,7 @@ function ensureLiveWS() {
         return;
       }
       // 'update' carries full decided object — Scanner must NOT take status/score/zone from it.
-      // Only extract price, or WS will overwrite hybrid TESTING* / engine proposal.
+      // Only extract price, or WS will overwrite location-first WAITING / TESTING state.
       if (msg.type === 'update') {
         const symbol = msg.symbol;
         const price = Number(msg.price ?? msg.currentPrice);
