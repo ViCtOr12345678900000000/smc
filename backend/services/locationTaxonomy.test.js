@@ -22,9 +22,10 @@ test('overlapping categories retain separate classification',()=>{
  assert.deepEqual([p.reactionZones[0].low,p.reactionZones[0].high],[p.orderBlocks[0].low,p.orderBlocks[0].high]);
 });
 
-import { slimHints } from './gemini.js';
-test('V5 passes engine score breakdown to Gemini without engine direction or trade levels',()=>{
- const hints=slimHints({symbol:'XAUUSD',entryTf:'1H',engineContext:{score:{total:16,grade:'A',breakdown:{reactionLocation:4,structure:3}},score20:16,scoreBreakdown:{reactionLocation:4,structure:3},direction:'Bullish',entry:2500,sl:2490,tp1:2520,rr:2,structure:{type:'BOS_UP'},orderBlocks:[]}});
- assert.equal(hints.engineScore20,16); assert.equal(hints.engineGrade,'A'); assert.equal(hints.engineScoreBreakdown.reactionLocation,4);
- assert.equal('engineDirection' in hints,false); assert.equal('engineEntry' in hints,false); assert.equal('engineSL' in hints,false); assert.equal('engineTP1' in hints,false);
+
+test('Gemini receives a clean independent feed rather than Engine proposal/context', async()=>{
+ const fs=await import('node:fs/promises');
+ const route=await fs.readFile(new URL('../routes/analysis.js',import.meta.url),'utf8');
+ assert.match(route,/const geminiIndependentFeed = \{ symbol, tf:entryTf, entryTf, setupTf, setupLabel:dataFeed\.setupLabel, price:livePrice, livePrice, system:'GEMINI', signalOrigin:'GEMINI' \}/);
+ assert.doesNotMatch(route,/interpretWithGemini\(\{[^}]*engineContext/s);
 });
