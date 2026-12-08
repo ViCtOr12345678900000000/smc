@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { RefreshCw, Search, Activity, Bot, Cpu, Clock3, FlaskConical, BadgeCheck } from 'lucide-react';
 import { fetchScanner, connectLivePrices } from '../lib/api';
 
@@ -31,8 +31,8 @@ const tabs = [
   {id:'WAITING',label:'Waiting',icon:Clock3,help:'No confirmation yet. Keep these under observation.'},
 ];
 export default function Scanner({onSelect, selected}) {
-  const [rows,setRows]=useState([]); const [loading,setLoading]=useState(true); const [error,setError]=useState(''); const [query,setQuery]=useState(''); const [updated,setUpdated]=useState(null); const [activeTab,setActiveTab]=useState('CONFIRMED');
-  const load=async(force=false)=>{setLoading(true);try{const result=await fetchScanner(force);const data=Array.isArray(result)?result:result?.data||[];setRows(data);setError('');setUpdated(new Date());}catch(e){setError(e.message||'Scanner unavailable');}finally{setLoading(false);}};
+  const [rows,setRows]=useState([]); const [loading,setLoading]=useState(true); const hasLoaded=useRef(false); const [error,setError]=useState(''); const [query,setQuery]=useState(''); const [updated,setUpdated]=useState(null); const [activeTab,setActiveTab]=useState('CONFIRMED');
+  const load=async(force=false)=>{if(force||!hasLoaded.current)setLoading(true);try{const result=await fetchScanner(force);const data=Array.isArray(result)?result:result?.data||[];setRows(data);hasLoaded.current=true;setError('');setUpdated(new Date());}catch(e){setError(e.message||'Scanner unavailable');}finally{setLoading(false);}};
   useEffect(()=>{load();const t=setInterval(()=>load(),60000);const stop=connectLivePrices(tick=>{if(tick?.type==='price'){setRows(prev=>prev.map(r=>r.symbol===tick.symbol?{...r,price:tick.price,livePrice:tick.price,currentPrice:tick.price}:r));return;}if(tick?.type==='alert'&&tick.symbol){const origin=String(tick.signalOrigin||'').toUpperCase();const key=origin==='ENGINE'?'engine':origin==='GEMINI'?'gemini':null;setRows(prev=>{const idx=prev.findIndex(r=>r.symbol===tick.symbol);const base=idx>=0?prev[idx]:{symbol:tick.symbol};const systems=key?{...(base.systems||{}),[key]:{...(base.systems?.[key]||{}),...tick,system:origin}}:base.systems;const nextRow={...base,...(systems?{systems}:{}),price:tick.livePrice??tick.price??base.price,livePrice:tick.livePrice??tick.price??base.livePrice};if(idx<0)return [...prev,nextRow];const next=[...prev];next[idx]=nextRow;return next;});}});return()=>{clearInterval(t);stop?.();};},[]);
   const filtered=useMemo(()=>rows.filter(r=>String(r.symbol||'').toUpperCase().includes(query.toUpperCase())),[rows,query]);
   const grouped=useMemo(()=>{const result={CONFIRMED:[],TESTING:[],WAITING:[]};filtered.forEach(row=>{const systems=getSystems(row);const statuses=['engine','gemini'].map(k=>statusOf(systems[k]));const bucket=statuses.includes('CONFIRMED')?'CONFIRMED':statuses.includes('TESTING')?'TESTING':'WAITING';result[bucket].push(row);});return result;},[filtered]);
