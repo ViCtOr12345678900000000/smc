@@ -32,8 +32,10 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis, on
   const [keptCandles, setKeptCandles] = useState([]); const [polledCandles, setPolledCandles] = useState([]); const [liveTick, setLiveTick] = useState(null);
   const [showGeminiZones, setShowGeminiZones] = useState(true); const [showGeminiSR, setShowGeminiSR] = useState(true); const [showEngineSR, setShowEngineSR] = useState(true);
   const [localTf, setLocalTf] = useState(null);
-  const effectiveTfRaw = localTf || tf || '30m'; const effectiveTf = normalizeTf(effectiveTfRaw);
-  const setTf = (next) => { const n = normalizeTf(next); setLocalTf(n); setPolledCandles([]); setKeptCandles([]); lastCandleKey.current = ''; lastLevelsKey.current = ''; fittedRef.current = false; if (onTfChange) onTfChange(n); };
+  // Controlled by App when onTfChange is supplied; local fallback keeps standalone use working.
+  const effectiveTf = normalizeTf(onTfChange ? tf : (localTf || tf || '30m'));
+  const setTf = (next) => { const n = normalizeTf(next); if (onTfChange) onTfChange(n); else setLocalTf(n); setPolledCandles([]); setKeptCandles([]); lastCandleKey.current = ''; lastLevelsKey.current = ''; fittedRef.current = false; };
+  useEffect(() => { setPolledCandles([]); setKeptCandles([]); lastCandleKey.current = ''; fittedRef.current = false; }, [effectiveTf, symbol]);
   // INTEGRATED FIX: was analysis?.status only. /api/signal + scanner rows can carry status != validatedStatus.
   // Validated wins — a PENDING_SL with status CONFIRMED no longer draws ENTRY/SL/TP as a clean trade.
   const engineSignal = analysis?.systems?.engine || analysis?.engineSignal || null;
