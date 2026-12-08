@@ -195,8 +195,15 @@ router.get('/:symbol', async (req,res)=>{
       paStructure: priceAction?.structure || null,
       paDisplacement: priceAction?.displacement || null,
       paSweepReversal: priceAction?.sweepReversal || null,
-      // Gemini gets only secondary SMC evidence; no engine direction, score or proposed trade levels.
-      engineContext:{ orderBlocks:engineContext?.orderBlocks||[], fvgs:engineContext?.fvgs||[], breakers:engineContext?.breakers||[] },
+      // V5: pass the engine's numerical confluence assessment and observable evidence to Gemini,
+      // but never pass its directional conclusion or proposed entry/SL/TP. Gemini remains the decision-maker.
+      engineContext:{
+        score:engineContext?.score||{total:0,grade:'C',breakdown:{}},
+        score20:Number(engineContext?.score?.total??0), scoreBreakdown:engineContext?.score?.breakdown||engineContext?.scoreBreakdown||{},
+        structure:engineContext?.structure||null, liquidity:engineContext?.liquidity||null, displacement:engineContext?.displacement||null,
+        orderBlocks:engineContext?.orderBlocks||[], fvgs:engineContext?.fvgs||[], breakers:engineContext?.breakers||[],
+        marketLocations:engineContext?.marketLocations||null,
+      },
     };
 
     if(!settings.geminiEnabled){
@@ -287,7 +294,7 @@ router.get('/:symbol', async (req,res)=>{
       confirmedAt:finalStatus==='CONFIRMED'?new Date().toISOString():null,
       lifecycle:'LIVE',
       source:ai.source||'gemini-trader-hybrid', geminiError:ai.geminiError||null, geminiModel:ai._usedModel||null,
-      engineProposal:{score20:Number(engineContext?.score?.total ?? 0),direction:engineContext?.direction,orderBlocks:engineContext?.orderBlocks||[],entry:engineContext?.entry,sl:engineContext?.sl,tp1:engineContext?.tp1,tp2:engineContext?.tp2,rr:engineContext?.rr},
+      engineProposal:{score20:Number(engineContext?.score?.total ?? 0),score:engineContext?.score||null,scoreBreakdown:engineContext?.score?.breakdown||{},orderBlocks:engineContext?.orderBlocks||[]},
       mtf:summarizeMTF(mtf),
     };
     finalResult.entryZone=buildEntryZone({...finalResult,entryZone:ai.entryZone||null});
@@ -336,9 +343,10 @@ router.get('/', async (req,res)=>{
       }catch{}
       const engScore20 = Number(eng?.score?.total ?? 0);
       const marketLocations=buildMarketLocations(h1,{price:livePrice,tf:'1H',atr});
-      const engineConfluence={orderBlocks:eng?.orderBlocks||[],fvgs:eng?.fvgs||[],breakers:eng?.breakers||[]};
+      const engineConfluence={score:eng?.score||{total:0,grade:'C',breakdown:{}},score20:engScore20,scoreBreakdown:eng?.score?.breakdown||{},structure:eng?.structure||null,liquidity:eng?.liquidity||null,displacement:eng?.displacement||null,orderBlocks:eng?.orderBlocks||[],fvgs:eng?.fvgs||[],breakers:eng?.breakers||[]};
+      const engineProposal={score20:engScore20,score:eng?.score||null,scoreBreakdown:eng?.score?.breakdown||{},orderBlocks:eng?.orderBlocks||[]};
       if(!settings.geminiEnabled){
-        list.push({symbol:s,price:livePrice,status:'WAITING',validatedStatus:'WAITING',lifecycle:'LIVE',score20:0,score:{total:0,grade:'C'},grade:'C',direction:'Neutral',side:null,rr:null,source:'gemini-off-waiting',alertType:'NO ALERT',alertReason:'Gemini OFF — no trade without a confirmed location reaction',reactionZones:marketLocations.reactionZones,activeZone:marketLocations.activeZone,marketLocations,staticSR,priceAction,regime,breakout});
+        list.push({symbol:s,price:livePrice,status:'WAITING',validatedStatus:'WAITING',lifecycle:'LIVE',engineScore20:engScore20,engineScoreBreakdown:eng?.score?.breakdown||{},score20:0,score:{total:0,grade:'C'},grade:'C',direction:'Neutral',side:null,rr:null,source:'gemini-off-waiting',alertType:'NO ALERT',alertReason:'Gemini OFF — no trade without a confirmed location reaction',reactionZones:marketLocations.reactionZones,activeZone:marketLocations.activeZone,marketLocations,staticSR,priceAction,regime,breakout});
       } else {
         const dataFeed={
           symbol:s,price:livePrice,livePrice,tf:'1H',entryTf:'1H',setupTf:'4H',candles:h1,staticSR,priceAction,
@@ -361,7 +369,7 @@ router.get('/', async (req,res)=>{
         };
         const ai = await interpretWithGemini(dataFeed, geminiOptsScanner);
         if(!ai || ai.geminiError){
-          list.push({symbol:s,price:livePrice,status:'WAITING',validatedStatus:'WAITING',lifecycle:'LIVE',score20:0,score:{total:0,grade:'C'},grade:'C',direction:'Neutral',side:null,rr:null,source:'gemini-down-waiting',alertType:'NO ALERT',alertReason:'Gemini unavailable — no trade generated',reactionZones:ai?.reactionZones||marketLocations.reactionZones,activeZone:ai?.activeZone||marketLocations.activeZone,marketLocations,staticSR,priceAction,regime,breakout,geminiError:ai?.geminiError});
+          list.push({symbol:s,price:livePrice,status:'WAITING',validatedStatus:'WAITING',lifecycle:'LIVE',engineScore20:engScore20,engineScoreBreakdown:eng?.score?.breakdown||{},score20:0,score:{total:0,grade:'C'},grade:'C',direction:'Neutral',side:null,rr:null,source:'gemini-down-waiting',alertType:'NO ALERT',alertReason:'Gemini unavailable — no trade generated',reactionZones:ai?.reactionZones||marketLocations.reactionZones,activeZone:ai?.activeZone||marketLocations.activeZone,marketLocations,staticSR,priceAction,regime,breakout,geminiError:ai?.geminiError});
         } else {
           const side=toSide(ai.side||ai.direction);
           const activeStatus=String(ai.activeZone?.status||'').toUpperCase();
@@ -374,7 +382,7 @@ router.get('/', async (req,res)=>{
           list.push({
             symbol:s,price:livePrice,status:aiStatus,validatedStatus:aiStatus,
             lifecycle:'LIVE',
-            score20:ai.score20??0,scoreBreakdown:ai.scoreBreakdown||null,
+            engineScore20:engScore20,engineScoreBreakdown:eng?.score?.breakdown||{},score20:ai.score20??0,scoreBreakdown:ai.scoreBreakdown||null,
             score:{total:ai.score20??0,grade:ai.grade||'C',label:ai.finalDecision||''},
             grade:ai.grade||'C',direction:side,side,
             rr:ai.rr??null,
