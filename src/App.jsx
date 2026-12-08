@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo } from 'react';
-import { LayoutDashboard, ScanSearch, CandlestickChart, Zap, BarChart3, History, Settings, Search, CircleDot, Check, X, AlertTriangle, Menu, ChevronRight, ArrowUpRight, TrendingUp, Activity, FlaskConical } from 'lucide-react';
+import { LayoutDashboard, ScanSearch, CandlestickChart, Zap, BarChart3, History, Settings, Search, CircleDot, Check, X, AlertTriangle, Menu, ChevronRight, ArrowUpRight, TrendingUp, Activity, FlaskConical, GitCompare } from 'lucide-react';
 import Scanner from './components/Scanner';
 import ChartPanel from './components/ChartPanel';
 import QualityScore, { QualityScoreList } from './components/QualityScore';
@@ -8,9 +8,10 @@ import AlertBell from './components/AlertBell';
 import HistoryPage from './pages/HistoryPage';
 import SettingsPage from './pages/SettingsPage';
 import TradeTracker from './pages/TradeTracker';
+import DualSystemDashboard from './pages/DualSystemDashboard';
 import BacktestPage from './pages/BacktestPage';
 import { useLiveAnalysis } from './hooks/useLiveAnalysis';
-import { fetchScanner, fetchHistory, fetchSignals, connectLivePrices } from './lib/api';
+import { fetchScanner, fetchHistory, connectLivePrices } from './lib/api';
 
 const NAV_TRADE = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard },
@@ -22,6 +23,7 @@ const NAV_MANAGE = [
   { id: 'history', label: 'History', icon: History },
   { id: 'tracker', label: 'Tracker', icon: Activity },
   { id: 'analytics', label: 'Analytics', icon: BarChart3 },
+  { id: 'dual-lab', label: 'Dual-System Lab', icon: GitCompare },
   { id: 'backtest', label: 'Backtest', icon: FlaskConical },
   { id: 'settings', label: 'Settings', icon: Settings },
 ];
@@ -49,11 +51,11 @@ function Badge({ children, tone }) {
 // INTEGRATED PATCH — ONLY CHANGE IN THIS FILE: scoreLabel() is now split-aware.
 // Was: score20 first -> showed Engine score as if Gemini when pending (geminiDownSignal sets score20 = Engine).
 // Now: if pending -> Gemini is —, never Engine disguised as Gemini. If not pending -> prefer geminiScore20, fall back to score20 for old backend rows.
-function scoreLabel(d) { if (d?.isGeminiPending) return d?.geminiScore20 != null ? `${d.geminiScore20}/20` : '—'; if (d?.geminiScore20 != null) return `${d.geminiScore20}/20`; if (d?.score20 != null) return `${d.score20}/20`; if (d?.score?.total != null) return `${d.score.total}/20`; return '—'; }
+function scoreLabel(d) { if (d?.score20 != null) return `${d.score20}/20`; if (d?.score?.total != null) return `${d.score.total}/20`; return '—'; }
 function geminiStatus(r) { return r?.validatedStatus || r?.status || 'WAITING'; }
 function isPendingStatus(v) { return String(v?.validatedStatus || v?.status || v || '').toUpperCase().startsWith('PENDING_'); }
 function isConfirmedStatus(v) { return String(v?.validatedStatus || v?.status || '').toUpperCase() === 'CONFIRMED'; }
-// INTEGRATED FIX: was CONFIRMED + entry => PREVIOUSLY_CONFIRMED. Fresh CONFIRMED is LIVE everywhere — Scanner, ChartPanel, signalLifecycle, signalEngine all agree.
+// INTEGRATED FIX: was CONFIRMED + entry => PREVIOUSLY_CONFIRMED. Fresh CONFIRMED is LIVE everywhere — Scanner, ChartPanel and signalLifecycle use the same lifecycle definitions.
 // Previously Confirmed is ONLY TP1_HIT now (TP1 closed, tracking TP2). CLOSED (TP2_HIT) maps to Previously Invalidated, not to a tab that doesn't exist.
 function lifecycleOf(r) {
   if (isPendingStatus(r)) return 'LIVE';
@@ -106,7 +108,7 @@ function SignalCard({ s, onOpen }) {
         <div className="flex items-center gap-2 flex-wrap">
           <span className="text-[16px] font-bold tracking-tight text-[#1A1815]">{s.symbol}</span>
           <Badge tone={isLong ? 'green' : isShort ? 'red' : 'gray'}>{isLong ? '▲ LONG' : isShort ? '▼ SHORT' : '—'}</Badge>
-          <Badge tone={isPending ? 'amber' : st === 'CONFIRMED' ? 'green' : 'gray'}>{isPending ? `⏳ ${st.replace('PENDING_', 'PENDING ')}` : (s.validatedStatus || s.status)}</Badge>
+          <Badge tone={s.signalOrigin==='ENGINE'?'violet':'gold'}>{s.signalOrigin==='ENGINE'?'SMC ENGINE':'GEMINI'}</Badge><Badge tone={isPending ? 'amber' : st === 'CONFIRMED' ? 'green' : 'gray'}>{isPending ? `⏳ ${st.replace('PENDING_', 'PENDING ')}` : (s.validatedStatus || s.status)}</Badge>
           {s.srConfluence?.atSR && <Badge tone="gold">★ SR Confluence</Badge>}
         </div>
         <span className="flex items-center gap-1 text-[11px] text-zinc-400 font-semibold">Details <ChevronRight size={13} className="group-hover:translate-x-0.5 transition" /></span>
@@ -116,7 +118,7 @@ function SignalCard({ s, onOpen }) {
           <div key={l} className="bg-[#FBF9F6] border border-[#EDE6D6] rounded-2xl px-3.5 py-3"><p className="text-[11px] uppercase tracking-wider text-zinc-400 font-bold">{l}</p><p className="font-mono font-bold text-[13px] text-[#1A1815] mt-1 tabular">{v}</p></div>
         ))}
       </div>
-      <p className="text-[13.5px] text-zinc-600 mt-4 leading-relaxed line-clamp-2">{s.aiExplanation || s.explanation}</p>
+      <p className="text-[13.5px] text-zinc-600 mt-4 leading-relaxed line-clamp-2">{s.aiExplanation || s.explanation || s.reason}</p>
     </button>
   );
 }
@@ -141,47 +143,47 @@ export default function App() {
   const displayRows = useMemo(() => {
     const bySym = new Map();
     for (const sym of FALLBACK_SYMBOLS) bySym.set(sym, { symbol: sym, price: 0, currentPrice: 0, score20: 0, status: 'WAITING', validatedStatus: 'WAITING' });
-    for (const r of scannerRows) { if (!r?.symbol) continue; bySym.set(r.symbol, { ...bySym.get(r.symbol), ...r }); }
+    for (const r of scannerRows) { if (!r?.symbol) continue; bySym.set(r.symbol, { ...bySym.get(r.symbol), ...r, systems: r.systems || bySym.get(r.symbol)?.systems, engineSignal: r.engineSignal || bySym.get(r.symbol)?.engineSignal }); }
     if (bySym.has(selected.symbol)) { const cur = bySym.get(selected.symbol); bySym.set(selected.symbol, { ...cur, price: selected.price, currentPrice: selected.price }); }
     return [...bySym.values()];
   }, [scannerRows, selected.symbol, selected.price]);
-  // INTEGRATED FIX: tabs were inverted vs Scanner — CONFIRMED lived in Previously Confirmed, Live was TESTING-only.
-  // Now: Live = CONFIRMED + PENDING + TESTING (same as Scanner Live tab). Previously Confirmed = TP1_HIT only (TP1 closed, tracking TP2).
-  // Previously Invalidated = INVALIDATED / EXPIRED / TP2_HIT on validatedStatus OR status.
+  // Build two independent signal streams from each scanner symbol. Never collapse ENGINE and GEMINI into one signal.
   const { allSignals, signalsLive, signalsPrev, signalsInv } = useMemo(() => {
-    const liveAll = scannerRows
-      .filter(r => r?.symbol && (isConfirmedStatus(r) || isPendingStatus(r) || String(r?.validatedStatus || r?.status || '').toUpperCase() === 'TESTING'))
-      .map(s => ({ ...s, lifecycle: 'LIVE', isPending: isPendingStatus(s) }));
-    if (data && data.entry != null && !isPendingStatus(data) && isConfirmedStatus(data) && !liveAll.find(p => p.symbol === data.symbol && String(p.entry) === String(data.entry))) {
-      liveAll.push({ ...data, lifecycle: 'LIVE', isPending: false });
-    }
-    const prevAll = scannerRows
-      .filter(r => r?.symbol && r?.entry != null && String(r?.validatedStatus || r?.status || '').toUpperCase() === 'TP1_HIT')
-      .map(s => ({ ...s, lifecycle: 'PREVIOUSLY_CONFIRMED', isPending: false }));
-    const invAll = scannerRows
-      .filter(r => ['INVALIDATED', 'EXPIRED', 'TP2_HIT'].includes(String(r?.validatedStatus || r?.status || '').toUpperCase()))
-      .map(s => ({ ...s, lifecycle: 'PREVIOUSLY_INVALIDATED', isPending: false }));
-    const all = [...liveAll, ...prevAll, ...invAll];
-    return { allSignals: all, signalsLive: liveAll, signalsPrev: prevAll, signalsInv: invAll };
-  }, [scannerRows, data]);
+    const records=[];
+    const addSystem=(row, systemKey)=>{
+      const d=row?.systems?.[systemKey] || row?.systemResults?.[systemKey.toUpperCase()] || (systemKey==='engine'&&(row?.engineSignal||String(row?.signalOrigin||'').toUpperCase()==='ENGINE')?row?.engineSignal||row:null) || (systemKey==='gemini'&&String(row?.signalOrigin||'').toUpperCase()==='GEMINI'?row:null);
+      if(!d) return;
+      const status=String(d.validatedStatus||d.status||'WAITING').toUpperCase();
+      if(['WAITING','OFF','UNAVAILABLE','NO_TRADE',''].includes(status) && d.entry==null) return;
+      const origin=systemKey==='engine'?'ENGINE':'GEMINI';
+      records.push({...row,...d,symbol:row.symbol||d.symbol,price:row.price??d.price,system:origin,signalOrigin:origin,status,validatedStatus:status,lifecycle:status==='TP1_HIT'?'PREVIOUSLY_CONFIRMED':['INVALIDATED','EXPIRED','TP2_HIT'].includes(status)?'PREVIOUSLY_INVALIDATED':'LIVE',isPending:status.startsWith('PENDING_')});
+    };
+    for(const row of scannerRows){if(!row?.symbol)continue;addSystem(row,'engine');addSystem(row,'gemini');}
+    if(data?.systems){addSystem({...data,symbol:data.symbol,price:data.price??data.livePrice},'engine');addSystem({...data,symbol:data.symbol,price:data.price??data.livePrice},'gemini');}
+    const unique=new Map();
+    for(const r of records){const key=`${r.signalOrigin}-${r.symbol}-${r.entry??'none'}-${r.validatedStatus}`;unique.set(key,r);}
+    const all=[...unique.values()];
+    const liveAll=all.filter(r=>r.lifecycle==='LIVE' && (r.entry!=null || ['TESTING','PENDING_SL','PENDING_TP1','PENDING_TP2'].includes(r.validatedStatus)));
+    const prevAll=all.filter(r=>r.lifecycle==='PREVIOUSLY_CONFIRMED');
+    const invAll=all.filter(r=>r.lifecycle==='PREVIOUSLY_INVALIDATED');
+    return {allSignals:all,signalsLive:liveAll,signalsPrev:prevAll,signalsInv:invAll};
+  }, [scannerRows,data]);
   const signals = signalsTab === 'LIVE' ? signalsLive : signalsTab === 'PREVIOUSLY_INVALIDATED' ? signalsInv : signalsPrev;
-  const cachedForSelected = allSignals.find(s => s.symbol === selected.symbol && !isPendingStatus(s));
-  const isEngineFallback = !!data && !data.geminiMTF && !data.geminiSR?.length && !data.geminiSMC?.length;
-  const liveData = (isEngineFallback && cachedForSelected) ? { ...data, geminiMTF: cachedForSelected.geminiMTF ?? cachedForSelected.mtf ?? data.geminiMTF, geminiSR: cachedForSelected.geminiSR ?? cachedForSelected.supportResistance ?? cachedForSelected.levels ?? data.geminiSR, geminiSMC: cachedForSelected.geminiSMC ?? cachedForSelected.smc ?? data.geminiSMC, score20: cachedForSelected.score20 ?? data.score20, score: cachedForSelected.score ?? data.score, scoreBreakdown: cachedForSelected.scoreBreakdown ?? data.scoreBreakdown, aiExplanation: cachedForSelected.aiExplanation ?? cachedForSelected.explanation ?? data.aiExplanation, reasoningFor: cachedForSelected.reasoningFor ?? data.reasoningFor, reasoningAgainst: cachedForSelected.reasoningAgainst ?? data.reasoningAgainst, finalDecision: cachedForSelected.finalDecision ?? data.finalDecision, entryModel: cachedForSelected.entryModel ?? data.entryModel, missingConditions: cachedForSelected.missingConditions ?? data.missingConditions, source: 'cached-gemini (live at quota)' } : data;
+  // V7 never substitutes one system's cached output for the other. The selected analysis stays symbol-local and system-separated.
+  const liveData = data;
   // INTEGRATED FIX: was liveData?.status === 'CONFIRMED'. Now validatedStatus wins, matching ChartPanel.
-  const isLegit = isConfirmedStatus(liveData);
+  const isLegit = isConfirmedStatus(liveData) || String(liveData?.systems?.engine?.validatedStatus||liveData?.systems?.engine?.status||'').toUpperCase()==='CONFIRMED';
   const mtfData = liveData?.geminiMTF || liveData?.mtf || null;
   const isGeminiMTF = !!liveData?.geminiMTF;
   const srData = liveData?.geminiSR || null;
   const isGeminiSR = !!liveData?.geminiSR?.length;
   const smcData = liveData?.geminiSMC || null;
   const isGeminiSMC = !!liveData?.geminiSMC?.length;
-  const isVision = liveData?.source === 'gemini-decider-vision' || liveData?.source === 'cached-gemini (live at quota)' || isGeminiMTF || isGeminiSR || isGeminiSMC;
+  const isVision = !!isGeminiMTF || !!isGeminiSR || !!isGeminiSMC;
   const showTesting = liveData && (String(liveData.validatedStatus || liveData.status || '').toUpperCase() === 'TESTING' || (String(liveData.validatedStatus || liveData.status || '').toUpperCase() === 'WAITING' && (liveData.score20 ?? liveData.score?.total ?? 0) >= 12));
   useEffect(() => {
     const load = async () => {
       try { const res = await fetchScanner(); const rows = Array.isArray(res) ? res : res?.data || []; if (rows.length) setScannerRows(rows); } catch {}
-      try { const printed = await fetchSignals(); if (printed.length) setScannerRows(prev => { const merged = [...prev]; for (const p of printed) { const i = merged.findIndex(r => r.symbol === p.symbol); if (i >= 0) merged[i] = { ...merged[i], ...p, isPending: false }; else merged.push(p); } return merged; }); } catch {}
       try { const h = await fetchHistory(); const trades = Array.isArray(h) ? h : (h?.trades || h?.data || []); setHistory(trades); if (h?.stats) setHistoryStats(h.stats); } catch {}
     };
     load(); const t = setInterval(load, 300000); return () => clearInterval(t);
@@ -200,10 +202,14 @@ export default function App() {
               // and the row never entered PENDING filters. Now the row IS PENDING, with lifecycle LIVE.
               if (idx < 0) return [...prev, { symbol: tick.symbol, status: tickSt, validatedStatus: tickSt, isPending: true, pendingStatus: tickSt, lifecycle: 'LIVE', price: tick.livePrice ?? tick.price ?? tick.currentPrice ?? 0, currentPrice: tick.livePrice ?? tick.price ?? tick.currentPrice ?? 0 }];
               const next = [...prev];
-              next[idx] = { ...prev[idx], status: tickSt, validatedStatus: tickSt, isPending: true, pendingStatus: tickSt, lifecycle: 'LIVE', price: tick.livePrice ?? tick.price ?? tick.currentPrice ?? prev[idx].price, currentPrice: tick.livePrice ?? tick.price ?? tick.currentPrice ?? prev[idx].currentPrice };
+              const origin=String(tick.signalOrigin||'').toUpperCase(); const key=origin==='ENGINE'?'engine':origin==='GEMINI'?'gemini':null;
+              const systems=key?{...(prev[idx].systems||{}),[key]:{...(prev[idx].systems?.[key]||{}),...tick,system:origin,status:tickSt,validatedStatus:tickSt}}:prev[idx].systems;
+              next[idx] = { ...prev[idx], ...(systems?{systems}:{}), status: tickSt, validatedStatus: tickSt, isPending: true, pendingStatus: tickSt, lifecycle: 'LIVE', price: tick.livePrice ?? tick.price ?? tick.currentPrice ?? prev[idx].price, currentPrice: tick.livePrice ?? tick.price ?? tick.currentPrice ?? prev[idx].currentPrice };
               return next;
             }
-            const merged = { ...(idx >= 0 ? prev[idx] : { symbol: tick.symbol }), ...tick, symbol: tick.symbol, validatedStatus: tickSt, status: tickSt, lifecycle: lifecycleOf({ ...tick, validatedStatus: tickSt, status: tickSt }), isPending: false, pendingStatus: null, price: tick.livePrice ?? tick.price ?? tick.currentPrice ?? (idx >= 0 ? prev[idx].price : 0), currentPrice: tick.livePrice ?? tick.price ?? tick.currentPrice ?? (idx >= 0 ? prev[idx].currentPrice : 0) };
+            const base=idx>=0?prev[idx]:{symbol:tick.symbol}; const origin=String(tick.signalOrigin||'').toUpperCase(); const key=origin==='ENGINE'?'engine':origin==='GEMINI'?'gemini':null;
+            const systems=key?{...(base.systems||{}),[key]:{...(base.systems?.[key]||{}),...tick,system:origin,status:tickSt,validatedStatus:tickSt}}:base.systems;
+            const merged = { ...base, ...tick, ...(systems?{systems}:{}), symbol: tick.symbol, validatedStatus: tickSt, status: tickSt, lifecycle: lifecycleOf({ ...tick, validatedStatus: tickSt, status: tickSt }), isPending: false, pendingStatus: null, price: tick.livePrice ?? tick.price ?? tick.currentPrice ?? (idx >= 0 ? prev[idx].price : 0), currentPrice: tick.livePrice ?? tick.price ?? tick.currentPrice ?? (idx >= 0 ? prev[idx].currentPrice : 0) };
             if (idx >= 0) { const next = [...prev]; next[idx] = merged; return next; }
             return [...prev, merged];
           });
@@ -222,32 +228,32 @@ export default function App() {
   }, []);
   const handleSelect = (m) => { const price = Number(m?.price) > 0 ? Number(m.price) : (selected.price || 0); setSelected({ symbol: m.symbol, price }); setPage('live'); };
   const go = (id) => { setPage(id); setMenuOpen(false); window.scrollTo({ top: 0 }); };
-  const activeCount = scannerRows.filter(r => isConfirmedStatus(r) || isPendingStatus(r) || !!r.isPending).length;
-  const confirmedCount = scannerRows.filter(r => geminiStatus(r) === 'CONFIRMED' && !isPendingStatus(r)).length;
+  const activeCount = scannerRows.reduce((n,r)=>n+['engine','gemini'].filter(k=>['CONFIRMED','TESTING'].includes(String(r.systems?.[k]?.validatedStatus||r.systems?.[k]?.status||'').toUpperCase())).length,0);
+  const confirmedCount = scannerRows.reduce((n,r)=>n+['engine','gemini'].filter(k=>String(r.systems?.[k]?.validatedStatus||r.systems?.[k]?.status||'').toUpperCase()==='CONFIRMED').length,0);
   const wins = historyStats.wins ?? history.filter(t => t.result === 'WIN').length;
   const totalTrades = historyStats.closed ?? history.filter(t => ['WIN','LOSS'].includes(t.result)).length;
   const wrLabel = totalTrades > 0 ? `${((wins / totalTrades) * 100).toFixed(1)}% WR` : 'No live trades yet';
   const historyRRs = history.filter(t => typeof t.rr === 'number' && t.rr > 0).map(t => t.rr);
-  const confirmedRRs = scannerRows.filter(r => geminiStatus(r) === 'CONFIRMED').map(r => Number(r.rr)).filter(v => Number.isFinite(v) && v > 0);
+  const confirmedRRs = scannerRows.flatMap(r=>['engine','gemini'].map(k=>r.systems?.[k]).filter(x=>String(x?.validatedStatus||x?.status||'').toUpperCase()==='CONFIRMED').map(x=>Number(x.rr))).filter(v=>Number.isFinite(v)&&v>0);
   const rrs = historyRRs.length ? historyRRs : confirmedRRs;
   const avgRR = rrs.length ? `${(rrs.reduce((a,b) => a+b,0)/rrs.length).toFixed(2)}R` : '—';
   const avgRRSub = rrs.length ? (historyRRs.length ? 'Closed trades' : 'Confirmed signals') : 'No trades yet';
   const normalizeDir = (v) => { if (!v) return null; const s = String(v).toLowerCase(); if (['bullish','buy','long','uptrend','up'].includes(s)) return 'Bullish'; if (['bearish','sell','short','downtrend','down'].includes(s)) return 'Bearish'; return null; };
   const geminiDir = (r) => normalizeDir(r.bias || r.htfBias || r.geminiMTF?.['4H']?.direction || r.geminiMTF?.['1H']?.direction || r['4hBias'] || r.bias4h || r.trend || r.direction || r.structure);
-  const bullCount = scannerRows.filter(r => geminiDir(r) === 'Bullish').length;
-  const bearCount = scannerRows.filter(r => geminiDir(r) === 'Bearish').length;
+  const bullCount = scannerRows.reduce((n,r)=>n+['engine','gemini'].filter(k=>normalizeDir(r.systems?.[k]?.bias||r.systems?.[k]?.direction)==='Bullish').length,0);
+  const bearCount = scannerRows.reduce((n,r)=>n+['engine','gemini'].filter(k=>normalizeDir(r.systems?.[k]?.bias||r.systems?.[k]?.direction)==='Bearish').length,0);
   const sentiment = bullCount > bearCount ? 'Bullish' : bearCount > bullCount ? 'Bearish' : 'Neutral';
   const stats = [
     ['Markets', String(displayRows.length || 6), 'Monitored', 'scanner', TrendingUp, 'from-[#C9A227] to-[#E7C95C]'],
     ['Active Setups', String(activeCount), activeCount ? 'Live now' : 'No setup', 'scanner', Activity, 'from-sky-400 to-sky-300'],
-    ['Confirmed', String(confirmedCount), 'Ready to trade', 'signals', Zap, 'from-violet-400 to-violet-300'],
+    ['Confirmed', String(confirmedCount), 'Across both systems', 'signals', Zap, 'from-violet-400 to-violet-300'],
     ['Win Rate', totalTrades ? `${wins} / ${totalTrades}` : '0 / 0', wrLabel, 'history', Check, 'from-emerald-400 to-emerald-300'],
     ['Avg R:R', avgRR, avgRRSub, 'analytics', BarChart3, 'from-[#C9A227] to-violet-400'],
     ['Sentiment', sentiment, `${bullCount} Bull / ${bearCount} Bear`, 'scanner', CircleDot, 'from-sky-400 to-violet-400'],
   ];
   const filteredScanner = search ? displayRows.filter(r => r.symbol.includes(search.toUpperCase())) : displayRows;
-  const topScanner = [...filteredScanner].sort((a,b) => (b.score20 ?? b.score?.total ?? 0) - (a.score20 ?? a.score?.total ?? 0)).slice(0, 3);
-  // INTEGRATED FIX: was signalsPrev[0] — Top Signal came from Previously Confirmed. Now Live CONFIRMED first, TP1_HIT as fallback.
+  const topScanner = [...filteredScanner].sort((a,b) => Math.max(Number(b.systems?.engine?.score20)||0,Number(b.systems?.gemini?.score20)||0)-Math.max(Number(a.systems?.engine?.score20)||0,Number(a.systems?.gemini?.score20)||0)).slice(0, 3);
+  // Top signal is selected from the independent ENGINE and GEMINI records.
   const topSignal = signalsLive.find(s => isConfirmedStatus(s)) || signalsPrev[0] || null;
   const NavGroup = ({ title, items }) => (
     <div>
@@ -269,7 +275,7 @@ export default function App() {
       <div className="mt-7 space-y-6 flex-1"><NavGroup title="Trade" items={NAV_TRADE} /><NavGroup title="Manage" items={NAV_MANAGE} /></div>
       <div className="space-y-3 border-t border-[#EDE6D6] pt-4 text-[12px]">
         <div className="flex justify-between items-center"><span className="text-zinc-400">API</span><span className={`flex items-center gap-1.5 font-semibold ${live ? 'text-emerald-600' : 'text-[#A68A2E]'}`}><CircleDot size={11} />{live ? 'Live' : 'Mock'}</span></div>
-        <div className="flex justify-between"><span className="text-zinc-400">Gemini AI</span><span className="text-[#1A1815] font-semibold">Decider{isVision ? ' • Vision' : ''}</span></div>
+        <div className="flex justify-between"><span className="text-zinc-400">Gemini AI</span><span className="text-[#1A1815] font-semibold">Independent trader{isVision ? ' • Chart analysis' : ''}</span></div>
         <div className="flex justify-between"><span className="text-zinc-400">Decision</span><span className="text-[#1A1815] font-semibold text-right truncate max-w-[120px]">{liveData?.source || '—'}</span></div>
         <div className="flex items-center gap-2.5 pt-1">
           <div className="w-8 h-8 rounded-full bg-gradient-to-br from-sky-400 to-violet-400 flex items-center justify-center text-[12px] text-white font-bold">V</div>
@@ -301,7 +307,7 @@ export default function App() {
           {page === 'overview' && (
             <>
               <div className="flex flex-wrap items-end justify-between gap-2">
-                <div><h1 className="text-[26px] sm:text-[30px] font-bold tracking-tight leading-none">{greetingFor(now)}, Victor</h1><p className="text-zinc-500 text-[13.5px] mt-2">Here is what Gemini is seeing across your markets right now.</p></div>
+                <div><h1 className="text-[26px] sm:text-[30px] font-bold tracking-tight leading-none">{greetingFor(now)}, Victor</h1><p className="text-zinc-500 text-[13.5px] mt-2">Compare the independent SMC Engine and Gemini systems across your markets.</p></div>
                 <Badge tone={live ? 'green' : 'amber'}>{live ? '● Live Feed' : '● Mock Feed'}</Badge>
               </div>
               <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
@@ -317,15 +323,15 @@ export default function App() {
               <div className="grid lg:grid-cols-2 gap-4">
                 <section className="bg-white border border-[#EDE6D6] rounded-[24px] p-5 shadow-[0_2px_16px_rgba(0,0,0,0.03)]">
                   <div className="flex justify-between items-center"><h2 className="font-bold text-[16px] tracking-tight">Top Signal</h2><button onClick={() => go('signals')} className="text-[12px] font-bold text-sky-600 hover:text-sky-700 underline underline-offset-4">All signals →</button></div>
-                  {topSignal ? <div className="mt-4"><SignalCard s={topSignal} onOpen={setOpenSignal} /></div> : <p className="text-[13px] text-zinc-500 mt-4 leading-relaxed">No CONFIRMED yet. Scanner is watching for the next setup.</p>}
+                  {topSignal ? <div className="mt-4"><SignalCard s={topSignal} onOpen={setOpenSignal} /></div> : <p className="text-[13px] text-zinc-500 mt-4 leading-relaxed">Neither system has published a confirmed setup yet.</p>}
                 </section>
                 <section className="bg-white border border-[#EDE6D6] rounded-[24px] p-5 shadow-[0_2px_16px_rgba(0,0,0,0.03)]">
                   <div className="flex justify-between items-center"><h2 className="font-bold text-[16px] tracking-tight">Top Scanner</h2><button onClick={() => go('scanner')} className="text-[12px] font-bold text-sky-600 hover:text-sky-700 underline underline-offset-4">Full scanner →</button></div>
                   <div className="mt-4 space-y-2">
                     {topScanner.map(r => (
                       <button key={r.symbol} onClick={() => handleSelect({ symbol: r.symbol, price: r.price ?? r.currentPrice })} className="w-full flex items-center justify-between gap-2 bg-[#FBF9F6] border border-[#EDE6D6] rounded-2xl px-3.5 py-3 text-left hover:bg-white hover:border-[#C9A227]/30 transition">
-                        <span className="flex items-center gap-2.5 min-w-0"><span className="font-bold text-[13.5px] text-[#1A1815]">{r.symbol}</span><Badge tone={isPendingStatus(r) ? 'amber' : geminiStatus(r) === 'CONFIRMED' ? 'green' : geminiStatus(r) === 'TESTING' ? 'amber' : 'gray'}>{isPendingStatus(r) ? `⏳ ${String(geminiStatus(r)).replace('PENDING_', 'PENDING ')}` : geminiStatus(r)}</Badge></span>
-                        <span className="flex items-center gap-2 shrink-0"><span className="font-mono tabular text-[12px] text-zinc-500">{fmt(r.symbol, r.price ?? r.currentPrice)}</span><span className="font-mono tabular text-[12px] font-bold text-[#1A1815]">{scoreLabel(r)}</span><ChevronRight size={14} className="text-zinc-400" /></span>
+                        <span className="flex items-center gap-2.5 min-w-0 flex-wrap"><span className="font-bold text-[13.5px] text-[#1A1815]">{r.symbol}</span><Badge tone={r.systems?.engine?.status==='CONFIRMED'?'green':r.systems?.engine?.status==='TESTING'?'amber':'violet'}>ENG {r.systems?.engine?.validatedStatus||r.systems?.engine?.status||'WAIT'}</Badge><Badge tone={r.systems?.gemini?.status==='CONFIRMED'?'green':r.systems?.gemini?.status==='TESTING'?'amber':'gold'}>GEM {r.systems?.gemini?.validatedStatus||r.systems?.gemini?.status||'WAIT'}</Badge></span>
+                        <span className="flex items-center gap-2 shrink-0"><span className="font-mono tabular text-[12px] text-zinc-500">{fmt(r.symbol, r.price ?? r.currentPrice)}</span><span className="font-mono tabular text-[12px] font-bold text-[#1A1815]">{Math.max(Number(r.systems?.engine?.score20)||0,Number(r.systems?.gemini?.score20)||0)}/20</span><ChevronRight size={14} className="text-zinc-400" /></span>
                       </button>
                     ))}
                   </div>
@@ -353,14 +359,14 @@ export default function App() {
               <div className="grid lg:grid-cols-[1fr_320px] gap-4">
                 <div className="min-w-0">
                   {!liveData && loading ? <div className="bg-white border border-[#EDE6D6] rounded-[24px] h-[360px] sm:h-[460px] flex items-center justify-center text-zinc-500 text-[13px] px-4 text-center">Loading live candles from {selected.symbol}...</div> : <ChartPanel symbol={selected.symbol} tf={tf} analysis={liveData} />}
-                  {(liveData?.reactionZones?.length > 0 || liveData?.marketLocations?.reactionZones?.length > 0) && (
+                  {liveData?.reactionZones?.length > 0 && (
                     <details className="bg-white border border-[#EDE6D6] rounded-[24px] p-5 mt-4 group shadow-sm" open>
                       <summary className="flex justify-between items-center cursor-pointer list-none"><span className="font-bold text-[15px] tracking-tight">Reaction Zones — Live</span>{liveData?.alertType && liveData.alertType !== 'NO ALERT' && <Badge tone={liveData.alertType.includes('BULLISH') || liveData.alertType === 'BUY SIGNAL' ? 'green' : 'amber'}>{liveData.alertType}</Badge>}</summary>
                       {liveData?.alertReason && <p className="text-[12px] text-zinc-500 mt-2 leading-relaxed">{liveData.alertReason}</p>}
                       <p className="text-[10.5px] text-zinc-400 mt-2">Zone location is not a trade signal. Wait for directional price-action confirmation and a valid risk/reward setup.</p>
-                      <div className="mt-3 space-y-2">{(liveData.reactionZones?.length ? liveData.reactionZones : liveData.marketLocations?.reactionZones || []).map(z => (
+                      <div className="mt-3 space-y-2">{liveData.reactionZones.map(z => (
                         <div key={z.id} className={`flex justify-between gap-3 border rounded-2xl p-3.5 text-[12px] ${liveData.activeZone?.id === z.id ? 'border-[#C9A227]/50 bg-[#FEF9E7]' : 'border-[#EDE6D6] bg-[#FBF9F6]'}`}>
-                          <div className="min-w-0"><p className="font-bold text-[#1A1815] truncate">{z.name} <span className="text-zinc-400 font-normal">• {z.timeframe || z.tf}</span></p><p className="text-zinc-500 mt-0.5 truncate">{z.whyItMatters}</p><p className="text-[11px] text-zinc-400 mt-0.5">Touches: {z.touches ?? 0} • {z.freshness || 'Freshness unknown'} • Edge distance: {fmt(selected.symbol, z.distanceToPrice)}{z.distanceATR != null ? ` (${z.distanceATR} ATR)` : ''}</p></div>
+                          <div className="min-w-0"><p className="font-bold text-[#1A1815] truncate">{z.name} <span className="text-zinc-400 font-normal">• {z.timeframe}</span></p><p className="text-zinc-500 mt-0.5 truncate">{z.whyItMatters}</p><p className="text-[11px] text-zinc-400 mt-0.5">Touches: {z.touches ?? 0} • {z.freshness || 'Freshness unknown'} • Edge distance: {fmt(selected.symbol, z.distanceToPrice)}{z.distanceATR != null ? ` (${z.distanceATR} ATR)` : ''}</p></div>
                           <div className="text-right shrink-0"><Badge tone={z.direction === 'Bullish' ? 'green' : z.direction === 'Bearish' ? 'red' : 'gray'}>{z.status}</Badge><p className="font-mono tabular mt-1.5 text-[#1A1815]">{fmt(selected.symbol, z.low)} — {fmt(selected.symbol, z.high)}</p><p className="text-[11px] text-zinc-400">{z.quality || (z.qualityScore != null ? `Zone quality ${z.qualityScore}/12` : 'Quality not scored')} • Mid {fmt(selected.symbol, z.midpoint)}</p></div>
                         </div>
                       ))}</div>
@@ -378,11 +384,10 @@ export default function App() {
                     {isLegit && liveData?.srConfluence?.atSR && <div className="mt-3 p-3 bg-emerald-50 border border-emerald-200 rounded-2xl text-[12px] text-emerald-700 font-medium">★ SR + OB Confluence: {liveData.srConfluence.type} {fmt(selected.symbol, liveData.srConfluence.zone?.price)} ({liveData.srConfluence.touches}x {liveData.srConfluence.strength})</div>}
                     <div className="mt-4 space-y-2">
                       {isGeminiSR ? srData.map((z,i) => <div key={`g-${i}`} className="flex justify-between text-[12px]"><span className={z.type === 'RESISTANCE' ? 'text-rose-600 font-semibold' : 'text-emerald-600 font-semibold'}>Gemini {z.tf || ''} {z.type}</span><span className="font-mono tabular text-zinc-600">{fmt(selected.symbol, z.price)} • {z.touches || 0}x • {z.strength || ''}</span></div>) : (<>
-                        {(liveData?.srWeekly || []).map((z,i) => <div key={`w-${i}`} className="flex justify-between text-[12px]"><span className="text-violet-600 font-semibold">Weekly {z.type} (engine)</span><span className="font-mono tabular text-zinc-600">{fmt(selected.symbol, z.price)} • {z.touches}x • {z.strength}</span></div>)}
-                        {(liveData?.srDaily || []).map((z,i) => <div key={`d-${i}`} className="flex justify-between text-[12px]"><span className="text-sky-600 font-semibold">Daily {z.type} (engine)</span><span className="font-mono tabular text-zinc-600">{fmt(selected.symbol, z.price)} • {z.touches}x • {z.strength}</span></div>)}
-                        {(!liveData?.srWeekly?.length && !liveData?.srDaily?.length) && (liveData?.marketLocations?.supportResistance || []).slice(0,6).map((z,i) => <div key={`ml-${i}`} className="flex justify-between text-[12px]"><span className={z.type==='RESISTANCE'?'text-rose-600 font-semibold':'text-emerald-600 font-semibold'}>Mapped {z.tf} {z.type}</span><span className="font-mono tabular text-zinc-600">{fmt(selected.symbol,z.price)} • {z.touches}x • {z.strength}</span></div>)}
+                        {(liveData?.srWeekly || []).map((z,i) => <div key={`w-${i}`} className="flex justify-between text-[12px]"><span className="text-violet-600 font-semibold">Weekly {z.type} (market level)</span><span className="font-mono tabular text-zinc-600">{fmt(selected.symbol, z.price)} • {z.touches}x • {z.strength}</span></div>)}
+                        {(liveData?.srDaily || []).map((z,i) => <div key={`d-${i}`} className="flex justify-between text-[12px]"><span className="text-sky-600 font-semibold">Daily {z.type} (market level)</span><span className="font-mono tabular text-zinc-600">{fmt(selected.symbol, z.price)} • {z.touches}x • {z.strength}</span></div>)}
                       </>)}
-                      {!(isGeminiSR || liveData?.srZones?.length || liveData?.srDaily?.length || liveData?.srWeekly?.length || liveData?.marketLocations?.supportResistance?.length) && <p className="text-[12px] text-zinc-500">Gemini found no SR that matters on this chart.</p>}
+                      {!(isGeminiSR || liveData?.srZones?.length || liveData?.srDaily?.length || liveData?.srWeekly?.length) && <p className="text-[12px] text-zinc-500">No relevant system-derived S/R levels were returned for this chart.</p>}
                     </div>
                   </div>
                 </div>
@@ -390,27 +395,27 @@ export default function App() {
               <div className="grid lg:grid-cols-[1fr_380px] gap-4">
                 <div className="space-y-3 min-w-0">
                   {liveData && <QualityScore result={liveData} />}
-                  {showTesting && (<div className="bg-[#FEF9E7] border border-[#F3D97A]/60 rounded-[20px] p-4 text-[12px] text-[#8A6D1B] font-medium">Waiting for a confirmed reaction at a mapped location. Status: {liveData.status} • Score: {scoreLabel(liveData)} • {liveData.alertReason || ''}</div>)}
+                  {showTesting && (<div className="bg-[#FEF9E7] border border-[#F3D97A]/60 rounded-[20px] p-4 text-[12px] text-[#8A6D1B] font-medium">Gemini's independent result: {liveData.status}. The SMC engine is evaluated separately in the comparison panels below.</div>)}
                 </div>
-                <div className="bg-white border border-[#EDE6D6] rounded-[24px] p-5 h-fit shadow-sm"><h3 className="font-bold text-[15px] tracking-tight">SMC Breakdown — {selected.symbol} {isGeminiSMC && <span className="text-[11px] text-violet-600 font-bold">• Gemini Vision</span>}</h3>
+                <div className="bg-white border border-[#EDE6D6] rounded-[24px] p-5 h-fit shadow-sm"><h3 className="font-bold text-[15px] tracking-tight">Gemini's Independent SMC Breakdown — {selected.symbol}</h3>
                   {isGeminiSMC ? smcData.map(group => (
                     <div key={group.title} className="mt-5"><p className="text-[11px] uppercase tracking-[0.14em] text-zinc-400 font-bold">{group.title}</p><div className="mt-2.5 space-y-2">{(group.items || []).map(i => <div key={i.label} className="flex items-center gap-2 text-[12px]">{i.ok ? <Check size={14} className="text-emerald-600" /> : <X size={14} className="text-zinc-300" />}<span className={i.ok ? 'text-zinc-700' : 'text-zinc-400'}>{i.label}</span></div>)}</div></div>
-                  )) : <p className="text-[12px] text-zinc-500 mt-3">Engine hints — Gemini has not returned SMC yet.</p>}
-                  <div className="mt-5 flex gap-2 p-3 bg-sky-50 border border-sky-200 rounded-2xl text-[11px] text-sky-800 leading-relaxed"><AlertTriangle size={14} className="shrink-0 mt-0.5" /> Reaction zones and support/resistance define where to watch. Price-action confirmation decides whether a setup can form; OB/BB/FVG are confluence, not automatic entries.</div>
+                  )) : <p className="text-[12px] text-zinc-500 mt-3">Gemini has not returned its independent SMC breakdown yet.</p>}
+                  <div className="mt-5 flex gap-2 p-3 bg-sky-50 border border-sky-200 rounded-2xl text-[11px] text-sky-800 leading-relaxed"><AlertTriangle size={14} className="shrink-0 mt-0.5" /> The SMC Engine and Gemini are separate traders. Neither receives the other's proposed direction or trade levels.</div>
                 </div>
               </div>
-              <details className="bg-white border border-[#EDE6D6] rounded-[24px] p-5 shadow-sm"><summary className="cursor-pointer font-bold text-[15px] tracking-tight list-none flex justify-between">All Instruments — Engine vs Gemini <span className="text-[12px] font-sans font-medium text-zinc-400">Tap to expand ↓</span></summary><div className="mt-4"><QualityScoreList items={displayRows} selected={selected.symbol} onSelect={(symbol) => { const row = displayRows.find(r => r.symbol === symbol); handleSelect({ symbol, price: row?.price ?? row?.currentPrice ?? 0 }); }} /></div></details>
+              <details className="bg-white border border-[#EDE6D6] rounded-[24px] p-5 shadow-sm"><summary className="cursor-pointer font-bold text-[15px] tracking-tight list-none flex justify-between">Independent Systems — SMC Engine vs Gemini <span className="text-[12px] font-sans font-medium text-zinc-400">Tap to expand ↓</span></summary><div className="mt-4"><QualityScoreList items={displayRows} selected={selected.symbol} onSelect={(symbol) => { const row = displayRows.find(r => r.symbol === symbol); handleSelect({ symbol, price: row?.price ?? row?.currentPrice ?? 0 }); }} /></div></details>
             </>
           )}
           {page === 'signals' && (
             <>
-              <div className="flex flex-wrap justify-between gap-2 items-center"><h1 className="font-bold text-[22px] tracking-tight">AI Trade Signals</h1><p className="text-[12px] text-zinc-500">Gemini 3.5 Flash Lite (Decider) <span className="ml-1 px-2 py-0.5 rounded-full bg-violet-100 text-violet-700 text-[10px] font-bold">VISION</span></p></div>
+              <div className="flex flex-wrap justify-between gap-2 items-center"><h1 className="font-bold text-[22px] tracking-tight">Independent System Signals</h1><p className="text-[12px] text-zinc-500">SMC Engine and Gemini publish separate signals and outcomes.</p></div>
               <div className="flex gap-1.5 flex-wrap">{[{ key: 'LIVE', label: `Live • ${signalsLive.length}` }, { key: 'PREVIOUSLY_CONFIRMED', label: `Previously Confirmed • ${signalsPrev.length}` }, { key: 'PREVIOUSLY_INVALIDATED', label: `Previously Invalidated • ${signalsInv.length}` }].map(t => <button key={t.key} onClick={() => setSignalsTab(t.key)} className={`px-3.5 py-2 text-[12px] font-bold rounded-full border whitespace-nowrap transition ${signalsTab === t.key ? 'bg-[#1A1815] text-white border-[#1A1815] shadow' : 'bg-white text-zinc-500 border-[#EDE6D6] hover:text-black'}`}>{t.label}</button>)}</div>
-              <p className="text-[11px] text-zinc-400">{signalsTab === 'PREVIOUSLY_CONFIRMED' ? 'TP1_HIT only — TP1 closed, tracking TP2.' : signalsTab === 'LIVE' ? 'CONFIRMED + ⏳ PENDING + TESTING ideas. CONFIRMED shows an Entry card, TESTING is text only.' : 'SL hit / TP2 hit / Expired. History only.'}</p>
+              <p className="text-[11px] text-zinc-400">{signalsTab === 'PREVIOUSLY_CONFIRMED' ? 'TP1_HIT only — TP1 closed, tracking TP2.' : signalsTab === 'LIVE' ? 'Live CONFIRMED and TESTING results from either independent system.' : 'SL hit / TP2 hit / Expired. History only.'}</p>
               {!signals.length ? (
                 <div className="bg-white border border-[#EDE6D6] rounded-[24px] p-8 text-center shadow-sm">
                   <p className="font-bold text-[16px] tracking-tight">{signalsTab === 'PREVIOUSLY_CONFIRMED' ? 'No TP1_HIT yet.' : signalsTab === 'LIVE' ? 'No Live setups right now.' : 'No Previously Invalidated yet.'}</p>
-                  <p className="text-[12px] text-zinc-500 mt-2 leading-relaxed">{liveData?.reason || 'Gemini scans the chart image + candles every cycle. Engine is hints only — it cannot CONFIRM.'}</p>
+                  <p className="text-[12px] text-zinc-500 mt-2 leading-relaxed">{liveData?.reason || 'Both systems scan the same raw market candles independently. One system does not approve the other.'}</p>
                   {liveData?.reasoningFor && <p className="text-[12px] mt-2 leading-relaxed text-[#A68A2E] font-medium">{liveData.reasoningFor}</p>}
                   {liveData?.reasoningAgainst && <p className="text-[12px] mt-1 leading-relaxed text-rose-700/80">Against: {liveData.reasoningAgainst}</p>}
                   {liveData?.missingConditions?.length > 0 && (
@@ -428,7 +433,7 @@ export default function App() {
                   if (isTest) return (
                     <div key={`${s.symbol}-${s.entry}-${st}`} className="bg-white border border-[#EDE6D6] rounded-[22px] p-5">
                       <div className="flex flex-wrap gap-2 items-center"><span className="font-bold">{s.symbol}</span><Badge tone="amber">TESTING — idea only</Badge><Badge tone="gray">{scoreLabel(s)}</Badge></div>
-                      <p className="text-[13px] text-zinc-600 mt-3 leading-relaxed">{s.aiExplanation || s.explanation || 'Watching zone — waiting for CONFIRMED.'}</p>
+                      <p className="text-[13px] text-zinc-600 mt-3 leading-relaxed">{s.aiExplanation || s.explanation || 'Watching its own validation conditions.'}</p>
                       <button onClick={() => handleSelect({ symbol: s.symbol, price: s.price ?? s.currentPrice })} className="mt-3 text-[12px] font-bold text-sky-600 underline underline-offset-4">Open in Live Analysis →</button>
                     </div>
                   );
@@ -441,8 +446,9 @@ export default function App() {
           {page === 'history' && <HistoryPage />}
           {page === 'settings' && <SettingsPage />}
           {page === 'analytics' && <Analytics />}
+          {page === 'dual-lab' && <DualSystemDashboard />}
           {page === 'backtest' && <BacktestPage />}
-          <p className="text-center text-[11px] text-zinc-400 pb-4">SMC Intelligence v1.0.0 • Gemini 3.5 Flash Lite (Decider + Vision) • OANDA + Binance • No Yahoo</p>
+          <p className="text-center text-[11px] text-zinc-400 pb-4">SMC Intelligence V7 • Independent SMC Engine + Gemini • OANDA + Binance</p>
         </main>
       </div>
       <nav className="fixed bottom-0 left-0 right-0 z-40 lg:hidden bg-white/95 backdrop-blur border-t border-[#EDE6D6] px-2 py-2 flex justify-around shadow-[0_-4px_20px_rgba(0,0,0,0.05)]">
