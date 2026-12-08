@@ -27,8 +27,11 @@ function normalizeRow(t) {
     entry: t.entry ?? d.entry, sl: t.sl ?? d.sl, tp1: t.tp1 ?? d.tp1, tp2: t.tp2 ?? d.tp2,
     status: t.status || d.status || 'OPEN', result: t.result || d.result || 'OPEN',
     pnlR: t.pnl_r ?? d.pnlR ?? null, createdAt: t.created_at || d.createdAt };
-  const raw = row.score20 ?? (typeof row.score === 'number' ? row.score : row.score?.total) ?? row.validatedScore ?? t.score ?? 0;
-  const score20 = Number(raw) > 16 ? Math.round(Number(raw)) : Math.round((Number(raw) / 16) * 20);
+  // Scores in V7 are already normalized to /20. Never rescale a valid 0–20 score.
+  const scoreCandidates = [row.score20, row.score?.total, row.scoreTotal, row.validatedScore, typeof row.score === 'number' ? row.score : null, t.score].map(Number).filter(Number.isFinite);
+  const raw = scoreCandidates.find(v => v > 0) ?? scoreCandidates[0] ?? 0;
+  const parsedScore = Number(raw);
+  const score20 = Number.isFinite(parsedScore) ? Math.max(0, Math.min(20, Math.round(parsedScore))) : 0;
   return { ...row, score20, score: { ...(typeof row.score === 'object' ? row.score : {}), total: score20 } };
 }
 function toDb(t) {
@@ -90,11 +93,13 @@ export async function addTrade(trade, opts = {}) {
     if (exists) return exists;
     if (trade.id && list.some(t => t.id === trade.id)) return list.find(t => t.id === trade.id);
   }
-  const score20 = trade.score20 ?? (typeof trade.score === 'number' ? trade.score : trade.score?.total) ?? 0;
+  const scoreCandidates = [trade.score20, trade.score?.total, trade.scoreTotal, trade.validatedScore, typeof trade.score === 'number' ? trade.score : null].map(Number).filter(Number.isFinite);
+  const rawScore = scoreCandidates.find(v => v > 0) ?? scoreCandidates[0];
+  const score20 = rawScore != null ? Math.max(0, Math.min(20, Math.round(rawScore))) : null;
   const entry = {
     ...trade, id: trade.id || `${origin}-${trade.symbol}-${trade.entry}-${Date.now()}`,
     symbol: String(trade.symbol).toUpperCase(), signalOrigin: origin, direction,
-    score20, score: { ...(typeof trade.score === 'object' ? trade.score : {}), total: score20 },
+    score20, score: { ...(typeof trade.score === 'object' ? trade.score : {}), ...(score20 == null ? {} : { total: score20 }) },
     session: trade.session || getSession(), status: 'OPEN', validatedStatus: trade.validatedStatus || 'CONFIRMED',
     result: 'OPEN', pnlR: null, rrAchieved: null, exitPrice: null,
     confirmedAt: trade.confirmedAt || new Date().toISOString(),
