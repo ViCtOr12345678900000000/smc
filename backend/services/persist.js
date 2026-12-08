@@ -2,9 +2,9 @@
 // Supabase persistence — CONFIRMED + alerts + scanner survive restart + refresh.
 // Render env: SUPABASE_URL + SUPABASE_SECRET_KEY (preferred) or service-role key
 // Table: smc_kv (key text pk, value jsonb, updated_at timestamptz)
-// If missing, falls back to in-memory (works, won't survive restart).
+// Missing Supabase configuration falls back to in-memory only; callers can inspect isSupabaseConfigured.
 
-const URL = process.env.SUPABASE_URL;
+const URL = String(process.env.SUPABASE_URL || '').replace(/\/$/, '');
 const KEY = process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_ANON_KEY;
 const ENABLED = !!(URL && KEY);
 export const isSupabaseConfigured = ENABLED;
@@ -135,13 +135,14 @@ export async function clearAlerts() {
 }
 
 export async function saveStaticSR(symbol, snapshot) {
-  if (!symbol || !snapshot) return false;
+  if (!symbol || !snapshot || typeof snapshot !== 'object') return false;
   const sym = String(symbol).toUpperCase();
   const savedAt = new Date().toISOString();
-  // Persist each timeframe independently so weekly/daily/1H levels can be queried
-  // and retained even when another timeframe is refreshed.
-  const frames = { WEEKLY: snapshot.weekly || [], DAILY: snapshot.daily || [], '1H': snapshot.h1 || snapshot.H1 || [] };
+  // Each timeframe is an independent durable record. Persist empty arrays too:
+  // an empty calculation is still a valid snapshot, not a missing save operation.
+  const frames = { WEEKLY: snapshot.weekly ?? [], DAILY: snapshot.daily ?? [], '1H': snapshot.h1 ?? snapshot.H1 ?? [] };
   for (const [timeframe, levels] of Object.entries(frames)) {
+    if (!Array.isArray(levels)) throw new TypeError(`Static S/R ${timeframe} levels must be an array`);
     await persistSet(`smc:static-sr:${sym}:${timeframe}`, { symbol: sym, timeframe, levels, snapshotAt: savedAt });
   }
   await persistSet(`smc:static-sr:${sym}:LATEST`, { symbol: sym, snapshot, savedAt });
