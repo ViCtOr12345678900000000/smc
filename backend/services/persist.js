@@ -1,13 +1,14 @@
 // backend/services/persist.js
 // Supabase persistence — CONFIRMED + alerts + scanner survive restart + refresh.
-// Render env: SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY
+// Render env: SUPABASE_URL + SUPABASE_SECRET_KEY (preferred) or service-role key
 // Table: smc_kv (key text pk, value jsonb, updated_at timestamptz)
 // If missing, falls back to in-memory (works, won't survive restart).
 
 const URL = process.env.SUPABASE_URL;
-const KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_ANON_KEY;
+const KEY = process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_ANON_KEY;
 const ENABLED = !!(URL && KEY);
-if (!ENABLED) console.log('⚠️ Supabase not configured — in-memory only');
+export const isSupabaseConfigured = ENABLED;
+if (!ENABLED) console.error('⚠️ Supabase not configured — persistence is memory-only; data will NOT survive restart.');
 
 const mem = new Map();
 
@@ -24,11 +25,11 @@ async function supa(method, path, body) {
       },
       body: body ? JSON.stringify(body) : undefined,
     });
-    if (!res.ok) { console.log(`Supabase ${method} ${path} failed:`, res.status, (await res.text()).slice(0,200)); return null; }
+    if (!res.ok) { const detail=(await res.text()).slice(0,500); throw new Error(`Supabase ${method} ${path} failed (${res.status}): ${detail}`); }
     const txt = await res.text();
     if (!txt) return null;
     return JSON.parse(txt);
-  } catch (e) { console.log(`Supabase ${method} failed:`, e.message); return null; }
+  } catch (e) { console.error(`Supabase ${method} ${path} failed:`, e.message); throw e; }
 }
 
 export async function persistGet(key) {
@@ -42,14 +43,16 @@ export async function persistGet(key) {
 
 export async function persistSet(key, value, ttlSeconds = 0) {
   // TTL handled by callers checking timestamps (same as before) — Supabase stores value as-is
-  if (ENABLED) await supa('POST', 'smc_kv', { key, value, updated_at: new Date().toISOString() });
-  mem.set(key, value);
+  if (ENABLED) {
+    const rows = await supa('POST', 'smc_kv?on_conflict=key', { key, value, updated_at: new Date().toISOString() });
+    if (!rows) throw new Error('Supabase did not confirm persistence for ' + key);
+  } else { mem.set(key, value); }
   return true;
 }
 
 export async function persistDel(key) {
   if (ENABLED) await supa('DELETE', `smc_kv?key=eq.${encodeURIComponent(key)}`);
-  mem.delete(key);
+  else mem.delete(key);
 }
 
 export async function saveConfirmed(symbol, signal) {
@@ -131,6 +134,49 @@ export async function clearAlerts() {
   return true;
 }
 
+export async function saveStaticSR(symbol, snapshot) {
+  if (!symbol || !snapshot) return false;
+  const sym = String(symbol).toUpperCase();
+  const savedAt = new Date().toISOString();
+  // Persist each timeframe independently so weekly/daily/1H levels can be queried
+  // and retained even when another timeframe is refreshed.
+  const frames = { WEEKLY: snapshot.weekly || [], DAILY: snapshot.daily || [], '1H': snapshot.h1 || snapshot.H1 || [] };
+  for (const [timeframe, levels] of Object.entries(frames)) {
+    await persistSet(`smc:static-sr:${sym}:${timeframe}`, { symbol: sym, timeframe, levels, snapshotAt: savedAt });
+  }
+  await persistSet(`smc:static-sr:${sym}:LATEST`, { symbol: sym, snapshot, savedAt });
+  return true;
+}
+export async function loadStaticSR(symbol, timeframe = 'LATEST') {
+  const tf = String(timeframe || 'LATEST').toUpperCase();
+  return persistGet(`smc:static-sr:${String(symbol).toUpperCase()}:${tf}`);
+}
+export async function saveZoneSnapshot(symbol, snapshot) {
+  if (!symbol || !snapshot) return false;
+  const sym = String(symbol).toUpperCase();
+  const record = { symbol: sym, snapshot, savedAt: new Date().toISOString() };
+  await persistSet(`smc:zones:${sym}:LATEST`, record);
+  return true;
+}
+export async function loadZoneSnapshot(symbol) { return persistGet(`smc:zones:${String(symbol).toUpperCase()}:LATEST`); }
+
+export async function saveSignalSnapshot(signal) {
+  if (!signal?.symbol) return false;
+  const origin = String(signal.signalOrigin || signal.system || 'UNKNOWN').toUpperCase();
+  const id = String(signal.id || `${origin}-${signal.symbol}-${signal.confirmedAt || Date.now()}`);
+  await persistSet(`smc:signal:${origin}:${id}`, { ...signal, id, signalOrigin: origin, persistedAt: new Date().toISOString() });
+  return true;
+}
+export async function loadSignalSnapshot(id, origin = 'GEMINI') {
+  return persistGet(`smc:signal:${String(origin).toUpperCase()}:${String(id)}`);
+}
+export async function saveServerAlertState(state) {
+  await persistSet('smc:server-alert-state:v1', { ...state, savedAt: new Date().toISOString() });
+  return true;
+}
+export async function loadServerAlertState() { return persistGet('smc:server-alert-state:v1'); }
+
+
 export async function saveScanner(payload) {
   await persistSet('smc:scanner', payload, 300);
 }
@@ -141,4 +187,4 @@ export async function loadScanner() {
   return data;
 }
 
-export default { persistGet, persistSet, persistDel, saveConfirmed, loadConfirmed, clearConfirmed, saveAlert, loadAlerts, clearAlerts, saveScanner, loadScanner };
+export default { persistGet, persistSet, persistDel, saveConfirmed, loadConfirmed, clearConfirmed, saveAlert, loadAlerts, clearAlerts, saveScanner, loadScanner, saveStaticSR, loadStaticSR, saveZoneSnapshot, loadZoneSnapshot, saveSignalSnapshot, loadSignalSnapshot, saveServerAlertState, loadServerAlertState };

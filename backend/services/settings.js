@@ -3,6 +3,7 @@
 // Frontend uses browser localStorage (smc-settings-v1).
 // Backend uses this file. Route Settings.js bridges them: frontend POST -> this file -> getSettings() reads it live.
 import fs from 'fs/promises';
+import { persistGet, persistSet, isSupabaseConfigured } from './persist.js';
 import path from 'path';
 import { fileURLToPath } from 'url';
 
@@ -129,16 +130,23 @@ async function writeFile(settings) {
   await fs.rename(tmp, FILE);
 }
 
+const SETTINGS_KEY = 'smc:settings:v1';
+
 export async function getSettings() {
   try {
+    const cloudStored = await persistGet(SETTINGS_KEY);
+    if (cloudStored && typeof cloudStored === 'object') return cleanSettings({ ...DEFAULT_SETTINGS, ...cloudStored, alertTelegram: true });
     const stored = await readFile();
     if (!stored) {
       const seeded = { ...DEFAULT_SETTINGS, alertTelegram: true };
-      await writeFile(seeded);
+      await persistSet(SETTINGS_KEY, seeded);
       return seeded;
     }
-    return cleanSettings({ ...DEFAULT_SETTINGS, ...stored, alertTelegram: true });
-  } catch {
+    const migrated = cleanSettings({ ...DEFAULT_SETTINGS, ...stored, alertTelegram: true });
+    await persistSet(SETTINGS_KEY, migrated);
+    return migrated;
+  } catch (error) {
+    if (isSupabaseConfigured) throw new Error(`Settings could not be loaded from Supabase: ${error.message}`);
     return { ...DEFAULT_SETTINGS, alertTelegram: true };
   }
 }
@@ -170,7 +178,7 @@ export async function saveSettings(patch) {
     };
   }
   const next = cleanSettings({ ...cur, ...safePatch });
-  await writeFile(next);
+  await persistSet(SETTINGS_KEY, next);
   return next;
 }
 
@@ -179,7 +187,7 @@ export async function saveSettings(patch) {
 export async function setGeminiEnabled(enabled) {
   const cur = await getSettings();
   const next = cleanSettings({ ...cur, geminiEnabled: !!enabled });
-  await writeFile(next);
+  await persistSet(SETTINGS_KEY, next);
   return next;
 }
 

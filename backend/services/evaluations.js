@@ -1,4 +1,4 @@
-import { persistGet, persistSet } from './persist.js';
+import { persistGet, persistSet, saveSignalSnapshot } from './persist.js';
 
 const KEY = 'smc:dual-system:evaluations:v1';
 const MAX_ROWS = 5000;
@@ -28,6 +28,7 @@ export async function recordSystemEvaluation(system, payload = {}) {
   else rows.unshift(row);
   rows = rows.slice(0, MAX_ROWS);
   await persistSet(KEY, rows);
+  await saveSignalSnapshot({ ...payload, ...row, signalOrigin: origin, id: payload.id || row.id });
   return row;
 }
 
