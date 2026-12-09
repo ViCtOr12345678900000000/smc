@@ -19,7 +19,7 @@ import { buildStaticSR } from '../engine/srLevels.js';
 import { sendTradeAlert } from '../services/telegram.js';
 import { getLatestPrice } from '../services/priceWS.js';
 import { recordSystemEvaluation } from '../services/evaluations.js';
-import { saveStaticSR, saveZoneSnapshot, saveScanner, loadStaticSR, loadZoneSnapshot, loadScanner } from '../services/persist.js';
+import { saveStaticSR, saveZoneSnapshot, saveZoneRegistry, loadZoneRegistry, saveScanner, loadStaticSR, loadZoneSnapshot, loadScanner } from '../services/persist.js';
 // V7: SMC ENGINE and GEMINI are independent traders. Each owns its own signal, lifecycle and ledger.
 // TELEGRAM: confirmed system signals are tagged with their origin before publication.
 
@@ -95,17 +95,20 @@ function engineCandidate(engine, symbol, tf, livePrice, brokerPrice, staticSR, h
   const entry = Number(engine?.entry), sl = Number(engine?.sl), tp1 = Number(engine?.tp1);
   const risk = Math.abs(entry - sl), reward = Math.abs(tp1 - entry);
   const rr = risk > 0 ? reward / risk : 0;
+  const model = String(engine?.entryModel || '').toUpperCase();
   const locationReactionOK = engine?.reactionConfirmed === true && ['REACTION_CONFIRMED','BREAKOUT_RETEST_CONFIRMED'].includes(engine?.reactionEvent?.status) && !!engine?.activeZone;
+  const independentTriggerOK = !!engine?.triggerConfirmed && ['OB_REACTION','FVG_RETRACEMENT','LIQUIDITY_SWEEP_REVERSAL'].includes(String(engine?.setupCategory || '').toUpperCase());
+  const setupEvidenceOK = locationReactionOK || independentTriggerOK;
   const aligned = htfBias === 'Neutral' || (side === 'BUY' && htfBias === 'Bullish') || (side === 'SELL' && htfBias === 'Bearish');
   const counterTrendQualified = !aligned && Number(engine?.score?.total || 0) >= 17 && (!!engine?.displacement?.isDisplacement || !!engine?.liquidity?.sweepReversal?.isReversal);
-  const valid = !!side && locationReactionOK && Number.isFinite(entry) && Number.isFinite(sl) && Number.isFinite(tp1) && risk > 0 && reward > 0 && rr >= 2 && (aligned || counterTrendQualified) && Number(engine?.score?.total || 0) >= ENGINE_MIN_SCORE;
+  const valid = !!side && setupEvidenceOK && Number.isFinite(entry) && Number.isFinite(sl) && Number.isFinite(tp1) && risk > 0 && reward > 0 && rr >= 2 && (aligned || counterTrendQualified) && Number(engine?.score?.total || 0) >= ENGINE_MIN_SCORE;
   if (!valid) return null;
   // Avoid stale/chasing entries: entry must be within 0.8% of live price for FX/metals, 1.5% crypto.
   const maxDist = ['BTCUSD','ETHUSD'].includes(symbol) ? 1.5 : 0.8;
   const distance = Math.abs(livePrice-entry)/livePrice*100;
   if (!livePrice || distance > maxDist) return null;
   const key = `${symbol}:${tf}:${side}:${entry.toFixed(5)}:${sl.toFixed(5)}`;
-  return { id:`ENGINE-${key}`, source:'ENGINE_INDEPENDENT', signalOrigin:'ENGINE', symbol, tf, entryTf:tf, side, direction:side, bias:engine.direction, status:'CONFIRMED', validatedStatus:'CONFIRMED', entry, sl, tp1, tp2:engine.tp2 ?? null, rr:+rr.toFixed(2), score20:Number(engine.score.total), score:{total:Number(engine.score.total),grade:engine.grade,breakdown:engine.score.breakdown}, grade:engine.grade, entryModel:engine.entryModel, activeZone:engine.activeZone, reactionEvent:engine.reactionEvent, reactionZones:engine.reactionZones, marketLocations:engine.marketLocations, orderBlocks:engine.orderBlocks, liquidity:engine.liquidity, structure:engine.structure, displacement:engine.displacement, livePrice, brokerPrice:brokerPrice||null, distanceFromEntryPct:+distance.toFixed(3), probability:null, alertType:`ENGINE ${side} SIGNAL`, reason:`Independent SMC engine: ${engine.reason}`, aiExplanation:`Independent SMC engine: ${engine.reason}`, confirmedAt:new Date().toISOString(), lifecycle:'LIVE', engineMinScore:ENGINE_MIN_SCORE, counterTrendQualified, candidateModels:engine.candidateModels||[], rejectionDiagnostics:engine.rejectionDiagnostics||null, staticSR };
+  return { id:`ENGINE-${key}`, source:'ENGINE_INDEPENDENT', signalOrigin:'ENGINE', symbol, tf, entryTf:tf, side, direction:side, bias:engine.direction, status:'CONFIRMED', validatedStatus:'CONFIRMED', entry, sl, tp1, tp2:engine.tp2 ?? null, rr:+rr.toFixed(2), score20:Number(engine.score.total), score:{total:Number(engine.score.total),grade:engine.grade,breakdown:engine.score.breakdown}, grade:engine.grade, entryModel:engine.entryModel, setupCategory:engine.setupCategory||null, triggerEvidence:engine.triggerEvidence||null, triggerConfirmed:!!engine.triggerConfirmed, activeZone:engine.activeZone, reactionEvent:engine.reactionEvent, reactionZones:engine.reactionZones, marketLocations:engine.marketLocations, orderBlocks:engine.orderBlocks, liquidity:engine.liquidity, structure:engine.structure, displacement:engine.displacement, livePrice, brokerPrice:brokerPrice||null, distanceFromEntryPct:+distance.toFixed(3), probability:null, alertType:`ENGINE ${side} SIGNAL`, reason:`Independent SMC engine: ${engine.reason}`, aiExplanation:`Independent SMC engine: ${engine.reason}`, confirmedAt:new Date().toISOString(), lifecycle:'LIVE', engineMinScore:ENGINE_MIN_SCORE, counterTrendQualified, candidateModels:engine.candidateModels||[], rejectionDiagnostics:engine.rejectionDiagnostics||null, staticSR };
 }
 async function publishEngineSignal(signal) {
   if (!signal) return;
@@ -328,9 +331,13 @@ router.get('/:symbol', async (req,res)=>{
     const side=toSide(ai.side||ai.direction);
     const activeStatus=String(ai.activeZone?.status||'').toUpperCase();
     const hasLocationReaction=ai.reactionConfirmed===true || ['REJECTED','REACTION DETECTED','CONFIRMED','BREAKOUT RETEST CONFIRMED'].includes(activeStatus);
-    if(finalStatus==='CONFIRMED' && !hasLocationReaction){
+    const setupCategory=String(ai.setupCategory||ai.entryModel||'').toUpperCase();
+    const categoryTriggerOK = setupCategory.includes('OB') ? !!(ai.triggerConfirmed && (ai.orderBlocks||ai.geminiSMC?.orderBlocks||[]).length) :
+      setupCategory.includes('FVG') ? !!(ai.triggerConfirmed && (ai.fvgs||ai.geminiSMC?.fvgs||[]).length) :
+      setupCategory.includes('SWEEP') ? !!(ai.triggerConfirmed && (ai.liquidity?.sweepReversal?.isReversal || ai.sweepReversal?.confirmed)) : hasLocationReaction;
+    if(finalStatus==='CONFIRMED' && !categoryTriggerOK){
       finalStatus='TESTING';
-      ai.missingConditions=[...(ai.missingConditions||[]),'No confirmed rejection or accepted breakout-retest at a mapped reaction/support/resistance location'];
+      ai.missingConditions=[...(ai.missingConditions||[]),`No confirmed trigger for setup category ${setupCategory||'UNSPECIFIED'}`];
       ai.alertType='NO ALERT';
     }
     const farCheck = entryFarCheck(side, ai.entry, livePrice, symbol);
@@ -389,6 +396,20 @@ router.get('/:symbol', async (req,res)=>{
       source:ai.source||'gemini-independent-v7', geminiError:ai.geminiError||null, geminiModel:ai._usedModel||null,
       mtf:summarizeMTF(mtf),
     };
+    finalResult.setupCategory=ai.setupCategory||ai.entryModel||null;
+    finalResult.triggerConfirmed=!!ai.triggerConfirmed;
+    finalResult.orderBlocks=ai.orderBlocks||ai.geminiSMC?.orderBlocks||[];
+    finalResult.fvgs=ai.fvgs||ai.geminiSMC?.fvgs||[];
+    try {
+      const registry = await saveZoneRegistry(symbol, { timeframe: entryTf, candles, atr, categories: {
+        SUPPORT_RESISTANCE: [...(staticSR?.weekly||[]), ...(staticSR?.daily||[]), ...(staticSR?.h1||[])],
+        REACTION: [...(engineContext?.marketLocations?.reactionZones||[]), ...(ai.reactionZones||[])],
+        ORDER_BLOCK: [...(engineContext?.orderBlocks||[]), ...finalResult.orderBlocks],
+        FVG: [...(engineContext?.fvgs||[]), ...finalResult.fvgs],
+      }});
+      finalResult.zoneRegistry=registry;
+      finalResult.persistentZones=Object.values(registry).flat();
+    } catch (e) { console.warn(`[Zone registry] ${symbol}: ${e.message}`); }
     finalResult.entryZone=buildEntryZone({...finalResult,entryZone:ai.entryZone||null});
     stripFakeLevels(finalResult);
     await recordSystemEvaluation('GEMINI', { ...finalResult, symbol, tf:entryTf, livePrice });
@@ -409,7 +430,7 @@ router.get('/:symbol', async (req,res)=>{
       aiExplanation: finalResult.aiExplanation, finalDecision: finalResult.finalDecision,
       side, direction: side, source: finalResult.source, status: finalResult.status, validatedStatus: finalResult.status,
       entry: finalResult.entry, sl: finalResult.sl, tp1: finalResult.tp1, tp2: finalResult.tp2, rr: finalResult.rr,
-      reactionZones: finalResult.reactionZones, activeZone: finalResult.activeZone, entryZone: finalResult.entryZone,
+      reactionZones: finalResult.reactionZones, zoneRegistry:finalResult.zoneRegistry||null, persistentZones:finalResult.persistentZones||[], orderBlocks:finalResult.orderBlocks||[], fvgs:finalResult.fvgs||[], activeZone: finalResult.activeZone, entryZone: finalResult.entryZone,
       probability: finalResult.probability, priceGap: finalResult.priceGap, distanceFromEntryPct: finalResult.distanceFromEntryPct,
       brokerPrice: finalResult.brokerPrice, signalType: finalResult.signalType, alertType: finalResult.alertType, alertReason: finalResult.alertReason,
       score20: finalResult.score20, scoreBreakdown: finalResult.scoreBreakdown, lifecycle: finalResult.lifecycle,
