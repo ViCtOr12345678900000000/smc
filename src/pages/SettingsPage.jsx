@@ -24,11 +24,11 @@ const DEFAULTS = {
 
 const THEME_KEY = 'smc-v7-theme';
 const THEMES = [
-  { id: 'aurora', name: 'Aurora Light', desc: 'Professional cool light gradient', swatches: ['#EAF4FF','#DDF7F0','#4F8FBD'] },
-  { id: 'ivory', name: 'Ivory Gold', desc: 'Warm institutional cream and gold', swatches: ['#FBF7EF','#F4E9D1','#B58A36'] },
-  { id: 'arctic', name: 'Arctic Blue', desc: 'Clean blue-white terminal', swatches: ['#EFF6FF','#DBEAFE','#2563EB'] },
-  { id: 'sage', name: 'Sage Mint', desc: 'Muted green and stone', swatches: ['#F0F7F2','#DCEFE3','#39836A'] },
-  { id: 'rose', name: 'Rose Quartz', desc: 'Soft blush with plum accents', swatches: ['#FFF3F5','#F5E4EC','#A65D7A'] },
+  { id: 'aurora', name: 'Aurora Light', desc: 'Sapphire, jade and violet highlights', swatches: ['#EAF4FF','#16B8A6','#8067F2'] },
+  { id: 'ivory', name: 'Ivory Gold', desc: 'Champagne gold, deep teal and coral', swatches: ['#FBF7EF','#B8872E','#D95F45'] },
+  { id: 'arctic', name: 'Arctic Blue', desc: 'Sapphire, cyan and amber accents', swatches: ['#EFF6FF','#00A6C8','#F59E0B'] },
+  { id: 'sage', name: 'Sage Mint', desc: 'Emerald, lime and bronze accents', swatches: ['#F0F7F2','#91A83B','#D58B36'] },
+  { id: 'rose', name: 'Rose Quartz', desc: 'Plum, violet and warm copper accents', swatches: ['#FFF3F5','#7356C8','#D88A45'] },
 ];
 function ThemePalettePicker() {
   const [theme, setTheme] = useState(() => { try { return localStorage.getItem(THEME_KEY) || 'aurora'; } catch { return 'aurora'; } });
