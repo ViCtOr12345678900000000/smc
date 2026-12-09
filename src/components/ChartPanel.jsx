@@ -30,7 +30,7 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis, on
   const priceLinesRef = useRef([]); const lastLevelsKey = useRef(''); const lastCandleKey = useRef('');
   const fittedRef = useRef(false); const keptKeyRef = useRef('');
   const [keptCandles, setKeptCandles] = useState([]); const [polledCandles, setPolledCandles] = useState([]); const [liveTick, setLiveTick] = useState(null);
-  const [showGeminiZones, setShowGeminiZones] = useState(true); const [showGeminiSR, setShowGeminiSR] = useState(true); const [showEngineSR, setShowEngineSR] = useState(true);
+  const [showGeminiZones, setShowGeminiZones] = useState(true); const [showGeminiSR, setShowGeminiSR] = useState(true); const [showEngineSR, setShowEngineSR] = useState(true); const [systemOverlayMode, setSystemOverlayMode] = useState(false);
   const [localTf, setLocalTf] = useState(null);
   // Controlled by App when onTfChange is supplied; local fallback keeps standalone use working.
   const effectiveTf = normalizeTf(onTfChange ? tf : (localTf || tf || '30m'));
@@ -233,7 +233,7 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis, on
         <div className="flex gap-1.5 text-[12px]">
           <button onClick={() => setShowGeminiZones(v => !v)} className={`px-2.5 py-1.5 border rounded-lg ${toggleCls(showGeminiZones)}`}>▭ Gemini Zones</button>
           <button onClick={() => setShowGeminiSR(v => !v)} className={`px-2.5 py-1.5 border rounded-lg ${toggleCls(showGeminiSR)}`}>— Gemini SR</button>
-          <button onClick={() => setShowEngineSR(v => !v)} className={`px-2.5 py-1.5 border rounded-lg ${toggleCls(showEngineSR)}`}>— Engine SR {showEngineSR ? 'ON' : 'OFF'}</button>
+          <button onClick={() => { const next = !systemOverlayMode; setSystemOverlayMode(next); setShowGeminiSR(!next); setShowGeminiZones(!next); setShowEngineSR(next); }} className={`px-2.5 py-1.5 border rounded-lg ${toggleCls(systemOverlayMode)}`}>{systemOverlayMode ? '✓ System SR + Zones' : 'Switch to System SR + Zones'}</button>
         </div>
       </div>
       {entry ? (
