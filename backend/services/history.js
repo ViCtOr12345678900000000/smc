@@ -139,7 +139,17 @@ export async function addPartialResult(id, { exitPrice, pnlR, percentClosed }) {
   });
 }
 export async function moveTradeStopToBE(id) {
-  return mutate(id, t => { t.sl=t.entry; t.stopMovedToBEAt=new Date().toISOString(); return t; });
+  return mutate(id, t => {
+    const now = new Date().toISOString();
+    t.sl = t.entry;
+    t.beAt = now;
+    t.stopMovedToBEAt = now;
+    t.beStatus = 'BE_ACTIVE';
+    // Keep result OPEN: moving the stop to entry does not close the position.
+    t.result = 'OPEN';
+    t.status = 'BE_ACTIVE';
+    return t;
+  });
 }
 export async function updateTradeResult(id, result, exitPrice, pnlR, opts = {}) {
   if (result === 'CANCELLED') {
@@ -154,7 +164,9 @@ export async function updateTradeResult(id, result, exitPrice, pnlR, opts = {}) 
     const remaining=Math.max(0,100-closedPct); if(remaining<=0)throw new Error('All position size has already been closed in partial exits');
     t.exitPrice=price; t.finalLegR=finalR; t.remainingPercentClosed=remaining;
     t.pnlR=Math.round((partialR+finalR*remaining/100)*10000)/10000; t.rrAchieved=t.pnlR;
-    t.result=t.pnlR>0?'WIN':t.pnlR<0?'LOSS':'BE'; t.status=t.result; t.closedAt=new Date().toISOString(); return t;
+    t.result=t.pnlR>0?'WIN':t.pnlR<0?'LOSS':'BE'; t.status=t.result;
+    if (t.result === 'BE') t.beStatus = 'BE_CLOSED';
+    t.closedAt=new Date().toISOString(); return t;
   });
 }
 export async function deleteTrade(id) {
