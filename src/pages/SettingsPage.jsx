@@ -21,6 +21,27 @@ const DEFAULTS = {
   telegramBotToken: '', telegramChatId: '', telegramChannelId: '',
   frozenRules: { minRR: FROZEN_MIN_RR, minScore: FROZEN_MIN_SCORE, requireSweep: true, requireDisplacement: true, requireHTFAlignment: true, requireFreshZone: true },
 };
+
+const THEME_KEY = 'smc-v7-theme';
+const THEMES = [
+  { id: 'aurora', name: 'Aurora Light', desc: 'Professional cool light gradient', swatches: ['#EAF4FF','#DDF7F0','#4F8FBD'] },
+  { id: 'ivory', name: 'Ivory Gold', desc: 'Warm institutional cream and gold', swatches: ['#FBF7EF','#F4E9D1','#B58A36'] },
+  { id: 'arctic', name: 'Arctic Blue', desc: 'Clean blue-white terminal', swatches: ['#EFF6FF','#DBEAFE','#2563EB'] },
+  { id: 'sage', name: 'Sage Mint', desc: 'Muted green and stone', swatches: ['#F0F7F2','#DCEFE3','#39836A'] },
+  { id: 'rose', name: 'Rose Quartz', desc: 'Soft blush with plum accents', swatches: ['#FFF3F5','#F5E4EC','#A65D7A'] },
+];
+function ThemePalettePicker() {
+  const [theme, setTheme] = useState(() => { try { return localStorage.getItem(THEME_KEY) || 'aurora'; } catch { return 'aurora'; } });
+  useEffect(() => { document.documentElement.dataset.smcTheme = theme; try { localStorage.setItem(THEME_KEY, theme); } catch {} }, [theme]);
+  return <section className="theme-picker rounded-2xl border p-4 sm:p-5 space-y-3">
+    <div><h3 className="font-bold text-[15px]">Workspace appearance</h3><p className="text-[12px] opacity-70 mt-1">Choose a palette. Your selection is saved on this device.</p></div>
+    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">{THEMES.map(t => <button key={t.id} type="button" aria-pressed={theme===t.id} onClick={() => setTheme(t.id)} className={`theme-option flex items-center gap-3 text-left rounded-xl border p-3 transition ${theme===t.id?'is-selected':''}`}>
+      <span className="flex shrink-0 overflow-hidden rounded-lg border w-14 h-10">{t.swatches.map(c=><i key={c} className="flex-1" style={{background:c}} />)}</span>
+      <span className="min-w-0 flex-1"><b className="block text-[12px]">{t.name}</b><small className="block text-[10px] opacity-65 mt-0.5">{t.desc}</small></span><span className="text-xs font-bold">{theme===t.id?'✓':''}</span>
+    </button>)}</div>
+  </section>;
+}
+
 function loadLocal() { try { const raw = localStorage.getItem(LS_KEY); if (!raw) return null; return JSON.parse(raw); } catch { return null; } }
 
 export default function SettingsPage() {
@@ -142,6 +163,7 @@ export default function SettingsPage() {
         <h2 className="font-bold tracking-tight text-[24px] text-[#1A1815]">Settings</h2>
         <p className="text-[12.5px] text-zinc-500 mt-1">Control your risk, alerts and Telegram. Gold = saved & active.</p>
       </div>
+      <ThemePalettePicker />
       {error && <div className="p-3.5 bg-rose-50 border border-rose-200 rounded-2xl text-[13px] text-rose-700 font-medium">{error}</div>}
       <Field label="Symbols — Free Plan (Max 6)" help="Free Twelve Data = 8 credits/min. Keep to 6 symbols or you get 429." accent="bg-gradient-to-r from-sky-400 to-violet-400">
         <div className="flex flex-wrap gap-2">{ALLOWED_SYMBOLS.map(sym => (<button key={sym} disabled={s.rulesFrozen} onClick={() => toggleSymbol(sym)} className={`px-4 py-2.5 rounded-full text-[12px] font-bold border transition ${s.symbols?.includes(sym) ? 'bg-[#1A1815] text-white border-[#1A1815] shadow' : 'bg-white text-zinc-500 border-[#EDE6D6] hover:border-[#C9A227]/50 hover:text-black'} disabled:opacity-50`}>{sym}</button>))}</div>
