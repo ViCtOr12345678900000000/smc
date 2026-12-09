@@ -1,5 +1,6 @@
 import express from 'express';
 import { keyFor } from '../services/gemini.js';
+import { getCandles, normalizeSymbol } from '../services/marketData.js';
 const router = express.Router();
 
 // ✅ INTEGRATED: Was hardcoded to dead single GEMINI_API_KEY + thinkingConfig MINIMAL (400 on 3.5/3.6).
@@ -42,6 +43,48 @@ async function callTradeReviewGemini(systemPrompt, userPrompt, imageBase64) {
   }
   throw new Error(`All Trade-Review models failed: ${errors.join(' | ')}`);
 }
+
+
+// Deterministic structure-confirmed BE review. This endpoint only recommends; it never sends broker orders.
+router.post('/api/trade-review/structure', async (req, res) => {
+  try {
+    const { trade = {}, timeframe = '15m', mode = 'CLOSE', activationR = 1, bufferAtr = 0.10 } = req.body || {};
+    const symbol = normalizeSymbol(trade.symbol);
+    const entry = Number(trade.entry), sl = Number(trade.sl);
+    const side = String(trade.direction || trade.side || '').toUpperCase();
+    const isLong = ['BUY','LONG','BULLISH'].includes(side);
+    if (!symbol || !Number.isFinite(entry) || !Number.isFinite(sl) || !['BUY','LONG','BULLISH','SELL','SHORT','BEARISH'].includes(side)) return res.status(400).json({ state:'ERROR', error:'Trade requires symbol, entry, SL and direction.' });
+    const risk = Math.abs(entry - sl);
+    if (!risk || (isLong ? sl >= entry : sl <= entry)) return res.status(400).json({ state:'ERROR', error:'Initial stop must be on the loss side of entry.' });
+    const allowed = ['5m','15m','30m','1h','4h'];
+    if (!allowed.includes(String(timeframe).toLowerCase())) return res.status(400).json({ state:'ERROR', error:'Unsupported confirmation timeframe.' });
+    const tf = String(timeframe).toLowerCase();
+    const candles = await getCandles(symbol, tf, 120);
+    const closed = (candles || []).filter(c => c.complete !== false && [c.open,c.high,c.low,c.close].every(Number.isFinite));
+    if (closed.length < 25) return res.json({ state:'WAITING', reason:'Not enough completed candles to evaluate structure safely.', timeframe:tf, candlesUsed:closed.length });
+    const last = closed.at(-1);
+    const recent = closed.slice(-15, -1);
+    const trueRanges = closed.slice(-15).map((c,i,a) => { const prev = i ? a[i-1].close : c.open; return Math.max(c.high-c.low, Math.abs(c.high-prev), Math.abs(c.low-prev)); });
+    const atr = trueRanges.reduce((a,b)=>a+b,0) / trueRanges.length;
+    const level = isLong ? Math.max(...recent.map(c=>c.high)) : Math.min(...recent.map(c=>c.low));
+    const threshold = risk * Math.max(0.5, Math.min(3, Number(activationR) || 1));
+    const favorable = isLong ? last.close-entry : entry-last.close;
+    const reachedActivation = favorable >= threshold;
+    const buffer = atr * Math.max(0, Math.min(0.5, Number(bufferAtr) || 0.10));
+    const closeConfirmed = isLong ? last.close > level + buffer : last.close < level - buffer;
+    const prev = closed.at(-2);
+    const retestConfirmed = isLong
+      ? prev.close > level && last.low <= level + buffer && last.close > level
+      : prev.close < level && last.high >= level - buffer && last.close < level;
+    const confirmed = String(mode).toUpperCase() === 'RETEST' ? retestConfirmed : closeConfirmed;
+    const state = !reachedActivation ? 'WAITING' : confirmed ? 'BE_READY' : 'ARMED';
+    const recommendation = isLong ? entry : entry;
+    return res.json({ state, symbol, direction:isLong?'BUY':'SELL', timeframe:tf, mode:String(mode).toUpperCase(), entry, initialSL:sl, recommendedSL:recommendation, currentClose:last.close, candleCloseTime:last.time, structuralLevel:level, atr:+atr.toFixed(8), confirmationBuffer:+buffer.toFixed(8), profitR:+(favorable/risk).toFixed(2), activationR:Number(activationR)||1, activationReached:reachedActivation, closeConfirmed, retestConfirmed, reason: !reachedActivation ? `Waiting for +${Number(activationR)||1}R activation. Current progress is ${(favorable/risk).toFixed(2)}R.` : !confirmed ? `BE is armed. Waiting for a completed ${tf} ${isLong?'close above':'close below'} ${level} with an ATR buffer${String(mode).toUpperCase()==='RETEST'?' and a successful retest':''}.` : `Completed ${tf} candle confirmed the ${isLong?'bullish':'bearish'} structural break. Review moving SL to entry; account for spread and fees.`, source:'CLOSED_CANDLE_STRUCTURE' });
+  } catch (e) {
+    console.error('Structure BE review:', e.message);
+    res.status(503).json({ state:'UNAVAILABLE', error:'Could not retrieve reliable candle data. Original SL should remain unchanged.', detail:e.message });
+  }
+});
 
 router.post('/api/trade-review', async (req, res) => {
   try {
