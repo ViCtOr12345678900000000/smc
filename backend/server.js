@@ -11,6 +11,7 @@ import historyRouter from './routes/history.js';
 import settingsRouter from './routes/settings.js';
 import optimizationRouter from './routes/optimization.js';
 import tradeReviewRouter from './routes/tradeReview.js';
+import chatRouter from './routes/chat.js';
 import { getCandles } from './services/marketData.js';
 import * as EngineModule from './engine/index.js';
 const runSMCEngine = EngineModule.runSMCEngine || EngineModule.default || EngineModule.runEngine || EngineModule.runSMC || null;
@@ -37,7 +38,7 @@ app.use(cors({
   methods: ['GET','POST','PUT','PATCH','DELETE','OPTIONS'],
   allowedHeaders: ['Content-Type','Authorization'],
 }));
-app.use(express.json({ limit: '10mb' }));
+app.use(express.json({ limit: '20mb' }));
 
 const DATA_DIR = process.env.DATA_DIR || process.cwd();
 const ALERT_FILE = path.join(DATA_DIR, 'alertHistory.json');
@@ -286,6 +287,7 @@ app.get('/api/candles/:symbol', async (req, res) => {
   }
 });
 
+app.use('/api/chat', chatRouter);
 app.use('/api/optimization', optimizationRouter);
 app.use('/api/analysis', analysisRouter);
 // V7 scanner uses the same independent dual-system pipeline as single-symbol analysis.
