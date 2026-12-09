@@ -4,11 +4,17 @@ import { normalizeSymbol } from '../services/alerts.js';
 import { importLegacyHistory, migrateLocalHistoryFile } from '../services/history.js';
 const router = Router();
 
+function originOf(t = {}) {
+  const explicit = String(t.signalOrigin || t.system || '').toUpperCase();
+  if (explicit === 'ENGINE' || String(t.source || '').toUpperCase() === 'ENGINE_INDEPENDENT' || String(t.id || '').startsWith('ENGINE-')) return 'ENGINE';
+  if (explicit === 'GEMINI' || String(t.source || '').toUpperCase() === 'GEMINI') return 'GEMINI';
+  return 'UNKNOWN';
+}
 function normalizeTrade(t) {
   const candidates = [t.score20, t.score?.total, t.scoreTotal, t.validatedScore, typeof t.score === 'number' ? t.score : null].map(Number).filter(Number.isFinite);
   const raw = candidates.find(v => v > 0) ?? candidates[0] ?? 0;
   const score20 = Math.max(0, Math.min(20, Math.round(raw)));
-  return { ...t, score20, score: { total: score20, grade: t.grade || t.score?.grade || 'C', label: t.finalDecision || t.score?.label || '' } };
+  return { ...t, signalOrigin: originOf(t), score20, score: { total: score20, grade: t.grade || t.score?.grade || 'C', label: t.finalDecision || t.score?.label || '' } };
 }
 function calcStats(trades) {
   const closed = trades.filter(t => ['WIN', 'LOSS', 'BE'].includes(t.result));
@@ -18,7 +24,7 @@ function calcStats(trades) {
   const totalRClosed = closed.reduce((a, t) => a + (Number(t.pnlR) || 0), 0);
   const openPotentialR = open.reduce((a, t) => a + (Number(t.rr) || 0), 0);
   const bySystem = Object.fromEntries(['ENGINE','GEMINI'].map(system => {
-    const rows = trades.filter(t => String(t.signalOrigin || (t.source === 'ENGINE_INDEPENDENT' ? 'ENGINE' : 'GEMINI')).toUpperCase() === system);
+    const rows = trades.filter(t => originOf(t) === system);
     const done = rows.filter(t => ['WIN','LOSS','BE'].includes(String(t.result || '').toUpperCase()));
     const winsForSystem = done.filter(t => t.result === 'WIN').length;
     const grossWin = done.filter(t => Number(t.pnlR) > 0).reduce((a,t)=>a+Number(t.pnlR),0);
@@ -76,7 +82,7 @@ router.post('/', async (req, res) => {
   try {
     const t = req.body;
     if (!t?.symbol || t?.entry == null) return res.status(400).json({ error: 'symbol + entry required' });
-    const origin = String(t.signalOrigin || (t.source === 'ENGINE_INDEPENDENT' ? 'ENGINE' : 'GEMINI')).toUpperCase();
+    const origin = originOf(t);
     if (!['ENGINE','GEMINI'].includes(origin)) return res.status(400).json({ error: 'signalOrigin must be ENGINE or GEMINI' });
     if (t.isGeminiPending || t.geminiError || String(t.validatedStatus || t.status || '').toUpperCase() !== 'CONFIRMED') {
       return res.status(400).json({ error: 'Only independently CONFIRMED signals can be saved.' });
