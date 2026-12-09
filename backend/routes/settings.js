@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { getSettings, saveSettings, setGeminiEnabled, DEFAULT_SETTINGS } from '../services/settings.js';
 import { sendTelegram, formatSignalAlert, decimalsFor } from '../services/telegram.js';
+import { clearAnalyticsData } from '../services/persist.js';
 
 const router = Router();
 
@@ -91,6 +92,16 @@ router.post('/reset', async (req, res) => {
     res.json(await saveSettings({ ...DEFAULT_SETTINGS, minScore: 12, minScore20: 12, frozenRules: { ...(DEFAULT_SETTINGS.frozenRules || {}), minScore: 12, minScore20: 12 }, alertTelegram: true }));
   }
   catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+router.post('/reset-analytics', async (req, res) => {
+  try {
+    const cleared = await clearAnalyticsData();
+    res.json({ ok: true, cleared, preserved: ['trade journal', 'settings and API configuration', 'risk rules', 'static S/R and zone registries'], message: 'Analytics/testing data reset. Existing journal trades and settings were preserved.' });
+  } catch (e) {
+    console.error('[Settings] Analytics reset failed:', e);
+    res.status(500).json({ error: e.message || 'Analytics reset failed' });
+  }
 });
 
 router.post('/test-telegram', async (req, res) => {
