@@ -1,4 +1,5 @@
 import { useEffect, useState, useRef } from 'react';
+import { MessageCircle } from 'lucide-react';
 import { fetchHistory } from '../lib/api';
 const API = import.meta.env.VITE_API_URL || '';
 const LS_KEY = 'smc-tracker-manual-trades';
@@ -9,7 +10,7 @@ function signalSide(t) {
   return 'SHORT';
 }
 
-export default function TradeTracker() {
+export default function TradeTracker({ onAskAI }) {
   const [history, setHistory] = useState([]);
   const [selected, setSelected] = useState(null);
   const [image, setImage] = useState(null);
@@ -168,7 +169,12 @@ export default function TradeTracker() {
       {selected && (
         <div className="bg-white border border-[#EDE6D6] rounded-[22px] p-5 space-y-4 shadow-[0_4px_24px_rgba(0,0,0,0.04)] overflow-hidden relative">
           <div className="absolute top-0 left-0 right-0 h-[3px] bg-gradient-to-r from-[#C9A227] via-sky-400 to-violet-400" />
-          <h2 className="font-bold text-[#1A1815]">{selected.symbol} {signalSide(selected)} @ {selected.entry} <span className="text-zinc-500 text-[13px] font-normal">— SL {selected.sl} • TP1 {selected.tp1} • TP2 {selected.tp2}</span></h2>
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <h2 className="font-bold text-[#1A1815]">{selected.symbol} {signalSide(selected)} @ {selected.entry} <span className="text-zinc-500 text-[13px] font-normal">— SL {selected.sl} • TP1 {selected.tp1} • TP2 {selected.tp2}</span></h2>
+            <button type="button" onClick={() => onAskAI?.(selected)} className="inline-flex items-center gap-2 rounded-xl border border-violet-200 bg-violet-50 px-3.5 py-2.5 text-[12px] font-bold text-violet-800 transition hover:border-violet-400 hover:bg-violet-100 focus:outline-none focus:ring-2 focus:ring-violet-300">
+              <MessageCircle size={15} /> Discuss this trade with AI
+            </button>
+          </div>
           <div className="rounded-[18px] border border-emerald-200 bg-gradient-to-br from-emerald-50 to-white p-4 space-y-3">
             <div><h3 className="font-bold text-[14px] text-[#1A1815]">Structure-confirmed break-even</h3><p className="text-[11px] text-zinc-500 mt-1">+1R arms the review. A completed candle must confirm the structural break before BE is recommended. No broker order is sent.</p></div>
             <div className="grid grid-cols-2 gap-2">
