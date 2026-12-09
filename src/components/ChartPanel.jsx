@@ -132,10 +132,13 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis, on
     const srKey = geminiZones.map(z => `${z.id}-${z.low}-${z.high}-${z.status}-${z.touches}-${z.strength}`).join('|');
     const gemSRKey = geminiSR.map(z => `${z.price}-${z.type}-${z.touches}-${z.strength}`).join('|');
     const engineFallbackKey = uniqueEngineSR.map(z=>`${z.tf}-${z.price}-${z.touches}-${z.type}-${z.status}`).join('|') + `-${eng?.entry}-${eng?.sl}-${eng?.tp1}-${eng?.activeZone?.id||''}`;
-    const levelsKey = [labelTF,engOk?eng?.entry:null,engOk?eng?.sl:null,engOk?eng?.tp1:null,gemOk?gem?.entry:null,gemOk?gem?.sl:null,gemOk?gem?.tp1:null,legit?analysis?.entry:null,srKey,gemSRKey,engineFallbackKey,effectiveStatus,analysis?.activeZone?.id,showGeminiZones,showGeminiSR,showEngineSR].join('|');
+    const levelsKey = [labelTF,engOk?eng?.entry:null,engOk?eng?.sl:null,engOk?eng?.tp1:null,gemOk?gem?.entry:null,gemOk?gem?.sl:null,gemOk?gem?.tp1:null,legit?analysis?.entry:null,srKey,gemSRKey,engineFallbackKey,effectiveStatus,analysis?.activeZone?.id,showGeminiZones,showGeminiSR,showEngineSR,JSON.stringify(overlayVisibility)].join('|');
     if (levelsKey === lastLevelsKey.current) return; lastLevelsKey.current = levelsKey;
     priceLinesRef.current.forEach(l => { try { seriesRef.current.removePriceLine(l); } catch {} }); priceLinesRef.current = [];
     const add = (price, title, color, lineStyle = 2, lineWidth = 1) => { if (!price) return; const line = seriesRef.current.createPriceLine({ price, color, lineWidth, lineStyle, axisLabelVisible: true, title }); priceLinesRef.current.push(line); };
+    // Every chart layer is governed by the same control state. Legacy Gemini/Engine
+    // overlays below are also gated, so hiding a category really removes every
+    // drawing belonging to it (not just the newer registry representation).
     // Persisted category overlays stay independent: S/R, reaction, OB and FVG
     // each retain their own label and colour family. Price lines are used here
     // as the supported v4 Lightweight Charts fallback (not misrepresented as boxes).
@@ -182,7 +185,7 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis, on
     // Now: max 4 zones total, 1 line per zone (midpoint), merged if within 0.15% (~15 pips GBPUSD).
     // 1 SUPPLY above + 1 DEMAND below + active zone + next strongest = clean chart, no stacking.
     const dedupeTol = Math.max((Number(analysis?.atr) || 0) * 0.5, Math.abs(displayPrice || 0) * 0.0015);
-    if (showGeminiZones && overlayVisibility.GEMINI_ZONES) {
+    if (overlayVisibility.GEMINI_ZONES && overlayVisibility.REACTION) {
       const seenZone = []; const isZoneDupe = (price) => { if (seenZone.some(p => Math.abs(p - price) <= dedupeTol)) return true; seenZone.push(price); return false; };
       const sortedZones = [...geminiZones].sort((a, b) => (Number(b.touches || 1) - Number(a.touches || 1)));
       sortedZones.slice(0, 4).forEach(z => {
@@ -205,7 +208,7 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis, on
         } else if (mid && !isZoneDupe(mid)) add(mid, `▭ ${label}`, color, 0, lineWidth);
       });
     }
-    if (showGeminiSR && overlayVisibility.GEMINI_SR) {
+    if (overlayVisibility.GEMINI_SR && overlayVisibility.SUPPORT_RESISTANCE) {
       const seenSR = []; const isSRDupe = (price) => { if (seenSR.some(p => Math.abs(p - price) <= dedupeTol)) return true; seenSR.push(price); return false; };
       // v4.7: SR also capped — was unlimited, now max 4 strongest, so SR doesn't stack on zones.
       [...geminiSR].sort((a, b) => (Number(b.touches || 1) - Number(a.touches || 1))).slice(0, 4).forEach(z => {
@@ -214,14 +217,14 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis, on
         add(z.price, `Gemini ${z.tf || ''} ${z.type === 'SUPPORT' ? 'SUP' : 'RES'} ${t}x ${short}`, z.type === 'SUPPORT' ? '#38BDF8' : '#A78BFA', 2, 1);
       });
     }
-    if (showEngineSR && overlayVisibility.ENGINE_SR) {
+    if (overlayVisibility.ENGINE_SR && overlayVisibility.SUPPORT_RESISTANCE) {
       // Engine static S/R is rendered independently from Gemini S/R. Keep its own colour family and labels.
       uniqueEngineSR.filter(z => Number.isFinite(Number(z.price)) && z.status !== 'INVALIDATED').slice(0,12).forEach(z=>add(Number(z.price),`ENGINE ${z.tf||''} ${z.type||'SR'} ${z.touches||1}x`,'#F59E0B',2,2));
       const engineReactionZones=eng?.marketLocations?.reactionZones||eng?.reactionZones||[];
-      if (overlayVisibility.ENGINE_REACTION) engineReactionZones.slice(0,3).forEach(z=>{add(z.high,`ENGINE ${z.direction||''} REACTION HIGH`,'#0D9488',2,1);add(z.low,`ENGINE ${z.direction||''} REACTION LOW`,'#0D9488',2,1);});
+      if (overlayVisibility.ENGINE_REACTION && overlayVisibility.REACTION) engineReactionZones.slice(0,3).forEach(z=>{add(z.high,`ENGINE ${z.direction||''} REACTION HIGH`,'#0D9488',2,1);add(z.low,`ENGINE ${z.direction||''} REACTION LOW`,'#0D9488',2,1);});
       const ob=eng?.orderBlocks?.[0]||analysis?.orderBlocks?.[0];
-      if(overlayVisibility.ENGINE_OB && ob){add(ob.high,'ENGINE OB CONFLUENCE HIGH','#A78BFA',2,1);add(ob.low,'ENGINE OB CONFLUENCE LOW','#A78BFA',2,1);}
-      const fvg=eng?.fvgs?.[0]||analysis?.fvgs?.[0]; if(overlayVisibility.ENGINE_FVG && fvg){add(fvg.high,'ENGINE FVG HIGH','#71717A',2,1);add(fvg.low,'ENGINE FVG LOW','#71717A',2,1);}
+      if(overlayVisibility.ENGINE_OB && overlayVisibility.ORDER_BLOCK && ob){add(ob.high,'ENGINE OB CONFLUENCE HIGH','#A78BFA',2,1);add(ob.low,'ENGINE OB CONFLUENCE LOW','#A78BFA',2,1);}
+      const fvg=eng?.fvgs?.[0]||analysis?.fvgs?.[0]; if(overlayVisibility.ENGINE_FVG && overlayVisibility.FVG && fvg){add(fvg.high,'ENGINE FVG HIGH','#71717A',2,1);add(fvg.low,'ENGINE FVG LOW','#71717A',2,1);}
     }
   }, [analysis?.systems, analysis?.staticSR, analysis?.engineSignal, analysis?.srWeekly, analysis?.srDaily, analysis?.entry, analysis?.entryZone, analysis?.sl, analysis?.tp1, analysis?.tp2, analysis?.invalidation, analysis?.reactionZones, analysis?.zoneRegistry, analysis?.geminiSR, analysis?.activeZone, analysis?.srZones, analysis?.orderBlocks, analysis?.fvgs, analysis?.status, analysis?.validatedStatus, effectiveStatus, labelTF, showGeminiZones, showGeminiSR, showEngineSR, overlayVisibility]);
   useEffect(() => {
@@ -258,9 +261,6 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis, on
         </div>
         <div className="flex gap-1.5 text-[12px]">
           <button onClick={() => setShowOverlayControls(v => !v)} aria-expanded={showOverlayControls} className={`px-3 py-1.5 border rounded-lg font-bold ${showOverlayControls ? 'bg-violet-600 text-white border-violet-600' : 'border-violet-200 text-violet-700 bg-violet-50'}`}>⚙ Chart layers</button>
-          <button onClick={() => setShowGeminiZones(v => !v)} className={`px-2.5 py-1.5 border rounded-lg ${toggleCls(showGeminiZones)}`}>▭ Gemini Zones</button>
-          <button onClick={() => setShowGeminiSR(v => !v)} className={`px-2.5 py-1.5 border rounded-lg ${toggleCls(showGeminiSR)}`}>— Gemini SR</button>
-          <button onClick={() => { const next = !systemOverlayMode; setSystemOverlayMode(next); setShowGeminiSR(!next); setShowGeminiZones(!next); setShowEngineSR(next); }} className={`px-2.5 py-1.5 border rounded-lg ${toggleCls(systemOverlayMode)}`}>{systemOverlayMode ? '✓ System SR + Zones' : 'Switch to System SR + Zones'}</button>
         </div>
       </div>
       {showOverlayControls && (
