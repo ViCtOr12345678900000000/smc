@@ -295,6 +295,33 @@ export default function App() {
   );
   return (
     <div id="smc-terminal" className="smc-product-frame min-h-screen text-[var(--smc-text)] flex font-sans">
+      <style>{`
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Outfit:wght@400;500;600;700;800&family=IBM+Plex+Mono:wght@400;500;600&display=swap');
+        #smc-terminal{--atelier-ink:#080d17;--atelier-panel:#101a2b;--atelier-panel2:#152238;--atelier-line:#293a54;--atelier-blue:#3978ff;--atelier-cyan:#1bc7c1;--atelier-violet:#8874ff;--atelier-gold:#d5ad69;font-family:'Inter',sans-serif;letter-spacing:-.012em}
+        #smc-terminal h1,#smc-terminal h2,#smc-terminal h3,#smc-terminal h4{font-family:'Outfit',sans-serif;letter-spacing:-.035em;font-weight:650}
+        #smc-terminal .font-mono,#smc-terminal .tabular{font-family:'IBM Plex Mono',monospace;font-variant-numeric:tabular-nums}
+        #smc-terminal .smc-main{max-width:1840px!important;padding:clamp(18px,2.8vw,44px)!important}
+        #smc-terminal .smc-topbar{min-height:78px;border-bottom:1px solid var(--smc-border);background:color-mix(in srgb,var(--smc-surface) 90%,transparent)!important;backdrop-filter:blur(24px)}
+        #smc-terminal .smc-drawer{width:292px!important;padding:25px 18px 20px!important;background:linear-gradient(165deg,color-mix(in srgb,var(--smc-surface) 96%,var(--smc-accent)),var(--smc-page) 78%)!important;border-right:1px solid var(--smc-border)!important}
+        #smc-terminal .smc-drawer nav button{min-height:46px;border-radius:11px!important;font-size:12px;font-weight:700;letter-spacing:.01em}
+        #smc-terminal .smc-drawer nav button[class*='bg-gradient']{background:linear-gradient(105deg,var(--smc-accent),var(--smc-violet) 55%,var(--smc-accent-2))!important;box-shadow:0 8px 22px color-mix(in srgb,var(--smc-accent) 25%,transparent)}
+        #smc-terminal main .smc-page,#smc-terminal main .smc-scanner-module,#smc-terminal main .smc-chart-workbench,#smc-terminal main .smc-quality-module{min-width:0}
+        #smc-terminal main .smc-page>div:first-child h1,#smc-terminal main .smc-page>div:first-child h2{font-family:'Outfit',sans-serif}
+        #smc-terminal main .smc-scanner-module{border-radius:8px!important;overflow:hidden;box-shadow:0 18px 48px rgba(0,0,0,.12)!important}
+        #smc-terminal main .smc-scanner-module>div:first-child{background:linear-gradient(100deg,var(--smc-surface-raised),var(--smc-surface));padding:18px 20px}
+        #smc-terminal main .smc-scanner-module article{border-radius:8px!important;background:linear-gradient(145deg,var(--smc-surface),var(--smc-surface-raised))}
+        #smc-terminal main .smc-chart-workbench{border-radius:8px!important;box-shadow:0 18px 48px rgba(0,0,0,.13)!important}
+        #smc-terminal main .smc-quality-module>div>div{border-radius:8px!important;background:linear-gradient(145deg,var(--smc-surface-raised),var(--smc-surface))!important}
+        #smc-terminal main .smc-page-analytics .grid>div,#smc-terminal main .smc-page-dual .grid>div,#smc-terminal main .smc-page-history .grid>div,#smc-terminal main .smc-page-tracker .grid>div{border-radius:8px!important}
+        #smc-terminal main .smc-page-backtest .card,#smc-terminal main .smc-page-optimization .card{border-radius:8px!important;border:1px solid var(--smc-border)!important;background:linear-gradient(145deg,var(--smc-surface),var(--smc-surface-raised))!important}
+        #smc-terminal main .smc-page-settings>div{min-width:0}
+        #smc-terminal main input:not([type=checkbox]),#smc-terminal main select,#smc-terminal main textarea{border-radius:7px!important;min-height:43px}
+        #smc-terminal main button{transition:background-color .16s,border-color .16s,transform .16s}
+        #smc-terminal main button:focus-visible,#smc-terminal button:focus-visible{outline:2px solid var(--smc-accent);outline-offset:2px}
+        #smc-terminal table{font-variant-numeric:tabular-nums}
+        @media(max-width:1023px){#smc-terminal .smc-drawer{transform:translateX(-105%);transition:transform .25s ease;width:min(320px,88vw)!important}#smc-terminal .smc-drawer.is-open{transform:translateX(0)}#smc-terminal .smc-shell-body{margin-left:0!important}}
+        @media(max-width:640px){#smc-terminal .smc-main{padding:16px 12px 108px!important}#smc-terminal .smc-topbar{min-height:64px;padding:9px 12px!important}#smc-terminal main .grid{min-width:0}#smc-terminal main .overflow-x-auto{max-width:calc(100vw - 24px)}}
+      `}</style>
       {menuOpen && <button aria-label="Close navigation" className="smc-drawer-backdrop" onClick={() => setMenuOpen(false)} />}
       <aside className={`smc-drawer ${menuOpen ? 'is-open' : ''}`}>{sidebarContent}</aside>
       <div className="smc-shell-body flex-1 min-w-0 overflow-x-clip">
