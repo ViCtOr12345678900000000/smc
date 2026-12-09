@@ -8,7 +8,7 @@ const dateOf = t => new Date(t.closedAt || t.updatedAt || t.createdAt || t.confi
 const originOf = t => {
   const origin = String(t.signalOrigin || '').toUpperCase();
   if (origin === 'ENGINE' || String(t.source || '').toUpperCase() === 'ENGINE_INDEPENDENT' || String(t.id || '').startsWith('ENGINE-')) return 'ENGINE';
-  if (origin === 'GEMINI' || String(t.source || '').toUpperCase() === 'GEMINI') return 'GEMINI';
+  if (origin === 'GEMINI' || String(t.source || t.provider || '').toUpperCase().includes('GEMINI') || String(t.id || '').toUpperCase().startsWith('GEMINI-') || t.geminiModel || t._usedModel) return 'GEMINI';
   return 'UNKNOWN';
 };
 const isClosed = t => ['WIN', 'LOSS', 'BE', 'EXPIRED', 'CANCELLED'].includes(String(t.result || '').toUpperCase());

@@ -33,9 +33,20 @@ export default function TradeTracker({ onAskAI }) {
     let local = [];
     try { const parsed = JSON.parse(localStorage.getItem(LS_KEY) || '[]'); local = Array.isArray(parsed) ? parsed : []; } catch {}
     if (!Array.isArray(backendTrades)) backendTrades = [];
-    const seen = new Set();
-    const merged = [...backendTrades, ...local].filter(t => { const k = `${String(t.signalOrigin || (t.source === 'ENGINE_INDEPENDENT' || String(t.id || '').startsWith('ENGINE-') ? 'ENGINE' : t.source === 'GEMINI' ? 'GEMINI' : 'UNKNOWN')).toUpperCase()}-${t.symbol}-${t.entry}-${t.sl}`; if (seen.has(k)) return false; seen.add(k); return true; });
+    const byId = new Map();
+    // Backend records win over stale local copies (especially after a BE SL update).
+    for (const t of [...local, ...backendTrades]) {
+      const origin = String(t.signalOrigin || t.system || (String(t.source || '').toUpperCase().includes('GEMINI') || String(t.id || '').toUpperCase().startsWith('GEMINI-') ? 'GEMINI' : String(t.source || '').toUpperCase().includes('ENGINE') || String(t.id || '').toUpperCase().startsWith('ENGINE-') ? 'ENGINE' : 'UNKNOWN')).toUpperCase();
+      const normalized = { ...t, signalOrigin: origin };
+      const key = t.id ? `id:${t.id}` : `${origin}:${t.symbol}:${t.entry}`;
+      byId.set(key, normalized);
+    }
+    const merged = [...byId.values()].sort((a,b)=>new Date(b.createdAt || b.timestamp || 0)-new Date(a.createdAt || a.timestamp || 0));
     setHistory(merged);
+    if (selected?.id) {
+      const fresh = merged.find(t => String(t.id) === String(selected.id));
+      if (fresh) setSelected(fresh);
+    }
   };
   useEffect(() => { loadHistory(); }, []);
   const saveManual = async () => {
@@ -104,10 +115,14 @@ export default function TradeTracker({ onAskAI }) {
     if (!selected?.id || beReview?.state !== 'BE_READY') return;
     setBeApplyLoading(true);
     try {
-      const res = await fetch(`${API}/api/history/${encodeURIComponent(selected.id)}/be`, { method:'POST' });
+      const res = await fetch(`${API}/api/history/${encodeURIComponent(selected.id)}/be`, { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ trade:selected }) });
       const data = await res.json().catch(()=>({}));
       if (!res.ok || data?.error) throw new Error(data.error || 'Could not update tracker stop.');
-      setSelected(data); setBeReview({...beReview, state:'BE_RECORDED', reason:'Break-even stop recorded in the tracker. This does not modify your broker order.'});
+      const updated = { ...selected, ...data, sl: Number(data.sl ?? selected.entry), stopMovedToBEAt: data.stopMovedToBEAt || new Date().toISOString() };
+      setSelected(updated);
+      // Keep the local cache aligned so a stale pre-BE copy cannot reappear.
+      try { const cached = JSON.parse(localStorage.getItem(LS_KEY) || '[]'); localStorage.setItem(LS_KEY, JSON.stringify(cached.map(t => String(t.id) === String(updated.id) ? updated : t))); } catch {}
+      setBeReview({...beReview, state:'BE_RECORDED', reason:`Tracker stop updated to entry (${updated.sl}). This does not modify your broker order.`});
       await loadHistory();
     } catch (err) { setBeReview({...beReview, applyError:err.message}); }
     finally { setBeApplyLoading(false); }
@@ -158,7 +173,7 @@ export default function TradeTracker({ onAskAI }) {
           const active = selected && (selected.id === t.id || (selected.symbol === t.symbol && String(selected.entry) === String(t.entry)));
           return (
             <button key={key} onClick={() => { setSelected(t); setReview(null); setImage(null); }} className={`text-left p-4 rounded-[18px] border flex flex-wrap gap-3 items-center transition ${active ? 'border-[#C9A227] bg-white shadow-[0_4px_20px_rgba(201,162,39,0.15)] ring-1 ring-[#C9A227]/20' : 'border-[#EDE6D6] bg-white hover:border-[#C9A227]/30 hover:shadow-sm'}`}>
-              <span className="font-bold text-[#1A1815]">{t.symbol}</span><span className={`text-[10px] px-2 py-1 rounded-full font-bold ${String(t.signalOrigin||'GEMINI').toUpperCase()==='ENGINE'?'bg-violet-50 text-violet-700':'bg-amber-50 text-amber-800'}`}>{String(t.signalOrigin||'GEMINI').toUpperCase()==='ENGINE'?'SMC ENGINE':'GEMINI'}</span>
+              <span className="font-bold text-[#1A1815]">{t.symbol}</span><span className={`text-[10px] px-2 py-1 rounded-full font-bold ${String(t.signalOrigin||'UNKNOWN').toUpperCase()==='ENGINE'?'bg-violet-50 text-violet-700':'bg-amber-50 text-amber-800'}`}>{String(t.signalOrigin||'UNKNOWN').toUpperCase()==='ENGINE'?'SMC ENGINE':String(t.signalOrigin||'UNKNOWN').toUpperCase()==='GEMINI'?'GEMINI':'UNKNOWN SOURCE'}</span>
               <span className={`text-[12px] px-2.5 py-1 rounded-full font-bold border ${signalSide(t) === 'SHORT' ? 'bg-rose-50 text-rose-700 border-rose-200' : 'bg-emerald-50 text-emerald-700 border-emerald-200'}`}>{signalSide(t)}</span>
               <span className="text-[12px] text-zinc-500">Entry <span className="text-black font-semibold">{t.entry}</span></span>
               <span className="text-[12px] text-zinc-500">SL <span className="text-black font-semibold">{t.sl}</span></span>
