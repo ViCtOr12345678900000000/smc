@@ -214,3 +214,8 @@ export function connectLivePrices(fn) {
     }
   };
 }
+export async function fetchDailyNews(force = false) {
+  const r = await fetchWithTimeout(`${BASE}/news/today${force ? '?refresh=true' : ''}`, {}, 60000);
+  if (!r.ok) { const body = await r.json().catch(() => ({})); throw new Error(body.error || `News ${r.status}`); }
+  return r.json();
+}
