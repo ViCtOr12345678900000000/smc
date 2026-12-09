@@ -20,6 +20,7 @@ export default function TradeTracker({ onAskAI }) {
   const [beMode, setBeMode] = useState('CLOSE');
   const [beReview, setBeReview] = useState(null);
   const [beLoading, setBeLoading] = useState(false);
+  const [beApplyLoading, setBeApplyLoading] = useState(false);
   const [loading, setLoading] = useState(false);
   const [showManual, setShowManual] = useState(false);
   const [formError, setFormError] = useState('');
@@ -33,7 +34,7 @@ export default function TradeTracker({ onAskAI }) {
     try { const parsed = JSON.parse(localStorage.getItem(LS_KEY) || '[]'); local = Array.isArray(parsed) ? parsed : []; } catch {}
     if (!Array.isArray(backendTrades)) backendTrades = [];
     const seen = new Set();
-    const merged = [...backendTrades, ...local].filter(t => { const k = `${String(t.signalOrigin || 'GEMINI').toUpperCase()}-${t.symbol}-${t.entry}-${t.sl}`; if (seen.has(k)) return false; seen.add(k); return true; });
+    const merged = [...backendTrades, ...local].filter(t => { const k = `${String(t.signalOrigin || (t.source === 'ENGINE_INDEPENDENT' || String(t.id || '').startsWith('ENGINE-') ? 'ENGINE' : t.source === 'GEMINI' ? 'GEMINI' : 'UNKNOWN')).toUpperCase()}-${t.symbol}-${t.entry}-${t.sl}`; if (seen.has(k)) return false; seen.add(k); return true; });
     setHistory(merged);
   };
   useEffect(() => { loadHistory(); }, []);
@@ -101,6 +102,7 @@ export default function TradeTracker({ onAskAI }) {
   };
   const applyTrackerBE = async () => {
     if (!selected?.id || beReview?.state !== 'BE_READY') return;
+    setBeApplyLoading(true);
     try {
       const res = await fetch(`${API}/api/history/${encodeURIComponent(selected.id)}/be`, { method:'POST' });
       const data = await res.json().catch(()=>({}));
@@ -108,6 +110,7 @@ export default function TradeTracker({ onAskAI }) {
       setSelected(data); setBeReview({...beReview, state:'BE_RECORDED', reason:'Break-even stop recorded in the tracker. This does not modify your broker order.'});
       await loadHistory();
     } catch (err) { setBeReview({...beReview, applyError:err.message}); }
+    finally { setBeApplyLoading(false); }
   };
   const askGemini = async () => {
     if (!selected || !image) return;
@@ -190,7 +193,7 @@ export default function TradeTracker({ onAskAI }) {
               {beReview.profitR != null && <p>Progress: <b>{beReview.profitR}R</b> · Proposed SL: <b>{beReview.recommendedSL}</b></p>}
               {beReview.error && <p className="text-rose-600">{beReview.error}</p>}
               {beReview.applyError && <p className="text-rose-600">{beReview.applyError}</p>}
-              {beReview.state==='BE_READY' && <button onClick={applyTrackerBE} className="mt-2 w-full rounded-full bg-emerald-600 text-white py-2.5 font-bold">Record BE in tracker</button>}
+              {beReview.state==='BE_READY' && <button disabled={beApplyLoading} onClick={applyTrackerBE} className="mt-2 w-full rounded-full bg-emerald-600 text-white py-2.5 font-bold">{beApplyLoading ? 'Recording…' : 'Record BE in tracker'}</button>}
               {beReview.state==='BE_RECORDED' && <p className="text-emerald-700 font-semibold">Recorded in tracker only; update broker SL separately.</p>}
             </div>}
           </div>
