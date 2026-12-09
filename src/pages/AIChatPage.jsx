@@ -28,7 +28,19 @@ export default function AIChatPage({ initialContext, symbol = 'XAUUSD', timefram
   const active = conversations.find(c => c.id === activeId) || null;
   const messages = active?.messages || [];
 
-  useEffect(() => { localStorage.setItem(STORAGE_KEY, JSON.stringify(conversations.map(c => ({ ...c, messages: c.messages.map(m => ({ ...m, images: (m.images || []).map(i => ({ name: i.name, mimeType: i.mimeType })) })) }))); }, [conversations]);
+  useEffect(() => {
+    const savedConversations = conversations.map(conversation => ({
+      ...conversation,
+      messages: conversation.messages.map(message => ({
+        ...message,
+        images: (message.images || []).map(image => ({
+          name: image.name,
+          mimeType: image.mimeType,
+        })),
+      })),
+    }));
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(savedConversations));
+  }, [conversations]);
   useEffect(() => { bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' }); }, [messages.length, busy]);
 
   const createConversation = (context = null) => {
