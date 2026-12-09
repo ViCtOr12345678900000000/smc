@@ -76,7 +76,7 @@ export default function HistoryPage(){
   const norm = (t)=>{
     const scoreObj = (t.score && typeof t.score === 'object') ? t.score : null;
     const scoreTotal = t.score20 ?? (scoreObj ? (scoreObj.total ?? 0) : (Number(t.score) || Number(t.scoreTotal) || 0));
-    const scoreMax = t.score20 != null ? 20 : 16;
+    const scoreMax = 20;
     const grade = scoreObj ? (scoreObj.grade || t.grade || '') : (t.grade || '');
     const rawResult = (t.result || '').toUpperCase();
     const isOpen = !rawResult || rawResult === 'OPEN';
@@ -130,7 +130,7 @@ export default function HistoryPage(){
   }
 
   return (
-    <div className="space-y-4">
+    <div className="smc-page smc-history-page space-y-5">
       {error && <div className="p-3.5 bg-rose-50 border border-rose-200 rounded-2xl text-[13px] text-rose-700 font-medium">{error} — Check VITE_API_URL / Render backend is up.</div>}
       <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
         {[['Total',data.stats.total??trades.length,'from-[#C9A227] to-[#E7C95C]'],['Open',data.stats.open??openCount,'from-sky-400 to-sky-300'],['Closed',data.stats.closed??closedCount,'from-violet-400 to-violet-300'],['Win Rate',`${data.stats.winRate??0}%`,'from-emerald-400 to-emerald-300'],['Total R',`${data.stats.totalR??0}R`,'from-[#C9A227] to-violet-400']].map(([l,v,grad])=>(
@@ -158,10 +158,10 @@ export default function HistoryPage(){
           {filter === 'PENDING' ? '⏳ PENDING = wick touched SL/TP, waiting for 1H candle close — still tracking, not invalidated. Do not close as WIN/LOSS until it resolves.' : 'Newest first. ⏳ PENDING trades stay yellow until the candle closes.'}
         </p>
         <div className="overflow-x-auto">
-        <table className="w-full text-[12px] min-w-[980px]"><thead><tr className="text-left text-zinc-400 border-b border-[#F3EEE2] bg-[#FBF9F6]">{['Symbol','Dir','Entry','SL','TP1','Score (Gemini)','Status (Gemini)','Result','Action'].map(h=><th key={h} className="px-5 py-3 text-[11px] uppercase tracking-wider font-bold whitespace-nowrap">{h}</th>)}</tr></thead>
+        <table className="w-full text-[12px] min-w-[980px]"><thead><tr className="text-left text-zinc-400 border-b border-[#F3EEE2] bg-[#FBF9F6]">{['Symbol / System','Dir','Entry','SL','TP1','Confirmation score','Status','Result','Action'].map(h=><th key={h} className="px-5 py-3 text-[11px] uppercase tracking-wider font-bold whitespace-nowrap">{h}</th>)}</tr></thead>
         <tbody>{filtered.map(t=>(
           <tr key={t.id} className={`border-b border-[#F3EEE2] hover:bg-[#FBF9F6] transition ${t.isPending ? 'bg-[#FEF9E7]/60' : ''}`}>
-            <td className="px-5 py-3.5 font-bold whitespace-nowrap text-[#1A1815]">{t.symbol}</td>
+            <td className="px-5 py-3.5 font-bold whitespace-nowrap text-[#1A1815]">{t.symbol}<span className={`ml-2 text-[9px] px-1.5 py-0.5 rounded font-extrabold ${String(t.signalOrigin||'GEMINI').toUpperCase()==='ENGINE'?'bg-amber-100 text-amber-800':'bg-violet-100 text-violet-800'}`}>{String(t.signalOrigin||'GEMINI').toUpperCase()}</span></td>
             <td className="px-5 py-3.5 whitespace-nowrap"><span className={`text-[11px] px-2.5 py-1 rounded-full font-bold ${t.side === 'SHORT' ? 'bg-rose-50 text-rose-700 border border-rose-200' : t.side === 'LONG' ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-[#FBF9F6] text-zinc-500 border border-[#EDE6D6]'}`}>{t.side}</span></td>
             <td className="px-5 py-3.5 font-mono tabular whitespace-nowrap">{fmt(t.symbol, t.entry)}</td>
             <td className="px-5 py-3.5 font-mono tabular whitespace-nowrap">{fmt(t.symbol, t.sl)}{t.beAt ? <span className="ml-1.5 text-[10px] px-2 py-0.5 bg-sky-100 text-sky-700 rounded-full font-bold">BE</span> : null}</td>

@@ -5,7 +5,7 @@ export default function OptimizationPage(){
   useEffect(()=>{ fetch(`${API_URL}/api/optimization`).then(r=>r.json()).then(setData); },[]);
   if(!data) return <p className="text-[#6B655A] text-[13px]">Loading optimisation...</p>;
   return (
-    <div className="space-y-5">
+    <div className="smc-page smc-optimization-page space-y-5">
       <div className="card p-5">
         <h2 className="font-serif font-semibold tracking-tight text-[18px]">Strategy Optimisation — Evidence, Not Assumptions</h2>
         <p className="text-[12px] text-[#6B655A] mt-1">Optimise for BETTER trades, not MORE trades. Target: 15 excellent opportunities/month, not 100 mediocre.</p>
