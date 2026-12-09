@@ -130,7 +130,7 @@ export default function HistoryPage(){
   }
 
   return (
-    <div className="smc-page smc-history-page space-y-5">
+    <div className="smc-page smc-history-page smc-page-history space-y-5">
       {error && <div className="p-3.5 bg-rose-50 border border-rose-200 rounded-2xl text-[13px] text-rose-700 font-medium">{error} — Check VITE_API_URL / Render backend is up.</div>}
       <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
         {[['Total',data.stats.total??trades.length,'from-[#C9A227] to-[#E7C95C]'],['Open',data.stats.open??openCount,'from-sky-400 to-sky-300'],['Closed',data.stats.closed??closedCount,'from-violet-400 to-violet-300'],['Win Rate',`${data.stats.winRate??0}%`,'from-emerald-400 to-emerald-300'],['Total R',`${data.stats.totalR??0}R`,'from-[#C9A227] to-violet-400']].map(([l,v,grad])=>(
