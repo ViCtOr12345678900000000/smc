@@ -143,7 +143,7 @@ export default function AlertBell({ symbol, scannerRows = [], liveData, onOpenSi
   const filtered = useMemo(() => alerts, [alerts]);
 
   return (
-    <div className="smc-alert-center relative">
+    <div className="smc-alert-center smc-alert-bell relative">
       <button onClick={handleOpen} className="relative w-9 h-9 flex items-center justify-center rounded-full bg-white border border-[#EDE6D6] hover:border-[#C9A227]/50 transition shadow-sm">
         <Bell size={17} className="text-[#1A1815]" />
         {badgeCount > 0 && (
