@@ -6,8 +6,10 @@ const router = Router();
 
 function originOf(t = {}) {
   const explicit = String(t.signalOrigin || t.system || '').toUpperCase();
-  if (explicit === 'ENGINE' || String(t.source || '').toUpperCase() === 'ENGINE_INDEPENDENT' || String(t.id || '').startsWith('ENGINE-')) return 'ENGINE';
-  if (explicit === 'GEMINI' || String(t.source || '').toUpperCase() === 'GEMINI') return 'GEMINI';
+  const source = String(t.source || t.provider || t.aiProvider || '').toUpperCase();
+  const id = String(t.id || '').toUpperCase();
+  if (explicit === 'ENGINE' || source.includes('ENGINE_INDEPENDENT') || id.startsWith('ENGINE-')) return 'ENGINE';
+  if (explicit === 'GEMINI' || source.includes('GEMINI') || id.startsWith('GEMINI-') || t.geminiModel || t._usedModel) return 'GEMINI';
   return 'UNKNOWN';
 }
 function normalizeTrade(t) {
@@ -116,8 +118,20 @@ router.post('/:id/close', async (req, res) => {
   } catch (e) { res.status(400).json({ error: e.message }); }
 });
 router.post('/:id/be', async (req, res) => {
-  try { res.json(await moveTradeStopToBE(req.params.id) || { error: 'not found' }); }
-  catch (e) { res.status(400).json({ error: e.message }); }
+  try {
+    let updated = await moveTradeStopToBE(req.params.id);
+    // Local/manual trades may not have reached Supabase. Persist the supplied trade first,
+    // then apply the same tracker-only BE mutation. Never send a broker order.
+    if (!updated && req.body?.trade?.symbol && req.body?.trade?.entry != null) {
+      const t = req.body.trade;
+      const origin = originOf(t);
+      if (!['ENGINE','GEMINI'].includes(origin)) return res.status(400).json({ error: 'Trade origin is missing; cannot safely persist this trade.' });
+      await addTrade({ ...t, id: String(req.params.id), signalOrigin: origin, system: origin, status: t.status || 'CONFIRMED', validatedStatus: t.validatedStatus || 'CONFIRMED' }, { force: true });
+      updated = await moveTradeStopToBE(req.params.id);
+    }
+    if (!updated) return res.status(404).json({ error: 'Trade was not found in tracker history.' });
+    return res.json(normalizeTrade(updated));
+  } catch (e) { res.status(400).json({ error: e.message }); }
 });
 router.post('/:id/cancel', async (req, res) => {
   res.json(await updateTradeResult(req.params.id, 'CANCELLED', null, 0) || { error: 'not found' });
