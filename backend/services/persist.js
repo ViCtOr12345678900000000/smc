@@ -2,9 +2,9 @@
 // Supabase persistence — CONFIRMED + alerts + scanner survive restart + refresh.
 // Render env: SUPABASE_URL + SUPABASE_SECRET_KEY (preferred) or service-role key
 // Table: smc_kv (key text pk, value jsonb, updated_at timestamptz)
-// Missing Supabase configuration falls back to in-memory only; callers can inspect isSupabaseConfigured.
+// If missing, falls back to in-memory (works, won't survive restart).
 
-const URL = String(process.env.SUPABASE_URL || '').replace(/\/$/, '');
+const URL = process.env.SUPABASE_URL;
 const KEY = process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_ANON_KEY;
 const ENABLED = !!(URL && KEY);
 export const isSupabaseConfigured = ENABLED;
@@ -135,14 +135,13 @@ export async function clearAlerts() {
 }
 
 export async function saveStaticSR(symbol, snapshot) {
-  if (!symbol || !snapshot || typeof snapshot !== 'object') return false;
+  if (!symbol || !snapshot) return false;
   const sym = String(symbol).toUpperCase();
   const savedAt = new Date().toISOString();
-  // Each timeframe is an independent durable record. Persist empty arrays too:
-  // an empty calculation is still a valid snapshot, not a missing save operation.
-  const frames = { WEEKLY: snapshot.weekly ?? [], DAILY: snapshot.daily ?? [], '1H': snapshot.h1 ?? snapshot.H1 ?? [] };
+  // Persist each timeframe independently so weekly/daily/1H levels can be queried
+  // and retained even when another timeframe is refreshed.
+  const frames = { WEEKLY: snapshot.weekly || [], DAILY: snapshot.daily || [], '1H': snapshot.h1 || snapshot.H1 || [] };
   for (const [timeframe, levels] of Object.entries(frames)) {
-    if (!Array.isArray(levels)) throw new TypeError(`Static S/R ${timeframe} levels must be an array`);
     await persistSet(`smc:static-sr:${sym}:${timeframe}`, { symbol: sym, timeframe, levels, snapshotAt: savedAt });
   }
   await persistSet(`smc:static-sr:${sym}:LATEST`, { symbol: sym, snapshot, savedAt });
@@ -160,6 +159,74 @@ export async function saveZoneSnapshot(symbol, snapshot) {
   return true;
 }
 export async function loadZoneSnapshot(symbol) { return persistGet(`smc:zones:${String(symbol).toUpperCase()}:LATEST`); }
+
+
+// Durable, category-separated zone lifecycle registry. Existing identities are retained
+// across candle-window refreshes; a zone flips only after two closed-candle closes
+// beyond its far boundary plus an ATR buffer.
+const ZONE_CATEGORIES = ['SUPPORT_RESISTANCE','REACTION','ORDER_BLOCK','FVG'];
+const zoneKey = (symbol, category) => `smc:zone-registry:${String(symbol).toUpperCase()}:${category}`;
+function zoneIdentity(z, category, tf) {
+  const origin = z.originTime ?? z.time ?? z.createdAt ?? z.timestamp ?? z.idx ?? z.index ?? 'na';
+  const lo = Number(z.low ?? z.price), hi = Number(z.high ?? z.price);
+  const px = Number.isFinite(lo) && Number.isFinite(hi) ? `${lo.toFixed(8)}:${hi.toFixed(8)}` : String(z.price ?? 'na');
+  return String(z.id || `${category}:${tf}:${origin}:${px}`).replace(/[^a-zA-Z0-9:_-]/g, '_');
+}
+function normalizedZone(z, category, tf, now) {
+  const type = String(z.currentType || z.type || z.kind || category).toUpperCase();
+  const low = Number(z.low ?? z.price), high = Number(z.high ?? z.price);
+  return { ...z, id: zoneIdentity(z, category, tf), category, tf: z.tf || tf,
+    low: Number.isFinite(low) ? Math.min(low, high) : low,
+    high: Number.isFinite(high) ? Math.max(low, high) : high,
+    originalType: z.originalType || type, currentType: type,
+    lifecycle: z.lifecycle || z.status || 'ACTIVE', firstSeenAt: z.firstSeenAt || now,
+    lastSeenAt: now, history: Array.isArray(z.history) ? z.history : [] };
+}
+function applyZoneBreak(zone, candles, atr, now) {
+  if (!['SUPPORT_RESISTANCE','REACTION'].includes(zone.category) || !candles?.length) return zone;
+  const recent = candles.slice(-2);
+  if (recent.length < 2) return zone;
+  const buffer = Math.max(Number(atr || 0) * 0.15, Math.abs(Number(zone.low || zone.price || 1)) * 0.00005);
+  const support = ['SUPPORT','BULLISH_REACTION','DEMAND'].includes(zone.currentType);
+  const broken = support ? recent.every(c => Number(c.close) < Number(zone.low) - buffer)
+    : recent.every(c => Number(c.close) > Number(zone.high) + buffer);
+  if (!broken) return zone;
+  const nextType = support
+    ? (zone.category === 'REACTION' ? 'BEARISH_REACTION' : 'RESISTANCE')
+    : (zone.category === 'REACTION' ? 'BULLISH_REACTION' : 'SUPPORT');
+  if (zone.currentType === nextType && zone.lifecycle === 'FLIPPED') return zone;
+  return { ...zone, currentType: nextType, type: nextType, lifecycle: 'FLIPPED', status: 'FLIPPED',
+    brokenAt: zone.brokenAt || now, flippedAt: now, breakCount: Number(zone.breakCount || 0) + 1,
+    history: [...zone.history, { event: 'CONFIRMED_BREAK_AND_FLIP', from: zone.currentType, to: nextType, at: now }].slice(-20) };
+}
+export async function saveZoneRegistry(symbol, { timeframe = '1H', candles = [], atr = 0, categories = {} } = {}) {
+  if (!symbol) return {};
+  const now = new Date().toISOString(), output = {};
+  for (const category of ZONE_CATEGORIES) {
+    const incoming = (categories[category] || []).filter(Boolean).map(z => normalizedZone(z, category, timeframe, now));
+    const prior = await persistGet(zoneKey(symbol, category));
+    const map = new Map((Array.isArray(prior) ? prior : []).map(z => [z.id, z]));
+    for (const fresh of incoming) {
+      const old = map.get(fresh.id);
+      let merged = old ? { ...old, ...fresh, originalType: old.originalType || fresh.originalType,
+        firstSeenAt: old.firstSeenAt || fresh.firstSeenAt,
+        history: old.history || fresh.history,
+        touchedAt: fresh.touched ? now : (old.touchedAt || null),
+        touchCount: Math.max(Number(old.touchCount || 0), Number(fresh.touches || fresh.touchCount || 0)) } : fresh;
+      merged = applyZoneBreak(merged, candles, atr, now);
+      map.set(merged.id, merged);
+    }
+    // Keep absent zones: they may be historical, broken, or outside the current candle window.
+    const list = [...map.values()].sort((a,b) => String(b.lastSeenAt).localeCompare(String(a.lastSeenAt))).slice(0, 160);
+    await persistSet(zoneKey(symbol, category), list);
+    output[category] = list;
+  }
+  return output;
+}
+export async function loadZoneRegistry(symbol) {
+  const entries = await Promise.all(ZONE_CATEGORIES.map(async category => [category, (await persistGet(zoneKey(symbol, category))) || []]));
+  return Object.fromEntries(entries);
+}
 
 export async function saveSignalSnapshot(signal) {
   if (!signal?.symbol) return false;
@@ -188,4 +255,4 @@ export async function loadScanner() {
   return data;
 }
 
-export default { persistGet, persistSet, persistDel, saveConfirmed, loadConfirmed, clearConfirmed, saveAlert, loadAlerts, clearAlerts, saveScanner, loadScanner, saveStaticSR, loadStaticSR, saveZoneSnapshot, loadZoneSnapshot, saveSignalSnapshot, loadSignalSnapshot, saveServerAlertState, loadServerAlertState };
+export default { persistGet, persistSet, persistDel, saveConfirmed, loadConfirmed, clearConfirmed, saveAlert, loadAlerts, clearAlerts, saveScanner, loadScanner, saveStaticSR, loadStaticSR, saveZoneSnapshot, loadZoneSnapshot, saveZoneRegistry, loadZoneRegistry, saveSignalSnapshot, loadSignalSnapshot, saveServerAlertState, loadServerAlertState };

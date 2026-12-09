@@ -413,7 +413,7 @@ Do not force trades. Do not manufacture confirmations. Prioritise accuracy, risk
 GEMINI TRADING INTELLIGENCE V2 — EVIDENCE-FIRST DECISION PROTOCOL
 A. Analyse each setup as a falsifiable hypothesis, not a pattern label. State the exact price level/zone, the event that would activate it, and the price action that invalidates it. If any of these cannot be grounded in the supplied closed candles, keep it WATCHING or TESTING.
 B. Liquidity: a wick beyond a prior swing/pool followed by a close back through the level can qualify as a sweep. A wick touch alone is not a reversal. Require a directional response (rejection/engulfing/displacement/structure shift) before calling a sweep-reversal setup confirmed.
-C. Structure: distinguish external swing structure from internal noise. A BOS/CHOCH requires a candle CLOSE beyond a meaningful prior swing; wick-only penetration is not a confirmed break. A break without acceptance/follow-through or a retest is not automatically an entry.
+C. Structure: distinguish external swing structure from internal noise. A BOS/CHOCH requires a candle CLOSE beyond a meaningful prior swing; wick-only penetration is not a confirmed break. BOS/CHOCH is supporting evidence, NOT a prerequisite for discovering or proposing a setup. Do not wait for BOS/CHOCH when a valid location reaction, sweep reversal, OB mitigation, FVG retracement, failed breakout, trend pullback or other price-action setup already has its own trigger and invalidation. A BOS/CHOCH can fail; treat it as provisional until follow-through/acceptance, and reduce its weight if price reclaims the broken level.
 D. Zones: prefer zones with a clear origin, displacement and unmitigated/partially mitigated status. Do not call a zone institutional merely because it is visually convenient. Keep OB, FVG, breaker, reaction zone and horizontal S/R taxonomies separate. Never invent zone boundaries or historical touch counts.
 E. Rejection vs breakout: rejection requires a response away from the level; breakout requires a close beyond the boundary and evidence of acceptance. A failed breakout requires price to return inside the broken range/level; do not label every failed retest a reversal.
 F. Confirmation: use only completed candles on the designated confirmation timeframe. Identify the actual candle(s) and explain why they confirm the selected side. Do not count the same candle as multiple independent confirmations.
@@ -1064,6 +1064,7 @@ export async function interpretWithGemini(marketData, opts = {}) {
     const prompt = `You are an INDEPENDENT SMC + PRICE ACTION TRADING SYSTEM. You are one of two competing traders. You must make your own decision using ONLY the raw market data, candle data, chart image, and non-directional market context supplied in this request. You are NOT given another system's analysis and must not assume another system exists.
 Independently scan for valid BUY and SELL opportunities. Determine your own market structure, liquidity, institutional zones, support/resistance, confirmation, entry, stop loss, targets and invalidation. Do not infer a directional bias from another system. Every candidate must cite observable evidence from the supplied data. Never fabricate prices, candles, zones, touch counts or indicators. If evidence is insufficient, return WAITING / NO_TRADE.
 You are solely responsible for your own signal decision. Apply the objective structural and risk validation gates below; never bypass them. Your output must stand alone and must not refer to, agree with, disagree with, or copy another system.
+STRUCTURE IS NOT A GATE: Never require BOS or CHOCH before sending a WATCHING/TESTING setup. A setup may be discovered and evaluated from location + price action + liquidity/OB/FVG evidence before a structural break occurs. BOS/CHOCH is one optional confluence item; it must not be a hard prerequisite for CONFIRMED either when the setup's own completed-candle trigger, invalidation, target geometry and risk gates are satisfied. If a break forms and is later reclaimed, explicitly mark that structural break FAILED/RECLAIMED and do not keep counting it as valid directional evidence.
 V2 OPPORTUNITY DISCOVERY: Evaluate each setup family independently before selecting the strongest defensible candidate: (1) liquidity sweep + reversal, (2) unmitigated order-block mitigation/rejection, (3) fair-value-gap retracement, (4) breaker retest, (5) support/resistance rejection, (6) genuine breakout + retest, (7) trend-pullback continuation, and (8) failed-breakout reversal. Do not require every model to be present. Do not invent a zone or trigger to fill a model. Return the best current candidate and list other credible candidates as WATCHING/TESTING in setupCandidates. A candidate is not a trade signal until its own completed-candle trigger, invalidation and target geometry are valid. Distinguish market bias from setup lifecycle: bias may be BULLISH/BEARISH/NEUTRAL while status is WATCHING/TESTING/CONFIRMED/INVALIDATED/NO_TRADE. Explain the exact missing condition for each WATCHING/TESTING candidate. Opportunity discovery should broaden the search, not weaken confirmation or risk gates.
 USER SETTINGS: minRR = ${minRR} | minScore20 = ${minScore20} | Entry TF = ${entryTf}, Confirmation TF = ${confirmTf}, Setup TF = ${marketData.setupTf}, SetupLabel = "${marketData.setupLabel || ''}" | LIVE PRICE = ${opts.livePrice ?? marketData.price} — ALL entry/SL/TP/zones MUST be within 2% of this (5% for BTC/ETH).
 TF RULE (HARD): Entry TF = ${entryTf}, Confirmation TF = ${confirmTf}. Confirmation must use completed candles on that TF. 5M is never a confirmation TF. 15M may confirm only a 30M entry; it must not confirm 1H or higher entries.
@@ -1117,11 +1118,11 @@ Rules:
 - SIGNAL ORIGIN: always return GEMINI. This system must make a standalone decision and must not reference another system.
 - INDEPENDENT DISCOVERY: derive every setup from the raw candle data, chart evidence, and non-directional context in this request. A Gemini-generated zone must have real observed boundaries and a clear source/timeframe; the structural validator still checks geometry, proximity, stop placement, RR and confirmation.
 - side MUST match direction: Bullish -> BUY, Bearish -> SELL, Neutral -> null.
-- CONFIRMED ONLY if: score20 >= ${minScore20} AND RR >= ${minRR} AND a specific mapped location has actually been reached AND a completed-candle rejection or accepted breakout/retest is confirmed on ${confirmTf} AND structural invalidation AND no opposing HTF S/R blocks TP1. If price is merely approaching or testing without rejection/acceptance, return WAITING/TESTING with no executable entry/SL/TP.
-- All setup models, including OB mitigation, breaker retest and FVG retracement, must pass the same location-interaction and confirmation sequence. OB/BB/FVG/structure/liquidity are confluence, not standalone triggers.
+- CONFIRMED ONLY if: score20 >= ${minScore20} AND RR >= ${minRR} AND a specific mapped location has actually been reached AND the setup's own completed-candle trigger is confirmed on ${confirmTf} AND structural invalidation AND no opposing HTF S/R blocks TP1. If price is merely approaching or testing without rejection/acceptance, return WAITING/TESTING with no executable entry/SL/TP.
+- Each setup model has its own relevant location and completed-candle trigger. OB mitigation and FVG retracement may be primary setup locations for their respective setup families; they remain separate categories and must never be relabelled as reaction zones. Structure and liquidity are evidence layers, not mandatory gates. No touch-only trade: require the model-specific price-action response, explicit invalidation and valid RR.
 - TF RULE: Entry = ${entryTf}, Confirmation = ${confirmTf}. Confirmation MUST come from ${confirmTf} completed candles. 5M is never a confirmation TF. 15M is allowed only when entry TF is 30M. Do not use a different lower timeframe to justify confirmation.
 - *** PRICE ACTION — derive and return your own priceAction object from the raw candles. Do not use another module's precomputed PA fields. ***
-- priceAction.structure: If type = BOS/CHoCH and direction matches your side, structure = 2. If RANGE / UNKNOWN, structure = max 1. If direction fights your side, structure = 0 and you MUST put it in reasoningAgainst.
+- priceAction.structure: Structure is OPTIONAL confluence, never a setup prerequisite. If a valid BOS/CHoCH matches the side, structure may score 2. RANGE/UNKNOWN may score 0-1 based on actual swing context. Opposing structure scores 0 and must be stated in reasoningAgainst. A failed/reclaimed break cannot score as valid BOS/CHoCH.
 - FVG / order block evidence: obFvg scoring is EXPLICIT: 2 = FVG + OB BOTH present, unmitigated, in direction of trade, entry inside/near them. 1 = ONE of FVG/OB present and unmitigated. 0 = none, OR mitigated, OR opposite direction. A mitigated OB/FVG = 0, never 1. Do NOT score 2 for "OB exists somewhere".
 - priceAction.displacement: displacement scoring: 2 = isDisplacement=true AND confirmed=true (volume confirmed). 1 = isDisplacement=true but volume weak (forex tick volume = soft, not a kill). 0 = no displacement AND no sweep+reversal. If displacement=0 and sweepReversal=false, you CANNOT CONFIRM — it's chop.
 - priceAction.sweepReversal: If priceAction.liquidity.isSweep=true AND sweepReversal.isReversal=true (sweep + engulfing/rejection), liquidity = 2, candleConfirmation = 2. If sweep without reversal, liquidity = 1, candleConfirmation = 0, status = TESTING — wait for reversal candle. If no sweep, liquidity comes from zone touches only.
@@ -1137,7 +1138,7 @@ Rules:
 - 7) SCORE BREAKDOWN MUST SUM TO score20: score20 = sum of all 10 breakdown fields. If breakdown sums to 13, score20 = 13, not 16. Check your math before returning.
 - Return up to 8 evidence-backed reactionZones, including fresh zones when their origin is valid. Include quality and freshness separately. Do not fabricate touches; use 0 or null when unknown. Sort by relevance, then distance. Zones within 2% of live price (5% BTC/ETH).
 - activeZone = the specific location currently being tested/rejected/broken, otherwise nearest relevant location. Report lifecycle state accurately. No confirmed location interaction = no CONFIRMED signal.
-- If no mapped zone is TESTING / REACTION DETECTED / CONFIRMED and no valid breakout-retest is confirmed, validatedStatus must be WAITING / TESTING, never CONFIRMED.
+- If no mapped zone interaction exists, other independently valid setup families (liquidity sweep reversal, OB mitigation, FVG retracement, failed breakout or trend pullback) may still qualify on their own completed-candle trigger. Do not force WAITING solely because BOS/CHOCH is absent.
 - If ANY hard rule fails (except HTF conflict alone which has its own 17+ rule above) -> TESTING / WAITING / INVALIDATED, NEVER CONFIRMED. Do NOT double-count: BOS + displacement + FVG from SAME move = ONE event.
 - If entryModel is null or entry/sl/tp1 is null -> CANNOT be CONFIRMED.
 - RR = |tp1-entry| / |entry-sl|. SL must be BEYOND the actual structural invalidation + a volatility-aware buffer. TP1 must be BEFORE the nearest opposing zone.
@@ -1193,10 +1194,14 @@ Rules:
     if (parsed.side === 'BUY') parsed.direction = 'Bullish'; else if (parsed.side === 'SELL') parsed.direction = 'Bearish'; else if (!parsed.direction) parsed.direction = 'Neutral';
     const activeLocationStatus = String(parsed.activeZone?.status || '').toUpperCase();
     const locationReactionConfirmed = parsed.reactionConfirmed === true || ['REJECTED','REACTION DETECTED','CONFIRMED','BREAKOUT RETEST CONFIRMED'].includes(activeLocationStatus);
-    if (parsed.validatedStatus === 'CONFIRMED' && !locationReactionConfirmed) {
+    const category = String(parsed.setupCategory || parsed.entryModel || '').toUpperCase();
+    const categoryEvidence = category.includes('OB') ? !!(parsed.triggerConfirmed && (parsed.orderBlocks || parsed.geminiSMC?.orderBlocks || []).length) :
+      category.includes('FVG') ? !!(parsed.triggerConfirmed && (parsed.fvgs || parsed.geminiSMC?.fvgs || []).length) :
+      category.includes('SWEEP') ? !!(parsed.triggerConfirmed && (parsed.liquidity?.sweepReversal?.isReversal || parsed.sweepReversal?.confirmed)) : locationReactionConfirmed;
+    if (parsed.validatedStatus === 'CONFIRMED' && !categoryEvidence) {
       parsed.validatedStatus = 'TESTING';
       parsed.alertType = 'NO ALERT';
-      parsed.missingConditions = [...(parsed.missingConditions || []), 'Location-first gate: no explicit completed-candle rejection or accepted breakout-retest at a mapped reaction/support/resistance zone'];
+      parsed.missingConditions = [...(parsed.missingConditions || []), `No model-specific completed-candle trigger for ${category || 'the selected setup'}`];
     }
     const rrOk = parsed.entry != null && parsed.sl != null && parsed.tp1 != null && Math.abs(parsed.entry - parsed.sl) > 0;
     if (rrOk) parsed.rr = +((Math.abs(parsed.tp1 - parsed.entry) / Math.abs(parsed.entry - parsed.sl)).toFixed(2));
@@ -1208,11 +1213,13 @@ Rules:
     parsed.entryZone = normalizeEntryZone(parsed.entryZone, parsed.activeZone, parsed.entry);
     if (parsed.validatedStatus === 'CONFIRMED') {
       const az = parsed.activeZone, ez = parsed.entryZone;
-      const overlaps = az && ez && Number(ez.low) <= Number(az.high) && Number(ez.high) >= Number(az.low);
+      const categoryZones = category.includes('OB') ? (parsed.orderBlocks || parsed.geminiSMC?.orderBlocks || []) : category.includes('FVG') ? (parsed.fvgs || parsed.geminiSMC?.fvgs || []) : [];
+      const eligible = categoryZones.length ? categoryZones : (az ? [az] : []);
+      const overlaps = !!(ez && eligible.some(z => Number(ez.low) <= Number(z.high) && Number(ez.high) >= Number(z.low)));
       if (!overlaps) {
         parsed.validatedStatus = 'TESTING';
         parsed.alertType = 'NO ALERT';
-        parsed.missingConditions = [...(parsed.missingConditions || []), 'Entry zone must overlap the explicitly classified active reaction zone or support/resistance location; OB/FVG/BB cannot silently replace it.'];
+        parsed.missingConditions = [...(parsed.missingConditions || []), `Entry zone must overlap its own ${category || 'reaction/SR'} setup location; categories cannot silently substitute for one another.`];
       }
     }
     if (parsed.validatedStatus === 'CONFIRMED' && !parsed.entryZone) {
