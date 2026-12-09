@@ -133,6 +133,28 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis, on
     if (levelsKey === lastLevelsKey.current) return; lastLevelsKey.current = levelsKey;
     priceLinesRef.current.forEach(l => { try { seriesRef.current.removePriceLine(l); } catch {} }); priceLinesRef.current = [];
     const add = (price, title, color, lineStyle = 2, lineWidth = 1) => { if (!price) return; const line = seriesRef.current.createPriceLine({ price, color, lineWidth, lineStyle, axisLabelVisible: true, title }); priceLinesRef.current.push(line); };
+    // Persisted category overlays stay independent: S/R, reaction, OB and FVG
+    // each retain their own label and colour family. Price lines are used here
+    // as the supported v4 Lightweight Charts fallback (not misrepresented as boxes).
+    const registry = analysis?.zoneRegistry || {};
+    const overlaySpecs = [
+      ['SUPPORT_RESISTANCE', '#D97706', 'S/R'],
+      ['REACTION', '#0F9D8A', 'REACTION'],
+      ['ORDER_BLOCK', '#8B5CF6', 'OB'],
+      ['FVG', '#64748B', 'FVG'],
+    ];
+    overlaySpecs.forEach(([category, color, label]) => {
+      (registry[category] || []).filter(z => !['BROKEN','INVALIDATED'].includes(String(z.lifecycle||z.status||'').toUpperCase()))
+        .slice(0, 12).forEach(z => {
+          const low = Number(z.low ?? z.price), high = Number(z.high ?? z.price);
+          if (!Number.isFinite(low) || !Number.isFinite(high)) return;
+          const state = String(z.lifecycle || z.status || 'ACTIVE').toUpperCase();
+          const title = `${label} ${z.currentType || z.type || ''} ${state}`.trim().slice(0, 36);
+          add(high, `${title} HIGH`, color, 2, 1);
+          if (high !== low) add((high + low) / 2, `${title} · ${z.id || ''}`.slice(0, 40), color, 0, 2);
+          if (high !== low) add(low, `${title} LOW`, color, 2, 1);
+        });
+    });
     if (engOk) {
       add(eng.entry, `SMC ENGINE ENTRY ${eng.side||eng.direction||''} @ ${fmt(symbol,eng.entry)}`, '#A78BFA', 0, 2);
       add(eng.sl, `ENGINE SL @ ${fmt(symbol,eng.sl)}`, '#F43F5E', 2, 1);
@@ -197,7 +219,7 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis, on
       if(ob){add(ob.high,'ENGINE OB CONFLUENCE HIGH','#A78BFA',2,1);add(ob.low,'ENGINE OB CONFLUENCE LOW','#A78BFA',2,1);}
       const fvg=eng?.fvgs?.[0]||analysis?.fvgs?.[0]; if(fvg){add(fvg.high,'ENGINE FVG HIGH','#71717A',2,1);add(fvg.low,'ENGINE FVG LOW','#71717A',2,1);}
     }
-  }, [analysis?.systems, analysis?.staticSR, analysis?.engineSignal, analysis?.srWeekly, analysis?.srDaily, analysis?.entry, analysis?.entryZone, analysis?.sl, analysis?.tp1, analysis?.tp2, analysis?.invalidation, analysis?.reactionZones, analysis?.geminiSR, analysis?.activeZone, analysis?.srZones, analysis?.orderBlocks, analysis?.fvgs, analysis?.status, analysis?.validatedStatus, effectiveStatus, labelTF, showGeminiZones, showGeminiSR, showEngineSR]);
+  }, [analysis?.systems, analysis?.staticSR, analysis?.engineSignal, analysis?.srWeekly, analysis?.srDaily, analysis?.entry, analysis?.entryZone, analysis?.sl, analysis?.tp1, analysis?.tp2, analysis?.invalidation, analysis?.reactionZones, analysis?.zoneRegistry, analysis?.geminiSR, analysis?.activeZone, analysis?.srZones, analysis?.orderBlocks, analysis?.fvgs, analysis?.status, analysis?.validatedStatus, effectiveStatus, labelTF, showGeminiZones, showGeminiSR, showEngineSR]);
   useEffect(() => {
     if (!seriesRef.current || !formatted.length) return;
     const last = formatted[formatted.length - 1];
