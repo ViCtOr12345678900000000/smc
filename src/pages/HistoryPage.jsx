@@ -21,7 +21,8 @@ function calcPnlR(t, result, exitPrice) {
   const entry = Number(t.entry);
   const sl = Number(t.sl);
   const exit = Number(exitPrice);
-  if (result !== 'WIN') return -1;
+  if (result === 'BE') return 0;
+  if (result === 'LOSS') return -1;
   const risk = Math.abs(entry - sl);
   if (!Number.isFinite(entry) || !Number.isFinite(sl) || !Number.isFinite(exit) || risk <= 0) return Number(t.rr) || 1;
   return +((Math.abs(exit - entry) / risk).toFixed(2));
@@ -79,8 +80,9 @@ export default function HistoryPage(){
     const scoreMax = 20;
     const grade = scoreObj ? (scoreObj.grade || t.grade || '') : (t.grade || '');
     const rawResult = (t.result || '').toUpperCase();
-    const isOpen = !rawResult || rawResult === 'OPEN';
-    const resultLabel = isOpen ? 'OPEN' : rawResult;
+    const isOpen = !rawResult || rawResult === 'OPEN' || rawResult === 'BE_ACTIVE';
+    const isBEActive = !!(t.beAt || t.stopMovedToBEAt || t.beStatus === 'BE_ACTIVE' || rawResult === 'BE_ACTIVE');
+    const resultLabel = rawResult === 'BE' ? 'BE' : (isBEActive && isOpen ? 'BE ACTIVE' : (isOpen ? 'OPEN' : rawResult));
     const side = signalSide(t);
     const direction = side;
     const activeZone = t.activeZone || null;
@@ -90,7 +92,7 @@ export default function HistoryPage(){
     const status = geminiStatus(t);
     const isPending = isPendingStatus(t) || !!t.isPending;
     const pendingStatus = isPending ? String(status).toUpperCase() : null;
-    return { ...t, scoreTotal, scoreMax, grade, isOpen, resultLabel, direction, side, activeZone, signalType, alertType, alertReason, status, isPending, pendingStatus };
+    return { ...t, scoreTotal, scoreMax, grade, isOpen, isBEActive, resultLabel, direction, side, activeZone, signalType, alertType, alertReason, status, isPending, pendingStatus };
   };
   // NEW: newest-first, so a PENDING trade from 2h ago isn't buried under 20 old closed trades
   const trades = (data.trades || []).map(norm).sort((a, b) => {
@@ -104,6 +106,7 @@ export default function HistoryPage(){
   const pendingCount = trades.filter(t=>t.isPending).length;
   const winCount = trades.filter(t=>t.resultLabel === 'WIN').length;
   const lossCount = trades.filter(t=>t.resultLabel === 'LOSS').length;
+  const beCount = trades.filter(t=>t.isBEActive || t.resultLabel === 'BE').length;
   const filters = [
     { key: 'All', label: `All • ${trades.length}` },
     { key: 'Open', label: `Open • ${openCount}` },
@@ -111,6 +114,7 @@ export default function HistoryPage(){
     { key: 'Closed', label: `Closed • ${closedCount}` },
     { key: 'WIN', label: `WIN • ${winCount}` },
     { key: 'LOSS', label: `LOSS • ${lossCount}` },
+    { key: 'BE', label: `BE • ${beCount}` },
   ];
   const filtered = trades.filter(t => {
     if (filter === 'All') return true;
@@ -119,6 +123,7 @@ export default function HistoryPage(){
     if (filter === 'Closed') return !t.isOpen;
     if (filter === 'WIN') return t.resultLabel === 'WIN';
     if (filter === 'LOSS') return t.resultLabel === 'LOSS';
+    if (filter === 'BE') return t.isBEActive || t.resultLabel === 'BE';
     return true;
   });
   function statusTone(t) {
@@ -155,7 +160,7 @@ export default function HistoryPage(){
           ))}
         </div>
         <p className="px-5 pt-2 pb-1 text-[11px] text-zinc-400">
-          {filter === 'PENDING' ? '⏳ PENDING = wick touched SL/TP, waiting for 1H candle close — still tracking, not invalidated. Do not close as WIN/LOSS until it resolves.' : 'Newest first. ⏳ PENDING trades stay yellow until the candle closes.'}
+          {filter === 'PENDING' ? '⏳ PENDING = wick touched SL/TP, waiting for 1H candle close — still tracking, not invalidated. Do not close as WIN/LOSS until it resolves.' : filter === 'BE' ? 'BE includes trades whose stop has been moved to entry (still open) and trades finally closed at break-even.' : 'Newest first. ⏳ PENDING trades stay yellow until the candle closes.'}
         </p>
         <div className="overflow-x-auto">
         <table className="w-full text-[12px] min-w-[980px]"><thead><tr className="text-left text-zinc-400 border-b border-[#F3EEE2] bg-[#FBF9F6]">{['Symbol / System','Dir','Entry','SL','TP1','Confirmation score','Status','Result','Action'].map(h=><th key={h} className="px-5 py-3 text-[11px] uppercase tracking-wider font-bold whitespace-nowrap">{h}</th>)}</tr></thead>
@@ -172,13 +177,13 @@ export default function HistoryPage(){
               {t.alertType && t.alertType !== 'NO ALERT' ? <span className="block text-[10px] text-[#A68A2E] font-medium">{t.alertType}</span> : null}
             </td>
             <td className="px-5 py-3.5 whitespace-nowrap">
-              <span className={`px-2.5 py-1 rounded-full border text-[11px] font-bold ${statusTone(t)}`}>{t.isPending ? `⏳ ${t.pendingStatus.replace('PENDING_', 'PENDING ')}` : t.status}</span>
+              <span className={`px-2.5 py-1 rounded-full border text-[11px] font-bold ${statusTone(t)}`}>{t.isPending ? `⏳ ${t.pendingStatus.replace('PENDING_', 'PENDING ')}` : t.isBEActive && t.isOpen ? 'BE ACTIVE' : t.status}</span>
               {t.isPending && <span className="block text-[10px] text-[#8A6D1B] mt-1 leading-tight">Wick touched SL/TP,<br />waiting for 1H close</span>}
             </td>
             <td className="px-5 py-3.5 whitespace-nowrap"><span className={`px-2.5 py-1 rounded-full text-[11px] font-bold ${t.resultLabel === 'WIN' ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : t.resultLabel === 'LOSS' ? 'bg-rose-50 text-rose-700 border border-rose-200' : 'bg-sky-50 text-sky-700 border border-sky-200'}`}>{t.resultLabel}</span></td>
-            <td className="px-5 py-3.5 flex gap-1.5 flex-wrap">{t.isOpen && <><button disabled={busyId===t.id} onClick={()=>closeTrade(t,'WIN')} className="px-3.5 py-1.5 bg-emerald-600 text-white rounded-full text-[11px] font-bold disabled:opacity-50 hover:bg-emerald-700 transition">Win</button><button disabled={busyId===t.id} onClick={()=>closeTrade(t,'LOSS')} className="px-3.5 py-1.5 bg-white text-rose-700 border border-rose-200 rounded-full text-[11px] font-bold disabled:opacity-50">Loss</button>{!t.beAt && <button disabled={busyId===t.id} onClick={()=>beTrade(t.id)} className="px-3.5 py-1.5 bg-sky-500 text-white rounded-full text-[11px] font-bold disabled:opacity-50">BE</button>}<button disabled={busyId===t.id} onClick={()=>cancelTrade(t.id)} className="px-3.5 py-1.5 bg-[#FBF9F6] text-zinc-500 border border-[#EDE6D6] rounded-full text-[11px] font-bold disabled:opacity-50">Cancel</button></>}<button disabled={busyId===t.id} onClick={()=>deleteOne(t.id)} className="px-2 py-1 text-zinc-400 text-[11px] font-bold disabled:opacity-50 hover:text-rose-600">🗑️</button></td>
+            <td className="px-5 py-3.5 flex gap-1.5 flex-wrap">{t.isOpen && <>{t.isBEActive && <button disabled={busyId===t.id} onClick={()=>closeTrade(t,'BE')} className="px-3.5 py-1.5 bg-sky-600 text-white rounded-full text-[11px] font-bold disabled:opacity-50">Close at BE</button>}<button disabled={busyId===t.id} onClick={()=>closeTrade(t,'WIN')} className="px-3.5 py-1.5 bg-emerald-600 text-white rounded-full text-[11px] font-bold disabled:opacity-50 hover:bg-emerald-700 transition">Win</button><button disabled={busyId===t.id} onClick={()=>closeTrade(t,'LOSS')} className="px-3.5 py-1.5 bg-white text-rose-700 border border-rose-200 rounded-full text-[11px] font-bold disabled:opacity-50">Loss</button>{!t.isBEActive && <button disabled={busyId===t.id} onClick={()=>beTrade(t.id)} className="px-3.5 py-1.5 bg-sky-500 text-white rounded-full text-[11px] font-bold disabled:opacity-50">BE</button>}<button disabled={busyId===t.id} onClick={()=>cancelTrade(t.id)} className="px-3.5 py-1.5 bg-[#FBF9F6] text-zinc-500 border border-[#EDE6D6] rounded-full text-[11px] font-bold disabled:opacity-50">Cancel</button></>}<button disabled={busyId===t.id} onClick={()=>deleteOne(t.id)} className="px-2 py-1 text-zinc-400 text-[11px] font-bold disabled:opacity-50 hover:text-rose-600">🗑️</button></td>
           </tr>
-        ))}{!loading && filtered.length===0 && <tr><td colSpan={9} className="px-5 py-10 text-center text-zinc-500">{filter === 'PENDING' ? 'No PENDING trades — no wick is touching SL/TP right now.' : filter === 'All' ? 'No trades yet. Wait for a Gemini CONFIRMED signal — it will auto-save here.' : `No ${filter} trades.`}</td></tr>}{loading && <tr><td colSpan={9} className="px-5 py-10 text-center text-zinc-500">Loading history…</td></tr>}</tbody></table>
+        ))}{!loading && filtered.length===0 && <tr><td colSpan={9} className="px-5 py-10 text-center text-zinc-500">{filter === 'PENDING' ? 'No PENDING trades — no wick is touching SL/TP right now.' : filter === 'All' ? 'No trades yet. Wait for a confirmed signal — it will auto-save here.' : `No ${filter} trades.`}</td></tr>}{loading && <tr><td colSpan={9} className="px-5 py-10 text-center text-zinc-500">Loading history…</td></tr>}</tbody></table>
         </div>
       </div>
     </div>
