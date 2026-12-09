@@ -4,7 +4,8 @@ const CHAT_MODEL = process.env.GEMINI_CHAT_MODEL || 'gemini-3.5-flash';
 const SYSTEM_INSTRUCTION = `You are the SMC V7 Analysis Assistant. Help users understand market structure, price action, liquidity, support/resistance, order blocks, fair value gaps, risk and the reasoning behind analyses. Be precise, educational and candid about uncertainty. When reading chart screenshots, describe only what is visible; do not invent prices, timeframes, symbols or indicators. Ask for clarification when labels are unreadable. Distinguish screenshot observations from live market facts: you do not have live prices unless they are explicitly supplied in the conversation. Never claim to have checked current market data unless it is included in the request. Do not execute trades, change signals, or modify Engine/Gemini trading decisions. Explain invalidation and risk clearly. This is analysis and education, not financial advice.`;
 
 function getApiKey() {
-  return process.env.GEMINI_API_KEY_CHAT || process.env.GEMINI_API_KEY_SIGNALS || process.env.GEMINI_API_KEY_SCANNER || process.env.GEMINI_API_KEY;
+  // AI Chat has an intentionally isolated credential. Never fall back to Scanner or Signal keys.
+  return process.env.GEMINI_API_KEY_CHAT;
 }
 
 function cleanHistory(history) {
@@ -15,7 +16,7 @@ function cleanHistory(history) {
 
 export async function replyToChat({ message, history = [], images = [], context = null }) {
   const apiKey = getApiKey();
-  if (!apiKey) throw new Error('Gemini chat API key is not configured. Set GEMINI_API_KEY_CHAT or an existing Gemini API key.');
+  if (!apiKey) throw new Error('AI Chat is not configured. Add GEMINI_API_KEY_CHAT to the Render backend environment and redeploy.');
   const text = String(message || '').trim();
   if (!text && (!Array.isArray(images) || images.length === 0)) throw new Error('Add a message or attach an image.');
   if (!Array.isArray(images) || images.length > 3) throw new Error('Attach no more than 3 images per message.');
