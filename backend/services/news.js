@@ -47,7 +47,7 @@ async function analyzeWithGemini(calendar) {
   const prompt = `You are the macro-news analyst for an SMC trading terminal. Analyze ONLY the supplied verified high-impact economic calendar events for Lagos date ${today}. Do not invent headlines, results, forecasts, central-bank comments or market pricing. Return JSON only. For each instrument, state bias as BULLISH, BEARISH, MIXED or NEUTRAL, confidence LOW/MEDIUM/HIGH, and concise reasoning linked to specific events. A scheduled event with no actual is a risk/event watch, NOT a known bullish/bearish surprise. If actual and forecast exist, compare them cautiously and explain why the surprise may matter. Distinguish scheduled catalysts from released data. Mention competing drivers and uncertainty. Include event IDs in relatedEventIds. Instruments and exposure guides: ${INSTRUMENTS.map(s=>`${s}: ${instrumentExposure(s)}`).join('\n')}
 Calendar timezone UTC; display event times to user in Africa/Lagos (WAT, UTC+1). Calendar payload: ${JSON.stringify(calendar.events)}
 Return schema: {"date":"${today}","summary":"...","instrumentBias":[{"symbol":"XAUUSD","bias":"MIXED","confidence":"LOW","reason":"...","relatedEventIds":[]}],"watchItems":["..."]}. Include all eight instruments exactly once. If no relevant events for an instrument, mark NEUTRAL/LOW and say no direct high-impact catalyst is listed.`;
-  const models = ['gemini-2.5-flash-lite','gemini-2.5-flash','gemini-2.0-flash'];
+  const models = ['gemini-3.5-flash','gemini-3.5-flash-lite'];
   let lastError;
   for (const model of models) {
     try {
