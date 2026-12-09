@@ -278,7 +278,7 @@ export default function App() {
       <div className="flex items-center gap-3 px-1">
         <div className="w-10 h-10 bg-gradient-to-br from-cyan-400 to-teal-500 rounded-[13px] flex items-center justify-center font-black text-slate-950 text-[19px] shadow-lg shadow-cyan-500/20">S</div>
         <div className="flex-1"><p className="font-bold text-[16px] leading-none tracking-tight text-[#1A1815]">SMC V7</p><p className="text-[11.5px] text-zinc-400 mt-1">Market Intelligence Terminal</p></div>
-        <button onClick={() => setMenuOpen(false)} className="lg:hidden p-2 rounded-full hover:bg-[#FBF9F6] text-zinc-400"><X size={18} /></button>
+        <button onClick={() => setMenuOpen(false)} className="p-2 rounded-xl hover:bg-[#FBF9F6] text-zinc-400"><X size={18} /></button>
       </div>
       <div className="mt-7 space-y-6 flex-1 overflow-y-auto pr-1"><NavGroup title="Trade Desk" items={NAV_TRADE} /><NavGroup title="Intelligence" items={NAV_INTELLIGENCE} /><NavGroup title="Portfolio & Review" items={NAV_MANAGE} /></div>
       <div className="space-y-3 border-t border-[#EDE6D6] pt-4 text-[12px]">
@@ -294,12 +294,12 @@ export default function App() {
     </>
   );
   return (
-    <div id="smc-terminal" className="min-h-screen bg-[#FBF9F6] text-[#1A1815] flex font-sans pb-20 lg:pb-0">
-      <aside className="hidden lg:flex w-[264px] shrink-0 flex-col bg-white border-r border-[#EDE6D6] p-5 sticky top-0 h-screen">{sidebarContent}</aside>
-      {menuOpen && (<><div className="fixed inset-0 bg-black/40 backdrop-blur-sm z-40 lg:hidden" onClick={() => setMenuOpen(false)} /><aside className="fixed left-0 top-0 bottom-0 w-[280px] max-w-[85vw] bg-white z-50 p-5 flex flex-col lg:hidden shadow-2xl border-r border-[#EDE6D6]">{sidebarContent}</aside></>)}
-      <div className="flex-1 min-w-0 overflow-x-clip">
-        <header className="sticky top-0 z-30 bg-[#FBF9F6]/85 backdrop-blur-xl border-b border-[#EDE6D6] px-3 sm:px-4 lg:px-6 py-3.5 flex items-center gap-2 sm:gap-3">
-          <button onClick={() => setMenuOpen(true)} className="lg:hidden w-9 h-9 shrink-0 flex items-center justify-center rounded-full bg-white border border-[#EDE6D6]"><Menu size={18} /></button>
+    <div id="smc-terminal" className="smc-product-frame min-h-screen text-[var(--smc-text)] flex font-sans">
+      {menuOpen && <button aria-label="Close navigation" className="smc-drawer-backdrop" onClick={() => setMenuOpen(false)} />}
+      <aside className={`smc-drawer ${menuOpen ? 'is-open' : ''}`}>{sidebarContent}</aside>
+      <div className="smc-shell-body flex-1 min-w-0 overflow-x-clip">
+        <header className="smc-topbar sticky top-0 z-30 px-3 sm:px-5 lg:px-8 py-3 flex items-center gap-3">
+          <button aria-label="Open navigation" onClick={() => setMenuOpen(true)} className="smc-menu-button"><Menu size={19} /></button>
           <div className="flex items-center gap-2 bg-white border border-[#EDE6D6] rounded-full px-3.5 py-2.5 flex-1 max-w-[440px] min-w-0 focus-within:border-[#C9A227]/50 focus-within:ring-2 focus-within:ring-[#C9A227]/10 transition shadow-sm">
             <Search size={16} className="text-zinc-400 shrink-0" />
             <input value={search} onChange={e => { setSearch(e.target.value); if (e.target.value && page !== 'scanner') setPage('scanner'); }} placeholder="Search markets..." className="bg-transparent outline-none text-[13.5px] w-full placeholder:text-zinc-400 text-[#1A1815]" />
@@ -311,7 +311,7 @@ export default function App() {
           <div className="ml-auto shrink-0"><AlertBell symbol={selected.symbol} scannerRows={scannerRows} liveData={liveData} onOpenSignal={(a) => { setSelected({ symbol: a.symbol, price: a.entry || a.price || selected.price }); setOpenSignal(null); setPage('live'); window.scrollTo({ top: 0 }); }} /></div>
           <div className="w-9 h-9 shrink-0 rounded-full bg-gradient-to-br from-sky-400 to-violet-400 flex items-center justify-center text-white text-[13px] font-bold">V</div>
         </header>
-        <main className="p-3 sm:p-4 lg:p-6 pb-24 lg:pb-6 max-w-[1480px] mx-auto space-y-5 min-w-0">
+        <main className="smc-main p-3 sm:p-5 lg:p-8 pb-24 lg:pb-8 max-w-[1600px] mx-auto space-y-6 min-w-0">
           {page === 'overview' && (
             <>
               <div className="flex flex-wrap items-end justify-between gap-2">
@@ -461,7 +461,7 @@ export default function App() {
           <p className="text-center text-[11px] text-zinc-400 pb-4">SMC V7 • Independent Engine + Gemini • Paper-analysis mode</p>
         </main>
       </div>
-      <nav className="fixed bottom-0 left-0 right-0 z-40 lg:hidden bg-white/95 backdrop-blur border-t border-[#EDE6D6] px-2 py-2 flex justify-around shadow-[0_-4px_20px_rgba(0,0,0,0.05)]">
+      <nav className="smc-mobile-nav fixed bottom-0 left-0 right-0 z-40 lg:hidden px-2 py-2 flex justify-around">
         {NAV_TRADE.slice(0, 4).map(n => { const Icon = n.icon; const active = page === n.id; return <button key={n.id} onClick={() => go(n.id)} className={`flex flex-col items-center gap-0.5 px-2 py-1.5 rounded-xl text-[10px] font-bold ${active ? 'text-[#1A1815] bg-[#FEF9E7]' : 'text-zinc-400'}`}><Icon size={20} />{n.label.split(' ')[0]}</button>; })}
         <button onClick={() => setMenuOpen(true)} className="flex flex-col items-center gap-0.5 px-2 py-1.5 rounded-xl text-[10px] font-bold text-zinc-400"><Menu size={20} />More</button>
       </nav>
