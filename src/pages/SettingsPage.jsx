@@ -24,14 +24,15 @@ const DEFAULTS = {
 
 const THEME_KEY = 'smc-v7-theme';
 const THEMES = [
-  { id: 'aurora', name: 'Aurora Light', desc: 'Sapphire, jade and violet highlights', swatches: ['#EAF4FF','#16B8A6','#8067F2'] },
-  { id: 'ivory', name: 'Ivory Gold', desc: 'Champagne gold, deep teal and coral', swatches: ['#FBF7EF','#B8872E','#D95F45'] },
-  { id: 'arctic', name: 'Arctic Blue', desc: 'Sapphire, cyan and amber accents', swatches: ['#EFF6FF','#00A6C8','#F59E0B'] },
-  { id: 'sage', name: 'Sage Mint', desc: 'Emerald, lime and bronze accents', swatches: ['#F0F7F2','#91A83B','#D58B36'] },
-  { id: 'rose', name: 'Rose Quartz', desc: 'Plum, violet and warm copper accents', swatches: ['#FFF3F5','#7356C8','#D88A45'] },
+  { id: 'obsidian', name: 'Obsidian Gold', desc: 'Charcoal, champagne gold and jade', swatches: ['#0B0E13','#D6AD62','#31C48D'] },
+  { id: 'aurora', name: 'Cyber Aurora', desc: 'Midnight, electric cyan and violet', swatches: ['#090D19','#54D9F5','#9B79FF'] },
+  { id: 'emerald', name: 'Midnight Emerald', desc: 'Deep forest, emerald and muted gold', swatches: ['#0B1210','#55C99A','#C5A66B'] },
+  { id: 'titanium', name: 'Arctic Titanium', desc: 'Graphite, ice blue and lavender', swatches: ['#10141B','#A7C8E8','#B8A6FF'] },
+  { id: 'classic-light', name: 'Classic White', desc: 'Traditional white surfaces and black text', swatches: ['#FFFFFF','#F1F3F5','#17191D'] },
+  { id: 'classic-dark', name: 'Classic Black', desc: 'Traditional black surfaces and white text', swatches: ['#050505','#171717','#F5F5F5'] },
 ];
 function ThemePalettePicker() {
-  const [theme, setTheme] = useState(() => { try { return localStorage.getItem(THEME_KEY) || 'aurora'; } catch { return 'aurora'; } });
+  const [theme, setTheme] = useState(() => { try { return localStorage.getItem(THEME_KEY) || 'obsidian'; } catch { return 'obsidian'; } });
   useEffect(() => { document.documentElement.dataset.smcTheme = theme; try { localStorage.setItem(THEME_KEY, theme); } catch {} }, [theme]);
   return <section className="theme-picker rounded-2xl border p-4 sm:p-5 space-y-3">
     <div><h3 className="font-bold text-[15px]">Workspace appearance</h3><p className="text-[12px] opacity-70 mt-1">Choose a palette. Your selection is saved on this device.</p></div>
