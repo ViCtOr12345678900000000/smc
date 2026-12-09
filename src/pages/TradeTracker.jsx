@@ -118,7 +118,7 @@ export default function TradeTracker({ onAskAI }) {
       const res = await fetch(`${API}/api/history/${encodeURIComponent(selected.id)}/be`, { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ trade:selected }) });
       const data = await res.json().catch(()=>({}));
       if (!res.ok || data?.error) throw new Error(data.error || 'Could not update tracker stop.');
-      const updated = { ...selected, ...data, sl: Number(data.sl ?? selected.entry), stopMovedToBEAt: data.stopMovedToBEAt || new Date().toISOString() };
+      const updated = { ...selected, ...data, sl: Number(data.sl ?? selected.entry), beAt: data.beAt || data.stopMovedToBEAt || new Date().toISOString(), stopMovedToBEAt: data.stopMovedToBEAt || data.beAt || new Date().toISOString(), beStatus: 'BE_ACTIVE', status: 'BE_ACTIVE', result: 'OPEN' };
       setSelected(updated);
       // Keep the local cache aligned so a stale pre-BE copy cannot reappear.
       try { const cached = JSON.parse(localStorage.getItem(LS_KEY) || '[]'); localStorage.setItem(LS_KEY, JSON.stringify(cached.map(t => String(t.id) === String(updated.id) ? updated : t))); } catch {}

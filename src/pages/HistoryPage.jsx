@@ -57,7 +57,16 @@ export default function HistoryPage(){
     catch(e){ setError(e.message); }
     setBusyId(null);
   };
-  const beTrade=async(id)=>{ setBusyId(id); try { await beHistoryTrade(id); await load(); } catch(e){ setError(e.message); } setBusyId(null); };
+  const beTrade=async(trade)=>{
+    setError(''); setBusyId(trade.id);
+    try {
+      const updated = await beHistoryTrade(trade.id, trade);
+      // Update immediately; the subsequent fetch confirms the persisted server copy.
+      setData(prev => ({ ...prev, trades: (prev.trades || []).map(t => String(t.id) === String(trade.id) ? { ...t, ...updated } : t) }));
+      await load();
+    } catch(e){ setError(`Could not set ${trade.symbol} to BE: ${e.message}`); }
+    finally { setBusyId(null); }
+  };
   const cancelTrade=async(id)=>{
     if(!confirm('Cancel this trade? It will not count as Win/Loss.')) return;
     setBusyId(id);
@@ -181,7 +190,7 @@ export default function HistoryPage(){
               {t.isPending && <span className="block text-[10px] text-[#8A6D1B] mt-1 leading-tight">Wick touched SL/TP,<br />waiting for 1H close</span>}
             </td>
             <td className="px-5 py-3.5 whitespace-nowrap"><span className={`px-2.5 py-1 rounded-full text-[11px] font-bold ${t.resultLabel === 'WIN' ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : t.resultLabel === 'LOSS' ? 'bg-rose-50 text-rose-700 border border-rose-200' : 'bg-sky-50 text-sky-700 border border-sky-200'}`}>{t.resultLabel}</span></td>
-            <td className="px-5 py-3.5 flex gap-1.5 flex-wrap">{t.isOpen && <>{t.isBEActive && <button disabled={busyId===t.id} onClick={()=>closeTrade(t,'BE')} className="px-3.5 py-1.5 bg-sky-600 text-white rounded-full text-[11px] font-bold disabled:opacity-50">Close at BE</button>}<button disabled={busyId===t.id} onClick={()=>closeTrade(t,'WIN')} className="px-3.5 py-1.5 bg-emerald-600 text-white rounded-full text-[11px] font-bold disabled:opacity-50 hover:bg-emerald-700 transition">Win</button><button disabled={busyId===t.id} onClick={()=>closeTrade(t,'LOSS')} className="px-3.5 py-1.5 bg-white text-rose-700 border border-rose-200 rounded-full text-[11px] font-bold disabled:opacity-50">Loss</button>{!t.isBEActive && <button disabled={busyId===t.id} onClick={()=>beTrade(t.id)} className="px-3.5 py-1.5 bg-sky-500 text-white rounded-full text-[11px] font-bold disabled:opacity-50">BE</button>}<button disabled={busyId===t.id} onClick={()=>cancelTrade(t.id)} className="px-3.5 py-1.5 bg-[#FBF9F6] text-zinc-500 border border-[#EDE6D6] rounded-full text-[11px] font-bold disabled:opacity-50">Cancel</button></>}<button disabled={busyId===t.id} onClick={()=>deleteOne(t.id)} className="px-2 py-1 text-zinc-400 text-[11px] font-bold disabled:opacity-50 hover:text-rose-600">🗑️</button></td>
+            <td className="px-5 py-3.5 flex gap-1.5 flex-wrap">{t.isOpen && <>{t.isBEActive && <button disabled={busyId===t.id} onClick={()=>closeTrade(t,'BE')} className="px-3.5 py-1.5 bg-sky-600 text-white rounded-full text-[11px] font-bold disabled:opacity-50">Close at BE</button>}<button disabled={busyId===t.id} onClick={()=>closeTrade(t,'WIN')} className="px-3.5 py-1.5 bg-emerald-600 text-white rounded-full text-[11px] font-bold disabled:opacity-50 hover:bg-emerald-700 transition">Win</button><button disabled={busyId===t.id} onClick={()=>closeTrade(t,'LOSS')} className="px-3.5 py-1.5 bg-white text-rose-700 border border-rose-200 rounded-full text-[11px] font-bold disabled:opacity-50">Loss</button>{!t.isBEActive && <button disabled={busyId===t.id} onClick={()=>beTrade(t)} className="px-3.5 py-1.5 bg-sky-500 text-white rounded-full text-[11px] font-bold disabled:opacity-50">BE</button>}<button disabled={busyId===t.id} onClick={()=>cancelTrade(t.id)} className="px-3.5 py-1.5 bg-[#FBF9F6] text-zinc-500 border border-[#EDE6D6] rounded-full text-[11px] font-bold disabled:opacity-50">Cancel</button></>}<button disabled={busyId===t.id} onClick={()=>deleteOne(t.id)} className="px-2 py-1 text-zinc-400 text-[11px] font-bold disabled:opacity-50 hover:text-rose-600">🗑️</button></td>
           </tr>
         ))}{!loading && filtered.length===0 && <tr><td colSpan={9} className="px-5 py-10 text-center text-zinc-500">{filter === 'PENDING' ? 'No PENDING trades — no wick is touching SL/TP right now.' : filter === 'All' ? 'No trades yet. Wait for a confirmed signal — it will auto-save here.' : `No ${filter} trades.`}</td></tr>}{loading && <tr><td colSpan={9} className="px-5 py-10 text-center text-zinc-500">Loading history…</td></tr>}</tbody></table>
         </div>
