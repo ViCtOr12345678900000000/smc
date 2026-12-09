@@ -219,3 +219,16 @@ export async function fetchDailyNews(force = false) {
   if (!r.ok) { const body = await r.json().catch(() => ({})); throw new Error(body.error || `News ${r.status}`); }
   return r.json();
 }
+
+
+// Dedicated conversational assistant endpoint. This is separate from the trading-analysis Gemini pipeline.
+export async function sendAssistantMessage(payload) {
+  const r = await fetchWithTimeout(`${BASE}/chat/message`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload || {}),
+  }, 90000);
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.error || `AI chat ${r.status}`);
+  return data;
+}
