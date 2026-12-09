@@ -52,6 +52,7 @@ export default function SettingsPage() {
   const [error, setError] = useState('');
   const [testing, setTesting] = useState(false);
   const [sendingSample, setSendingSample] = useState(false);
+  const [resettingAnalytics, setResettingAnalytics] = useState(false);
   useEffect(() => {
     let active = true;
     fetchSettings().then(data => {
@@ -145,6 +146,23 @@ export default function SettingsPage() {
     } catch (e) { setError(e.message || 'Sample Telegram send failed.'); }
     finally { setSendingSample(false); }
   };
+  const resetAnalytics = async () => {
+    const confirmed = window.confirm('Reset analytics and testing data? This clears alert history, Engine/Gemini evaluation records and cached scanner results. Your trade journal, settings, API keys, risk rules and S/R/zone data will be preserved.');
+    if (!confirmed) return;
+    setResettingAnalytics(true);
+    setError('');
+    try {
+      const response = await fetch(`${API}/api/settings/reset-analytics`, { method: 'POST' });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok || result.error) throw new Error(result.error || `Reset failed (${response.status})`);
+      // Clear browser-side analytics/backtest caches only; do not touch settings or trade cache.
+      for (const key of ['backtestHistory', 'lastBacktest']) { try { localStorage.removeItem(key); } catch {} }
+      window.dispatchEvent(new CustomEvent('smc:analytics-reset', { detail: result.cleared || {} }));
+      alert(`Analytics reset complete. Cleared: ${result.cleared?.alerts || 0} alerts, ${result.cleared?.evaluations || 0} Engine/Gemini evaluations. Trade journal and settings were preserved.`);
+    } catch (e) { setError(e.message || 'Analytics reset failed.'); }
+    finally { setResettingAnalytics(false); }
+  };
+
   const Field = ({ label, children, help, accent }) => (
     <div className="bg-white border border-[#EDE6D6] rounded-[22px] p-5 shadow-[0_2px_16px_rgba(201,162,39,0.05)] overflow-hidden relative">
       <div className={`absolute top-0 left-0 right-0 h-[3px] ${accent || 'bg-gradient-to-r from-[#C9A227] to-[#E7C95C]'}`} />
@@ -228,6 +246,12 @@ export default function SettingsPage() {
             <button onClick={testTelegram} disabled={testing || sendingSample} className="bg-white border border-[#1A1815] px-5 py-2.5 rounded-full text-[12px] font-bold hover:bg-[#FBF9F6] transition">{testing ? 'Sending...' : 'Send Test Telegram'}</button>
             <button onClick={sendSampleSetup} disabled={testing || sendingSample} className="bg-gradient-to-r from-[#C9A227] to-[#E7C95C] text-white px-5 py-2.5 rounded-full text-[12px] font-bold shadow-[0_4px_16px_rgba(201,162,39,0.35)] hover:brightness-[1.03] transition">{sendingSample ? 'Sending...' : '✨ Send Sample Setup'}</button>
           </div>
+        </div>
+      </Field>
+      <Field label="Testing Data" help="Start a fresh analytics run without deleting your trade journal or changing your strategy configuration." accent="bg-gradient-to-r from-rose-400 to-[#C9A227]">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+          <div className="min-w-0"><p className="text-[13px] font-semibold text-[#1A1815]">Reset Analytics</p><p className="text-[11.5px] text-zinc-500 mt-1">Clears alert history, Engine/Gemini evaluation records, scanner cache and local backtest summaries. Preserves trade journal, API keys, settings, risk rules and S/R/zone data.</p></div>
+          <button type="button" onClick={resetAnalytics} disabled={resettingAnalytics} className="shrink-0 px-5 py-2.5 rounded-full border border-rose-300 bg-rose-50 text-rose-700 text-[12px] font-bold hover:bg-rose-100 disabled:opacity-50">{resettingAnalytics ? 'Resetting…' : 'Reset Analytics'}</button>
         </div>
       </Field>
       <button onClick={save} disabled={testing || sendingSample} className="bg-[#1A1815] hover:bg-black text-white px-7 py-3 rounded-full text-[13px] font-bold shadow-lg transition">{saved ? '✓ Saved!' : 'Save Settings'}</button>
