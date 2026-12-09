@@ -4,7 +4,7 @@ const router = express.Router();
 
 // ✅ INTEGRATED: Was hardcoded to dead single GEMINI_API_KEY + thinkingConfig MINIMAL (400 on 3.5/3.6).
 // Now uses SIGNALS key via shared keyFor + NO thinkingConfig for ANY model.
-const TRADE_REVIEW_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.6-flash', 'gemini-3.8-flash'];
+const TRADE_REVIEW_MODELS = ['gemini-3.5-flash', 'gemini-3.5-flash-lite'];
 
 async function callTradeReviewGemini(systemPrompt, userPrompt, imageBase64) {
   const key = keyFor('signals');
