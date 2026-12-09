@@ -24,19 +24,20 @@ const DEFAULTS = {
 
 const THEME_KEY = 'smc-v7-theme';
 const THEMES = [
-  { id: 'obsidian', name: 'Obsidian Gold', desc: 'Charcoal, champagne gold and jade', swatches: ['#0B0E13','#D6AD62','#31C48D'] },
-  { id: 'aurora', name: 'Cyber Aurora', desc: 'Midnight, electric cyan and violet', swatches: ['#090D19','#54D9F5','#9B79FF'] },
-  { id: 'emerald', name: 'Midnight Emerald', desc: 'Deep forest, emerald and muted gold', swatches: ['#0B1210','#55C99A','#C5A66B'] },
-  { id: 'titanium', name: 'Arctic Titanium', desc: 'Graphite, ice blue and lavender', swatches: ['#10141B','#A7C8E8','#B8A6FF'] },
-  { id: 'classic-light', name: 'Classic White', desc: 'Traditional white surfaces and black text', swatches: ['#FFFFFF','#F1F3F5','#17191D'] },
-  { id: 'classic-dark', name: 'Classic Black', desc: 'Traditional black surfaces and white text', swatches: ['#050505','#171717','#F5F5F5'] },
+  { id: 'aurora', name: 'Aurora Gradient', desc: 'Original sapphire, cyan, jade and violet gradients', swatches: ['#EAF4FF','#2F6BFF','#16B8A6','#8067F2'] },
+  { id: 'ivory', name: 'Obsidian Gold', desc: 'Warm ivory, champagne and deep teal', swatches: ['#FBF7EF','#B8872E','#D95F45'] },
+  { id: 'arctic', name: 'Arctic Blue', desc: 'Sapphire, cyan and amber accents', swatches: ['#EFF6FF','#2457E6','#00A6C8','#F59E0B'] },
+  { id: 'sage', name: 'Midnight Emerald', desc: 'Emerald, mint and bronze accents', swatches: ['#0D1916','#187A61','#91A83B','#D58B36'] },
+  { id: 'rose', name: 'Rose Quartz', desc: 'Plum, violet and warm copper accents', swatches: ['#FFF3F5','#7356C8','#D88A45'] },
+  { id: 'classic-white', name: 'Classic White', desc: 'Traditional white canvas and black typography', swatches: ['#FFFFFF','#F3F4F6','#111827'] },
+  { id: 'classic-black', name: 'Classic Black', desc: 'Traditional black canvas and white typography', swatches: ['#050505','#171717','#FFFFFF'] },
 ];
 function ThemePalettePicker() {
-  const [theme, setTheme] = useState(() => { try { return localStorage.getItem(THEME_KEY) || 'obsidian'; } catch { return 'obsidian'; } });
+  const [theme, setTheme] = useState(() => { try { return localStorage.getItem(THEME_KEY) || 'aurora'; } catch { return 'aurora'; } });
   useEffect(() => { document.documentElement.dataset.smcTheme = theme; try { localStorage.setItem(THEME_KEY, theme); } catch {} }, [theme]);
   return <section className="theme-picker rounded-2xl border p-4 sm:p-5 space-y-3">
     <div><h3 className="font-bold text-[15px]">Workspace appearance</h3><p className="text-[12px] opacity-70 mt-1">Choose a palette. Your selection is saved on this device.</p></div>
-    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">{THEMES.map(t => <button key={t.id} type="button" aria-pressed={theme===t.id} onClick={() => setTheme(t.id)} className={`theme-option flex items-center gap-3 text-left rounded-xl border p-3 transition ${theme===t.id?'is-selected':''}`}>
+    <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3">{THEMES.map(t => <button key={t.id} type="button" aria-pressed={theme===t.id} onClick={() => setTheme(t.id)} className={`theme-option flex items-center gap-3 text-left rounded-xl border p-3 transition ${theme===t.id?'is-selected':''}`}>
       <span className="flex shrink-0 overflow-hidden rounded-lg border w-14 h-10">{t.swatches.map(c=><i key={c} className="flex-1" style={{background:c}} />)}</span>
       <span className="min-w-0 flex-1"><b className="block text-[12px]">{t.name}</b><small className="block text-[10px] opacity-65 mt-0.5">{t.desc}</small></span><span className="text-xs font-bold">{theme===t.id?'✓':''}</span>
     </button>)}</div>
