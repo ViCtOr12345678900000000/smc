@@ -32,7 +32,9 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis, on
   const [keptCandles, setKeptCandles] = useState([]); const [polledCandles, setPolledCandles] = useState([]); const [liveTick, setLiveTick] = useState(null);
   const [showGeminiZones, setShowGeminiZones] = useState(true); const [showGeminiSR, setShowGeminiSR] = useState(true); const [showEngineSR, setShowEngineSR] = useState(true); const [systemOverlayMode, setSystemOverlayMode] = useState(false);
   const [showOverlayControls, setShowOverlayControls] = useState(false);
-  const [overlayVisibility, setOverlayVisibility] = useState({ SUPPORT_RESISTANCE: true, REACTION: true, ORDER_BLOCK: true, FVG: true, GEMINI_ZONES: true, GEMINI_SR: true, ENGINE_SR: true, ENGINE_REACTION: true, ENGINE_OB: true, ENGINE_FVG: true, ENTRY: true, STOP: true, TARGETS: true });
+  // One chart source at a time: Gemini is the default; Engine is the deliberate fallback.
+  const [chartSource, setChartSource] = useState('GEMINI');
+  const [overlayVisibility, setOverlayVisibility] = useState({ SUPPORT_RESISTANCE: true, REACTION: true, ORDER_BLOCK: true, FVG: true, ENTRY: true, STOP: true, TARGETS: true });
   const setOverlay = (key, value) => setOverlayVisibility(prev => ({ ...prev, [key]: value }));
   const [localTf, setLocalTf] = useState(null);
   // Controlled by App when onTfChange is supplied; local fallback keeps standalone use working.
@@ -122,111 +124,83 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis, on
   }, [formatted, symbolTfKey]);
   useEffect(() => {
     if (!seriesRef.current) return;
-    // INTEGRATED: legit = CONFIRMED only, from validatedStatus. Zones below still draw on TESTING.
-    const eng = analysis?.systems?.engine || analysis?.engineSignal || null; const gem = analysis?.systems?.gemini || (analysis?.signalOrigin === 'GEMINI' ? analysis : null); const engOk = String(eng?.validatedStatus || eng?.status || '').toUpperCase() === 'CONFIRMED'; const gemOk = String(gem?.validatedStatus || gem?.status || '').toUpperCase() === 'CONFIRMED'; const legit = engOk || gemOk || String(analysis?.validatedStatus || analysis?.status || '').toUpperCase() === 'CONFIRMED';
-    const geminiZones = analysis?.reactionZones || []; const geminiSR = analysis?.geminiSR || [];
-    const engineStaticSR = eng?.staticSR || analysis?.systems?.engine?.staticSR || analysis?.staticSR || analysis?.analysis?.staticSR || {};
+    const eng = analysis?.systems?.engine || analysis?.engineSignal || null;
+    const gem = analysis?.systems?.gemini || (analysis?.signalOrigin === 'GEMINI' ? analysis : null);
+    const source = chartSource === 'GEMINI' ? gem : eng;
+    const sourceAvailable = !!source;
+    const status = String(source?.validatedStatus || source?.status || '').toUpperCase();
+    const signal = sourceAvailable ? source : analysis;
+    const price = Number(displayPrice || analysis?.price || 0);
+    const geminiZones = Array.isArray(gem?.reactionZones) ? gem.reactionZones : (Array.isArray(analysis?.reactionZones) ? analysis.reactionZones : []);
+    const geminiSRRaw = gem?.geminiSR ?? analysis?.geminiSR ?? [];
     const asLevels = (value) => Array.isArray(value) ? value : Array.isArray(value?.levels) ? value.levels : Array.isArray(value?.zones) ? value.zones : [];
-    const engineSR = [...asLevels(engineStaticSR.weekly || analysis?.srWeekly), ...asLevels(engineStaticSR.daily || analysis?.srDaily), ...asLevels(engineStaticSR.h1 || analysis?.srZones)].filter(z => z && Number.isFinite(Number(z.price)));
-    const uniqueEngineSR = [...new Map(engineSR.map(z => [`${z.tf||''}:${z.type||''}:${Number(z.price).toFixed(8)}`, z])).values()];
-    const srKey = geminiZones.map(z => `${z.id}-${z.low}-${z.high}-${z.status}-${z.touches}-${z.strength}`).join('|');
-    const gemSRKey = geminiSR.map(z => `${z.price}-${z.type}-${z.touches}-${z.strength}`).join('|');
-    const engineFallbackKey = uniqueEngineSR.map(z=>`${z.tf}-${z.price}-${z.touches}-${z.type}-${z.status}`).join('|') + `-${eng?.entry}-${eng?.sl}-${eng?.tp1}-${eng?.activeZone?.id||''}`;
-    const levelsKey = [labelTF,engOk?eng?.entry:null,engOk?eng?.sl:null,engOk?eng?.tp1:null,gemOk?gem?.entry:null,gemOk?gem?.sl:null,gemOk?gem?.tp1:null,legit?analysis?.entry:null,srKey,gemSRKey,engineFallbackKey,effectiveStatus,analysis?.activeZone?.id,showGeminiZones,showGeminiSR,showEngineSR,JSON.stringify(overlayVisibility)].join('|');
-    if (levelsKey === lastLevelsKey.current) return; lastLevelsKey.current = levelsKey;
-    priceLinesRef.current.forEach(l => { try { seriesRef.current.removePriceLine(l); } catch {} }); priceLinesRef.current = [];
-    const add = (price, title, color, lineStyle = 2, lineWidth = 1) => { if (!price) return; const line = seriesRef.current.createPriceLine({ price, color, lineWidth, lineStyle, axisLabelVisible: true, title }); priceLinesRef.current.push(line); };
-    // Every chart layer is governed by the same control state. Legacy Gemini/Engine
-    // overlays below are also gated, so hiding a category really removes every
-    // drawing belonging to it (not just the newer registry representation).
-    // Persisted category overlays stay independent: S/R, reaction, OB and FVG
-    // each retain their own label and colour family. Price lines are used here
-    // as the supported v4 Lightweight Charts fallback (not misrepresented as boxes).
-    const registry = analysis?.zoneRegistry || {};
-    const overlaySpecs = [
-      ['SUPPORT_RESISTANCE', '#D97706', 'S/R'],
-      ['REACTION', '#0F9D8A', 'REACTION'],
-      ['ORDER_BLOCK', '#8B5CF6', 'OB'],
-      ['FVG', '#64748B', 'FVG'],
-    ];
-    overlaySpecs.forEach(([category, color, label]) => {
-      if (!overlayVisibility[category]) return;
-      (registry[category] || []).filter(z => !['BROKEN','INVALIDATED'].includes(String(z.lifecycle||z.status||'').toUpperCase()))
-        .slice(0, 12).forEach(z => {
-          const low = Number(z.low ?? z.price), high = Number(z.high ?? z.price);
-          if (!Number.isFinite(low) || !Number.isFinite(high)) return;
-          const state = String(z.lifecycle || z.status || 'ACTIVE').toUpperCase();
-          const title = `${label} ${z.currentType || z.type || ''} ${state}`.trim().slice(0, 36);
-          add(high, `${title} HIGH`, color, 2, 1);
-          if (high !== low) add((high + low) / 2, `${title} · ${z.id || ''}`.slice(0, 40), color, 0, 2);
-          if (high !== low) add(low, `${title} LOW`, color, 2, 1);
-        });
-    });
-    if (engOk && overlayVisibility.ENTRY) {
-      add(eng.entry, `SMC ENGINE ENTRY ${eng.side||eng.direction||''} @ ${fmt(symbol,eng.entry)}`, '#A78BFA', 0, 2);
-      if (overlayVisibility.STOP) add(eng.sl, `ENGINE SL @ ${fmt(symbol,eng.sl)}`, '#F43F5E', 2, 1);
-      if (overlayVisibility.TARGETS) add(eng.tp1, `ENGINE TP1 @ ${fmt(symbol,eng.tp1)}`, '#8B5CF6', 2, 1);
-      if(overlayVisibility.TARGETS && eng.tp2) add(eng.tp2, `ENGINE TP2 @ ${fmt(symbol,eng.tp2)}`, '#8B5CF6', 2, 1);
-    }
-    if (gemOk && overlayVisibility.ENTRY) {
-      add(gem.entry, `GEMINI ENTRY ${gem.side||gem.direction||''} @ ${fmt(symbol,gem.entry)}`, '#C9A227', 0, 2);
-      if (overlayVisibility.STOP) add(gem.sl, `GEMINI SL @ ${fmt(symbol,gem.sl)}`, '#F43F5E', 2, 1);
-      if (overlayVisibility.TARGETS) add(gem.tp1, `GEMINI TP1 @ ${fmt(symbol,gem.tp1)}`, '#10B981', 2, 1);
-      if(overlayVisibility.TARGETS && gem.tp2) add(gem.tp2, `GEMINI TP2 @ ${fmt(symbol,gem.tp2)}`, '#10B981', 2, 1);
-    }
-    if (!engOk && !gemOk && legit) {
-      if (overlayVisibility.ENTRY && analysis?.entryZone?.low != null && analysis?.entryZone?.high != null) { add(Number(analysis.entryZone.high), 'ENTRY ZONE HIGH', '#C9A227', 2, 2); add(Number(analysis.entryZone.low), 'ENTRY ZONE LOW', '#C9A227', 2, 2); }
-      if (overlayVisibility.ENTRY && analysis?.entry) add(analysis.entry, `★ ENTRY ${direction || ''} @ ${fmt(symbol, analysis.entry)}`, '#C9A227', 0, 2);
-      if (overlayVisibility.STOP && analysis?.sl) add(analysis.sl, `SL @ ${fmt(symbol, analysis.sl)}`, '#F43F5E', 2, 1);
-      if (overlayVisibility.TARGETS && analysis?.tp1) add(analysis.tp1, `TP1 @ ${fmt(symbol, analysis.tp1)}`, '#10B981', 2, 1);
-      if (overlayVisibility.TARGETS && analysis?.tp2) add(analysis.tp2, `TP2 @ ${fmt(symbol, analysis.tp2)}`, '#10B981', 2, 1);
-    }
-    // v4.7 INTEGRATED — ZONE MERGE: was slice(0,8) x 2 lines = up to 16 lines, all stacking at 1.30.
-    // Now: max 4 zones total, 1 line per zone (midpoint), merged if within 0.15% (~15 pips GBPUSD).
-    // 1 SUPPLY above + 1 DEMAND below + active zone + next strongest = clean chart, no stacking.
-    const dedupeTol = Math.max((Number(analysis?.atr) || 0) * 0.5, Math.abs(displayPrice || 0) * 0.0015);
-    if (overlayVisibility.GEMINI_ZONES && overlayVisibility.REACTION) {
-      const seenZone = []; const isZoneDupe = (price) => { if (seenZone.some(p => Math.abs(p - price) <= dedupeTol)) return true; seenZone.push(price); return false; };
-      const sortedZones = [...geminiZones].sort((a, b) => (Number(b.touches || 1) - Number(a.touches || 1)));
-      sortedZones.slice(0, 4).forEach(z => {
-        const isActive = z.id === analysis?.activeZone?.id;
-        const isBullish = z.direction === 'Bullish' || String(z.type || '').includes('DEMAND') || String(z.type || '').includes('BULLISH');
-        const touches = Number(z.touches ?? z.reactions ?? 1); const strength = (String(z.strength || '').toUpperCase() || strengthFromTouches(touches));
-        const color = zoneColor(isBullish, strength, isActive); const lineWidth = zoneWidth(strength, isActive);
-        const shortType = String(z.type || 'ZONE').replace('BULLISH ', '').replace('BEARISH ', '').replace('MAJOR ', '');
-        const star = strength === 'VERY STRONG' ? ' ⭐' : ''; const label = `${shortType} ${touches}x ${strength}${star}`.slice(0, 30);
-        const low = Number(z.low), high = Number(z.high);
-        const mid = Number.isFinite(low) && Number.isFinite(high) ? (low + high) / 2 : (Number(z.low || z.high));
-        if (Number.isFinite(low) && Number.isFinite(high) && high > low) {
-          // Three labelled boundaries make the full reaction band visible even
-          // on lightweight-charts versions without a native rectangle primitive.
-          if (!isZoneDupe(mid)) {
-            add(high, `${shortType} HIGH`, color, 2, isActive ? 2 : 1);
-            add(mid, `▭ ${label}`, color, 0, lineWidth);
-            add(low, `${shortType} LOW`, color, 2, isActive ? 2 : 1);
-          }
-        } else if (mid && !isZoneDupe(mid)) add(mid, `▭ ${label}`, color, 0, lineWidth);
+    const geminiSR = asLevels(geminiSRRaw);
+    const engineStaticSR = eng?.staticSR || analysis?.staticSR || analysis?.analysis?.staticSR || {};
+    const engineSR = [...asLevels(engineStaticSR.weekly), ...asLevels(engineStaticSR.daily), ...asLevels(engineStaticSR.h1), ...asLevels(eng?.srZones)].filter(z => Number.isFinite(Number(z?.price)));
+    const engineReaction = eng?.marketLocations?.reactionZones || eng?.reactionZones || [];
+    const engineOBs = asLevels(eng?.orderBlocks || eng?.smc?.orderBlocks || analysis?.orderBlocks);
+    const engineFVGs = asLevels(eng?.fvgs || eng?.smc?.fvgs || analysis?.fvgs);
+    const gemSMC = gem?.smc || gem?.geminiSMC || {};
+    const gemOBs = asLevels(gem?.orderBlocks || gemSMC?.orderBlocks || gem?.obZones || analysis?.orderBlocks);
+    const gemFVGs = asLevels(gem?.fvgs || gemSMC?.fvgs || gem?.fvgZones || analysis?.fvgs);
+    const entryValue = Number(signal?.entry ?? analysis?.entry);
+    const slValue = Number(signal?.sl ?? analysis?.sl ?? analysis?.invalidation);
+    const tp1Value = Number(signal?.tp1 ?? analysis?.tp1);
+    const tp2Value = Number(signal?.tp2 ?? analysis?.tp2);
+    const levelsKey = [chartSource, JSON.stringify(overlayVisibility), status, entryValue, slValue, tp1Value, tp2Value,
+      geminiZones.length, geminiSR.length, engineSR.length, engineReaction.length, gemOBs.length, gemFVGs.length,
+      analysis?.zoneRegistry?.updatedAt || ''].join('|');
+    if (levelsKey === lastLevelsKey.current) return;
+    lastLevelsKey.current = levelsKey;
+    priceLinesRef.current.forEach(line => { try { seriesRef.current.removePriceLine(line); } catch {} });
+    priceLinesRef.current = [];
+    const add = (rawPrice, title, color, lineStyle = 2, lineWidth = 1) => {
+      const value = Number(rawPrice);
+      if (!Number.isFinite(value) || value <= 0) return;
+      const line = seriesRef.current.createPriceLine({ price: value, color, lineWidth, lineStyle, axisLabelVisible: true, title });
+      priceLinesRef.current.push(line);
+    };
+    const drawZones = (zones, label, color, max = 5) => {
+      const seen = new Set();
+      zones.slice(0, max).forEach(z => {
+        const low = Number(z?.low ?? z?.bottom ?? z?.price);
+        const high = Number(z?.high ?? z?.top ?? z?.price);
+        if (!Number.isFinite(low) || !Number.isFinite(high)) return;
+        const key = `${Math.min(low, high).toFixed(6)}:${Math.max(low, high).toFixed(6)}`;
+        if (seen.has(key)) return; seen.add(key);
+        const lo = Math.min(low, high), hi = Math.max(low, high);
+        const state = String(z?.lifecycle || z?.status || 'ACTIVE').toUpperCase();
+        if (['BROKEN','INVALIDATED','EXPIRED'].includes(state)) return;
+        const title = `${label} ${z?.currentType || z?.type || z?.direction || ''} ${state}`.trim().slice(0, 34);
+        add(hi, `${title} HIGH`, color, 2, 1);
+        if (hi !== lo) add((hi + lo) / 2, title, color, 0, 2);
+        if (hi !== lo) add(lo, `${title} LOW`, color, 2, 1);
       });
+    };
+    // Strict source isolation: only the selected provider is drawn. No mixed Gemini+Engine stack.
+    if (chartSource === 'GEMINI') {
+      if (overlayVisibility.REACTION) drawZones(geminiZones, 'GEMINI REACTION', '#0F9D8A', 5);
+      if (overlayVisibility.SUPPORT_RESISTANCE) geminiSR.slice(0, 6).forEach(z => add(z.price, `GEMINI ${z.tf || ''} ${String(z.type || '').toUpperCase()}`, z.type === 'SUPPORT' ? '#38BDF8' : '#A78BFA', 2, 1));
+      if (overlayVisibility.ORDER_BLOCK) drawZones(gemOBs, 'GEMINI OB', '#A78BFA', 4);
+      if (overlayVisibility.FVG) drawZones(gemFVGs, 'GEMINI FVG', '#94A3B8', 4);
+    } else {
+      if (overlayVisibility.SUPPORT_RESISTANCE) engineSR.slice(0, 8).forEach(z => add(z.price, `ENGINE ${z.tf || ''} ${z.type || 'S/R'}`, '#F59E0B', 2, 1));
+      if (overlayVisibility.REACTION) drawZones(engineReaction, 'ENGINE REACTION', '#0D9488', 5);
+      if (overlayVisibility.ORDER_BLOCK) drawZones(engineOBs, 'ENGINE OB', '#8B5CF6', 4);
+      if (overlayVisibility.FVG) drawZones(engineFVGs, 'ENGINE FVG', '#64748B', 4);
     }
-    if (overlayVisibility.GEMINI_SR && overlayVisibility.SUPPORT_RESISTANCE) {
-      const seenSR = []; const isSRDupe = (price) => { if (seenSR.some(p => Math.abs(p - price) <= dedupeTol)) return true; seenSR.push(price); return false; };
-      // v4.7: SR also capped — was unlimited, now max 4 strongest, so SR doesn't stack on zones.
-      [...geminiSR].sort((a, b) => (Number(b.touches || 1) - Number(a.touches || 1))).slice(0, 4).forEach(z => {
-        if (isSRDupe(z.price)) return; const t = Number(z.touches || 1); const s = (String(z.strength || '').toUpperCase() || strengthFromTouches(t));
-        const short = s === 'VERY STRONG' ? 'V.STRONG ⭐' : s === 'STRONG' ? 'STRONG' : s === 'MEDIUM' ? 'MED' : 'WEAK';
-        add(z.price, `Gemini ${z.tf || ''} ${z.type === 'SUPPORT' ? 'SUP' : 'RES'} ${t}x ${short}`, z.type === 'SUPPORT' ? '#38BDF8' : '#A78BFA', 2, 1);
-      });
+    // Draw trade levels from the selected source when prices exist, including TESTING ideas.
+    // TESTING labels remain explicitly provisional; they are not an execution signal.
+    const hasSetupLevels = [entryValue, slValue, tp1Value, tp2Value].some(v => Number.isFinite(v) && v > 0);
+    if (hasSetupLevels && overlayVisibility.ENTRY && Number.isFinite(entryValue) && entryValue > 0) {
+      const provisional = status !== 'CONFIRMED';
+      const prefix = chartSource === 'GEMINI' ? 'GEMINI' : 'ENGINE';
+      add(entryValue, `${prefix} ${provisional ? 'IDEA' : 'ENTRY'} @ ${fmt(symbol, entryValue)}`, '#C9A227', 0, 2);
+      if (overlayVisibility.STOP && Number.isFinite(slValue) && slValue > 0) add(slValue, `${prefix} ${provisional ? 'IDEA ' : ''}SL @ ${fmt(symbol, slValue)}`, '#F43F5E', 2, 1);
+      if (overlayVisibility.TARGETS && Number.isFinite(tp1Value) && tp1Value > 0) add(tp1Value, `${prefix} TP1 @ ${fmt(symbol, tp1Value)}`, '#10B981', 2, 1);
+      if (overlayVisibility.TARGETS && Number.isFinite(tp2Value) && tp2Value > 0) add(tp2Value, `${prefix} TP2 @ ${fmt(symbol, tp2Value)}`, '#10B981', 2, 1);
     }
-    if (overlayVisibility.ENGINE_SR && overlayVisibility.SUPPORT_RESISTANCE) {
-      // Engine static S/R is rendered independently from Gemini S/R. Keep its own colour family and labels.
-      uniqueEngineSR.filter(z => Number.isFinite(Number(z.price)) && z.status !== 'INVALIDATED').slice(0,12).forEach(z=>add(Number(z.price),`ENGINE ${z.tf||''} ${z.type||'SR'} ${z.touches||1}x`,'#F59E0B',2,2));
-      const engineReactionZones=eng?.marketLocations?.reactionZones||eng?.reactionZones||[];
-      if (overlayVisibility.ENGINE_REACTION && overlayVisibility.REACTION) engineReactionZones.slice(0,3).forEach(z=>{add(z.high,`ENGINE ${z.direction||''} REACTION HIGH`,'#0D9488',2,1);add(z.low,`ENGINE ${z.direction||''} REACTION LOW`,'#0D9488',2,1);});
-      const ob=eng?.orderBlocks?.[0]||analysis?.orderBlocks?.[0];
-      if(overlayVisibility.ENGINE_OB && overlayVisibility.ORDER_BLOCK && ob){add(ob.high,'ENGINE OB CONFLUENCE HIGH','#A78BFA',2,1);add(ob.low,'ENGINE OB CONFLUENCE LOW','#A78BFA',2,1);}
-      const fvg=eng?.fvgs?.[0]||analysis?.fvgs?.[0]; if(overlayVisibility.ENGINE_FVG && overlayVisibility.FVG && fvg){add(fvg.high,'ENGINE FVG HIGH','#71717A',2,1);add(fvg.low,'ENGINE FVG LOW','#71717A',2,1);}
-    }
-  }, [analysis?.systems, analysis?.staticSR, analysis?.engineSignal, analysis?.srWeekly, analysis?.srDaily, analysis?.entry, analysis?.entryZone, analysis?.sl, analysis?.tp1, analysis?.tp2, analysis?.invalidation, analysis?.reactionZones, analysis?.zoneRegistry, analysis?.geminiSR, analysis?.activeZone, analysis?.srZones, analysis?.orderBlocks, analysis?.fvgs, analysis?.status, analysis?.validatedStatus, effectiveStatus, labelTF, showGeminiZones, showGeminiSR, showEngineSR, overlayVisibility]);
+  }, [analysis, chartSource, displayPrice, symbol, labelTF, overlayVisibility]);
   useEffect(() => {
     if (!seriesRef.current || !formatted.length) return;
     const last = formatted[formatted.length - 1];
@@ -266,14 +240,18 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis, on
       {showOverlayControls && (
         <div className="px-4 py-3 border-b border-violet-100 bg-gradient-to-r from-violet-50 via-white to-sky-50">
           <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-            <div><p className="text-[12px] font-extrabold text-zinc-800">Chart layer controls</p><p className="text-[10px] text-zinc-500">Hide or show each layer independently. These controls affect chart drawings only, not analysis.</p></div>
+            <div><p className="text-[12px] font-extrabold text-zinc-800">Chart layer controls</p><p className="text-[10px] text-zinc-500">Choose one source at a time, then control each chart category independently.</p></div>
             <div className="flex gap-1.5"><button type="button" onClick={() => setOverlayVisibility(Object.fromEntries(Object.keys(overlayVisibility).map(k => [k, true])))} className="px-2.5 py-1 rounded-lg border bg-white text-[10px] font-bold">Show all</button><button type="button" onClick={() => setOverlayVisibility(Object.fromEntries(Object.keys(overlayVisibility).map(k => [k, false])))} className="px-2.5 py-1 rounded-lg border bg-white text-[10px] font-bold">Hide all</button></div>
+          </div>
+          <div className="flex flex-wrap gap-2 mb-3">
+            <button type="button" onClick={() => setChartSource('GEMINI')} className={`px-3 py-2 rounded-lg border text-[11px] font-bold ${chartSource === 'GEMINI' ? 'bg-violet-600 text-white border-violet-600' : 'bg-white text-zinc-600 border-zinc-200'}`}>Gemini zones (default)</button>
+            <button type="button" onClick={() => setChartSource('ENGINE')} className={`px-3 py-2 rounded-lg border text-[11px] font-bold ${chartSource === 'ENGINE' ? 'bg-amber-500 text-white border-amber-500' : 'bg-white text-zinc-600 border-zinc-200'}`}>Engine fallback</button>
+            <span className="self-center text-[10px] text-zinc-500">Showing {chartSource === 'GEMINI' ? 'Gemini only' : 'Engine only'} — never both.</span>
           </div>
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2">
             {[
-              ['SUPPORT_RESISTANCE','S/R zones','amber'],['REACTION','Reaction zones','teal'],['ORDER_BLOCK','Order blocks','violet'],['FVG','Fair value gaps','slate'],
-              ['GEMINI_ZONES','Gemini reaction zones','teal'],['GEMINI_SR','Gemini S/R lines','sky'],['ENGINE_SR','Engine S/R lines','amber'],['ENGINE_REACTION','Engine reaction zones','teal'],
-              ['ENGINE_OB','Engine OB line markers','violet'],['ENGINE_FVG','Engine FVG line markers','slate'],['ENTRY','Entry levels','yellow'],['STOP','Stop-loss / invalidation','rose'],['TARGETS','Take-profit levels','emerald'],
+              ['SUPPORT_RESISTANCE','S/R lines'],['REACTION','Reaction zones'],['ORDER_BLOCK','Order blocks'],['FVG','Fair value gaps'],
+              ['ENTRY','Entry level'],['STOP','Stop-loss / invalidation'],['TARGETS','Take-profit levels'],
             ].map(([key,label]) => <label key={key} className="flex items-center gap-2 rounded-xl border border-white bg-white/90 px-3 py-2 text-[11px] font-semibold text-zinc-700 shadow-sm cursor-pointer"><input type="checkbox" checked={!!overlayVisibility[key]} onChange={e => setOverlay(key,e.target.checked)} className="accent-violet-600 h-4 w-4"/><span>{label}</span></label>)}
           </div>
         </div>
