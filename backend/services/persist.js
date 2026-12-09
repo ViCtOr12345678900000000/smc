@@ -255,4 +255,28 @@ export async function loadScanner() {
   return data;
 }
 
+
+// Clear only analytics/testing collections. Preserve trade journal, settings,
+// scanner configuration, market data, S/R and zone registries.
+export async function clearAnalyticsData() {
+  const [alerts, evaluations, alertState, scanner] = await Promise.all([
+    persistGet('smc:alerts'),
+    persistGet('smc:dual-system:evaluations:v1'),
+    persistGet('smc:server-alert-state:v1'),
+    persistGet('smc:scanner'),
+  ]);
+  await Promise.all([
+    persistDel('smc:alerts'),
+    persistDel('smc:dual-system:evaluations:v1'),
+    persistDel('smc:server-alert-state:v1'),
+    persistDel('smc:scanner'),
+  ]);
+  return {
+    alerts: Array.isArray(alerts) ? alerts.length : 0,
+    evaluations: Array.isArray(evaluations) ? evaluations.length : 0,
+    alertState: alertState ? 1 : 0,
+    scannerCache: scanner ? 1 : 0,
+  };
+}
+
 export default { persistGet, persistSet, persistDel, saveConfirmed, loadConfirmed, clearConfirmed, saveAlert, loadAlerts, clearAlerts, saveScanner, loadScanner, saveStaticSR, loadStaticSR, saveZoneSnapshot, loadZoneSnapshot, saveZoneRegistry, loadZoneRegistry, saveSignalSnapshot, loadSignalSnapshot, saveServerAlertState, loadServerAlertState };

@@ -38,3 +38,10 @@ export async function getSystemEvaluations({ limit = 500, system = 'ALL', symbol
   const s = String(system).toUpperCase(), m = String(symbol).toUpperCase();
   return rows.filter(x => (s === 'ALL' || x.system === s) && (m === 'ALL' || x.symbol === m)).slice(0, Math.min(2000, Math.max(1, Number(limit) || 500)));
 }
+
+export async function clearSystemEvaluations() {
+  const rows = await persistGet(KEY);
+  const count = Array.isArray(rows) ? rows.length : 0;
+  await persistSet(KEY, []);
+  return count;
+}
