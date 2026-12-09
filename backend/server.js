@@ -21,6 +21,7 @@ import { startPriceWS, onPriceTick, getPriceFeedHealth } from './services/priceW
 import { getSettings } from './services/settings.js';
 import { renderChartImage } from './services/chartImage.js';
 import { getSystemEvaluations } from './services/evaluations.js';
+import { getDailyNews, getNewsSnapshot } from './services/news.js';
 import { persistSet, loadServerAlertState, saveServerAlertState, isSupabaseConfigured } from './services/persist.js';
 
 const app = express();
@@ -291,6 +292,20 @@ app.use('/api/analysis', analysisRouter);
 app.use('/api/scanner', analysisRouter);
 app.use('/api/backtest', backtestRouter);
 app.use('/api/history', historyRouter);
+
+app.get('/api/news/today', async (req, res) => {
+  try {
+    const data = await getDailyNews({ force: String(req.query.refresh || '') === 'true' });
+    res.set('Cache-Control', 'no-store');
+    res.json(data);
+  } catch (error) {
+    console.error('[News] Daily briefing failed:', error.message);
+    const saved = await getNewsSnapshot().catch(() => null);
+    if (saved) return res.status(200).json({ ...saved, stale: true, refreshError: error.message });
+    res.status(502).json({ error: error.message || 'Daily news briefing unavailable' });
+  }
+});
+
 app.get('/api/dual-system/evaluations', async (req, res) => {
   try { const evaluations = await getSystemEvaluations({ limit: req.query.limit || 500, system: req.query.system || 'ALL', symbol: req.query.symbol || 'ALL' }); res.json({ evaluations }); }
   catch (error) { res.status(500).json({ error: error.message }); }
