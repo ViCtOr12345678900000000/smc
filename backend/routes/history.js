@@ -119,19 +119,34 @@ router.post('/:id/close', async (req, res) => {
 });
 router.post('/:id/be', async (req, res) => {
   try {
-    let updated = await moveTradeStopToBE(req.params.id);
-    // Local/manual trades may not have reached Supabase. Persist the supplied trade first,
-    // then apply the same tracker-only BE mutation. Never send a broker order.
+    const id = String(req.params.id);
+    let updated = await moveTradeStopToBE(id);
+
+    // A trade can be visible in the browser ledger before it has a matching Supabase row.
+    // In that case persist the exact selected trade under the same ID, then apply BE.
+    // Origin is metadata, not a reason to reject a valid tracker update.
     if (!updated && req.body?.trade?.symbol && req.body?.trade?.entry != null) {
       const t = req.body.trade;
-      const origin = originOf(t);
-      if (!['ENGINE','GEMINI'].includes(origin)) return res.status(400).json({ error: 'Trade origin is missing; cannot safely persist this trade.' });
-      await addTrade({ ...t, id: String(req.params.id), signalOrigin: origin, system: origin, status: t.status || 'CONFIRMED', validatedStatus: t.validatedStatus || 'CONFIRMED' }, { force: true });
-      updated = await moveTradeStopToBE(req.params.id);
+      const safeTrade = {
+        ...t,
+        id,
+        symbol: String(t.symbol).toUpperCase(),
+        signalOrigin: originOf(t),
+        status: t.status || t.validatedStatus || 'CONFIRMED',
+        validatedStatus: t.validatedStatus || t.status || 'CONFIRMED',
+        result: 'OPEN',
+        pnlR: null,
+        exitPrice: null,
+      };
+      await addTrade(safeTrade, { force: true });
+      updated = await moveTradeStopToBE(id);
     }
-    if (!updated) return res.status(404).json({ error: 'Trade was not found in tracker history.' });
+    if (!updated) return res.status(404).json({ error: 'Trade was not found and could not be restored. Refresh history and try again.' });
     return res.json(normalizeTrade(updated));
-  } catch (e) { res.status(400).json({ error: e.message }); }
+  } catch (e) {
+    console.error('History BE update failed:', e.message);
+    return res.status(500).json({ error: e.message || 'Could not persist break-even update.' });
+  }
 });
 router.post('/:id/cancel', async (req, res) => {
   res.json(await updateTradeResult(req.params.id, 'CANCELLED', null, 0) || { error: 'not found' });
