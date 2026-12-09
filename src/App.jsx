@@ -240,6 +240,7 @@ export default function App() {
   const handleSelect = (m) => { const price = Number(m?.price) > 0 ? Number(m.price) : (selected.price || 0); setSelected({ symbol: m.symbol, price }); setPage('live'); };
   const go = (id) => { setPage(id); setMenuOpen(false); window.scrollTo({ top: 0 }); };
   const askAboutSignal = (signal) => { setChatContext({ type: 'signal-analysis', ...signal }); setOpenSignal(null); go('ai-chat'); };
+  const askAboutTrade = (trade) => { setChatContext({ type: 'trade-journal-review', trade }); go('ai-chat'); };
   const activeCount = scannerRows.reduce((n,r)=>n+['engine','gemini'].filter(k=>['CONFIRMED','TESTING'].includes(String(r.systems?.[k]?.validatedStatus||r.systems?.[k]?.status||'').toUpperCase())).length,0);
   const confirmedCount = scannerRows.reduce((n,r)=>n+['engine','gemini'].filter(k=>String(r.systems?.[k]?.validatedStatus||r.systems?.[k]?.status||'').toUpperCase()==='CONFIRMED').length,0);
   const wins = historyStats.wins ?? history.filter(t => t.result === 'WIN').length;
@@ -484,7 +485,7 @@ export default function App() {
               ) : <div className="space-y-3">{signals.map(s => <SignalCard key={`${s.symbol}-${s.entry}-${s.isPending ? 'pending' : s.validatedStatus || s.status}`} s={s} onOpen={setOpenSignal} />)}</div>}
             </>
           )}
-          {page === 'tracker' && <TradeTracker />}
+          {page === 'tracker' && <TradeTracker onAskAI={askAboutTrade} />}
           {page === 'history' && <HistoryPage />}
           {page === 'settings' && <SettingsPage />}
           {page === 'analytics' && <Analytics />}
