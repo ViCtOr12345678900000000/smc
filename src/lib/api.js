@@ -65,10 +65,15 @@ export async function closeHistoryTrade(id, body) {
   if (!r.ok) throw new Error(`Close ${r.status}`);
   return r.json().catch(() => ({}));
 }
-export async function beHistoryTrade(id) {
-  const r = await fetchWithTimeout(`${BASE}/history/${id}/be`, { method: 'POST' }, 30000);
-  if (!r.ok) throw new Error(`BE ${r.status}`);
-  return r.json().catch(() => ({}));
+export async function beHistoryTrade(id, trade) {
+  const r = await fetchWithTimeout(`${BASE}/history/${encodeURIComponent(id)}/be`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ trade }),
+  }, 30000);
+  const payload = await r.json().catch(() => ({}));
+  if (!r.ok || payload?.error) throw new Error(payload.error || `BE update failed (${r.status})`);
+  return payload;
 }
 export async function cancelHistoryTrade(id) {
   const r = await fetchWithTimeout(`${BASE}/history/${id}/cancel`, { method: 'POST' }, 30000);
