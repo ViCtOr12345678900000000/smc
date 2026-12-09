@@ -89,7 +89,9 @@ async function persistAnalysisLocations(symbol, staticSR, source = 'analysis') {
 
 // Independent engine paper-trade ledger/dedupe. Gemini is never consulted here.
 const ENGINE_SENT = new Map();
-const ENGINE_MIN_SCORE = Number(process.env.ENGINE_MIN_SCORE || 15);
+// Keep the route-level publication threshold aligned with the Engine's own 12/20
+// setup qualification. A stricter default here silently discarded valid Engine setups.
+const ENGINE_MIN_SCORE = Math.max(0, Math.min(20, Number(process.env.ENGINE_MIN_SCORE || 12)));
 function engineCandidate(engine, symbol, tf, livePrice, brokerPrice, staticSR, htfBias) {
   const side = engine?.direction === 'Bullish' ? 'BUY' : engine?.direction === 'Bearish' ? 'SELL' : null;
   const entry = Number(engine?.entry), sl = Number(engine?.sl), tp1 = Number(engine?.tp1);
