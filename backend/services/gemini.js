@@ -116,6 +116,66 @@ export function strengthFromTouches(touches) {
   if (touches === 2) return 'MEDIUM';
   return 'WEAK';
 }
+
+// Gemini V2 output audit: keep the model independent while preventing vague
+// candidate cards from being presented as actionable setups. This validates
+// the shape/evidence contract; it does not use or import Engine decisions.
+const SETUP_MODELS = new Set([
+  'LIQUIDITY_SWEEP_REVERSAL', 'OB_MITIGATION', 'FVG_RETRACEMENT',
+  'BREAKER_RETEST', 'SR_REJECTION', 'BREAKOUT_RETEST',
+  'TREND_PULLBACK_CONTINUATION', 'FAILED_BREAKOUT_REVERSAL',
+]);
+const SETUP_STATES = new Set(['WATCHING', 'TESTING', 'CONFIRMED', 'INVALIDATED', 'NO_TRADE']);
+const cleanEvidence = (value) => (Array.isArray(value) ? value : [])
+  .filter(v => typeof v === 'string' && v.trim())
+  .map(v => v.trim().slice(0, 260)).slice(0, 8);
+
+export function auditGeminiCandidates(candidates) {
+  if (!Array.isArray(candidates)) return [];
+  return candidates.slice(0, 8).map((candidate, index) => {
+    const model = String(candidate?.model || '').toUpperCase().replace(/[\s-]+/g, '_');
+    const stateRaw = String(candidate?.state || 'WATCHING').toUpperCase();
+    const state = SETUP_STATES.has(stateRaw) ? stateRaw : 'WATCHING';
+    const side = toSide(candidate?.side);
+    const evidence = cleanEvidence(candidate?.evidence);
+    const missingConditions = cleanEvidence(candidate?.missingConditions);
+    let auditedState = state;
+    const auditFlags = [];
+    if (!SETUP_MODELS.has(model)) auditFlags.push('Unrecognised setup model; classify manually before use.');
+    if (state === 'CONFIRMED' && (!side || evidence.length < 2)) {
+      auditedState = 'TESTING';
+      auditFlags.push('Candidate downgraded: a confirmed setup needs a direction and at least two specific evidence points.');
+    }
+    if (['WATCHING', 'TESTING'].includes(auditedState) && missingConditions.length === 0) {
+      missingConditions.push('A completed-candle trigger and explicit invalidation are still required.');
+    }
+    return {
+      ...candidate, id: candidate?.id || `GEMINI-V2-${index + 1}`,
+      model: SETUP_MODELS.has(model) ? model : 'UNCLASSIFIED',
+      side, state: auditedState, evidence, missingConditions, auditFlags,
+    };
+  });
+}
+
+export function auditGeminiPrimary(parsed) {
+  const evidence = cleanEvidence(parsed?.independentEvidence);
+  const smcEvidence = cleanEvidence(parsed?.smcEvidence);
+  const paEvidence = cleanEvidence(parsed?.priceActionEvidence);
+  const uniqueEvidence = [...new Set([...evidence, ...smcEvidence, ...paEvidence])];
+  const missingConditions = Array.isArray(parsed?.missingConditions) ? parsed.missingConditions : [];
+  if (String(parsed?.validatedStatus || '').toUpperCase() === 'CONFIRMED' && uniqueEvidence.length < 2) {
+    parsed.validatedStatus = 'TESTING';
+    parsed.alertType = 'NO ALERT';
+    missingConditions.push('Gemini V2 evidence audit: confirmation requires at least two distinct, observable evidence points from the supplied market data.');
+  }
+  parsed.independentEvidence = evidence;
+  parsed.smcEvidence = smcEvidence;
+  parsed.priceActionEvidence = paEvidence;
+  parsed.missingConditions = [...new Set(missingConditions.filter(v => typeof v === 'string' && v.trim()))].slice(0, 16);
+  parsed.setupCandidates = auditGeminiCandidates(parsed.setupCandidates);
+  parsed.geminiIntelligenceVersion = 'V2';
+  return parsed;
+}
 const REACTION_TYPES = new Set(['BULLISH_REACTION','BEARISH_REACTION']);
 const SR_TYPES = new Set(['SUPPORT','RESISTANCE']);
 function validBounds(z) { const low=Number(z?.low), high=Number(z?.high); return Number.isFinite(low)&&Number.isFinite(high)&&high>low; }
@@ -349,6 +409,17 @@ Core principle:
 * The confirmation engine determines whether the evidence justifies a trade.
 
 Do not force trades. Do not manufacture confirmations. Prioritise accuracy, risk management and objective evidence over trade frequency.
+
+GEMINI TRADING INTELLIGENCE V2 — EVIDENCE-FIRST DECISION PROTOCOL
+A. Analyse each setup as a falsifiable hypothesis, not a pattern label. State the exact price level/zone, the event that would activate it, and the price action that invalidates it. If any of these cannot be grounded in the supplied closed candles, keep it WATCHING or TESTING.
+B. Liquidity: a wick beyond a prior swing/pool followed by a close back through the level can qualify as a sweep. A wick touch alone is not a reversal. Require a directional response (rejection/engulfing/displacement/structure shift) before calling a sweep-reversal setup confirmed.
+C. Structure: distinguish external swing structure from internal noise. A BOS/CHOCH requires a candle CLOSE beyond a meaningful prior swing; wick-only penetration is not a confirmed break. A break without acceptance/follow-through or a retest is not automatically an entry.
+D. Zones: prefer zones with a clear origin, displacement and unmitigated/partially mitigated status. Do not call a zone institutional merely because it is visually convenient. Keep OB, FVG, breaker, reaction zone and horizontal S/R taxonomies separate. Never invent zone boundaries or historical touch counts.
+E. Rejection vs breakout: rejection requires a response away from the level; breakout requires a close beyond the boundary and evidence of acceptance. A failed breakout requires price to return inside the broken range/level; do not label every failed retest a reversal.
+F. Confirmation: use only completed candles on the designated confirmation timeframe. Identify the actual candle(s) and explain why they confirm the selected side. Do not count the same candle as multiple independent confirmations.
+G. Risk: calculate entry-to-SL and entry-to-TP1 from the proposed prices. Reject inverted geometry, zero risk, obstructed TP1, or an entry that is stale/far from live price. Do not widen targets just to manufacture the configured RR.
+H. Calibration: score only evidence that is present. Neutral/missing data is not positive evidence. Explain the strongest opposing fact. If bullish and bearish evidence are balanced, return NEUTRAL / WAITING rather than forcing a side.
+I. Candidate discipline: setupCandidates must contain genuinely distinct alternatives, not duplicates of the primary setup. For each candidate provide at least two specific evidence points when confirmed; otherwise name its exact missing trigger. Never promote a candidate solely because the primary setup failed.
 
 2. MULTI-TIMEFRAME ANALYSIS — HIGHER TF ENTRY, LOWER TF CONFIRMATION
 
@@ -1112,6 +1183,7 @@ Rules:
       try { parsed = safeParseGeminiJSON(rawText); } catch (e2) { throw new Error(`Gemini returned broken JSON [${usedModel}]: ${e2.message}`); }
     }
     parsed = normalizeLocationTaxonomy(parsed);
+    parsed = auditGeminiPrimary(parsed);
     if (!parsed.priceAction || typeof parsed.priceAction !== 'object') {
       parsed.priceAction = null;
       parsed.missingConditions = [...(parsed.missingConditions || []), 'Gemini must return its own candle-derived priceAction validation object'];
@@ -1210,7 +1282,7 @@ Rules:
       reactionZones: enrichedZones, activeZone: enrichedActiveZone, entryZone: parsed.entryZone,
       signalType: parsed.signalType || null, alertType: parsed.alertType || 'NO ALERT', alertReason: parsed.alertReason || '',
       geminiMTF: parsed.geminiMTF || null, geminiSMC: parsed.geminiSMC || null, geminiSR: enrichedSR,
-      source: 'gemini-independent-v7', system:'GEMINI', signalOrigin:'GEMINI', independentEvidence: Array.isArray(parsed.independentEvidence) ? parsed.independentEvidence : [], _usedModel: usedModel,
+      source: 'gemini-independent-v7', geminiIntelligenceVersion: 'V2', system:'GEMINI', signalOrigin:'GEMINI', independentEvidence: Array.isArray(parsed.independentEvidence) ? parsed.independentEvidence : [], _usedModel: usedModel,
       entryTf, confirmTf,
     };
   } catch (e) {
