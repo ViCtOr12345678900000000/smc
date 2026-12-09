@@ -167,9 +167,29 @@ export function runSMCEngine(candles = [], symbol = 'XAUUSD', htfBias = 'Neutral
   score = Math.max(0, Math.min(20, score));
   const grade = gradeFrom20(score);
 
+  const candleRange = Math.max(last.high - last.low, Number.EPSILON);
+  const lowerWick = Math.min(last.open, last.close) - last.low;
+  const upperWick = last.high - Math.max(last.open, last.close);
+  const bullishReject = last.close > last.open && lowerWick / candleRange >= 0.35;
+  const bearishReject = last.close < last.open && upperWick / candleRange >= 0.35;
+  const triggeredOB = liveOBs.find(z => z.type === 'DEMAND' && last.low <= z.high && last.close > z.mid && bullishReject)
+    || liveOBs.find(z => z.type === 'SUPPLY' && last.high >= z.low && last.close < z.mid && bearishReject);
+  const triggeredFVG = liveFVGs.find(z => z.type === 'BULLISH_FVG' && last.low <= z.high && last.close > z.mid && bullishReject)
+    || liveFVGs.find(z => z.type === 'BEARISH_FVG' && last.high >= z.low && last.close < z.mid && bearishReject);
+  const sweepSide = lastWickLow && bullishReject ? 'Bullish' : lastWickHigh && bearishReject ? 'Bearish' : null;
+  let setupCategory = interaction.confirmed ? 'SR_REACTION' : triggeredOB ? 'OB_REACTION' : triggeredFVG ? 'FVG_RETRACEMENT' : sweepSide ? 'LIQUIDITY_SWEEP_REVERSAL' : null;
+  if (!interaction.confirmed) direction = triggeredOB ? (triggeredOB.type === 'DEMAND' ? 'Bullish' : 'Bearish') : triggeredFVG ? (triggeredFVG.type === 'BULLISH_FVG' ? 'Bullish' : 'Bearish') : (sweepSide || 'Neutral');
+  if (setupCategory && !interaction.confirmed) {
+    breakdown.orderBlock = triggeredOB ? 3 : breakdown.orderBlock;
+    breakdown.fvg = triggeredFVG ? 3 : breakdown.fvg;
+    breakdown.liquidity = sweepSide ? 3 : breakdown.liquidity;
+    breakdown.reactionLocation = 0;
+    score = Math.min(20, Object.values(breakdown).reduce((a,b)=>a+b,0));
+  }
   let entry = null, sl = null, tp1 = null, tp2 = null, rr = 0, entryModel = null;
-  // Do not generate an entry from an OB midpoint. The setup is born only after the
-  // mapped reaction location prints a confirmed rejection on the completed candle.
+  let triggerEvidence = null;
+  // BOS/CHOCH adds optional score; it is never a prerequisite for an independently
+  // triggered OB, FVG, sweep, or mapped S/R/reaction setup.
   if (interaction.confirmed && activeZone && score >= 12) {
     entry = price;
     const buffer = atr * 0.2;
@@ -193,18 +213,25 @@ export function runSMCEngine(candles = [], symbol = 'XAUUSD', htfBias = 'Neutral
       : (activeZone.type === 'BULLISH_REACTION' || activeZone.type === 'BEARISH_REACTION' ? 'Reaction Zone Rejection' : 'Support/Resistance Rejection');
     if (!(rr >= 2)) { entry = null; sl = null; tp1 = null; tp2 = null; rr = 0; entryModel = null; }
   }
-  if (!interaction.confirmed && nearestOB && direction !== 'Neutral') {
-    breakdown.orderBlock = hasOBConfluence ? 2 : 0;
+  if (!interaction.confirmed && setupCategory && score >= 12) {
+    const zone = triggeredOB || triggeredFVG || (sweepSide ? { low: last.low, high: last.high } : null);
+    if (zone && direction !== 'Neutral') {
+      entry = last.close;
+      const buffer = atr * 0.2;
+      sl = direction === 'Bullish' ? Number(zone.low) - buffer : Number(zone.high) + buffer;
+      const risk = direction === 'Bullish' ? entry - sl : sl - entry;
+      tp1 = direction === 'Bullish' ? entry + risk * 2 : entry - risk * 2;
+      tp2 = direction === 'Bullish' ? entry + risk * 3 : entry - risk * 3;
+      rr = risk > 0 ? 2 : 0;
+      entryModel = setupCategory;
+      triggerEvidence = { category: setupCategory, candleTime: last.time ?? null, closedCandleRejection: true, zoneId: zone.id || null };
+      if (!(risk > 0 && rr >= 2)) { entry = sl = tp1 = tp2 = null; rr = 0; entryModel = null; }
+    }
   }
 
   // V2 opportunity map: preserve independent evidence for several setup families.
   // These are candidates/watch states, not extra confirmed trades. A setup still needs
   // a completed-candle trigger, structural invalidation and >=2R geometry.
-  const candleRange = Math.max(last.high - last.low, Number.EPSILON);
-  const lowerWick = Math.min(last.open, last.close) - last.low;
-  const upperWick = last.high - Math.max(last.open, last.close);
-  const bullishReject = last.close > last.open && lowerWick / candleRange >= 0.45;
-  const bearishReject = last.close < last.open && upperWick / candleRange >= 0.45;
   const candidateModels = [
     { model: 'LIQUIDITY_SWEEP_REVERSAL', side: lastWickLow && bullishReject ? 'BUY' : lastWickHigh && bearishReject ? 'SELL' : null, evidence: [lastWickLow ? 'Sell-side liquidity swept' : lastWickHigh ? 'Buy-side liquidity swept' : null, bullishReject || bearishReject ? 'Rejection candle closed' : null].filter(Boolean), state: (lastWickLow && bullishReject) || (lastWickHigh && bearishReject) ? 'TESTING' : (liquiditySwept ? 'WATCHING' : 'NOT_PRESENT') },
     { model: 'OB_REACTION', side: bullishReject && liveOBs.some(z => z.type === 'DEMAND' && last.low <= z.high && last.low >= z.low - atr * .15) ? 'BUY' : bearishReject && liveOBs.some(z => z.type === 'SUPPLY' && last.high >= z.low && last.high <= z.high + atr * .15) ? 'SELL' : null, evidence: ['Unmitigated directional order block', bullishReject || bearishReject ? 'Rejection candle' : null].filter(Boolean), state: (bullishReject || bearishReject) && liveOBs.length ? 'WATCHING' : 'NOT_PRESENT' },
@@ -227,7 +254,7 @@ export function runSMCEngine(candles = [], symbol = 'XAUUSD', htfBias = 'Neutral
     symbol, tf, entryTf: tf, setupTf: '4H',
     price, direction, trend, bias: direction,
     status: 'TESTING', validatedStatus: 'TESTING',
-    noTrade: !interaction.confirmed || entry == null || score < 12,
+    noTrade: entry == null || score < 12,
     structure: { type: structureType, label: structureType, bias: direction, valid: structureType === 'BOS_UP' || structureType === 'BOS_DOWN' },
     liquidity: { swept, liquiditySwept, sweepReversal: { isReversal: liquiditySwept, type: swept } },
     orderBlocks: liveOBs.slice(0, 10),
@@ -250,7 +277,7 @@ export function runSMCEngine(candles = [], symbol = 'XAUUSD', htfBias = 'Neutral
     score20: score, scoreBreakdown: breakdown,
     candidateModels, rejectionDiagnostics,
     reason, explanation: reason,
-    entryModel,
+    entryModel, setupCategory, triggerConfirmed: !!triggerEvidence || !!interaction.confirmed, triggerEvidence,
     activeZone,
     zoneSource: 'SMC-ENGINE',
     displacement: { isDisplacement, bodyRatio: +bodyRatio.toFixed(2) },
