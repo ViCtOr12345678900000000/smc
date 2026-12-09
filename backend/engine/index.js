@@ -197,9 +197,31 @@ export function runSMCEngine(candles = [], symbol = 'XAUUSD', htfBias = 'Neutral
     breakdown.orderBlock = hasOBConfluence ? 2 : 0;
   }
 
+  // V2 opportunity map: preserve independent evidence for several setup families.
+  // These are candidates/watch states, not extra confirmed trades. A setup still needs
+  // a completed-candle trigger, structural invalidation and >=2R geometry.
+  const candleRange = Math.max(last.high - last.low, Number.EPSILON);
+  const lowerWick = Math.min(last.open, last.close) - last.low;
+  const upperWick = last.high - Math.max(last.open, last.close);
+  const bullishReject = last.close > last.open && lowerWick / candleRange >= 0.45;
+  const bearishReject = last.close < last.open && upperWick / candleRange >= 0.45;
+  const candidateModels = [
+    { model: 'LIQUIDITY_SWEEP_REVERSAL', side: lastWickLow && bullishReject ? 'BUY' : lastWickHigh && bearishReject ? 'SELL' : null, evidence: [lastWickLow ? 'Sell-side liquidity swept' : lastWickHigh ? 'Buy-side liquidity swept' : null, bullishReject || bearishReject ? 'Rejection candle closed' : null].filter(Boolean), state: (lastWickLow && bullishReject) || (lastWickHigh && bearishReject) ? 'TESTING' : (liquiditySwept ? 'WATCHING' : 'NOT_PRESENT') },
+    { model: 'OB_REACTION', side: bullishReject && liveOBs.some(z => z.type === 'DEMAND' && last.low <= z.high && last.low >= z.low - atr * .15) ? 'BUY' : bearishReject && liveOBs.some(z => z.type === 'SUPPLY' && last.high >= z.low && last.high <= z.high + atr * .15) ? 'SELL' : null, evidence: ['Unmitigated directional order block', bullishReject || bearishReject ? 'Rejection candle' : null].filter(Boolean), state: (bullishReject || bearishReject) && liveOBs.length ? 'WATCHING' : 'NOT_PRESENT' },
+    { model: 'FVG_RETRACEMENT', side: liveFVGs.some(z => z.type === 'BULLISH_FVG' && last.low <= z.high && last.close >= z.low) && bullishReject ? 'BUY' : liveFVGs.some(z => z.type === 'BEARISH_FVG' && last.high >= z.low && last.close <= z.high) && bearishReject ? 'SELL' : null, evidence: ['Unmitigated directional fair-value gap', bullishReject || bearishReject ? 'Rejection candle' : null].filter(Boolean), state: liveFVGs.length ? 'WATCHING' : 'NOT_PRESENT' },
+    { model: 'SR_REJECTION_BREAKOUT_RETEST', side: interaction.confirmed ? (direction === 'Bullish' ? 'BUY' : direction === 'Bearish' ? 'SELL' : null) : null, evidence: [activeZone ? 'Mapped support/resistance or reaction zone' : null, interaction.confirmed ? 'Completed-candle location reaction' : null].filter(Boolean), state: interaction.confirmed ? 'TESTING' : activeZone ? 'WATCHING' : 'NOT_PRESENT' },
+  ];
+  const candidateCount = candidateModels.filter(c => c.state !== 'NOT_PRESENT').length;
+  const rejectionDiagnostics = {
+    candlesAvailable: candles.length, activeLocation: !!activeZone, locationInteraction: !!interaction.confirmed,
+    liquiditySweep: !!liquiditySwept, displacement: !!isDisplacement, alignedOB: !!nearestOB,
+    directionalFVG: !!hasFVG, htfAligned: !!htfAligned, candidateModels: candidateCount,
+    entryGeometryValid: !!(entry != null && sl != null && tp1 != null && rr >= 2),
+    rejectedAt: entry == null ? (!activeZone ? 'NO_ACTIVE_LOCATION' : !interaction.confirmed ? 'WAITING_FOR_LOCATION_REACTION' : score < 12 ? 'SCORE_BELOW_THRESHOLD' : 'RISK_REWARD_OR_GEOMETRY') : null,
+  };
   const reason = score >= 12
     ? `SMC engine candidate: ${structureType} ${direction} • Score ${score}/20 • ${entryModel} • Entry ${entry?.toFixed(2) ?? '—'} — The SMC engine evaluates its own setup.`
-    : `Engine: ${structureType} ${direction} • Score ${score}/20 — too weak to propose entry, waiting for better structure. The SMC engine evaluates its own setup.`;
+    : `Engine: ${structureType} ${direction} • Score ${score}/20 • ${candidateCount} setup model(s) under observation — ${rejectionDiagnostics.rejectedAt}.`;
 
   return {
     symbol, tf, entryTf: tf, setupTf: '4H',
@@ -226,6 +248,7 @@ export function runSMCEngine(candles = [], symbol = 'XAUUSD', htfBias = 'Neutral
     entry, sl, tp1, tp2, rr, invalidation: sl,
     score: { total: score, grade, label: `SMC engine score ${score}/20`, breakdown }, grade,
     score20: score, scoreBreakdown: breakdown,
+    candidateModels, rejectionDiagnostics,
     reason, explanation: reason,
     entryModel,
     activeZone,
