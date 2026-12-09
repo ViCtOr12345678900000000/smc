@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo } from 'react';
-import { LayoutDashboard, ScanSearch, CandlestickChart, Zap, BarChart3, History, Settings, Search, CircleDot, Check, X, AlertTriangle, Menu, ChevronRight, ArrowUpRight, TrendingUp, Activity, FlaskConical, GitCompare, CalendarDays } from 'lucide-react';
+import { LayoutDashboard, ScanSearch, CandlestickChart, Zap, BarChart3, History, Settings, Search, CircleDot, Check, X, AlertTriangle, Menu, ChevronRight, ArrowUpRight, TrendingUp, Activity, FlaskConical, GitCompare, CalendarDays, MessageSquare } from 'lucide-react';
 import Scanner from './components/Scanner';
 import ChartPanel from './components/ChartPanel';
 import QualityScore, { QualityScoreList } from './components/QualityScore';
@@ -11,6 +11,7 @@ import TradeTracker from './pages/TradeTracker';
 import DualSystemDashboard from './pages/DualSystemDashboard';
 import BacktestPage from './pages/BacktestPage';
 import NewsPage from './pages/NewsPage';
+import AIChatPage from './pages/AIChatPage';
 import { useLiveAnalysis } from './hooks/useLiveAnalysis';
 import { fetchScanner, fetchHistory, connectLivePrices } from './lib/api';
 
@@ -23,6 +24,7 @@ const NAV_TRADE = [
 const NAV_INTELLIGENCE = [
   { id: 'dual-lab', label: 'Engine vs Gemini', icon: GitCompare },
   { id: 'news', label: 'Macro & News', icon: CalendarDays },
+  { id: 'ai-chat', label: 'AI Analysis Chat', icon: MessageSquare },
   { id: 'backtest', label: 'Strategy Replay', icon: FlaskConical },
 ];
 const NAV_MANAGE = [
@@ -133,6 +135,7 @@ export default function App() {
   const [selected, setSelected] = useState({ symbol: 'XAUUSD', price: 2648 });
   const [tf, setTf] = useState('30m');
   const [openSignal, setOpenSignal] = useState(null);
+  const [chatContext, setChatContext] = useState(null);
   // INTEGRATED FIX: was 'PREVIOUSLY_CONFIRMED' — you landed on history, not Live. Now Live is default, matching Scanner.
   const [signalsTab, setSignalsTab] = useState('LIVE');
   const [search, setSearch] = useState('');
@@ -236,6 +239,7 @@ export default function App() {
   }, []);
   const handleSelect = (m) => { const price = Number(m?.price) > 0 ? Number(m.price) : (selected.price || 0); setSelected({ symbol: m.symbol, price }); setPage('live'); };
   const go = (id) => { setPage(id); setMenuOpen(false); window.scrollTo({ top: 0 }); };
+  const askAboutSignal = (signal) => { setChatContext({ type: 'signal-analysis', ...signal }); setOpenSignal(null); go('ai-chat'); };
   const activeCount = scannerRows.reduce((n,r)=>n+['engine','gemini'].filter(k=>['CONFIRMED','TESTING'].includes(String(r.systems?.[k]?.validatedStatus||r.systems?.[k]?.status||'').toUpperCase())).length,0);
   const confirmedCount = scannerRows.reduce((n,r)=>n+['engine','gemini'].filter(k=>String(r.systems?.[k]?.validatedStatus||r.systems?.[k]?.status||'').toUpperCase()==='CONFIRMED').length,0);
   const wins = historyStats.wins ?? history.filter(t => t.result === 'WIN').length;
@@ -385,6 +389,7 @@ export default function App() {
             </>
           )}
           {page === 'news' && <NewsPage />}
+          {page === 'ai-chat' && <AIChatPage initialContext={chatContext} symbol={selected.symbol} timeframe={tf} onContextConsumed={() => setChatContext(null)} />}
           {page === 'scanner' && (<><div className="flex items-center justify-between"><h1 className="font-bold text-[22px] tracking-tight">Market Scanner</h1><p className="text-[12px] text-zinc-500 hidden sm:block">Tap a row → Live Analysis</p></div><Scanner onSelect={handleSelect} selected={selected} /></>)}
           {page === 'live' && (
             <>
@@ -507,6 +512,7 @@ export default function App() {
               {openSignal.finalDecision && <p className="text-[12px] font-bold text-[#1A1815]">Final Decision: {openSignal.finalDecision} • Model: {openSignal.entryModel || '—'}</p>}
               {openSignal.activeZone && <p className="text-[12px] text-zinc-500"><b>Zone:</b> {openSignal.activeZone.name} ({openSignal.activeZone.id}) • {openSignal.signalType || ''}</p>}
               <p className="text-[11px] text-zinc-400">Analysis only, not a recommendation.</p>
+              <button onClick={() => askAboutSignal(openSignal)} className="w-full py-3 rounded-md border border-[var(--smc-border)] text-[var(--smc-text)] text-[12.5px] font-bold hover:border-[var(--smc-accent)]">Ask AI about this analysis ↗</button>
               <button onClick={() => { setSelected({ symbol: openSignal.symbol, price: openSignal.entry }); setOpenSignal(null); setPage('live'); }} className="w-full py-3 rounded-full bg-gradient-to-r from-[#C9A227] to-[#E7C95C] text-white text-[12.5px] font-bold shadow">Open in Live Analysis →</button>
             </div>
           </div>
