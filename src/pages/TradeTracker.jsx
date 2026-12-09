@@ -15,6 +15,10 @@ export default function TradeTracker() {
   const [image, setImage] = useState(null);
   const [question, setQuestion] = useState('Should I set this trade to BE or not?');
   const [review, setReview] = useState(null);
+  const [beTimeframe, setBeTimeframe] = useState('15m');
+  const [beMode, setBeMode] = useState('CLOSE');
+  const [beReview, setBeReview] = useState(null);
+  const [beLoading, setBeLoading] = useState(false);
   const [loading, setLoading] = useState(false);
   const [showManual, setShowManual] = useState(false);
   const [formError, setFormError] = useState('');
@@ -83,6 +87,27 @@ export default function TradeTracker() {
     reader.onload = () => setImage(reader.result);
     reader.readAsDataURL(file);
   };
+  const reviewStructureBE = async () => {
+    if (!selected) return;
+    setBeLoading(true); setBeReview(null);
+    try {
+      const res = await fetch(`${API}/api/trade-review/structure`, { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ trade:selected, timeframe:beTimeframe, mode:beMode, activationR:1, bufferAtr:0.10 }) });
+      const data = await res.json().catch(()=>({}));
+      if (!res.ok) throw new Error(data.error || `BE review failed (${res.status})`);
+      setBeReview(data);
+    } catch (err) { setBeReview({ state:'UNAVAILABLE', error:err.message || 'Could not evaluate candle structure.' }); }
+    finally { setBeLoading(false); }
+  };
+  const applyTrackerBE = async () => {
+    if (!selected?.id || beReview?.state !== 'BE_READY') return;
+    try {
+      const res = await fetch(`${API}/api/history/${encodeURIComponent(selected.id)}/be`, { method:'POST' });
+      const data = await res.json().catch(()=>({}));
+      if (!res.ok || data?.error) throw new Error(data.error || 'Could not update tracker stop.');
+      setSelected(data); setBeReview({...beReview, state:'BE_RECORDED', reason:'Break-even stop recorded in the tracker. This does not modify your broker order.'});
+      await loadHistory();
+    } catch (err) { setBeReview({...beReview, applyError:err.message}); }
+  };
   const askGemini = async () => {
     if (!selected || !image) return;
     setLoading(true); setReview(null);
@@ -144,6 +169,25 @@ export default function TradeTracker() {
         <div className="bg-white border border-[#EDE6D6] rounded-[22px] p-5 space-y-4 shadow-[0_4px_24px_rgba(0,0,0,0.04)] overflow-hidden relative">
           <div className="absolute top-0 left-0 right-0 h-[3px] bg-gradient-to-r from-[#C9A227] via-sky-400 to-violet-400" />
           <h2 className="font-bold text-[#1A1815]">{selected.symbol} {signalSide(selected)} @ {selected.entry} <span className="text-zinc-500 text-[13px] font-normal">— SL {selected.sl} • TP1 {selected.tp1} • TP2 {selected.tp2}</span></h2>
+          <div className="rounded-[18px] border border-emerald-200 bg-gradient-to-br from-emerald-50 to-white p-4 space-y-3">
+            <div><h3 className="font-bold text-[14px] text-[#1A1815]">Structure-confirmed break-even</h3><p className="text-[11px] text-zinc-500 mt-1">+1R arms the review. A completed candle must confirm the structural break before BE is recommended. No broker order is sent.</p></div>
+            <div className="grid grid-cols-2 gap-2">
+              <label className="text-[11px] text-zinc-500 font-semibold">CONFIRMATION TIMEFRAME<select value={beTimeframe} onChange={e=>setBeTimeframe(e.target.value)} className="w-full mt-1 rounded-xl border border-emerald-200 bg-white px-3 py-2.5 text-[13px] text-black"><option value="5m">5 minutes</option><option value="15m">15 minutes</option><option value="30m">30 minutes</option><option value="1h">1 hour</option><option value="4h">4 hours</option></select></label>
+              <label className="text-[11px] text-zinc-500 font-semibold">CONFIRMATION MODE<select value={beMode} onChange={e=>setBeMode(e.target.value)} className="w-full mt-1 rounded-xl border border-emerald-200 bg-white px-3 py-2.5 text-[13px] text-black"><option value="CLOSE">Candle close</option><option value="RETEST">Close + retest</option></select></label>
+            </div>
+            <button onClick={reviewStructureBE} disabled={beLoading} className="w-full rounded-full py-3 bg-gradient-to-r from-emerald-600 to-teal-500 text-white text-[13px] font-bold disabled:opacity-50">{beLoading?'Checking completed candles…':'Check BE conditions'}</button>
+            {beReview && <div className="rounded-xl bg-white border border-emerald-100 p-3 space-y-1 text-[12px]">
+              <div className="font-bold text-emerald-800">{beReview.state?.replaceAll('_',' ') || 'BE REVIEW'}</div>
+              {beReview.reason && <p className="text-zinc-700">{beReview.reason}</p>}
+              {beReview.currentClose != null && <p>Last closed {beReview.timeframe} candle: <b>{beReview.currentClose}</b></p>}
+              {beReview.structuralLevel != null && <p>Structural level: <b>{beReview.structuralLevel}</b></p>}
+              {beReview.profitR != null && <p>Progress: <b>{beReview.profitR}R</b> · Proposed SL: <b>{beReview.recommendedSL}</b></p>}
+              {beReview.error && <p className="text-rose-600">{beReview.error}</p>}
+              {beReview.applyError && <p className="text-rose-600">{beReview.applyError}</p>}
+              {beReview.state==='BE_READY' && <button onClick={applyTrackerBE} className="mt-2 w-full rounded-full bg-emerald-600 text-white py-2.5 font-bold">Record BE in tracker</button>}
+              {beReview.state==='BE_RECORDED' && <p className="text-emerald-700 font-semibold">Recorded in tracker only; update broker SL separately.</p>}
+            </div>}
+          </div>
           <div ref={pasteRef} onPaste={handlePaste} tabIndex={0} onClick={() => pasteRef.current?.focus()} className="border-2 border-dashed border-[#EDE6D6] hover:border-sky-400 rounded-[18px] p-6 text-center cursor-pointer outline-none focus:border-[#C9A227] bg-[#FBF9F6] transition">
             {image ? <img src={image} alt="trade screenshot" className="max-h-[320px] mx-auto rounded-xl shadow" /> : <div><p className="text-[14px] font-medium text-[#1A1815]">📸 Click here then press <b>Ctrl+V</b> to paste your broker screenshot</p><p className="text-[12px] text-zinc-500 mt-1">Broker screenshot showing the current price and floating P/L (max 5 MB)</p></div>}
           </div>
