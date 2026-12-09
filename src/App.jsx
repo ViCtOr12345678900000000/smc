@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo } from 'react';
-import { LayoutDashboard, ScanSearch, CandlestickChart, Zap, BarChart3, History, Settings, Search, CircleDot, Check, X, AlertTriangle, Menu, ChevronRight, ArrowUpRight, TrendingUp, Activity, FlaskConical, GitCompare } from 'lucide-react';
+import { LayoutDashboard, ScanSearch, CandlestickChart, Zap, BarChart3, History, Settings, Search, CircleDot, Check, X, AlertTriangle, Menu, ChevronRight, ArrowUpRight, TrendingUp, Activity, FlaskConical, GitCompare, CalendarDays } from 'lucide-react';
 import Scanner from './components/Scanner';
 import ChartPanel from './components/ChartPanel';
 import QualityScore, { QualityScoreList } from './components/QualityScore';
@@ -10,24 +10,28 @@ import SettingsPage from './pages/SettingsPage';
 import TradeTracker from './pages/TradeTracker';
 import DualSystemDashboard from './pages/DualSystemDashboard';
 import BacktestPage from './pages/BacktestPage';
+import NewsPage from './pages/NewsPage';
 import { useLiveAnalysis } from './hooks/useLiveAnalysis';
 import { fetchScanner, fetchHistory, connectLivePrices } from './lib/api';
 
 const NAV_TRADE = [
-  { id: 'overview', label: 'Overview', icon: LayoutDashboard },
-  { id: 'live', label: 'Live Analysis', icon: CandlestickChart },
-  { id: 'scanner', label: 'Scanner', icon: ScanSearch },
-  { id: 'signals', label: 'Signals', icon: Zap },
+  { id: 'overview', label: 'Command Center', icon: LayoutDashboard },
+  { id: 'scanner', label: 'Opportunity Scanner', icon: ScanSearch },
+  { id: 'live', label: 'Market Workbench', icon: CandlestickChart },
+  { id: 'signals', label: 'Signal Desk', icon: Zap },
+];
+const NAV_INTELLIGENCE = [
+  { id: 'dual-lab', label: 'Engine vs Gemini', icon: GitCompare },
+  { id: 'news', label: 'Macro & News', icon: CalendarDays },
+  { id: 'backtest', label: 'Strategy Replay', icon: FlaskConical },
 ];
 const NAV_MANAGE = [
-  { id: 'history', label: 'History', icon: History },
-  { id: 'tracker', label: 'Tracker', icon: Activity },
-  { id: 'analytics', label: 'Analytics', icon: BarChart3 },
-  { id: 'dual-lab', label: 'Dual-System Lab', icon: GitCompare },
-  { id: 'backtest', label: 'Backtest', icon: FlaskConical },
-  { id: 'settings', label: 'Settings', icon: Settings },
+  { id: 'history', label: 'Trade Journal', icon: History },
+  { id: 'tracker', label: 'Position Tracker', icon: Activity },
+  { id: 'analytics', label: 'Performance', icon: BarChart3 },
+  { id: 'settings', label: 'System Settings', icon: Settings },
 ];
-const NAV = [...NAV_TRADE, ...NAV_MANAGE];
+const NAV = [...NAV_TRADE, ...NAV_INTELLIGENCE, ...NAV_MANAGE];
 // v4.7 INTEGRATED: was 8 — backend settings.json is now 6 (XAGUSD + AUDUSD removed).
 // If this stays 8, displayRows pre-fills 2 WAITING placeholders for symbols that will never scan.
 const FALLBACK_SYMBOLS = ['XAUUSD', 'BTCUSD', 'ETHUSD', 'EURUSD', 'GBPUSD', 'USDJPY'];
@@ -272,11 +276,11 @@ export default function App() {
   const sidebarContent = (
     <>
       <div className="flex items-center gap-3 px-1">
-        <div className="w-10 h-10 bg-gradient-to-br from-[#C9A227] to-[#E7C95C] rounded-[13px] flex items-center justify-center font-black text-white text-[19px] shadow">S</div>
-        <div className="flex-1"><p className="font-bold text-[16px] leading-none tracking-tight text-[#1A1815]">SMC Intelligence</p><p className="text-[11.5px] text-zinc-400 mt-1">Institutional Terminal</p></div>
+        <div className="w-10 h-10 bg-gradient-to-br from-cyan-400 to-teal-500 rounded-[13px] flex items-center justify-center font-black text-slate-950 text-[19px] shadow-lg shadow-cyan-500/20">S</div>
+        <div className="flex-1"><p className="font-bold text-[16px] leading-none tracking-tight text-[#1A1815]">SMC V7</p><p className="text-[11.5px] text-zinc-400 mt-1">Market Intelligence Terminal</p></div>
         <button onClick={() => setMenuOpen(false)} className="lg:hidden p-2 rounded-full hover:bg-[#FBF9F6] text-zinc-400"><X size={18} /></button>
       </div>
-      <div className="mt-7 space-y-6 flex-1"><NavGroup title="Trade" items={NAV_TRADE} /><NavGroup title="Manage" items={NAV_MANAGE} /></div>
+      <div className="mt-7 space-y-6 flex-1 overflow-y-auto pr-1"><NavGroup title="Trade Desk" items={NAV_TRADE} /><NavGroup title="Intelligence" items={NAV_INTELLIGENCE} /><NavGroup title="Portfolio & Review" items={NAV_MANAGE} /></div>
       <div className="space-y-3 border-t border-[#EDE6D6] pt-4 text-[12px]">
         <div className="flex justify-between items-center"><span className="text-zinc-400">API</span><span className={`flex items-center gap-1.5 font-semibold ${live ? 'text-emerald-600' : 'text-[#A68A2E]'}`}><CircleDot size={11} />{live ? 'Live' : 'Mock'}</span></div>
         <div className="flex justify-between"><span className="text-zinc-400">Gemini AI</span><span className="text-[#1A1815] font-semibold">Independent trader{isVision ? ' • Chart analysis' : ''}</span></div>
@@ -290,7 +294,7 @@ export default function App() {
     </>
   );
   return (
-    <div className="min-h-screen bg-[#FBF9F6] text-[#1A1815] flex font-sans pb-20 lg:pb-0">
+    <div id="smc-terminal" className="min-h-screen bg-[#FBF9F6] text-[#1A1815] flex font-sans pb-20 lg:pb-0">
       <aside className="hidden lg:flex w-[264px] shrink-0 flex-col bg-white border-r border-[#EDE6D6] p-5 sticky top-0 h-screen">{sidebarContent}</aside>
       {menuOpen && (<><div className="fixed inset-0 bg-black/40 backdrop-blur-sm z-40 lg:hidden" onClick={() => setMenuOpen(false)} /><aside className="fixed left-0 top-0 bottom-0 w-[280px] max-w-[85vw] bg-white z-50 p-5 flex flex-col lg:hidden shadow-2xl border-r border-[#EDE6D6]">{sidebarContent}</aside></>)}
       <div className="flex-1 min-w-0 overflow-x-clip">
@@ -353,6 +357,7 @@ export default function App() {
               </section>
             </>
           )}
+          {page === 'news' && <NewsPage />}
           {page === 'scanner' && (<><div className="flex items-center justify-between"><h1 className="font-bold text-[22px] tracking-tight">Market Scanner</h1><p className="text-[12px] text-zinc-500 hidden sm:block">Tap a row → Live Analysis</p></div><Scanner onSelect={handleSelect} selected={selected} /></>)}
           {page === 'live' && (
             <>
@@ -453,11 +458,11 @@ export default function App() {
           {page === 'analytics' && <Analytics />}
           {page === 'dual-lab' && <DualSystemDashboard />}
           {page === 'backtest' && <BacktestPage />}
-          <p className="text-center text-[11px] text-zinc-400 pb-4">SMC Intelligence V7 • Independent SMC Engine + Gemini • OANDA + Binance</p>
+          <p className="text-center text-[11px] text-zinc-400 pb-4">SMC V7 • Independent Engine + Gemini • Paper-analysis mode</p>
         </main>
       </div>
       <nav className="fixed bottom-0 left-0 right-0 z-40 lg:hidden bg-white/95 backdrop-blur border-t border-[#EDE6D6] px-2 py-2 flex justify-around shadow-[0_-4px_20px_rgba(0,0,0,0.05)]">
-        {NAV.slice(0, 5).map(n => { const Icon = n.icon; const active = page === n.id; return <button key={n.id} onClick={() => go(n.id)} className={`flex flex-col items-center gap-0.5 px-2 py-1.5 rounded-xl text-[10px] font-bold ${active ? 'text-[#1A1815] bg-[#FEF9E7]' : 'text-zinc-400'}`}><Icon size={20} />{n.label.split(' ')[0]}</button>; })}
+        {NAV_TRADE.slice(0, 4).map(n => { const Icon = n.icon; const active = page === n.id; return <button key={n.id} onClick={() => go(n.id)} className={`flex flex-col items-center gap-0.5 px-2 py-1.5 rounded-xl text-[10px] font-bold ${active ? 'text-[#1A1815] bg-[#FEF9E7]' : 'text-zinc-400'}`}><Icon size={20} />{n.label.split(' ')[0]}</button>; })}
         <button onClick={() => setMenuOpen(true)} className="flex flex-col items-center gap-0.5 px-2 py-1.5 rounded-xl text-[10px] font-bold text-zinc-400"><Menu size={20} />More</button>
       </nav>
       {openSignal && (

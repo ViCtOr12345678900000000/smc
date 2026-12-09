@@ -94,3 +94,21 @@ img, svg, canvas { max-width: 100%; }
   .text-\[11px\] { line-height: 1.45; }
 }
 @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; } }
+
+/* V7 FINAL VISUAL SYSTEM — graphite / midnight / cyan */
+:root { color-scheme: dark; --bg:#080f19; --surface:#101b29; --border:#223449; --text:#e7eef7; }
+body { background:#080f19 !important; color:#e7eef7 !important; }
+#smc-terminal { background:radial-gradient(ellipse at 18% 0%,rgba(8,145,178,.10),transparent 34%),#080f19 !important; color:#e7eef7 !important; }
+#smc-terminal .bg-white, #smc-terminal aside, #smc-terminal header, #smc-terminal nav.fixed.bottom-0 { background-color:#101b29 !important; color:#e7eef7 !important; border-color:#223449 !important; }
+#smc-terminal [class*="bg-[#FBF9F6]"], #smc-terminal [class*="bg-[#FEF9E7]"], #smc-terminal [class*="bg-[#F"], #smc-terminal [class*="bg-zinc-50"] { background-color:#142235 !important; }
+#smc-terminal [class*="border-[#EDE6D6]"], #smc-terminal [class*="border-[#F3EEE2]"], #smc-terminal [class*="border-[#E8E0D3]"] { border-color:#263b51 !important; }
+#smc-terminal [class*="text-[#1A1815]"], #smc-terminal .text-zinc-700, #smc-terminal .text-zinc-600 { color:#e4edf7 !important; }
+#smc-terminal .text-zinc-500, #smc-terminal .text-zinc-400 { color:#91a5ba !important; }
+#smc-terminal input, #smc-terminal select, #smc-terminal textarea { color:#e7eef7 !important; }
+#smc-terminal input::placeholder { color:#7890a8 !important; }
+#smc-terminal button:hover { border-color:rgba(34,211,238,.35); }
+#smc-terminal .bg-gradient-to-r.from-\[\#C9A227\] { background-image:linear-gradient(110deg,#0891b2,#2dd4bf) !important; }
+#smc-terminal .shadow, #smc-terminal .shadow-sm { box-shadow:0 8px 26px rgba(0,0,0,.22) !important; }
+#smc-terminal .card { background:#101b29 !important; border-color:#223449 !important; }
+#smc-terminal main { color:#e7eef7; }
+@media (max-width:767px) { #smc-terminal main { padding-bottom:calc(100px + env(safe-area-inset-bottom)) !important; } #smc-terminal nav.fixed.bottom-0 { padding-bottom:calc(8px + env(safe-area-inset-bottom)); } }
