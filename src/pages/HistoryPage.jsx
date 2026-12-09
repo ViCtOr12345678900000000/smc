@@ -88,9 +88,17 @@ export default function HistoryPage(){
     const scoreTotal = t.score20 ?? (scoreObj ? (scoreObj.total ?? 0) : (Number(t.score) || Number(t.scoreTotal) || 0));
     const scoreMax = 20;
     const grade = scoreObj ? (scoreObj.grade || t.grade || '') : (t.grade || '');
-    const rawResult = (t.result || '').toUpperCase();
-    const isOpen = !rawResult || rawResult === 'OPEN' || rawResult === 'BE_ACTIVE';
-    const isBEActive = !!(t.beAt || t.stopMovedToBEAt || t.beStatus === 'BE_ACTIVE' || rawResult === 'BE_ACTIVE');
+    const rawResult = String(t.result || '').toUpperCase();
+    const rawStatus = String(t.status || '').toUpperCase();
+    const validatedStatus = String(t.validatedStatus || '').toUpperCase();
+    // Some persisted BE updates contain status=BE_ACTIVE but omit beStatus/beAt.
+    // Treat that canonical status as sufficient evidence for the BE category.
+    const isBEActive = !!(
+      t.beAt || t.stopMovedToBEAt ||
+      String(t.beStatus || '').toUpperCase() === 'BE_ACTIVE' ||
+      rawResult === 'BE_ACTIVE' || rawStatus === 'BE_ACTIVE' || validatedStatus === 'BE_ACTIVE'
+    );
+    const isOpen = !rawResult || rawResult === 'OPEN' || rawResult === 'BE_ACTIVE' || isBEActive;
     const resultLabel = rawResult === 'BE' ? 'BE' : (isBEActive && isOpen ? 'BE ACTIVE' : (isOpen ? 'OPEN' : rawResult));
     const side = signalSide(t);
     const direction = side;
