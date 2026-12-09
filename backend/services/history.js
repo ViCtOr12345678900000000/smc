@@ -15,8 +15,10 @@ function requireSupabase() {
 }
 function inferOrigin(t = {}) {
   const explicit = String(t.signalOrigin || t.system || '').toUpperCase();
-  if (explicit === 'ENGINE' || String(t.source || '').toUpperCase() === 'ENGINE_INDEPENDENT' || String(t.id || '').startsWith('ENGINE-')) return 'ENGINE';
-  if (explicit === 'GEMINI' || String(t.source || '').toUpperCase() === 'GEMINI') return 'GEMINI';
+  const source = String(t.source || t.provider || t.aiProvider || '').toUpperCase();
+  const id = String(t.id || '').toUpperCase();
+  if (explicit === 'ENGINE' || source.includes('ENGINE_INDEPENDENT') || id.startsWith('ENGINE-')) return 'ENGINE';
+  if (explicit === 'GEMINI' || source.includes('GEMINI') || id.startsWith('GEMINI-') || t.geminiModel || t._usedModel) return 'GEMINI';
   return 'UNKNOWN';
 }
 function normalizeDirection(v) {
