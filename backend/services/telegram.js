@@ -236,8 +236,12 @@ export function buildTelegramMessage(signal, kind = 'signal') {
     }
   }
   const prob = signal.probability ?? calcProbability({ ...signal, symbol: normalizeSymbol(signal.symbol) });
-  // Confirmed setups are always delivered; low scores are labelled for manual selection.
-  return formatSignalAlert(signal, signal.symbol);
+  // Last-line release guard: no CONFIRMED setup below the configured floor reaches Telegram.
+  if (prob < 60) {
+    console.log(`[Telegram] Blocked ${sym} ${signal.signalOrigin || 'SIGNAL'}: ${prob}% < 60% minimum`);
+    return false;
+  }
+  return formatSignalAlert({ ...signal, probability: prob }, signal.symbol);
 }
 
 export function formatSiteAlert(a) {
