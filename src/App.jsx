@@ -143,6 +143,9 @@ export default function App() {
   const [now, setNow] = useState(() => new Date());
   useEffect(() => { const t = setInterval(() => setNow(new Date()), 1000); return () => clearInterval(t); }, []);
   const session = getSession(now);
+  const newsPrelock = (lockdown.news?.upcomingEvents || []).filter(event => Number(event.ts) > now.getTime()).sort((a,b)=>a.ts-b.ts)[0] || null;
+  const newsPrelockSeconds = newsPrelock ? Math.max(0, Math.floor((Number(newsPrelock.ts)-now.getTime())/1000)) : null;
+  const newsPrelockCountdown = newsPrelockSeconds == null ? null : `${String(Math.floor(newsPrelockSeconds/60)).padStart(2,'0')}:${String(newsPrelockSeconds%60).padStart(2,'0')}`;
   const lockdownCountdown = (() => {
     if (!lockdown.locked) return null;
     let target = lockdown.daily?.locked && lockdown.daily?.unlockAt ? new Date(lockdown.daily.unlockAt) : null;
@@ -367,6 +370,7 @@ export default function App() {
           <div className="ml-auto shrink-0"><AlertBell symbol={selected.symbol} scannerRows={scannerRows} liveData={liveData} onOpenSignal={(a) => { setSelected({ symbol: a.symbol, price: a.entry || a.price || selected.price }); setOpenSignal(null); setPage('live'); window.scrollTo({ top: 0 }); }} /></div>
           <div className="w-9 h-9 shrink-0 rounded-full bg-gradient-to-br from-sky-400 to-violet-400 flex items-center justify-center text-white text-[13px] font-bold">V</div>
         </header>
+        {!lockdown.locked && newsPrelock && <section role="status" aria-live="polite" className="mx-3 mt-3 sm:mx-5 lg:mx-8 rounded-2xl border border-amber-300 bg-amber-50 text-amber-950 p-3 sm:p-4"><div className="flex flex-wrap items-center justify-between gap-2"><div><div className="font-extrabold text-sm">HIGH-IMPACT USD NEWS APPROACHING</div><p className="text-xs mt-1">{newsPrelock.title || 'Scheduled US event'} · Trading analysis locks 30 minutes before the event.</p></div><div className="font-mono font-bold text-lg tabular">Lock in {newsPrelockCountdown}</div></div></section>}
         {lockdown.locked && <section role="alert" aria-live="assertive" className="smc-lockdown-banner mx-3 mt-3 sm:mx-5 lg:mx-8 rounded-2xl border border-rose-300 bg-rose-950 text-white p-4 sm:p-5">
           <div className="flex flex-wrap items-center justify-between gap-3"><div className="min-w-0"><div className="flex items-center gap-2 font-extrabold text-sm sm:text-base"><AlertTriangle size={18}/> TRADING LOCKDOWN ACTIVE</div><p className="mt-1 text-xs sm:text-sm text-rose-100">New analysis, signal generation and backtesting are paused. Existing position monitoring and trade management remain available.</p><p className="mt-2 text-[11px] text-rose-200">{(lockdown.reasons || []).map(r => r.replaceAll('_',' ')).join(' • ') || 'Lockdown status unavailable'} · Africa/Lagos (WAT)</p></div><div className="flex flex-col items-end gap-1"><span className="rounded-full bg-rose-800 px-3 py-2 text-xs font-bold whitespace-nowrap">ANALYSIS PAUSED</span><span className="text-[11px] font-mono text-rose-100 tabular" aria-live="off">Unlock in {lockdownCountdown}</span></div></div>
         </section>}
