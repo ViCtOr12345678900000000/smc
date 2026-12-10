@@ -5,7 +5,7 @@ import { detectBOS_CHOCH, detectBreakoutRetest } from './structure.js';
 import { buildScore, gradeFromScore } from './scoring.js';
 import { analyzePriceAction } from './priceAction.js';
 import { findLiquidity } from './liquidity.js';
-import { updateLifecycle, splitScannerSignals } from './signalLifecycle.js';
+import { updateLifecycle, splitScannerSignals, deriveLifecycleState } from './signalLifecycle.js';
 
 let passed = 0;
 let failed = 0;
@@ -31,6 +31,10 @@ const rangeResult = runSMCEngine(sideways(), 'TEST', 'Bullish');
 check('Range market is marked noTrade', rangeResult.noTrade === true);
 check('Range market has no executable entry', rangeResult.entry == null && rangeResult.sl == null);
 check('Range score stays below proposal threshold', (rangeResult.score?.total ?? 99) < 12);
+check('Score breakdown sums to the reported score', Math.abs(Object.values(rangeResult.score?.breakdown || {}).reduce((a,b)=>a+Number(b||0),0) - Number(rangeResult.score?.total||0)) < 0.02);
+const withLiveCandle = [...sideways(100, 40), { ...candle(40, 100, 999, 1, 900), complete: false }];
+const closedOnlyResult = runSMCEngine(withLiveCandle, 'TEST', 'Neutral');
+check('Incomplete candle is excluded from Engine decision', closedOnlyResult.price === sideways(100, 40).at(-1).close);
 
 // 2. Wick-only breach must not be promoted to a valid structure break.
 const wickOnly = sideways(100, 35);
@@ -112,6 +116,9 @@ const closedSl = updateLifecycle({ side: 'BUY', entry: 100, sl: 95, tp1: 110, tp
 check('Closed candle beyond SL invalidates signal', closedSl.status === 'INVALIDATED');
 const split = splitScannerSignals([{ status: 'PENDING_SL' }, { status: 'TP1_HIT', lifecycle: 'PREVIOUSLY_CONFIRMED' }]);
 check('Pending states stay in live scanner', split.live.length === 1 && split.prevConfirmed.length === 1);
+check('Lifecycle identifies approaching locations', deriveLifecycleState({ hasLocation: true }) === 'APPROACHING');
+check('Lifecycle identifies a touched but unconfirmed location', deriveLifecycleState({ hasLocation: true, touched: true }) === 'TESTING');
+check('Lifecycle prioritises invalidation', deriveLifecycleState({ confirmed: true, invalidated: true }) === 'INVALIDATED');
 
 console.log(`\n${failed ? `${failed} FAILED / ${passed} passed` : `All ${passed} tests passed`}`);
 process.exitCode = failed ? 1 : 0;

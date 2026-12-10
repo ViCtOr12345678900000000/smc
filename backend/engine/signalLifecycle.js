@@ -63,3 +63,15 @@ export function splitScannerSignals(allSignals) {
   }
   return { live, prevConfirmed, prevInvalidated };
 }
+
+// Explicit candidate lifecycle vocabulary used by diagnostics and scanner UI.
+export function deriveLifecycleState({ hasLocation = false, touched = false, triggerConfirmed = false, confirmed = false, active = false, invalidated = false, expired = false } = {}) {
+  if (invalidated) return 'INVALIDATED';
+  if (expired) return 'EXPIRED';
+  if (active) return 'ACTIVE';
+  if (confirmed) return 'CONFIRMED';
+  if (triggerConfirmed) return 'WAITING_CONFIRMATION';
+  if (touched) return 'TESTING';
+  if (hasLocation) return 'APPROACHING';
+  return 'SCANNING';
+}

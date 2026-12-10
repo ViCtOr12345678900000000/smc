@@ -49,6 +49,9 @@ function swingTrend(candles) {
 }
 
 export function runRegimeEngine({ candles1H = [], candles4H = [], candles1D = [] } = {}) {
+  candles1H = (candles1H || []).filter(c => c && c.complete !== false);
+  candles4H = (candles4H || []).filter(c => c && c.complete !== false);
+  candles1D = (candles1D || []).filter(c => c && c.complete !== false);
   const candles = candles4H.length >= 30 ? candles4H : candles1H;
   if (!candles || candles.length < 30) return { regime: 'UNKNOWN', geminiHint: 'Regime unknown' };
 

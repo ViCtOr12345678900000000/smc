@@ -1,6 +1,7 @@
 // backend/engine/breakout.js
 // Breakout + Retest - Advisor only. Wick != breakout. Need CLOSE + acceptance + retest.
 export function runBreakoutEngine({ candles = [], srZonesHTF = [] } = {}) {
+  candles = (candles || []).filter(c => c && c.complete !== false);
   if (!candles || candles.length < 5) return { events: [], geminiHint: 'No breakout data' };
   const curr = candles[candles.length - 1], prev = candles[candles.length - 2];
   const last3 = candles.slice(-3);
@@ -39,8 +40,8 @@ export function runBreakoutEngine({ candles = [], srZonesHTF = [] } = {}) {
     if (retestedDown) events.push({ type: 'BREAKDOWN_RETEST_BEARISH', level: lvl, status: 'RETEST_HELD', note: 'Breakdown + retest held — entry model' });
 
     // Failed: wicked beyond but closed back inside
-    if (curr.high > lvl && curr.close < lvl && prev.close < lvl) events.push({ type: 'FAILED_BREAKOUT', level: lvl, direction: 'BEARISH', note: 'Trap - wicked above, closed back below' });
-    if (curr.low < lvl && curr.close > lvl && prev.close > lvl) events.push({ type: 'FAILED_BREAKDOWN', level: lvl, direction: 'BULLISH', note: 'Trap - wicked below, closed back above' });
+    if (curr.high > lvl && curr.close < lvl && curr.close < curr.open && prev.close < lvl) events.push({ type: 'FAILED_BREAKOUT', level: lvl, direction: 'BEARISH', note: 'Trap - wicked above, closed back below' });
+    if (curr.low < lvl && curr.close > lvl && curr.close > curr.open && prev.close > lvl) events.push({ type: 'FAILED_BREAKDOWN', level: lvl, direction: 'BULLISH', note: 'Trap - wicked below, closed back above' });
   }
   const genuine = events.find(e => e.status === 'ACCEPTANCE' || e.status === 'RETEST_HELD');
   return {
