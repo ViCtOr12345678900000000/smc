@@ -1,10 +1,10 @@
 import { useEffect, useState } from 'react';
-import { fetchSettings, saveSettings } from '../lib/api';
+import { fetchSettings, saveSettings, API_URL, clearScannerCache } from '../lib/api';
 
 const ALLOWED_SYMBOLS = ['XAUUSD', 'XAGUSD', 'BTCUSD', 'ETHUSD', 'EURUSD', 'GBPUSD', 'AUDUSD', 'USDJPY'];
 const inputCls = "bg-[#FBF9F6] border border-[#EDE6D6] rounded-full px-4 py-2.5 text-[13px] outline-none focus:bg-white focus:border-[#C9A227] focus:ring-2 focus:ring-[#C9A227]/15 disabled:opacity-50 w-full transition text-[#1A1815] placeholder:text-zinc-400";
 const LS_KEY = 'smc-settings-v1';
-const API = import.meta.env.VITE_API_URL || 'http://localhost:3001';
+const API = API_URL;
 // v4.7 FIX: Frozen standard is now 12, not 15. 15 was Engine score, Engine never reaches 15.
 // Gemini still confirms at 15+ inside (17+ counter-trend) — freeze is the Engine gate.
 const FROZEN_MIN_SCORE = 12;
@@ -42,6 +42,16 @@ function ThemePalettePicker() {
       <span className="min-w-0 flex-1"><b className="block text-[12px]">{t.name}</b><small className="block text-[10px] opacity-65 mt-0.5">{t.desc}</small></span><span className="text-xs font-bold">{theme===t.id?'✓':''}</span>
     </button>)}</div>
   </section>;
+}
+
+function Field({ label, children, help, accent }) {
+  return <div className="bg-white border border-[#EDE6D6] rounded-[22px] p-5 shadow-[0_2px_16px_rgba(201,162,39,0.05)] overflow-hidden relative">
+    <div className={`absolute top-0 left-0 right-0 h-[3px] ${accent || 'bg-gradient-to-r from-[#C9A227] to-[#E7C95C]'}`} />
+    <p className="font-bold text-[14.5px] text-[#1A1815] tracking-tight">{label}</p>{help && <p className="text-[11.5px] text-zinc-500 mt-1 leading-relaxed">{help}</p>}<div className="mt-3.5">{children}</div>
+  </div>;
+}
+function Toggle({ checked, onChange, disabled }) {
+  return <button type="button" disabled={disabled} aria-pressed={!!checked} onClick={() => onChange(!checked)} className={`w-[46px] h-[25px] rounded-full p-[2px] transition shrink-0 ${checked ? 'bg-gradient-to-r from-[#C9A227] to-[#E7C95C] shadow' : 'bg-zinc-200'} disabled:opacity-50`}><div className={`w-[21px] h-[21px] bg-white rounded-full transition shadow ${checked ? 'translate-x-[21px]' : 'translate-x-0'}`} /></button>;
 }
 
 function loadLocal() { try { const raw = localStorage.getItem(LS_KEY); if (!raw) return null; return JSON.parse(raw); } catch { return null; } }
@@ -147,29 +157,25 @@ export default function SettingsPage() {
     finally { setSendingSample(false); }
   };
   const resetAnalytics = async () => {
-    const confirmed = window.confirm('Reset analytics and testing data? This clears alert history, Engine/Gemini evaluation records and cached scanner results. Your trade journal, settings, API keys, risk rules and S/R/zone data will be preserved.');
+    const confirmed = window.confirm('Reset analytics and testing data? This clears Engine/Gemini setup-history rows (which feed dual-system history/performance), evaluation records, alerts and scanner caches. Manual/unknown-origin journal entries, settings, API keys, risk rules and S/R/zone data will be preserved.');
     if (!confirmed) return;
     setResettingAnalytics(true);
     setError('');
     try {
-      const response = await fetch(`${API}/api/settings/reset-analytics`, { method: 'POST' });
+      const response = await fetch(`${API}/api/settings/reset-analytics`, { method: 'POST', headers: { 'Content-Type': 'application/json' } });
       const result = await response.json().catch(() => ({}));
       if (!response.ok || result.error) throw new Error(result.error || `Reset failed (${response.status})`);
       // Clear browser-side analytics/backtest caches only; do not touch settings or trade cache.
       for (const key of ['backtestHistory', 'lastBacktest', 'smc:backtest-history', 'smc:last-backtest', 'analyticsCache', 'scannerCache']) { try { localStorage.removeItem(key); } catch {} }
+      clearScannerCache();
       window.dispatchEvent(new CustomEvent('smc:analytics-reset', { detail: result.cleared || {} }));
-      alert(`Analytics reset complete. Cleared: ${result.cleared?.alerts || 0} alerts, ${result.cleared?.evaluations || 0} Engine/Gemini evaluations. Trade journal and settings were preserved.`);
+      window.dispatchEvent(new CustomEvent('smc:history-refresh', { detail: { reason: 'analytics-reset' } }));
+      alert(`Analytics reset complete. Cleared: ${result.cleared?.alerts || 0} alerts, ${result.cleared?.evaluations || 0} evaluations and ${result.cleared?.systemTrades || 0} Engine/Gemini setup-history rows. Manual journal entries and settings were preserved.`);
+      window.location.reload();
     } catch (e) { setError(e.message || 'Analytics reset failed.'); }
     finally { setResettingAnalytics(false); }
   };
 
-  const Field = ({ label, children, help, accent }) => (
-    <div className="bg-white border border-[#EDE6D6] rounded-[22px] p-5 shadow-[0_2px_16px_rgba(201,162,39,0.05)] overflow-hidden relative">
-      <div className={`absolute top-0 left-0 right-0 h-[3px] ${accent || 'bg-gradient-to-r from-[#C9A227] to-[#E7C95C]'}`} />
-      <p className="font-bold text-[14.5px] text-[#1A1815] tracking-tight">{label}</p>{help && <p className="text-[11.5px] text-zinc-500 mt-1 leading-relaxed">{help}</p>}<div className="mt-3.5">{children}</div>
-    </div>
-  );
-  const Toggle = ({ checked, onChange, disabled }) => (<button disabled={disabled} onClick={() => onChange(!checked)} className={`w-[46px] h-[25px] rounded-full p-[2px] transition shrink-0 ${checked ? 'bg-gradient-to-r from-[#C9A227] to-[#E7C95C] shadow' : 'bg-zinc-200'} disabled:opacity-50`}><div className={`w-[21px] h-[21px] bg-white rounded-full transition shadow ${checked ? 'translate-x-[21px]' : 'translate-x-0'}`} /></button>);
   const alertRow = (label, desc, key) => (
     <div className="flex items-center justify-between gap-3 py-2.5">
       <div><p className="font-semibold text-[13.5px]">{label}</p><p className="text-[11.5px] text-zinc-500">{desc}</p></div>
