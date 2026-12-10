@@ -16,13 +16,16 @@ function partsInLagos(date = new Date()) {
 export function dailyLockState(now = new Date()) {
   const p = partsInLagos(now);
   const minute = p.hour * 60 + p.minute;
-  const locked = minute >= 19 * 60 + 30 || minute < 8 * 60;
-  const unlock = new Date(now);
-  if (minute >= 19 * 60 + 30) unlock.setUTCDate(unlock.getUTCDate() + 1);
-  const target = new Date(Date.UTC(p.year, p.month - 1, p.day, 8, 0));
+  const lockMinute = 19 * 60 + 30;
+  const prelockMinute = lockMinute - 10;
+  const locked = minute >= lockMinute || minute < 8 * 60;
+  const prelock = !locked && minute >= prelockMinute && minute < lockMinute;
+  const lockAt = new Date(Date.UTC(p.year, p.month - 1, p.day, 19, 30) - 60 * 60 * 1000);
+  const unlockDayOffset = minute >= 19 * 60 + 30 ? 1 : 0;
+  const target = new Date(Date.UTC(p.year, p.month - 1, p.day + unlockDayOffset, 8, 0));
   // Convert the Lagos wall-clock unlock to UTC (Lagos is UTC+1, no DST).
   target.setUTCHours(target.getUTCHours() - 1);
-  return { locked, reason: locked ? 'DAILY_REST_WINDOW' : null, timezone: TZ, unlockAt: locked ? target.toISOString() : null };
+  return { locked, prelock, reason: locked ? 'DAILY_REST_WINDOW' : null, timezone: TZ, lockAt: prelock || !locked ? lockAt.toISOString() : null, prelockAt: prelock ? new Date(lockAt.getTime() - 10 * 60 * 1000).toISOString() : null, unlockAt: locked ? target.toISOString() : null };
 }
 
 export async function getLockdownState(now = new Date()) {
@@ -44,7 +47,7 @@ export async function getLockdownState(now = new Date()) {
     news = { locked: true, reason: 'NEWS_CALENDAR_UNAVAILABLE', events: [], calendarStatus: 'error', error: error.message };
   }
   const locked = daily.locked || news.locked;
-  return { locked, canAnalyze: !locked, timezone: TZ, reasons: [daily.reason, news.reason].filter(Boolean), daily, news, checkedAt: now.toISOString() };
+  return { locked, prelock: daily.prelock && !news.locked, canAnalyze: !locked, timezone: TZ, reasons: [daily.reason, news.reason].filter(Boolean), daily, news, checkedAt: now.toISOString() };
 }
 
 export async function requireUnlocked(req, res, next) {
