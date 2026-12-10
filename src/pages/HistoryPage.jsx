@@ -1,208 +1,91 @@
-import { useEffect, useState, useCallback } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { fetchHistory, closeHistoryTrade, beHistoryTrade, cancelHistoryTrade, deleteHistoryTrade, cleanHistoryDuplicates } from '../lib/api';
+import { CalendarDays, ChevronLeft, ChevronRight, RefreshCw, TrendingUp, TrendingDown, Minus, Trash2, CheckCircle2, ShieldCheck, XCircle, ListFilter } from 'lucide-react';
 
-const DECIMALS = { XAUUSD: 2, XAGUSD: 2, BTCUSD: 0, ETHUSD: 2, EURUSD: 5, GBPUSD: 5, USDJPY: 3 };
-function fmt(symbol, price) {
-  if (price === null || price === undefined || price === '' || isNaN(Number(price))) return '—';
-  return Number(price).toFixed(DECIMALS[symbol] ?? 2);
-}
-function geminiStatus(t) { return t?.validatedStatus || t?.status || '—'; }
-// NEW: PENDING_* = wick touched SL/TP, waiting for candle close. Still tracking, not dead.
-function isPendingStatus(v) { return String(v?.validatedStatus || v?.status || v || '').toUpperCase().startsWith('PENDING_'); }
-function signalSide(t) {
-  const v = String(t?.side || t?.direction || t?.finalDecision || t?.bias || '').toLowerCase();
-  if (v.includes('buy') || v.includes('bull') || v.includes('long')) return 'LONG';
-  if (v.includes('sell') || v.includes('bear') || v.includes('short')) return 'SHORT';
-  return '—';
-}
-// FIXED: WIN R computed from actual prices, not t.rr (which is RR to TP2).
-// Exit is TP1, so credit = |TP1 - Entry| / |Entry - SL|. LOSS is always -1R.
-function calcPnlR(t, result, exitPrice) {
-  const entry = Number(t.entry);
-  const sl = Number(t.sl);
-  const exit = Number(exitPrice);
-  if (result === 'BE') return 0;
-  if (result === 'LOSS') return -1;
-  const risk = Math.abs(entry - sl);
-  if (!Number.isFinite(entry) || !Number.isFinite(sl) || !Number.isFinite(exit) || risk <= 0) return Number(t.rr) || 1;
-  return +((Math.abs(exit - entry) / risk).toFixed(2));
-}
+const MAX_MONTH = new Date(2030, 11, 1);
+const RESULT = t => String(t.result || t.status || '').toUpperCase();
+const CLOSED = new Set(['WIN','LOSS','BE']);
+const dateOf = t => t.closedAt || t.closeTime || t.resultAt || (CLOSED.has(RESULT(t)) ? t.updatedAt : null) || t.timestamp || t.createdAt;
+const dayKey = d => `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+const moneyR = n => `${n > 0 ? '+' : ''}${n.toFixed(2)}R`;
+const fmt = (v, n=2) => Number.isFinite(Number(v)) ? Number(v).toFixed(n) : '—';
 
-export default function HistoryPage(){
-  const [data,setData]=useState({trades:[],stats:{}});
-  const [loading,setLoading]=useState(true);
-  const [error,setError]=useState('');
-  const [busyId,setBusyId]=useState(null);
-  const [filter,setFilter]=useState('All');
-  const load=useCallback(async()=>{
-    try{
-      setError('');
-      const j=await fetchHistory();
-      const trades = Array.isArray(j) ? j : (j.trades || []);
-      const stats = Array.isArray(j) ? {} : (j.stats || {});
-      setData({ trades, stats });
-    }catch(e){ setError(e.message); }
-    setLoading(false);
-  },[]);
-  useEffect(()=>{ load(); const t=setInterval(load, 30000); return ()=>clearInterval(t); },[load]);
-  const closeTrade=async(t, result)=>{
-    // NEW: PENDING close warns — candle hasn't closed yet, WIN/LOSS isn't confirmed
-    if (t.isPending) {
-      if (!confirm(`This trade is ${t.status} — candle hasn't closed yet, WIN/LOSS isn't confirmed. Close it anyway?`)) return;
-    }
-    const exitPrice = result === 'WIN' ? (t.tp1 ?? t.entry) : (t.sl ?? t.entry);
-    const pnlR = calcPnlR(t, result, exitPrice);
-    setBusyId(t.id);
-    try { await closeHistoryTrade(t.id, { result, exitPrice, pnlR }); await load(); }
-    catch(e){ setError(e.message); }
-    setBusyId(null);
-  };
-  const beTrade=async(trade)=>{
-    setError(''); setBusyId(trade.id);
+export default function HistoryPage() {
+  const now = new Date();
+  const [month, setMonth] = useState(new Date(now.getFullYear(), now.getMonth(), 1));
+  const [selectedDay, setSelectedDay] = useState(dayKey(now));
+  const [trades, setTrades] = useState([]);
+  const [stats, setStats] = useState({});
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState('');
+  const [filter, setFilter] = useState('ALL');
+
+  const load = useCallback(async () => {
+    setLoading(true); setError('');
     try {
-      const updated = await beHistoryTrade(trade.id, trade);
-      // Update immediately; the subsequent fetch confirms the persisted server copy.
-      setData(prev => ({ ...prev, trades: (prev.trades || []).map(t => String(t.id) === String(trade.id) ? { ...t, ...updated } : t) }));
-      await load();
-    } catch(e){ setError(`Could not set ${trade.symbol} to BE: ${e.message}`); }
-    finally { setBusyId(null); }
-  };
-  const cancelTrade=async(id)=>{
-    if(!confirm('Cancel this trade? It will not count as Win/Loss.')) return;
-    setBusyId(id);
-    try { await cancelHistoryTrade(id); await load(); } catch(e){ setError(e.message); }
-    setBusyId(null);
-  };
-  const deleteOne=async(id)=>{
-    if(!confirm('Delete this trade permanently?')) return;
-    setBusyId(id);
-    try { await deleteHistoryTrade(id); await load(); } catch(e){ setError(e.message); }
-    setBusyId(null);
-  };
-  const cleanDuplicates=async()=>{
-    try { const r=await cleanHistoryDuplicates(); alert(`Removed ${r.removed ?? 0} duplicates`); await load(); }
-    catch(e){ setError(e.message); }
-  };
-  const norm = (t)=>{
-    const scoreObj = (t.score && typeof t.score === 'object') ? t.score : null;
-    const scoreTotal = t.score20 ?? (scoreObj ? (scoreObj.total ?? 0) : (Number(t.score) || Number(t.scoreTotal) || 0));
-    const scoreMax = 20;
-    const grade = scoreObj ? (scoreObj.grade || t.grade || '') : (t.grade || '');
-    const rawResult = String(t.result || '').toUpperCase();
-    const rawStatus = String(t.status || '').toUpperCase();
-    const validatedStatus = String(t.validatedStatus || '').toUpperCase();
-    // Some persisted BE updates contain status=BE_ACTIVE but omit beStatus/beAt.
-    // Treat that canonical status as sufficient evidence for the BE category.
-    const isBEActive = !!(
-      t.beAt || t.stopMovedToBEAt ||
-      String(t.beStatus || '').toUpperCase() === 'BE_ACTIVE' ||
-      rawResult === 'BE_ACTIVE' || rawStatus === 'BE_ACTIVE' || validatedStatus === 'BE_ACTIVE'
-    );
-    const isOpen = !rawResult || rawResult === 'OPEN' || rawResult === 'BE_ACTIVE' || isBEActive;
-    const resultLabel = rawResult === 'BE' ? 'BE' : (isBEActive && isOpen ? 'BE ACTIVE' : (isOpen ? 'OPEN' : rawResult));
-    const side = signalSide(t);
-    const direction = side;
-    const activeZone = t.activeZone || null;
-    const signalType = t.signalType || '';
-    const alertType = t.alertType || '';
-    const alertReason = t.alertReason || '';
-    const status = geminiStatus(t);
-    const isPending = isPendingStatus(t) || !!t.isPending;
-    const pendingStatus = isPending ? String(status).toUpperCase() : null;
-    return { ...t, scoreTotal, scoreMax, grade, isOpen, isBEActive, resultLabel, direction, side, activeZone, signalType, alertType, alertReason, status, isPending, pendingStatus };
-  };
-  // NEW: newest-first, so a PENDING trade from 2h ago isn't buried under 20 old closed trades
-  const trades = (data.trades || []).map(norm).sort((a, b) => {
-    const ta = new Date(a.createdAt || a.confirmedAt || a.time || a.updatedAt || 0).getTime();
-    const tb = new Date(b.createdAt || b.confirmedAt || b.time || b.updatedAt || 0).getTime();
-    if (tb !== ta) return tb - ta;
-    return String(b.id || '').localeCompare(String(a.id || ''));
-  });
-  const openCount = trades.filter(t=>t.isOpen).length;
-  const closedCount = trades.filter(t=>!t.isOpen).length;
-  const pendingCount = trades.filter(t=>t.isPending).length;
-  const winCount = trades.filter(t=>t.resultLabel === 'WIN').length;
-  const lossCount = trades.filter(t=>t.resultLabel === 'LOSS').length;
-  const beCount = trades.filter(t=>t.isBEActive || t.resultLabel === 'BE').length;
-  const filters = [
-    { key: 'All', label: `All • ${trades.length}` },
-    { key: 'Open', label: `Open • ${openCount}` },
-    { key: 'PENDING', label: `⏳ PENDING • ${pendingCount}` },
-    { key: 'Closed', label: `Closed • ${closedCount}` },
-    { key: 'WIN', label: `WIN • ${winCount}` },
-    { key: 'LOSS', label: `LOSS • ${lossCount}` },
-    { key: 'BE', label: `BE • ${beCount}` },
-  ];
-  const filtered = trades.filter(t => {
-    if (filter === 'All') return true;
-    if (filter === 'PENDING') return t.isPending;
-    if (filter === 'Open') return t.isOpen;
-    if (filter === 'Closed') return !t.isOpen;
-    if (filter === 'WIN') return t.resultLabel === 'WIN';
-    if (filter === 'LOSS') return t.resultLabel === 'LOSS';
-    if (filter === 'BE') return t.isBEActive || t.resultLabel === 'BE';
-    return true;
-  });
-  function statusTone(t) {
-    if (t.isPending) return 'bg-[#FEF9E7] text-[#8A6D1B] border-[#F3D97A]/60';
-    if (t.status === 'CONFIRMED') return 'bg-emerald-50 text-emerald-700 border-emerald-200';
-    if (t.status === 'INVALIDATED') return 'bg-rose-50 text-rose-700 border-rose-200';
-    if (t.status === 'TESTING') return 'bg-[#FEF9E7] text-[#8A6D1B] border-[#F3D97A]/60';
-    return 'bg-violet-50 text-violet-700 border-violet-200';
-  }
+      const res = await fetchHistory();
+      const rows = Array.isArray(res) ? res : (res?.trades || res?.data || []);
+      setTrades(rows); setStats(res?.stats || {});
+    } catch (e) { setError(e.message || 'Could not load trading history.'); }
+    finally { setLoading(false); }
+  }, []);
+  useEffect(() => { load(); const timer = setInterval(load, 45000); return () => clearInterval(timer); }, [load]);
 
-  return (
-    <div className="smc-page smc-history-page smc-page-history space-y-5">
-      {error && <div className="p-3.5 bg-rose-50 border border-rose-200 rounded-2xl text-[13px] text-rose-700 font-medium">{error} — Check VITE_API_URL / Render backend is up.</div>}
-      <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
-        {[['Total',data.stats.total??trades.length,'from-[#C9A227] to-[#E7C95C]'],['Open',data.stats.open??openCount,'from-sky-400 to-sky-300'],['Closed',data.stats.closed??closedCount,'from-violet-400 to-violet-300'],['Win Rate',`${data.stats.winRate??0}%`,'from-emerald-400 to-emerald-300'],['Total R',`${data.stats.totalR??0}R`,'from-[#C9A227] to-violet-400']].map(([l,v,grad])=>(
-          <div key={l} className="bg-white border border-[#EDE6D6] rounded-[20px] p-5 shadow-[0_2px_16px_rgba(201,162,39,0.06)] overflow-hidden relative">
-            <div className={`absolute top-0 left-0 right-0 h-[3px] bg-gradient-to-r ${grad}`} />
-            <p className="text-[11px] uppercase tracking-[0.12em] text-zinc-400 font-bold">{l}</p>
-            <p className="text-[24px] font-bold tracking-tight mt-1.5 tabular text-[#1A1815]">{v}</p>
-          </div>
-        ))}
+  const closedTrades = useMemo(() => trades.filter(t => CLOSED.has(RESULT(t))), [trades]);
+  const byDay = useMemo(() => {
+    const map = new Map();
+    for (const trade of closedTrades) {
+      const raw = dateOf(trade); if (!raw) continue;
+      const date = new Date(raw); if (Number.isNaN(date.getTime())) continue;
+      const key = dayKey(date); const item = map.get(key) || { trades: [], net: 0, wins: 0, losses: 0, be: 0 };
+      const result = RESULT(trade); const r = Number(trade.pnlR);
+      item.trades.push(trade); item.net += Number.isFinite(r) ? r : result === 'WIN' ? Number(trade.rr) || 0 : result === 'LOSS' ? -1 : 0;
+      if (result === 'WIN') item.wins++; else if (result === 'LOSS') item.losses++; else item.be++;
+      map.set(key, item);
+    }
+    return map;
+  }, [closedTrades]);
+
+  const monthDays = useMemo(() => {
+    const first = new Date(month.getFullYear(), month.getMonth(), 1);
+    const start = new Date(first); start.setDate(1 - first.getDay());
+    return Array.from({ length: 42 }, (_, i) => { const d = new Date(start); d.setDate(start.getDate()+i); return d; });
+  }, [month]);
+  const selected = byDay.get(selectedDay);
+  const selectedTrades = (selected?.trades || []).filter(t => filter === 'ALL' || RESULT(t) === filter).sort((a,b)=>new Date(dateOf(b)||0)-new Date(dateOf(a)||0));
+  const monthSummary = useMemo(() => {
+    let green=0, red=0, neutral=0, net=0, count=0;
+    for (const [key, item] of byDay) if (key.startsWith(`${month.getFullYear()}-${String(month.getMonth()+1).padStart(2,'0')}-`)) { count++; net += item.net; if(item.net>0)green++; else if(item.net<0)red++; else neutral++; }
+    return {green,red,neutral,net,count};
+  }, [byDay, month]);
+  const moveMonth = delta => setMonth(current => { const next = new Date(current.getFullYear(), current.getMonth()+delta, 1); if(next > MAX_MONTH) return MAX_MONTH; if(next < new Date(2000,0,1)) return new Date(2000,0,1); return next; });
+  const act = async (id, fn) => { setBusy(id); setError(''); try { await fn(); await load(); } catch(e) { setError(e.message || 'Action failed.'); } finally { setBusy(''); } };
+  const close = (t, result) => { const exitPrice = result === 'WIN' ? (t.tp1 ?? t.entry) : (t.sl ?? t.entry); const risk = Math.abs(Number(t.entry)-Number(t.sl)); const pnlR = result === 'BE' ? 0 : result === 'LOSS' ? -1 : risk > 0 ? Math.abs(Number(exitPrice)-Number(t.entry))/risk : Number(t.rr)||1; return act(t.id,()=>closeHistoryTrade(t.id,{result,exitPrice,pnlR:+pnlR.toFixed(2)})); };
+
+  return <main className="space-y-5">
+    <section className="overflow-hidden rounded-[26px] border border-[#EDE6D6] bg-white shadow-sm">
+      <div className="bg-gradient-to-br from-[#101827] via-[#18283a] to-[#263c4c] p-5 text-white sm:p-7">
+        <div className="flex flex-wrap items-start justify-between gap-4"><div><p className="flex items-center gap-2 text-[10px] font-bold uppercase tracking-[.22em] text-cyan-300"><CalendarDays size={14}/> Performance journal</p><h1 className="mt-2 text-2xl font-black tracking-tight sm:text-3xl">Trading Calendar</h1><p className="mt-1 max-w-xl text-xs text-slate-300">Every closed trading day, its net result, and the setups behind it.</p></div><button onClick={load} disabled={loading} className="flex items-center gap-2 rounded-xl border border-white/20 bg-white/10 px-3 py-2 text-xs font-bold"><RefreshCw size={14} className={loading?'animate-spin':''}/> Refresh</button></div>
+        <div className="mt-6 grid grid-cols-2 gap-3 sm:grid-cols-4"><div className="rounded-2xl border border-white/10 bg-white/[.07] p-3"><p className="text-[10px] text-slate-300">Closed setups</p><b className="mt-1 block text-2xl">{stats.closed ?? closedTrades.length}</b></div><div className="rounded-2xl border border-white/10 bg-white/[.07] p-3"><p className="text-[10px] text-slate-300">Win rate</p><b className="mt-1 block text-2xl">{stats.winRate ?? '—'}{stats.winRate != null?'%':''}</b></div><div className="rounded-2xl border border-white/10 bg-white/[.07] p-3"><p className="text-[10px] text-slate-300">Total result</p><b className={`mt-1 block text-2xl ${(Number(stats.totalR)||0)>=0?'text-emerald-300':'text-rose-300'}`}>{moneyR(Number(stats.totalR)||0)}</b></div><div className="rounded-2xl border border-white/10 bg-white/[.07] p-3"><p className="text-[10px] text-slate-300">Green / Red days</p><b className="mt-1 block text-2xl"><span className="text-emerald-300">{[...byDay.values()].filter(x=>x.net>0).length}</span><span className="text-slate-400"> / </span><span className="text-rose-300">{[...byDay.values()].filter(x=>x.net<0).length}</span></b></div></div>
       </div>
-      <div className="bg-white border border-[#EDE6D6] rounded-[22px] overflow-hidden shadow-[0_4px_24px_rgba(0,0,0,0.04)]">
-        <div className="px-5 py-4 border-b border-[#F3EEE2] flex justify-between items-center gap-3 flex-wrap">
-          <div><h2 className="font-bold tracking-tight text-[18px] text-[#1A1815]">Trade History — Persisted</h2><p className="text-[11px] text-zinc-500 mt-0.5">Saved to Supabase. Survives refresh + deploy. Only Gemini CONFIRMED trades auto-save.</p></div>
-          <div className="flex gap-2 shrink-0">
-            <button onClick={load} className="px-3.5 py-2 bg-[#FBF9F6] border border-[#EDE6D6] rounded-full text-[11px] font-bold hover:border-[#C9A227]/40 transition">Refresh</button>
-            <button onClick={cleanDuplicates} className="px-3.5 py-2 bg-rose-50 text-rose-700 border border-rose-200 rounded-full text-[11px] font-bold">Clean Duplicates</button>
-          </div>
+      <div className="grid gap-5 p-4 sm:p-6 lg:grid-cols-[1.2fr_.8fr]">
+        <div className="min-w-0">
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-3"><div><p className="text-[10px] font-bold uppercase tracking-[.16em] text-zinc-400">Your trading timeline</p><h2 className="mt-1 text-xl font-black text-[#1A1815]">{month.toLocaleDateString(undefined,{month:'long',year:'numeric'})}</h2></div><div className="flex items-center gap-2"><button aria-label="Previous month" onClick={()=>moveMonth(-1)} className="rounded-xl border border-zinc-200 p-2 hover:bg-zinc-50"><ChevronLeft size={17}/></button><button onClick={()=>setMonth(new Date(now.getFullYear(),now.getMonth(),1))} className="rounded-xl border border-zinc-200 px-3 py-2 text-xs font-bold">Today</button><button aria-label="Next month" disabled={month>=MAX_MONTH} onClick={()=>moveMonth(1)} className="rounded-xl border border-zinc-200 p-2 hover:bg-zinc-50 disabled:opacity-30"><ChevronRight size={17}/></button></div></div>
+          <div className="mb-2 grid grid-cols-7 text-center text-[10px] font-extrabold uppercase tracking-wider text-zinc-400">{['Sun','Mon','Tue','Wed','Thu','Fri','Sat'].map(d=><div key={d} className="py-2">{d}</div>)}</div>
+          <div className="grid grid-cols-7 gap-1.5 sm:gap-2">{monthDays.map((d,i)=>{const key=dayKey(d), item=byDay.get(key), inMonth=d.getMonth()===month.getMonth(), isSelected=key===selectedDay, tone=item?.net>0?'day-green':item?.net<0?'day-red':'day-neutral'; return <button key={key} onClick={()=>setSelectedDay(key)} className={`relative flex min-h-[66px] flex-col items-center justify-start rounded-xl border p-1.5 transition sm:min-h-[82px] sm:rounded-2xl sm:p-2 ${!inMonth?'opacity-35':''} ${isSelected?'border-[#B58B21] bg-[#FBF6E7] ring-2 ring-[#D8B64A]/30':item? tone==='day-green'?'border-emerald-200 bg-emerald-50/80 hover:bg-emerald-100':tone==='day-red'?'border-rose-200 bg-rose-50/80 hover:bg-rose-100':'border-zinc-200 bg-zinc-50':'border-[#F0ECE5] bg-white hover:bg-zinc-50'}`}><span className={`text-xs font-bold ${isSelected?'text-[#8A6814]':'text-zinc-700'}`}>{d.getDate()}</span>{item&&<><span className={`mt-1 text-[9px] font-black sm:text-[11px] ${item.net>0?'text-emerald-700':item.net<0?'text-rose-700':'text-zinc-500'}`}>{moneyR(item.net)}</span><span className="mt-auto text-[8px] text-zinc-400">{item.trades.length} setup{item.trades.length===1?'':'s'}</span></>}{!item&&inMonth&&d<=now&&<span className="mt-auto text-[8px] text-zinc-300">—</span>}</button>;})}</div>
+          <div className="mt-4 flex flex-wrap gap-3 text-[10px] font-semibold text-zinc-500"><span className="flex items-center gap-1.5"><i className="h-2.5 w-2.5 rounded-full bg-emerald-500"/> Green day</span><span className="flex items-center gap-1.5"><i className="h-2.5 w-2.5 rounded-full bg-rose-500"/> Red day</span><span className="flex items-center gap-1.5"><i className="h-2.5 w-2.5 rounded-full bg-zinc-300"/> Break-even</span></div>
+          <div className="mt-5 grid grid-cols-4 gap-2"><div className="rounded-xl bg-[#F8F6F1] p-2.5"><p className="text-[9px] text-zinc-500">Active days</p><b className="text-lg">{monthSummary.count}</b></div><div className="rounded-xl bg-emerald-50 p-2.5"><p className="text-[9px] text-emerald-700">Green</p><b className="text-lg text-emerald-800">{monthSummary.green}</b></div><div className="rounded-xl bg-rose-50 p-2.5"><p className="text-[9px] text-rose-700">Red</p><b className="text-lg text-rose-800">{monthSummary.red}</b></div><div className="rounded-xl bg-[#F8F6F1] p-2.5"><p className="text-[9px] text-zinc-500">Month net</p><b className={`text-lg ${monthSummary.net>=0?'text-emerald-700':'text-rose-700'}`}>{moneyR(monthSummary.net)}</b></div></div>
         </div>
-        <div className="px-5 pt-3 flex gap-1.5 flex-wrap">
-          {filters.map(f => (
-            <button key={f.key} onClick={() => setFilter(f.key)} className={`px-3.5 py-1.5 text-[12px] font-bold rounded-full border whitespace-nowrap transition ${filter === f.key ? 'bg-[#1A1815] text-white border-[#1A1815] shadow' : 'bg-[#FBF9F6] text-zinc-500 border-[#EDE6D6] hover:text-black'}`}>{f.label}</button>
-          ))}
-        </div>
-        <p className="px-5 pt-2 pb-1 text-[11px] text-zinc-400">
-          {filter === 'PENDING' ? '⏳ PENDING = wick touched SL/TP, waiting for 1H candle close — still tracking, not invalidated. Do not close as WIN/LOSS until it resolves.' : filter === 'BE' ? 'BE includes trades whose stop has been moved to entry (still open) and trades finally closed at break-even.' : 'Newest first. ⏳ PENDING trades stay yellow until the candle closes.'}
-        </p>
-        <div className="overflow-x-auto">
-        <table className="w-full text-[12px] min-w-[980px]"><thead><tr className="text-left text-zinc-400 border-b border-[#F3EEE2] bg-[#FBF9F6]">{['Symbol / System','Dir','Entry','SL','TP1','Confirmation score','Status','Result','Action'].map(h=><th key={h} className="px-5 py-3 text-[11px] uppercase tracking-wider font-bold whitespace-nowrap">{h}</th>)}</tr></thead>
-        <tbody>{filtered.map(t=>(
-          <tr key={t.id} className={`border-b border-[#F3EEE2] hover:bg-[#FBF9F6] transition ${t.isPending ? 'bg-[#FEF9E7]/60' : ''}`}>
-            <td className="px-5 py-3.5 font-bold whitespace-nowrap text-[#1A1815]">{t.symbol}<span className={`ml-2 text-[9px] px-1.5 py-0.5 rounded font-extrabold ${String(t.signalOrigin||'GEMINI').toUpperCase()==='ENGINE'?'bg-amber-100 text-amber-800':'bg-violet-100 text-violet-800'}`}>{String(t.signalOrigin||'GEMINI').toUpperCase()}</span></td>
-            <td className="px-5 py-3.5 whitespace-nowrap"><span className={`text-[11px] px-2.5 py-1 rounded-full font-bold ${t.side === 'SHORT' ? 'bg-rose-50 text-rose-700 border border-rose-200' : t.side === 'LONG' ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-[#FBF9F6] text-zinc-500 border border-[#EDE6D6]'}`}>{t.side}</span></td>
-            <td className="px-5 py-3.5 font-mono tabular whitespace-nowrap">{fmt(t.symbol, t.entry)}</td>
-            <td className="px-5 py-3.5 font-mono tabular whitespace-nowrap">{fmt(t.symbol, t.sl)}{t.beAt ? <span className="ml-1.5 text-[10px] px-2 py-0.5 bg-sky-100 text-sky-700 rounded-full font-bold">BE</span> : null}</td>
-            <td className="px-5 py-3.5 font-mono tabular whitespace-nowrap">{fmt(t.symbol, t.tp1)}</td>
-            <td className="px-5 py-3.5 tabular whitespace-nowrap" title={t.activeZone ? `Zone: ${t.activeZone.name} • ${t.signalType || ''} • ${t.alertType || ''} • ${t.alertReason || ''}` : ''}>
-              {t.scoreTotal}/{t.scoreMax} {t.grade && <span className="ml-1.5 text-[10px] px-2 py-0.5 bg-violet-100 text-violet-700 border border-violet-200 rounded-full font-bold">{t.grade}</span>}
-              {t.activeZone ? <span className="block text-[10px] text-zinc-400 mt-0.5">{t.activeZone.name}{t.signalType ? ` • ${t.signalType}` : ''}</span> : null}
-              {t.alertType && t.alertType !== 'NO ALERT' ? <span className="block text-[10px] text-[#A68A2E] font-medium">{t.alertType}</span> : null}
-            </td>
-            <td className="px-5 py-3.5 whitespace-nowrap">
-              <span className={`px-2.5 py-1 rounded-full border text-[11px] font-bold ${statusTone(t)}`}>{t.isPending ? `⏳ ${t.pendingStatus.replace('PENDING_', 'PENDING ')}` : t.isBEActive && t.isOpen ? 'BE ACTIVE' : t.status}</span>
-              {t.isPending && <span className="block text-[10px] text-[#8A6D1B] mt-1 leading-tight">Wick touched SL/TP,<br />waiting for 1H close</span>}
-            </td>
-            <td className="px-5 py-3.5 whitespace-nowrap"><span className={`px-2.5 py-1 rounded-full text-[11px] font-bold ${t.resultLabel === 'WIN' ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : t.resultLabel === 'LOSS' ? 'bg-rose-50 text-rose-700 border border-rose-200' : 'bg-sky-50 text-sky-700 border border-sky-200'}`}>{t.resultLabel}</span></td>
-            <td className="px-5 py-3.5 flex gap-1.5 flex-wrap">{t.isOpen && <>{t.isBEActive && <button disabled={busyId===t.id} onClick={()=>closeTrade(t,'BE')} className="px-3.5 py-1.5 bg-sky-600 text-white rounded-full text-[11px] font-bold disabled:opacity-50">Close at BE</button>}<button disabled={busyId===t.id} onClick={()=>closeTrade(t,'WIN')} className="px-3.5 py-1.5 bg-emerald-600 text-white rounded-full text-[11px] font-bold disabled:opacity-50 hover:bg-emerald-700 transition">Win</button><button disabled={busyId===t.id} onClick={()=>closeTrade(t,'LOSS')} className="px-3.5 py-1.5 bg-white text-rose-700 border border-rose-200 rounded-full text-[11px] font-bold disabled:opacity-50">Loss</button>{!t.isBEActive && <button disabled={busyId===t.id} onClick={()=>beTrade(t)} className="px-3.5 py-1.5 bg-sky-500 text-white rounded-full text-[11px] font-bold disabled:opacity-50">BE</button>}<button disabled={busyId===t.id} onClick={()=>cancelTrade(t.id)} className="px-3.5 py-1.5 bg-[#FBF9F6] text-zinc-500 border border-[#EDE6D6] rounded-full text-[11px] font-bold disabled:opacity-50">Cancel</button></>}<button disabled={busyId===t.id} onClick={()=>deleteOne(t.id)} className="px-2 py-1 text-zinc-400 text-[11px] font-bold disabled:opacity-50 hover:text-rose-600">🗑️</button></td>
-          </tr>
-        ))}{!loading && filtered.length===0 && <tr><td colSpan={9} className="px-5 py-10 text-center text-zinc-500">{filter === 'PENDING' ? 'No PENDING trades — no wick is touching SL/TP right now.' : filter === 'All' ? 'No trades yet. Wait for a confirmed signal — it will auto-save here.' : `No ${filter} trades.`}</td></tr>}{loading && <tr><td colSpan={9} className="px-5 py-10 text-center text-zinc-500">Loading history…</td></tr>}</tbody></table>
-        </div>
+        <aside className="min-w-0 rounded-2xl border border-[#EEE8DC] bg-[#FCFBF8] p-4 sm:p-5"><div className="flex flex-wrap items-start justify-between gap-2"><div><p className="text-[10px] font-bold uppercase tracking-[.15em] text-zinc-400">Selected trading day</p><h3 className="mt-1 text-lg font-black text-zinc-900">{new Date(`${selectedDay}T12:00:00`).toLocaleDateString(undefined,{weekday:'long',day:'numeric',month:'long',year:'numeric'})}</h3></div><span className={`rounded-full px-2.5 py-1 text-[9px] font-black ${selected?.net>0?'bg-emerald-100 text-emerald-800':selected?.net<0?'bg-rose-100 text-rose-800':'bg-zinc-100 text-zinc-600'}`}>{selected?.net>0?'GREEN DAY':selected?.net<0?'RED DAY':selected?'FLAT DAY':'NO CLOSED SETUPS'}</span></div>
+          <div className="mt-4 rounded-xl bg-white p-3"><p className="text-[10px] text-zinc-500">Daily net result</p><p className={`mt-1 text-3xl font-black ${selected?.net>0?'text-emerald-700':selected?.net<0?'text-rose-700':'text-zinc-700'}`}>{moneyR(selected?.net||0)}</p><p className="mt-1 text-[10px] text-zinc-400">{selected?.trades.length||0} closed setup(s) · {selected?.wins||0} wins · {selected?.losses||0} losses · {selected?.be||0} BE</p></div>
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-2"><h4 className="text-sm font-extrabold">Day's setups</h4><select value={filter} onChange={e=>setFilter(e.target.value)} className="rounded-lg border border-zinc-200 bg-white px-2 py-1.5 text-[10px] font-bold"><option value="ALL">All results</option><option value="WIN">Wins</option><option value="LOSS">Losses</option><option value="BE">Break-even</option></select></div>
+          <div className="mt-3 max-h-[440px] space-y-2 overflow-y-auto">{selectedTrades.map((t,i)=>{const result=RESULT(t), good=result==='WIN', bad=result==='LOSS'; return <article key={t.id||i} className="rounded-xl border border-zinc-200 bg-white p-3"><div className="flex items-center justify-between gap-2"><div><b className="text-sm">{t.symbol}</b><span className="ml-2 text-[9px] font-bold text-zinc-400">{String(t.side||t.direction||'').toUpperCase()}</span></div><span className={`rounded-full px-2 py-1 text-[9px] font-black ${good?'bg-emerald-50 text-emerald-700':bad?'bg-rose-50 text-rose-700':'bg-zinc-100 text-zinc-600'}`}>{result}</span></div><div className="mt-2 grid grid-cols-3 gap-2 text-[10px]"><div><p className="text-zinc-400">Entry</p><b className="font-mono">{fmt(t.entry)}</b></div><div><p className="text-zinc-400">Exit</p><b className="font-mono">{fmt(t.exitPrice)}</b></div><div><p className="text-zinc-400">Result</p><b className={good?'text-emerald-700':bad?'text-rose-700':''}>{moneyR(Number(t.pnlR)||0)}</b></div></div><div className="mt-2 flex flex-wrap gap-2 border-t border-zinc-100 pt-2">{!CLOSED.has(result)&&<><button disabled={busy===t.id} onClick={()=>close(t,'WIN')} className="text-[10px] font-bold text-emerald-700">Close WIN</button><button disabled={busy===t.id} onClick={()=>close(t,'LOSS')} className="text-[10px] font-bold text-rose-700">Close LOSS</button><button disabled={busy===t.id} onClick={()=>act(t.id,()=>beHistoryTrade(t.id,t))} className="text-[10px] font-bold text-amber-700">Set BE</button><button disabled={busy===t.id} onClick={()=>act(t.id,()=>cancelHistoryTrade(t.id))} className="text-[10px] font-bold text-zinc-500">Cancel</button></>}<button disabled={busy===t.id} onClick={()=>{if(confirm('Delete this setup permanently?'))act(t.id,()=>deleteHistoryTrade(t.id));}} className="ml-auto text-[10px] font-bold text-rose-500"><Trash2 size={12}/></button></div></article>;})}{!selectedTrades.length&&<div className="rounded-xl border border-dashed border-zinc-300 p-6 text-center"><CalendarDays className="mx-auto text-zinc-300" size={24}/><p className="mt-2 text-xs font-bold text-zinc-500">No setups for this day</p><p className="mt-1 text-[10px] text-zinc-400">Choose another marked date to inspect its trade history.</p></div>}</div>
+          <div className="mt-4 flex flex-wrap justify-between gap-2 border-t border-zinc-200 pt-3"><button onClick={async()=>{if(confirm('Remove duplicate history records?')){try{const r=await cleanHistoryDuplicates();alert(`Removed ${r.removed??0} duplicates`);load();}catch(e){setError(e.message);}}}} className="text-[10px] font-bold text-zinc-500">Clean duplicates</button><span className="text-[9px] text-zinc-400">Calendar available through 31 Dec 2030</span></div>
+        </aside>
       </div>
-    </div>
-  );
+    </section>
+    {error&&<div className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700">{error}</div>}
+    {loading&&<p className="text-center text-[10px] text-zinc-400">Syncing trading journal…</p>}
+  </main>;
 }
