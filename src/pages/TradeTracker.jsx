@@ -16,7 +16,7 @@ export default function TradeTracker({ onAskAI }) {
   const [image, setImage] = useState(null);
   const [question, setQuestion] = useState('Should I set this trade to BE or not?');
   const [review, setReview] = useState(null);
-  const [beTimeframe, setBeTimeframe] = useState('15m');
+  const [beTimeframe, setBeTimeframe] = useState('30m');
   const [beMode, setBeMode] = useState('CLOSE');
   const [beReview, setBeReview] = useState(null);
   const [beLoading, setBeLoading] = useState(false);
@@ -196,7 +196,7 @@ export default function TradeTracker({ onAskAI }) {
           <div className="rounded-[18px] border border-emerald-200 bg-gradient-to-br from-emerald-50 to-white p-4 space-y-3">
             <div><h3 className="font-bold text-[14px] text-[#1A1815]">Structure-confirmed break-even</h3><p className="text-[11px] text-zinc-500 mt-1">+1R arms the review. A completed candle must confirm the structural break before BE is recommended. No broker order is sent.</p></div>
             <div className="grid grid-cols-2 gap-2">
-              <label className="text-[11px] text-zinc-500 font-semibold">CONFIRMATION TIMEFRAME<select value={beTimeframe} onChange={e=>setBeTimeframe(e.target.value)} className="w-full mt-1 rounded-xl border border-emerald-200 bg-white px-3 py-2.5 text-[13px] text-black"><option value="5m">5 minutes</option><option value="15m">15 minutes</option><option value="30m">30 minutes</option><option value="1h">1 hour</option><option value="4h">4 hours</option></select></label>
+              <label className="text-[11px] text-zinc-500 font-semibold">CONFIRMATION TIMEFRAME<select value={beTimeframe} onChange={e=>setBeTimeframe(e.target.value)} className="w-full mt-1 rounded-xl border border-emerald-200 bg-white px-3 py-2.5 text-[13px] text-black"><option value="30m">30 minutes (minimum)</option><option value="1h">1 hour</option><option value="2h">2 hours</option><option value="3h">3 hours</option><option value="4h">4 hours</option><option value="1d">1 day</option><option value="1w">1 week</option></select></label>
               <label className="text-[11px] text-zinc-500 font-semibold">CONFIRMATION MODE<select value={beMode} onChange={e=>setBeMode(e.target.value)} className="w-full mt-1 rounded-xl border border-emerald-200 bg-white px-3 py-2.5 text-[13px] text-black"><option value="CLOSE">Candle close</option><option value="RETEST">Close + retest</option></select></label>
             </div>
             <button onClick={reviewStructureBE} disabled={beLoading} className="w-full rounded-full py-3 bg-gradient-to-r from-emerald-600 to-teal-500 text-white text-[13px] font-bold disabled:opacity-50">{beLoading?'Checking completed candles…':'Check BE conditions'}</button>
