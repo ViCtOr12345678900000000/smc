@@ -104,3 +104,117 @@ button,input,select,textarea{touch-action:manipulation} button{min-height:40px} 
 @media(min-width:768px) and (max-width:1199px){.smc-main{padding:26px 24px!important}.smc-mobile-nav{display:none!important}}
 @media(min-width:1200px){.smc-main{padding:34px clamp(32px,4vw,68px)!important}}
 @media(prefers-reduced-motion:reduce){#smc-terminal main>*{animation:none!important}}
+
+/* SMC V7 — ATELIER TERMINAL / bespoke page-level visual language */
+@import url('https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Manrope:wght@400;500;600;700;800&family=Playfair+Display:wght@500;600;700&display=swap');
+:root{--smc-display:'Playfair Display',Georgia,serif;--smc-ui:'Manrope',sans-serif;--smc-data:'DM Mono',monospace;--smc-line:color-mix(in srgb,var(--smc-border) 82%,transparent);--smc-glass:color-mix(in srgb,var(--smc-surface) 88%,transparent)}
+body,#root,#smc-terminal{font-family:var(--smc-ui)!important;letter-spacing:-.012em}
+#smc-terminal h1,#smc-terminal h2,#smc-terminal h3{font-family:var(--smc-display)!important;letter-spacing:-.045em;font-weight:600}
+#smc-terminal .font-mono,#smc-terminal .tabular{font-family:var(--smc-data)!important;letter-spacing:-.025em}
+/* A more editorial frame: quiet rail, floating command header, generous content canvas. */
+.smc-drawer{width:286px!important;padding:26px 18px 20px!important;background:linear-gradient(165deg,color-mix(in srgb,var(--smc-surface) 94%,var(--smc-accent)),var(--smc-page) 70%)!important;border-right:1px solid var(--smc-line)!important;box-shadow:26px 0 80px rgba(0,0,0,.32)!important}
+.smc-drawer>div:first-child{padding:8px 8px 23px!important;border-bottom:1px solid var(--smc-line)!important}
+.smc-drawer>div:first-child>div:first-child{width:44px!important;height:44px!important;border-radius:15px!important;background:linear-gradient(140deg,#2f6bff,#16b8a6 55%,#8067f2)!important;box-shadow:0 10px 34px rgba(47,107,255,.28)!important}
+.smc-drawer nav button{min-height:46px!important;border-radius:13px!important;padding:11px 13px!important;font-size:12px!important;font-weight:700!important;letter-spacing:.005em}
+.smc-drawer nav button[class*="bg-gradient"]{background:linear-gradient(110deg,#2f6bff,#665be7 58%,#16b8a6)!important;box-shadow:0 9px 24px rgba(47,107,255,.22)!important}
+.smc-drawer>div:last-child{border-color:var(--smc-line)!important}
+.smc-topbar{min-height:82px!important;padding-inline:clamp(16px,4vw,58px)!important;background:var(--smc-glass)!important;border-bottom:1px solid var(--smc-line)!important;backdrop-filter:blur(26px) saturate(150%)!important;box-shadow:0 12px 38px rgba(0,0,0,.08)!important}
+.smc-menu-button{width:44px!important;height:44px!important;border-radius:14px!important;background:linear-gradient(145deg,var(--smc-surface-raised),var(--smc-surface))!important;border-color:var(--smc-line)!important}
+.smc-main{max-width:1840px!important;padding:clamp(22px,3.2vw,54px) clamp(16px,4vw,64px) 58px!important;}
+.smc-main> :first-child{animation:smc-page-arrive .42s cubic-bezier(.2,.75,.25,1) both}
+@keyframes smc-page-arrive{from{opacity:0;transform:translateY(12px)}to{opacity:1;transform:translateY(0)}}
+/* Page-specific compositions — each view has its own visual rhythm. */
+.smc-page{display:flex;flex-direction:column;gap:22px;min-width:0}
+.smc-page>h1,.smc-page h1{font-size:clamp(27px,3.1vw,39px)!important;line-height:1.08!important}
+.smc-page .card,.smc-page>div.bg-white,.smc-page>section,.smc-page article{border:1px solid var(--smc-line)!important;border-radius:22px!important;background:linear-gradient(145deg,var(--smc-surface),color-mix(in srgb,var(--smc-surface) 94%,var(--smc-accent)))!important;box-shadow:0 18px 48px rgba(0,0,0,.10)!important}
+.smc-page .card{padding:clamp(16px,2vw,26px)!important}
+.smc-page table{border-collapse:separate!important;border-spacing:0 6px!important}
+.smc-page thead th{background:var(--smc-surface-raised)!important;color:var(--smc-muted)!important;border:0!important;padding:14px 14px!important;font-family:var(--smc-ui)!important;font-size:10px!important;letter-spacing:.11em!important}
+.smc-page tbody tr{background:color-mix(in srgb,var(--smc-surface) 94%,var(--smc-page))!important}
+.smc-page tbody td{border-block:1px solid var(--smc-line)!important;padding:14px!important}
+.smc-page tbody td:first-child{border-left:1px solid var(--smc-line)!important;border-radius:12px 0 0 12px}
+.smc-page tbody td:last-child{border-right:1px solid var(--smc-line)!important;border-radius:0 12px 12px 0}
+/* Scanner becomes a two-system research board, not a stack of generic cards. */
+.smc-scanner-module{border-radius:26px!important;background:linear-gradient(145deg,var(--smc-surface),var(--smc-page-2))!important;box-shadow:0 22px 60px rgba(0,0,0,.12)!important}
+.smc-scanner-module>div:first-child{padding:22px 24px!important;background:linear-gradient(100deg,color-mix(in srgb,var(--smc-accent) 12%,var(--smc-surface)),var(--smc-surface))!important;border-bottom:1px solid var(--smc-line)!important}
+.smc-scanner-module>div:nth-child(2){padding:14px 22px!important;background:var(--smc-page-2)!important}
+.smc-scanner-module>div:nth-child(4){padding:22px!important;gap:18px!important}
+.smc-scanner-module article{padding:18px!important;border-radius:19px!important;background:color-mix(in srgb,var(--smc-surface-raised) 66%,var(--smc-surface))!important;border-color:var(--smc-line)!important}
+.smc-system-candidate{padding:16px!important;border-radius:16px!important;min-height:190px}
+.smc-system-candidate .font-mono{font-size:12px!important}
+/* Chart workbench: chart gets the visual lead, controls become a toolbar. */
+.smc-chart-workbench{border-radius:26px!important;background:var(--smc-surface)!important;border-color:var(--smc-line)!important;box-shadow:0 22px 64px rgba(0,0,0,.16)!important}
+.smc-chart-workbench>div:first-child{height:4px!important;background:linear-gradient(90deg,#2f6bff,#16b8a6 48%,#8067f2)!important}
+.smc-chart-workbench canvas{border-radius:12px}
+/* Distinct system identity: indigo for deterministic engine, jade for Gemini. */
+.smc-quality-module>div:last-child,.smc-quality-list button{border-radius:18px!important;border-color:var(--smc-line)!important;background:var(--smc-surface)!important;box-shadow:0 12px 28px rgba(0,0,0,.08)}
+.smc-quality-module [class*="border-violet"],.smc-scanner-module [class*="border-violet"]{border-color:color-mix(in srgb,#8c7cff 48%,var(--smc-border))!important;background:linear-gradient(145deg,color-mix(in srgb,#8067f2 12%,var(--smc-surface)),var(--smc-surface))!important}
+.smc-quality-module [class*="border-amber"],.smc-scanner-module [class*="border-amber"]{border-color:color-mix(in srgb,#16b8a6 45%,var(--smc-border))!important;background:linear-gradient(145deg,color-mix(in srgb,#16b8a6 10%,var(--smc-surface)),var(--smc-surface))!important}
+/* Analytics: metric tiles read as compact instrument panels. */
+.smc-analytics-page .grid>div,.smc-analytics-page .card{border:1px solid var(--smc-line)!important;border-radius:19px!important;background:linear-gradient(145deg,var(--smc-surface),var(--smc-surface-raised))!important;padding:18px!important}
+.smc-analytics-page .recharts-wrapper{font-family:var(--smc-ui)!important}
+/* Backtest: configuration panel, output metrics, and equity curve each get a clear section. */
+.smc-backtest-page>div:first-child{border-top:3px solid transparent!important;border-image:linear-gradient(90deg,#2f6bff,#16b8a6,#8067f2) 1!important}
+.smc-backtest-page .grid>div{border-radius:18px!important;background:var(--smc-surface)!important;border:1px solid var(--smc-line)!important}
+/* Dual system: independent system panels have unmistakable identities. */
+.smc-dual-page>div:first-child{padding-bottom:18px;border-bottom:1px solid var(--smc-line)}
+.smc-dual-page section{border-radius:21px!important}
+/* Journal, tracker, optimisation, settings: editorial headers and tactile form controls. */
+.smc-history-page>div:nth-child(2),.smc-tracker-page>div:nth-child(2),.smc-optimization-page>div,.smc-settings-page>section{border-radius:22px!important}
+.smc-settings-page input:not([type=checkbox]),.smc-settings-page select,.smc-settings-page textarea,.smc-backtest-page input,.smc-backtest-page select{border-radius:12px!important;min-height:44px!important;background:var(--smc-surface-raised)!important;color:var(--smc-text)!important;border:1px solid var(--smc-line)!important}
+.smc-settings-page .theme-option{min-height:90px!important;border-radius:17px!important}
+/* Alert centre and notification popover. */
+.smc-alert-center>button{width:44px!important;height:44px!important;border-radius:14px!important;background:var(--smc-surface-raised)!important;border:1px solid var(--smc-line)!important;box-shadow:none!important}
+.smc-alert-center>div.absolute{border-radius:20px!important;border-color:var(--smc-line)!important;background:var(--smc-surface)!important;box-shadow:0 28px 80px rgba(0,0,0,.32)!important}
+/* Interactive states: crisp, restrained, consistent. */
+#smc-terminal button{transition:transform .18s ease,border-color .18s ease,box-shadow .18s ease,background .18s ease}
+#smc-terminal main button:hover{transform:translateY(-1px)}
+#smc-terminal button:focus-visible,#smc-terminal input:focus-visible,#smc-terminal select:focus-visible{outline:2px solid var(--smc-accent-2);outline-offset:3px}
+#smc-terminal input,#smc-terminal select,#smc-terminal textarea{font-family:var(--smc-ui)}
+/* Drawer is modal/off-canvas on every breakpoint, including MD, LG and ultrawide. */
+.smc-drawer{transform:translateX(-110%)!important;transition:transform .3s cubic-bezier(.2,.8,.2,1)!important}
+.smc-drawer.is-open{transform:translateX(0)!important}
+.smc-shell-body{margin-left:0!important}
+.smc-drawer-backdrop{display:block!important}
+@media(max-width:767px){.smc-main{padding:18px 13px calc(104px + env(safe-area-inset-bottom))!important}.smc-topbar{min-height:66px!important;padding:9px 12px!important}.smc-drawer{width:min(320px,88vw)!important}.smc-scanner-module>div:nth-child(4){padding:13px!important}.smc-page{gap:16px}}
+@media(min-width:768px) and (max-width:1199px){.smc-drawer{width:310px!important}.smc-main{padding:26px 24px 42px!important}.smc-mobile-nav{display:none!important}}
+@media(min-width:1200px){.smc-main{padding:38px clamp(34px,4vw,72px) 60px!important}}
+@media(prefers-reduced-motion:reduce){#smc-terminal .smc-main> :first-child{animation:none!important}}
+
+/* V8 responsive hardening: prevent accidental viewport overflow while preserving
+   intentional horizontal scrolling inside dense data tables and chart toolbars. */
+html,body,#root,#smc-terminal{width:100%;max-width:100%;min-width:0;overflow-x:clip}
+#smc-terminal *,#smc-terminal *::before,#smc-terminal *::after{box-sizing:border-box}
+#smc-terminal .smc-shell-body,#smc-terminal .smc-main,#smc-terminal main,#smc-terminal main section,#smc-terminal main article{min-width:0;max-width:100%}
+#smc-terminal main img,#smc-terminal main canvas,#smc-terminal main svg{max-width:100%}
+#smc-terminal main button,#smc-terminal header button{min-width:0;max-width:100%;min-height:36px;overflow-wrap:anywhere}
+#smc-terminal main input,#smc-terminal main select,#smc-terminal main textarea{min-width:0;max-width:100%;font-size:16px}
+#smc-terminal main table{width:100%;max-width:100%}
+#smc-terminal main .overflow-x-auto{max-width:100%;overscroll-behavior-x:contain}
+#smc-terminal .smc-lockdown-banner{max-width:100%;box-shadow:0 10px 28px rgba(127,29,29,.18)}
+@media(max-width:640px){
+ #smc-terminal .smc-main{padding-inline:12px!important}
+ #smc-terminal main .grid{grid-template-columns:minmax(0,1fr)!important}
+ #smc-terminal main .grid.grid-cols-2{grid-template-columns:repeat(2,minmax(0,1fr))!important}
+ #smc-terminal main .flex{min-width:0}
+ #smc-terminal main h1{font-size:clamp(22px,7vw,30px)!important;overflow-wrap:anywhere}
+ #smc-terminal main button{padding-inline:10px}
+ #smc-terminal .smc-lockdown-banner{margin-inline:12px;padding:13px}
+}
+@media(min-width:641px) and (max-width:900px){#smc-terminal .smc-main{padding-inline:18px!important}#smc-terminal main .grid{min-width:0}}
+
+
+/* V8 responsive guardrails: prevent flex/grid children and controls from forcing page overflow. */
+#smc-terminal, #smc-terminal * { min-width: 0; }
+#smc-terminal img, #smc-terminal svg, #smc-terminal canvas { max-width: 100%; }
+#smc-terminal input, #smc-terminal select, #smc-terminal textarea { max-width: 100%; }
+#smc-terminal button { max-width: 100%; min-height: 40px; }
+#smc-terminal table { border-collapse: separate; }
+#smc-terminal .overflow-x-auto { overscroll-behavior-x: contain; -webkit-overflow-scrolling: touch; }
+#smc-terminal pre, #smc-terminal code { overflow-wrap: anywhere; }
+@media (max-width: 480px) {
+  #smc-terminal .smc-lockdown-banner { margin-left: 10px; margin-right: 10px; padding: 13px; }
+  #smc-terminal .smc-main { padding-left: 10px !important; padding-right: 10px !important; }
+  #smc-terminal button { min-height: 38px; }
+  #smc-terminal input, #smc-terminal select, #smc-terminal textarea { font-size: 16px; }
+}
