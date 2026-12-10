@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { getSettings, saveSettings, setGeminiEnabled, DEFAULT_SETTINGS } from '../services/settings.js';
 import { sendTelegram, formatSignalAlert, decimalsFor } from '../services/telegram.js';
 import { clearAnalyticsData } from '../services/persist.js';
+import { resetAnalyticsRuntime } from '../services/analyticsReset.js';
 
 const router = Router();
 
@@ -97,6 +98,7 @@ router.post('/reset', async (req, res) => {
 router.post('/reset-analytics', async (req, res) => {
   try {
     const cleared = await clearAnalyticsData();
+    await resetAnalyticsRuntime();
     res.json({ ok: true, cleared, preserved: ['trade journal', 'settings and API configuration', 'risk rules', 'static S/R and zone registries'], message: 'Analytics/testing data reset. Existing journal trades and settings were preserved.' });
   } catch (e) {
     console.error('[Settings] Analytics reset failed:', e);
