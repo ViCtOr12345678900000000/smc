@@ -56,13 +56,14 @@ router.post('/api/trade-review/structure', async (req, res) => {
     if (!symbol || !Number.isFinite(entry) || !Number.isFinite(sl) || !['BUY','LONG','BULLISH','SELL','SHORT','BEARISH'].includes(side)) return res.status(400).json({ state:'ERROR', error:'Trade requires symbol, entry, SL and direction.' });
     const risk = Math.abs(entry - sl);
     if (!risk || (isLong ? sl >= entry : sl <= entry)) return res.status(400).json({ state:'ERROR', error:'Initial stop must be on the loss side of entry.' });
-    const allowed = ['5m','15m','30m','1h','4h'];
+    const allowed = ['30m','1h','2h','3h','4h','1d','1w'];
     if (!allowed.includes(String(timeframe).toLowerCase())) return res.status(400).json({ state:'ERROR', error:'Unsupported confirmation timeframe.' });
     const tf = String(timeframe).toLowerCase();
     const candles = await getCandles(symbol, tf, 120);
     const closed = (candles || []).map(c => ({ ...c, open:Number(c.open), high:Number(c.high), low:Number(c.low), close:Number(c.close) })).filter(c => c.complete !== false && [c.open,c.high,c.low,c.close].every(Number.isFinite));
     if (closed.length < 25) return res.json({ state:'WAITING', reason:'Not enough completed candles to evaluate structure safely.', timeframe:tf, candlesUsed:closed.length });
     const last = closed.at(-1);
+    // BE timeframe is explicitly selected and never inferred from the chart currently open. Only completed candles qualify.
     const recent = closed.slice(-15, -1);
     const trueRanges = closed.slice(-15).map((c,i,a) => { const prev = i ? a[i-1].close : c.open; return Math.max(c.high-c.low, Math.abs(c.high-prev), Math.abs(c.low-prev)); });
     const atr = trueRanges.reduce((a,b)=>a+b,0) / trueRanges.length;
@@ -78,8 +79,8 @@ router.post('/api/trade-review/structure', async (req, res) => {
       : prev.close < level && last.high >= level - buffer && last.close < level;
     const confirmed = String(mode).toUpperCase() === 'RETEST' ? retestConfirmed : closeConfirmed;
     const state = !reachedActivation ? 'WAITING' : confirmed ? 'BE_READY' : 'ARMED';
-    const recommendation = isLong ? entry : entry;
-    return res.json({ state, symbol, direction:isLong?'BUY':'SELL', timeframe:tf, mode:String(mode).toUpperCase(), entry, initialSL:sl, recommendedSL:recommendation, currentClose:last.close, candleCloseTime:last.time, structuralLevel:level, atr:+atr.toFixed(8), confirmationBuffer:+buffer.toFixed(8), profitR:+(favorable/risk).toFixed(2), activationR:Number(activationR)||1, activationReached:reachedActivation, closeConfirmed, retestConfirmed, reason: !reachedActivation ? `Waiting for +${Number(activationR)||1}R activation. Current progress is ${(favorable/risk).toFixed(2)}R.` : !confirmed ? `BE is armed. Waiting for a completed ${tf} ${isLong?'close above':'close below'} ${level} with an ATR buffer${String(mode).toUpperCase()==='RETEST'?' and a successful retest':''}.` : `Completed ${tf} candle confirmed the ${isLong?'bullish':'bearish'} structural break. Review moving SL to entry; account for spread and fees.`, source:'CLOSED_CANDLE_STRUCTURE' });
+    const recommendation = entry;
+    return res.json({ state, symbol, direction:isLong?'BUY':'SELL', timeframe:tf, mode:String(mode).toUpperCase(), entry, initialSL:sl, recommendedSL:recommendation, currentClose:last.close, candleCloseTime:last.time, structuralLevel:level, atr:+atr.toFixed(8), confirmationBuffer:+buffer.toFixed(8), profitR:+(favorable/risk).toFixed(2), activationR:Number(activationR)||1, activationReached:reachedActivation, closeConfirmed, retestConfirmed, reason: !reachedActivation ? `Waiting for +${Number(activationR)||1}R activation. Current progress is ${(favorable/risk).toFixed(2)}R.` : !confirmed ? `BE is armed. Waiting for a completed ${tf} ${isLong?'close above':'close below'} ${level} with an ATR buffer${String(mode).toUpperCase()==='RETEST'?' and a successful retest':''}.` : `Completed ${tf} candle confirmed the ${isLong?'bullish':'bearish'} structural break. Review moving SL to entry; account for spread and fees.`, confirmationTimeframe:tf, minimumTimeframe:'30m', eligibleTimeframes:allowed, candleMustBeClosed:true, source:'CLOSED_CANDLE_STRUCTURE' });
   } catch (e) {
     console.error('Structure BE review:', e.message);
     res.status(503).json({ state:'UNAVAILABLE', error:'Could not retrieve reliable candle data. Original SL should remain unchanged.', detail:e.message });
@@ -102,7 +103,7 @@ router.post('/api/trade-review', async (req, res) => {
 Your ONLY job: look at the screenshot, read the CURRENT PRICE + floating P/L you can actually SEE, and decide if this trade should be moved to breakeven.
 Rules:
 - NEVER invent price. If you cannot read price clearly from screenshot, say verdict HOLD_SL + reason "could not read price".
-- MOVE_TO_BE ONLY if price has moved at least 1.0x risk in profit AND has NOT yet hit TP1, AND a retest of entry would still be a valid thesis. Do NOT move to BE if price is still near entry (you will get wicked out).
+- NEVER authorize a BE move from screenshot interpretation alone. Screenshot review is advisory only; final BE readiness must be confirmed by the deterministic structure endpoint using a user-selected completed candle timeframe of 30m or higher. Return HOLD_SL unless that structural confirmation is supplied. Do NOT move to BE if price is still near entry (you will get wicked out).
 - CLOSE_PARTIAL_THEN_BE if price is >1.5x risk in profit and approaching TP1 / resistance.
 - CLOSE_NOW only if screenshot shows price beyond SL / invalidation, or thesis clearly broken.
 - HOLD_SL otherwise.
