@@ -429,6 +429,7 @@ This is a HARD rule, it applies at EVERY timeframe:
 * 1W entry -> 1D confirmation. 1D entry -> 4H confirmation. 4H entry -> 1H confirmation. 1H entry -> 30M confirmation. 30M entry -> 15M confirmation.
 * Setup TFs are ONLY 1W, 1D, 4H, 1H. There is no setup TF below 1H, because the next step down would be 15M / 5M.
 * 5M is NEVER a confirmation TF and is execution-only. 15M is a valid confirmation TF ONLY when Entry TF = 30M. For 1H and higher entries, 15M/5M must not justify CONFIRMED or contribute to scoring.
+* For 1H entries, map the 4H institutional context first, then use 1H to define the setup and 30M to confirm. For 4H entries, map Daily first, then use 4H for setup and 1H for confirmation. Weekly/Daily provide macro-structure and liquidity context. Never promote a lower-timeframe zone over a valid higher-timeframe opposing invalidation without explaining the conflict.
 * Higher TFs above the entry TF provide context / bias only, never the entry signal itself.
 * The confirmation TF provides execution evidence: rejection, engulfing, displacement, BOS/CHoCH on that TF.
 * Identify conflicts between timeframes. Do not automatically reject countertrend opportunities, but require stronger evidence.
@@ -439,7 +440,7 @@ Analyse the following timeframes for context:
 
 * Weekly: Major market direction and significant structural levels.
 * Daily: Overall directional bias, major support/resistance and liquidity.
-* 4H: Major market structure and institutional zones.
+* 4H: PRIMARY institutional-location map for 1H and lower entries: identify external swing structure, unmitigated OB/FVG, major S/R and liquidity pools. 1H/30M refine and confirm; they must not silently replace the 4H map. For 4H entries, use Daily as the primary map.
 * 1H: Structural confirmation and important trading zones.
 * 30M: Reaction zones and confirmation when entry TF is 1H. 15M: confirmation only when entry TF is 30M.
 
@@ -1124,7 +1125,7 @@ Rules:
 - *** PRICE ACTION — derive and return your own priceAction object from the raw candles. Do not use another module's precomputed PA fields. ***
 - priceAction.structure: Structure is OPTIONAL confluence, never a setup prerequisite. If a valid BOS/CHoCH matches the side, structure may score 2. RANGE/UNKNOWN may score 0-1 based on actual swing context. Opposing structure scores 0 and must be stated in reasoningAgainst. A failed/reclaimed break cannot score as valid BOS/CHoCH.
 - FVG / order block evidence: obFvg scoring is EXPLICIT: 2 = FVG + OB BOTH present, unmitigated, in direction of trade, entry inside/near them. 1 = ONE of FVG/OB present and unmitigated. 0 = none, OR mitigated, OR opposite direction. A mitigated OB/FVG = 0, never 1. Do NOT score 2 for "OB exists somewhere".
-- priceAction.displacement: displacement scoring: 2 = isDisplacement=true AND confirmed=true (volume confirmed). 1 = isDisplacement=true but volume weak (forex tick volume = soft, not a kill). 0 = no displacement AND no sweep+reversal. If displacement=0 and sweepReversal=false, you CANNOT CONFIRM — it's chop.
+- priceAction.displacement: displacement scoring: 2 = isDisplacement=true AND confirmed=true (volume confirmed). 1 = isDisplacement=true but volume weak (forex tick volume = soft, not a kill). 0 = no displacement. Lack of displacement alone does NOT veto a valid completed-candle rejection, engulfing, accepted breakout-retest or model-specific pullback trigger. Confirm only when that setup's own trigger, location, invalidation and RR are independently evidenced; otherwise keep TESTING.
 - priceAction.sweepReversal: If priceAction.liquidity.isSweep=true AND sweepReversal.isReversal=true (sweep + engulfing/rejection), liquidity = 2, candleConfirmation = 2. If sweep without reversal, liquidity = 1, candleConfirmation = 0, status = TESTING — wait for reversal candle. If no sweep, liquidity comes from zone touches only.
 - priceAction.engulfing / priceAction.rejection: candleConfirmation: 2 = engulfing (bigger body than prev) OR rejection (wick >55% of range) IN direction of trade, at the zone. 1 = weak wick / small engulfing. 0 = no confirmation candle. Do NOT count a doji as rejection.
 - Session: infer from candle timestamps. Asia / Off-hours = max 1 for ltfConfirmation. London / London+NY / NY = up to 2. Do NOT CONFIRM an Asia chop trade on PA alone.

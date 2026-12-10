@@ -248,16 +248,17 @@ async function _generateSignal(symbol, tf = '1H', opts = {}) {
   const prevDay = lastClosedCandle(d1);
   const prevWeek = lastClosedCandle(w1);
   let eng = null, engHTF = null, staticSR = null, priceAction = null, reactionZone = null, marketLocations = null, regime = null, breakout = null;
+  try { staticSR = buildStaticSR({ weekly: w1, daily: d1, h1: entryCandles, currentPrice }); } catch {}
   try {
     if (typeof runSMCEngine === 'function') {
       // INTEGRATED PATCH — ONLY CHANGE IN THIS FILE (from previous fix, kept):
       // Was: eng = runSMCEngine(entryCandles, sym, 'Neutral', entryTf) — HTF bias always Neutral, HTF +3 never fired.
       // Now: compute HTF first, pass its real direction. Gemini still decides.
-      engHTF = runSMCEngine(setupCandles, sym, 'Neutral', setupTf);
-      eng = runSMCEngine(entryCandles, sym, engHTF?.direction || 'Neutral', entryTf);
+      const engineMtfContext={candles1H:entryTf==='1H'?entryCandles:[],candles4H:setupTf==='4H'?setupCandles:[],candles1D:d1,candles1W:w1,srZonesHTF:[...(staticSR?.weekly||[]),...(staticSR?.daily||[])]};
+      engHTF = runSMCEngine(setupCandles, sym, 'Neutral', setupTf, engineMtfContext);
+      eng = runSMCEngine(entryCandles, sym, engHTF?.direction || 'Neutral', entryTf, engineMtfContext);
     }
   } catch (e) { console.log('SMC context fallback:', e.message); }
-  try { staticSR = buildStaticSR({ weekly: w1, daily: d1, h1: entryCandles, currentPrice }); } catch {}
   try { priceAction = analyzePriceAction(entryCandles, { symbol: sym }); } catch {}
   try {
     marketLocations = buildMarketLocations(entryCandles, { price: currentPrice, tf: entryTf, atr });
