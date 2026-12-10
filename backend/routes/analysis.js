@@ -463,7 +463,10 @@ const SCANNER_CACHE_TTL = 300000;
 async function buildIndependentScannerResults() {
   const settings=await getSettings(); const symbols=(settings.symbols||SYMBOLS).map(normalizeSymbol);
   const list=[];
+  const diagnostics={symbolsScanned:0,bullishCandidates:0,bearishCandidates:0,engineSubmitted:0,geminiSubmitted:0,engineRejected:0,geminiRejected:0,rejections:{}};
+  const reject=(system,reason)=>{diagnostics[system==='ENGINE'?'engineRejected':'geminiRejected']++;const k=String(reason||'Unspecified').slice(0,110);diagnostics.rejections[k]=(diagnostics.rejections[k]||0)+1;};
   for (const s of symbols) {
+    diagnostics.symbolsScanned++;
     try{
       const [h1,h4,d1,w1,m30]=await Promise.all([getCandles(s,'1H',120),getCandles(s,'4H',120),getCandles(s,'1D',80),getCandles(s,'1W',60),getCandles(s,'30m',160)]);
       const candles = h1;
@@ -484,12 +487,13 @@ async function buildIndependentScannerResults() {
         breakout=runBreakoutEngine({candles:h1,srZonesHTF:[...(staticSR?.weekly||[]),...(staticSR?.daily||[]),...(staticSR?.h1||[])]});
       }catch{}
       const engScore20 = Number(eng?.score?.total ?? 0);
+      if (eng?.direction === 'Bullish') diagnostics.bullishCandidates++; else if (eng?.direction === 'Bearish') diagnostics.bearishCandidates++;
       let engHtf = null;
       try { engHtf = runSMCEngine(h4, s, 'Neutral', '4H'); } catch {}
       // Scanner independently evaluates and publishes the engine's own trade candidate.
       try {
         const engSignal = engineCandidate(eng, s, '1H', livePrice, null, staticSR, engHtf?.direction || 'Neutral');
-        if (engSignal) await publishEngineSignal(engSignal);
+        if (engSignal) { diagnostics.engineSubmitted++; await publishEngineSignal(engSignal); } else reject('ENGINE', eng?.rejectionDiagnostics?.reason || eng?.reason || 'Candidate failed Engine validation gates');
       } catch (e) { console.warn('[ENGINE SCANNER]', e.message); }
       const scannerEngineSignal=engineCandidate(eng,s,'1H',livePrice,null,staticSR,engHtf?.direction||'Neutral')||{system:'ENGINE',signalOrigin:'ENGINE',symbol:s,status:'WAITING',validatedStatus:'WAITING',direction:eng?.direction||'Neutral',score20:engScore20,entry:null,sl:null,tp1:null,tp2:null,rr:null,reason:eng?.reason||'No candidate passed the engine rules.',candidateModels:eng?.candidateModels||[],rejectionDiagnostics:eng?.rejectionDiagnostics||null};
       await recordSystemEvaluation('ENGINE', { ...scannerEngineSignal, symbol:s, tf:'1H', livePrice });
@@ -514,16 +518,19 @@ async function buildIndependentScannerResults() {
           geminiKeyPurpose: 'scanner',
           priorConfirmed: priorConfirmedScanner,
         };
-        const ai = await interpretWithGemini({symbol:s,price:livePrice,livePrice,tf:'1H',entryTf:'1H',setupTf:'4H',setupLabel:'From 4H Entry on 1H',system:'GEMINI',signalOrigin:'GEMINI'}, geminiOptsScanner);
+        diagnostics.geminiSubmitted++;
+        const ai = await interpretWithGemini({...dataFeed,system:'GEMINI',signalOrigin:'GEMINI'}, geminiOptsScanner);
         if(!ai || ai.geminiError || ai.validatedStatus==='UNAVAILABLE'){
           const geminiUnavailable={system:'GEMINI',signalOrigin:'GEMINI',status:'UNAVAILABLE',validatedStatus:'UNAVAILABLE',score20:null,reason:ai?.geminiError||'Gemini unavailable'}; await recordSystemEvaluation('GEMINI',{...geminiUnavailable,symbol:s,tf:'1H',livePrice}); list.push({symbol:s,price:livePrice,status:'WAITING',validatedStatus:'WAITING',lifecycle:'LIVE',systems:{engine:scannerEngineSignal,gemini:geminiUnavailable},systemResults:{ENGINE:scannerEngineSignal,GEMINI:geminiUnavailable},engineSignal:scannerEngineSignal,staticSR,priceAction,regime,breakout,source:'v7-independent-dual',geminiError:ai?.geminiError});
         } else {
           const side=toSide(ai.side||ai.direction);
+          if (side === 'BUY' || side === 'SELL') { /* directional AI candidate received */ } else reject('GEMINI', 'Gemini returned no valid direction');
           const activeStatus=String(ai.activeZone?.status||'').toUpperCase();
           const hasLocationReaction=ai.reactionConfirmed===true || ['REJECTED','REACTION DETECTED','CONFIRMED','BREAKOUT RETEST CONFIRMED'].includes(activeStatus);
           const scannerProbability = calcProbability({ symbol:s, score20:ai.score20, livePrice, side, entry:ai.entry, sl:ai.sl, tp1:ai.tp1, rr:ai.rr, activeZone:ai.activeZone, entryZone:ai.entryZone, displacement:ai.displacement, htfAligned:ai.htfAligned });
           let aiStatus = (ai.validatedStatus === 'CONFIRMED' && (!hasLocationReaction || isHalfSignal({ validatedStatus: 'CONFIRMED', entry: ai.entry, sl: ai.sl, tp1: ai.tp1 }))) ? 'TESTING' : ai.validatedStatus;
           if (aiStatus === 'CONFIRMED' && scannerProbability < MIN_SIGNAL_PROBABILITY) aiStatus = 'TESTING';
+          if (aiStatus !== 'CONFIRMED') reject('GEMINI', ai.rejectionReason || ai.reason || `Gemini status: ${aiStatus}`);
           await recordSystemEvaluation('GEMINI', { ...ai, probability:scannerProbability, minSignalProbability:MIN_SIGNAL_PROBABILITY, symbol:s, tf:'1H', livePrice, status:aiStatus, validatedStatus:aiStatus });
           const farList = entryFarCheck(side, ai.entry, livePrice, s);
           // INTEGRATED FIX: scanner keeps PRIOR_CONFIRMED in sync too.
@@ -559,7 +566,8 @@ async function buildIndependentScannerResults() {
     }
   }
   list.sort((a,b)=>{ const rank={CONFIRMED:0,TESTING:1,WAITING:2,INVALIDATED:3,NO_TRADE:4}; if(rank[a.status]!==rank[b.status]) return rank[a.status]-rank[b.status]; if((b.score20??0)!==(a.score20??0)) return (b.score20??0)-(a.score20??0); return (b.rr||0)-(a.rr||0); });
-  return list.slice(0,20);
+  const output=list.slice(0,20);
+  return output.map(row=>({...row,scannerDiagnostics:diagnostics}));
 }
 
 router.get('/', async (req,res)=>{
