@@ -102,7 +102,7 @@ function engineCandidate(engine, symbol, tf, livePrice, brokerPrice, staticSR, h
   const rr = risk > 0 ? reward / risk : 0;
   const model = String(engine?.entryModel || '').toUpperCase();
   const locationReactionOK = engine?.reactionConfirmed === true && ['REACTION_CONFIRMED','BREAKOUT_RETEST_CONFIRMED'].includes(engine?.reactionEvent?.status) && !!engine?.activeZone;
-  const independentTriggerOK = !!engine?.triggerConfirmed && ['OB_REACTION','FVG_RETRACEMENT','LIQUIDITY_SWEEP_REVERSAL'].includes(String(engine?.setupCategory || '').toUpperCase());
+  const independentTriggerOK = !!engine?.triggerConfirmed && ['OB_REACTION','FVG_RETRACEMENT','LIQUIDITY_SWEEP_REVERSAL','BREAKOUT_RETEST','FAILED_BREAKOUT_REVERSAL'].includes(String(engine?.setupCategory || '').toUpperCase());
   const setupEvidenceOK = locationReactionOK || independentTriggerOK;
   const aligned = htfBias === 'Neutral' || (side === 'BUY' && htfBias === 'Bullish') || (side === 'SELL' && htfBias === 'Bearish');
   const counterTrendQualified = !aligned && Number(engine?.score?.total || 0) >= 17 && (!!engine?.displacement?.isDisplacement || !!engine?.liquidity?.sweepReversal?.isReversal);
@@ -114,7 +114,7 @@ function engineCandidate(engine, symbol, tf, livePrice, brokerPrice, staticSR, h
   const distance = Math.abs(livePrice-entry)/livePrice*100;
   if (!livePrice || distance > maxDist) return null;
   const key = `${symbol}:${tf}:${side}:${entry.toFixed(5)}:${sl.toFixed(5)}`;
-  return { id:`ENGINE-${key}`, source:'ENGINE_INDEPENDENT', signalOrigin:'ENGINE', symbol, tf, entryTf:tf, side, direction:side, bias:engine.direction, status:'CONFIRMED', validatedStatus:'CONFIRMED', entry, sl, tp1, tp2:engine.tp2 ?? null, rr:+rr.toFixed(2), score20:Number(engine.score.total), score:{total:Number(engine.score.total),grade:engine.grade,breakdown:engine.score.breakdown}, grade:engine.grade, entryModel:engine.entryModel, setupCategory:engine.setupCategory||null, triggerEvidence:engine.triggerEvidence||null, triggerConfirmed:!!engine.triggerConfirmed, activeZone:engine.activeZone, reactionEvent:engine.reactionEvent, reactionZones:engine.reactionZones, marketLocations:engine.marketLocations, orderBlocks:engine.orderBlocks, liquidity:engine.liquidity, structure:engine.structure, displacement:engine.displacement, livePrice, brokerPrice:brokerPrice||null, distanceFromEntryPct:+distance.toFixed(3), probability, minSignalProbability:MIN_SIGNAL_PROBABILITY, alertType:`ENGINE ${side} SIGNAL`, reason:`Independent SMC engine: ${engine.reason}`, aiExplanation:`Independent SMC engine: ${engine.reason}`, confirmedAt:new Date().toISOString(), lifecycle:'LIVE', engineMinScore:ENGINE_MIN_SCORE, counterTrendQualified, candidateModels:engine.candidateModels||[], rejectionDiagnostics:engine.rejectionDiagnostics||null, staticSR };
+  return { id:`ENGINE-${key}`, source:'ENGINE_INDEPENDENT', signalOrigin:'ENGINE', symbol, tf, entryTf:tf, side, direction:side, bias:engine.direction, status:'CONFIRMED', validatedStatus:'CONFIRMED', entry, sl, tp1, tp2:engine.tp2 ?? null, rr:+rr.toFixed(2), score20:Number(engine.score.total), score:{total:Number(engine.score.total),grade:engine.grade,breakdown:engine.score.breakdown}, grade:engine.grade, entryModel:engine.entryModel, setupCategory:engine.setupCategory||null, triggerEvidence:engine.triggerEvidence||null, triggerConfirmed:!!engine.triggerConfirmed, activeZone:engine.activeZone, reactionEvent:engine.reactionEvent, reactionZones:engine.reactionZones, marketLocations:engine.marketLocations, orderBlocks:engine.orderBlocks, liquidity:engine.liquidity, structure:engine.structure, displacement:engine.displacement, livePrice, brokerPrice:brokerPrice||null, distanceFromEntryPct:+distance.toFixed(3), probability, minSignalProbability:MIN_SIGNAL_PROBABILITY, alertType:`ENGINE ${side} SIGNAL`, reason:`Independent SMC engine: ${engine.reason}`, aiExplanation:`Independent SMC engine: ${engine.reason}`, confirmedAt:new Date().toISOString(), lifecycle:'LIVE', engineMinScore:ENGINE_MIN_SCORE, counterTrendQualified, candidateModels:engine.candidateModels||[], rejectionDiagnostics:engine.rejectionDiagnostics||null, regime:engine.regime||null, breakout:engine.breakout||null, htfMarketMap:engine.htfMarketMap||null, lifecycleState:engine.lifecycleState||'SCANNING', staticSR };
 }
 async function publishEngineSignal(signal) {
   if (!signal) return;
@@ -262,9 +262,10 @@ router.get('/:symbol', async (req,res)=>{
     let setupResult=null, htfResult=null, engineContext=null;
     try{
       if(typeof runSMCEngine === 'function'){
-        setupResult=runSMCEngine(setupCandles,symbol,'Neutral',setupTf);
-        htfResult=runSMCEngine(mtf['4H'],symbol,'Neutral','4H');
-        engineContext=runSMCEngine(candles,symbol,htfResult?.direction||'Neutral',entryTf);
+        const engineMtfContext={candles1H:h1Candles,candles4H:mtf['4H'],candles1D:dailyCandles,candles1W:weeklyCandles,srZonesHTF:[...(staticSR?.weekly||[]),...(staticSR?.daily||[])]};
+        setupResult=runSMCEngine(setupCandles,symbol,'Neutral',setupTf,engineMtfContext);
+        htfResult=runSMCEngine(mtf['4H'],symbol,'Neutral','4H',engineMtfContext);
+        engineContext=runSMCEngine(candles,symbol,htfResult?.direction||'Neutral',entryTf,engineMtfContext);
       }
     }catch(e){ console.log('Engine context fallback:',e.message); }
     const htfZone=setupResult?.orderBlocks?.[0]||null;
@@ -304,7 +305,7 @@ router.get('/:symbol', async (req,res)=>{
       system:'ENGINE', signalOrigin:'ENGINE', symbol, tf:entryTf, entryTf, status:'WAITING', validatedStatus:'WAITING',
       direction:engineContext?.direction||'Neutral', score20:Number(engineContext?.score?.total||0),
       score:engineContext?.score||{total:0}, entry:null, sl:null, tp1:null, tp2:null, rr:null,
-      reason:engineContext?.reason||'No engine candidate passed its existing validation rules.', candidateModels:engineContext?.candidateModels||[], rejectionDiagnostics:engineContext?.rejectionDiagnostics||null, alertType:'NO ALERT',
+      reason:engineContext?.reason||'No engine candidate passed its existing validation rules.', candidateModels:engineContext?.candidateModels||[], rejectionDiagnostics:engineContext?.rejectionDiagnostics||null, regime:engineContext?.regime||regime, breakout:engineContext?.breakout||breakout, htfMarketMap:engineContext?.htfMarketMap||null, lifecycleState:engineContext?.lifecycleState||'SCANNING', alertType:'NO ALERT',
     };
     engineSystem.system='ENGINE'; engineSystem.signalOrigin='ENGINE';
     await recordSystemEvaluation('ENGINE', { ...engineSystem, symbol, tf:entryTf, livePrice });
@@ -481,7 +482,7 @@ async function buildIndependentScannerResults() {
       let priceAction=null; try{ priceAction=analyzePriceAction(m30,{isForex: isForexList, timeframe:'30m'}); }catch{}
       let eng=null, engReaction=null, regime=null, breakout=null;
       try{
-        if(typeof runSMCEngine==='function') eng=runSMCEngine(h1,s,'Neutral','1H');
+        if(typeof runSMCEngine==='function') eng=runSMCEngine(h1,s,'Neutral','1H',{candles1H:h1,candles4H:h4,candles1D:d1,candles1W:w1,srZonesHTF:[...(staticSR?.weekly||[]),...(staticSR?.daily||[])]});
         if(eng) engReaction=runReactionZoneEngine({price:livePrice,zones:[...(staticSR?.daily||[]),...(staticSR?.weekly||[]),...(staticSR?.h1||[])],atr});
         regime=runRegimeEngine({candles1H:h1,candles4H:h4,candles1D:d1});
         breakout=runBreakoutEngine({candles:h1,srZonesHTF:[...(staticSR?.weekly||[]),...(staticSR?.daily||[]),...(staticSR?.h1||[])]});
@@ -489,16 +490,16 @@ async function buildIndependentScannerResults() {
       const engScore20 = Number(eng?.score?.total ?? 0);
       if (eng?.direction === 'Bullish') diagnostics.bullishCandidates++; else if (eng?.direction === 'Bearish') diagnostics.bearishCandidates++;
       let engHtf = null;
-      try { engHtf = runSMCEngine(h4, s, 'Neutral', '4H'); } catch {}
+      try { engHtf = runSMCEngine(h4, s, 'Neutral', '4H',{candles1H:h1,candles4H:h4,candles1D:d1,candles1W:w1,srZonesHTF:[...(staticSR?.weekly||[]),...(staticSR?.daily||[])]}); } catch {}
       // Scanner independently evaluates and publishes the engine's own trade candidate.
       try {
         const engSignal = engineCandidate(eng, s, '1H', livePrice, null, staticSR, engHtf?.direction || 'Neutral');
         if (engSignal) { diagnostics.engineSubmitted++; await publishEngineSignal(engSignal); } else reject('ENGINE', eng?.rejectionDiagnostics?.reason || eng?.reason || 'Candidate failed Engine validation gates');
       } catch (e) { console.warn('[ENGINE SCANNER]', e.message); }
-      const scannerEngineSignal=engineCandidate(eng,s,'1H',livePrice,null,staticSR,engHtf?.direction||'Neutral')||{system:'ENGINE',signalOrigin:'ENGINE',symbol:s,status:'WAITING',validatedStatus:'WAITING',direction:eng?.direction||'Neutral',score20:engScore20,entry:null,sl:null,tp1:null,tp2:null,rr:null,reason:eng?.reason||'No candidate passed the engine rules.',candidateModels:eng?.candidateModels||[],rejectionDiagnostics:eng?.rejectionDiagnostics||null};
+      const scannerEngineSignal=engineCandidate(eng,s,'1H',livePrice,null,staticSR,engHtf?.direction||'Neutral')||{system:'ENGINE',signalOrigin:'ENGINE',symbol:s,status:'WAITING',validatedStatus:'WAITING',direction:eng?.direction||'Neutral',score20:engScore20,entry:null,sl:null,tp1:null,tp2:null,rr:null,reason:eng?.reason||'No candidate passed the engine rules.',candidateModels:eng?.candidateModels||[],rejectionDiagnostics:eng?.rejectionDiagnostics||null,regime:eng?.regime||regime,breakout:eng?.breakout||breakout,htfMarketMap:eng?.htfMarketMap||null,lifecycleState:eng?.lifecycleState||'SCANNING'};
       await recordSystemEvaluation('ENGINE', { ...scannerEngineSignal, symbol:s, tf:'1H', livePrice });
       if(!settings.geminiEnabled){
-        const independentEngine=engineCandidate(eng,s,'1H',livePrice,null,staticSR,engHtf?.direction||'Neutral')||{system:'ENGINE',signalOrigin:'ENGINE',symbol:s,status:'WAITING',validatedStatus:'WAITING',direction:eng?.direction||'Neutral',score20:engScore20,entry:null,sl:null,tp1:null,tp2:null,rr:null}; list.push({symbol:s,price:livePrice,status:'WAITING',validatedStatus:'WAITING',lifecycle:'LIVE',systems:{engine:independentEngine,gemini:{system:'GEMINI',signalOrigin:'GEMINI',status:'OFF',validatedStatus:'OFF',score20:null}},systemResults:{ENGINE:independentEngine,GEMINI:{system:'GEMINI',signalOrigin:'GEMINI',status:'OFF',validatedStatus:'OFF',score20:null}},engineSignal:independentEngine,staticSR,priceAction,regime,breakout,source:'v7-independent-dual'});
+        const independentEngine=engineCandidate(eng,s,'1H',livePrice,null,staticSR,engHtf?.direction||'Neutral')||{system:'ENGINE',signalOrigin:'ENGINE',symbol:s,status:'WAITING',validatedStatus:'WAITING',direction:eng?.direction||'Neutral',score20:engScore20,entry:null,sl:null,tp1:null,tp2:null,rr:null,candidateModels:eng?.candidateModels||[],rejectionDiagnostics:eng?.rejectionDiagnostics||null,regime:eng?.regime||regime,breakout:eng?.breakout||breakout,htfMarketMap:eng?.htfMarketMap||null,lifecycleState:eng?.lifecycleState||'SCANNING'}; list.push({symbol:s,price:livePrice,status:'WAITING',validatedStatus:'WAITING',lifecycle:'LIVE',systems:{engine:independentEngine,gemini:{system:'GEMINI',signalOrigin:'GEMINI',status:'OFF',validatedStatus:'OFF',score20:null}},systemResults:{ENGINE:independentEngine,GEMINI:{system:'GEMINI',signalOrigin:'GEMINI',status:'OFF',validatedStatus:'OFF',score20:null}},engineSignal:independentEngine,staticSR,priceAction,regime,breakout,source:'v7-independent-dual'});
       } else {
         const dataFeed={
           symbol:s,price:livePrice,livePrice,tf:'1H',entryTf:'1H',setupTf:'4H',candles:h1,staticSR,priceAction,
