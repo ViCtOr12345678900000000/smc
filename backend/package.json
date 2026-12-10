@@ -5,7 +5,7 @@
   "scripts": {
     "dev": "node --watch server.js",
     "start": "node server.js",
-    "test": "node engine/test.js && node --test engine/marketLocations.test.js services/history.test.js services/persist.test.js services/independence.test.js services/locationTaxonomy.test.js services/geminiQuality.test.js",
+    "test": "node engine/test.js && node --test engine/htfLocationGate.test.js engine/marketLocations.test.js services/history.test.js services/persist.test.js services/independence.test.js services/locationTaxonomy.test.js services/geminiQuality.test.js services/lockdown.test.js",
     "test:history": "node --test services/history.test.js",
     "test:architecture": "node --test services/independence.test.js"
   },
