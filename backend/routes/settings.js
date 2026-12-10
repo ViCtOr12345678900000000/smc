@@ -3,6 +3,7 @@ import { getSettings, saveSettings, setGeminiEnabled, DEFAULT_SETTINGS } from '.
 import { sendTelegram, formatSignalAlert, decimalsFor } from '../services/telegram.js';
 import { clearAnalyticsData } from '../services/persist.js';
 import { resetAnalyticsRuntime } from '../services/analyticsReset.js';
+import { clearSystemSetupHistory } from '../services/history.js';
 
 const router = Router();
 
@@ -98,8 +99,10 @@ router.post('/reset', async (req, res) => {
 router.post('/reset-analytics', async (req, res) => {
   try {
     const cleared = await clearAnalyticsData();
+    const systemHistory = await clearSystemSetupHistory();
+    cleared.systemTrades = systemHistory.removed;
     await resetAnalyticsRuntime();
-    res.json({ ok: true, cleared, preserved: ['trade journal', 'settings and API configuration', 'risk rules', 'static S/R and zone registries'], message: 'Analytics/testing data reset. Existing journal trades and settings were preserved.' });
+    res.json({ ok: true, cleared, preserved: ['manual/unknown-origin trade journal entries', 'settings and API configuration', 'risk rules', 'static S/R and zone registries'], message: 'Analytics/testing data reset. Manual/unknown-origin journal entries and settings were preserved; Engine/Gemini setup rows were cleared to reset dual-system performance.' });
   } catch (e) {
     console.error('[Settings] Analytics reset failed:', e);
     res.status(500).json({ error: e.message || 'Analytics reset failed' });
