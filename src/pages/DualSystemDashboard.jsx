@@ -8,10 +8,10 @@ const dateOf = t => { const value = t.closedAt || t.updatedAt || t.createdAt || 
 const resultOf = t => String(t.result || t.status || 'OPEN').trim().toUpperCase();
 const pnlOf = t => { const n = Number(t.pnlR ?? t.pnl_r); return Number.isFinite(n) ? n : 0; };
 const originOf = t => {
-  const origin = String(t.signalOrigin || t.system || '').toUpperCase();
-  const source = String(t.source || t.provider || t.aiProvider || '').toUpperCase();
-  if (origin === 'ENGINE' || source.includes('ENGINE_INDEPENDENT') || String(t.id || '').toUpperCase().startsWith('ENGINE-')) return 'ENGINE';
-  if (origin === 'GEMINI' || source.includes('GEMINI') || String(t.id || '').toUpperCase().startsWith('GEMINI-') || t.geminiModel || t._usedModel) return 'GEMINI';
+  const origin = [t.signalOrigin,t.system,t.origin,t.signalSystem,t.aiSystem,t.strategy].map(v=>String(v||'').trim().toUpperCase());
+  const source = [t.source,t.provider,t.aiProvider,t.model,t.geminiModel,t._usedModel].map(v=>String(v||'').toUpperCase()).join(' ');
+  if (origin.some(v=>['ENGINE','SMC_ENGINE','SMC ENGINE','ENGINE_INDEPENDENT'].includes(v)) || source.includes('ENGINE_INDEPENDENT') || source.includes('SMC-ENGINE') || String(t.id||'').toUpperCase().startsWith('ENGINE-')) return 'ENGINE';
+  if (origin.some(v=>['GEMINI','GOOGLE_GEMINI'].includes(v)) || source.includes('GEMINI') || String(t.id||'').toUpperCase().startsWith('GEMINI-') || t.geminiModel || t._usedModel) return 'GEMINI';
   return 'UNKNOWN';
 };
 const isClosed = t => ['WIN', 'LOSS', 'BE', 'EXPIRED', 'CANCELLED'].includes(resultOf(t));
@@ -111,7 +111,7 @@ export default function DualSystemDashboard() {
     const engine = visibleTrades.filter(t => originOf(t) === 'ENGINE');
     const gemini = visibleTrades.filter(t => originOf(t) === 'GEMINI');
     const unknown = visibleTrades.filter(t => originOf(t) === 'UNKNOWN');
-    return { engine, gemini, unknown, engineStats: summarize(engine), geminiStats: summarize(gemini) };
+    return { engine, gemini, unknown, engineStats: summarize(engine), geminiStats: summarize(gemini), unknownStats: summarize(unknown) };
   }, [visibleTrades]);
   const recent = useMemo(() => [...visibleTrades].sort((a, b) => dateOf(b) - dateOf(a)).slice(0, 20), [visibleTrades]);
   const evaluationStats = useMemo(() => Object.fromEntries(['ENGINE','GEMINI'].map(system => { const rows = evaluations.filter(e => e.system === system && (marketFilter === 'ALL' || e.symbol === marketFilter)); const scored = rows.filter(e => e.score20 != null && Number.isFinite(Number(e.score20))); const counts = Object.fromEntries(['CONFIRMED','TESTING','WAITING','UNAVAILABLE','OFF'].map(status => [status, rows.filter(e => e.status === status).length])); return [system, { total: rows.length, scored: scored.length, average: scored.length ? scored.reduce((sum,e)=>sum+Number(e.score20),0)/scored.length : null, counts, recent: rows.slice(0,10) }]; })), [evaluations, marketFilter]);
