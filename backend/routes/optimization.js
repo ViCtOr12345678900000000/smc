@@ -8,29 +8,25 @@ const scoreOf = (t) => Number(t.score?.total ?? t.score20 ?? t.score ?? 0);
 
 // Real expectancy from ACTUAL R — not hardcoded 2R win / 1R loss.
 // Old formula said 50% WR = +0.5R even if real avg win was +0.9R and avg loss -1.4R (real = -0.25R, losing).
-function expectancyOf(list) {
-  if (!list.length) return 0;
-  const wins = list.filter(t => (t.pnlR || 0) > 0);
-  const losses = list.filter(t => (t.pnlR || 0) <= 0);
-  const winRate = wins.length / list.length;
-  const avgWin = wins.length ? wins.reduce((a, t) => a + (t.pnlR || 0), 0) / wins.length : 0;
-  const avgLoss = losses.length ? Math.abs(losses.reduce((a, t) => a + (t.pnlR || 0), 0) / losses.length) : 0;
-  return Math.round(((winRate * avgWin) - ((1 - winRate) * avgLoss)) * 100) / 100;
-}
+function resultOf(t) { return String(t.result || t.status || 'OPEN').toUpperCase(); }
+function closedTrades(list) { return list.filter(t => ['WIN','LOSS','BE'].includes(resultOf(t)) && Number.isFinite(Number(t.pnlR ?? t.pnl_r))); }
+function expectancyOf(list) { const done=closedTrades(list); return done.length ? Math.round(done.reduce((sum,t)=>sum+Number(t.pnlR ?? t.pnl_r),0)/done.length*100)/100 : null; }
 
 function profitFactorOf(list) {
-  const grossWin = list.filter(t => (t.pnlR || 0) > 0).reduce((a, t) => a + (t.pnlR || 0), 0);
-  const grossLoss = Math.abs(list.filter(t => (t.pnlR || 0) <= 0).reduce((a, t) => a + (t.pnlR || 0), 0));
-  if (!grossLoss) return grossWin > 0 ? Infinity : 0;
-  return Math.round((grossWin / grossLoss) * 100) / 100;
+  const done=closedTrades(list);
+  const grossWin=done.filter(t=>Number(t.pnlR ?? t.pnl_r)>0).reduce((a,t)=>a+Number(t.pnlR ?? t.pnl_r),0);
+  const grossLoss=Math.abs(done.filter(t=>Number(t.pnlR ?? t.pnl_r)<0).reduce((a,t)=>a+Number(t.pnlR ?? t.pnl_r),0));
+  if (!grossLoss) return grossWin>0 ? Infinity : null;
+  return Math.round(grossWin/grossLoss*100)/100;
 }
 
 // Propfirm killer: +20R total with -18R drawdown in the middle still fails at -10%.
 // Peak-to-trough on running equity, in R.
 function maxDrawdownOf(list) {
   let peak = 0, running = 0, maxDD = 0;
-  for (const t of list) {
-    running += (t.pnlR || 0);
+  const done=[...closedTrades(list)].sort((a,b)=>new Date(a.closedAt||a.updatedAt||a.createdAt||0)-new Date(b.closedAt||b.updatedAt||b.createdAt||0));
+  for (const t of done) {
+    running += (Number(t.pnlR ?? t.pnl_r) || 0);
     if (running > peak) peak = running;
     maxDD = Math.min(maxDD, running - peak);
   }
@@ -40,10 +36,10 @@ function maxDrawdownOf(list) {
 function analyze(list, keyFn) {
   const groups = {};
   for (const t of list) {
-    if (t.result === 'OPEN') continue;
+    if (!['WIN','LOSS','BE'].includes(resultOf(t))) continue;
     const key = keyFn(t);
     if (!groups[key]) groups[key] = { trades: 0, wins: 0, totalR: 0, list: [] };
-    groups[key].trades++; if (t.result === 'WIN') groups[key].wins++; groups[key].totalR += (t.pnlR || 0); groups[key].list.push(t);
+    groups[key].trades++; if (resultOf(t) === 'WIN') groups[key].wins++; groups[key].totalR += (Number(t.pnlR ?? t.pnl_r) || 0); groups[key].list.push(t);
   }
   return Object.entries(groups).map(([key, v]) => ({
     key, trades: v.trades, winRate: v.trades ? Math.round(v.wins / v.trades * 1000) / 10 : 0,
@@ -57,7 +53,7 @@ function analyze(list, keyFn) {
 
 router.get('/', async (req, res) => {
   const list = await getHistory();
-  const closed = list.filter(t => t.result !== 'OPEN');
+  const closed = closedTrades(list);
   // Out-of-sample: First 50% = In-sample (tuning), Last 50% = Out-of-sample (validation)
   // If OOS is also profitable, system is real, not curve-fitted
   const sorted = [...closed].sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt));
@@ -65,11 +61,11 @@ router.get('/', async (req, res) => {
   const inSample = sorted.slice(0, mid);
   const outSample = sorted.slice(mid);
   const calc = (arr) => {
-    const wins = arr.filter(t => t.result === 'WIN').length;
-    const totalR = arr.reduce((a, t) => a + (t.pnlR || 0), 0);
+    const wins = arr.filter(t => resultOf(t) === 'WIN').length;
+    const totalR = arr.reduce((a, t) => a + (Number(t.pnlR ?? t.pnl_r) || 0), 0);
     return {
       trades: arr.length,
-      winRate: arr.length ? Math.round(wins / arr.length * 1000) / 10 : 0,
+      winRate: (arr.filter(t=>['WIN','LOSS'].includes(resultOf(t))).length) ? Math.round(wins / arr.filter(t=>['WIN','LOSS'].includes(resultOf(t))).length * 1000) / 10 : null,
       totalR: Math.round(totalR * 100) / 100,
       expectancy: expectancyOf(arr),
       profitFactor: profitFactorOf(arr),

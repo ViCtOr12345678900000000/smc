@@ -19,33 +19,28 @@ function normalizeTrade(t) {
   return { ...t, signalOrigin: originOf(t), score20, score: { total: score20, grade: t.grade || t.score?.grade || 'C', label: t.finalDecision || t.score?.label || '' } };
 }
 function calcStats(trades) {
-  const closed = trades.filter(t => ['WIN', 'LOSS', 'BE'].includes(t.result));
-  const open = trades.filter(t => !t.result || t.result === 'OPEN');
-  const wins = closed.filter(t => t.result === 'WIN').length;
-  const losses = closed.filter(t => t.result === 'LOSS').length;
-  const totalRClosed = closed.reduce((a, t) => a + (Number(t.pnlR) || 0), 0);
-  const openPotentialR = open.reduce((a, t) => a + (Number(t.rr) || 0), 0);
+  const resultOf = t => String(t.result || t.status || 'OPEN').toUpperCase();
+  const closed = trades.filter(t => ['WIN','LOSS','BE'].includes(resultOf(t)));
+  const open = trades.filter(t => !['WIN','LOSS','BE','EXPIRED','CANCELLED'].includes(resultOf(t)));
+  const wins = closed.filter(t => resultOf(t) === 'WIN').length;
+  const losses = closed.filter(t => resultOf(t) === 'LOSS').length;
+  const totalRClosed = closed.reduce((a,t)=>a+(Number(t.pnlR)||0),0);
   const bySystem = Object.fromEntries(['ENGINE','GEMINI'].map(system => {
     const rows = trades.filter(t => originOf(t) === system);
-    const done = rows.filter(t => ['WIN','LOSS','BE'].includes(String(t.result || '').toUpperCase()));
-    const winsForSystem = done.filter(t => t.result === 'WIN').length;
-    const grossWin = done.filter(t => Number(t.pnlR) > 0).reduce((a,t)=>a+Number(t.pnlR),0);
-    const grossLoss = Math.abs(done.filter(t => Number(t.pnlR) < 0).reduce((a,t)=>a+Number(t.pnlR),0));
-    const netR = done.reduce((a,t)=>a+Number(t.pnlR||0),0);
-    return [system,{signals:rows.length,closed:done.length,open:rows.filter(t=>!t.result||t.result==='OPEN').length,wins:winsForSystem,losses:done.filter(t=>t.result==='LOSS').length,winRate:done.length?+(winsForSystem/done.length*100).toFixed(1):null,profitFactor:grossLoss?+(grossWin/grossLoss).toFixed(2):grossWin?null:0,expectancy:done.length?+(netR/done.length).toFixed(3):null,totalR:+netR.toFixed(3)}];
+    const done = rows.filter(t => ['WIN','LOSS','BE'].includes(resultOf(t)));
+    const w = done.filter(t => resultOf(t)==='WIN');
+    const l = done.filter(t => resultOf(t)==='LOSS');
+    const gp = w.reduce((a,t)=>a+Math.max(0,Number(t.pnlR)||0),0);
+    const gl = Math.abs(l.reduce((a,t)=>a+Math.min(0,Number(t.pnlR)||0),0));
+    const net = done.reduce((a,t)=>a+(Number(t.pnlR)||0),0);
+    const decisive = w.length + l.length;
+    const ordered = [...done].sort((a,b)=>new Date(a.closedAt||a.updatedAt||a.createdAt||0)-new Date(b.closedAt||b.updatedAt||b.createdAt||0));
+    let equity=0, peak=0, maxDD=0;
+    for (const t of ordered) { equity += Number(t.pnlR)||0; peak=Math.max(peak,equity); maxDD=Math.max(maxDD,peak-equity); }
+    return [system,{signals:rows.length,closed:done.length,open:rows.filter(t=>!['WIN','LOSS','BE','EXPIRED','CANCELLED'].includes(resultOf(t))).length,wins:w.length,losses:l.length,be:done.filter(t=>resultOf(t)==='BE').length,winRate:decisive?+(w.length/decisive*100).toFixed(1):null,profitFactor:gl?+(gp/gl).toFixed(2):gp>0?null:null,expectancy:done.length?+(net/done.length).toFixed(3):null,totalR:+net.toFixed(3),maxDrawdownR:+maxDD.toFixed(3)}];
   }));
-  return {
-    bySystem,
-    total: trades.length,
-    open: open.length,
-    closed: closed.length,
-    wins, losses,
-    winRate: closed.length ? Math.round((wins / closed.length) * 100) : null,
-    winRateLabel: closed.length ? `${((wins / closed.length) * 100).toFixed(1)}%` : '—',
-    totalR: totalRClosed,
-    openPotentialR,
-    avgRR: closed.length ? totalRClosed / closed.length : 0,
-  };
+  const decisive = wins + losses;
+  return {bySystem,total:trades.length,open:open.length,closed:closed.length,wins,losses,breakevens:closed.filter(t=>resultOf(t)==='BE').length,winRate:decisive?+(wins/decisive*100).toFixed(1):null,winRateLabel:decisive?`${(wins/decisive*100).toFixed(1)}%`:'—',totalR:+totalRClosed.toFixed(3),expectancy:closed.length?+(totalRClosed/closed.length).toFixed(3):null};
 }
 
 router.get('/', async (req, res) => {
