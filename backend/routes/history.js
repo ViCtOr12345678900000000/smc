@@ -5,11 +5,11 @@ import { importLegacyHistory, migrateLocalHistoryFile } from '../services/histor
 const router = Router();
 
 function originOf(t = {}) {
-  const explicit = String(t.signalOrigin || t.system || '').toUpperCase();
-  const source = String(t.source || t.provider || t.aiProvider || '').toUpperCase();
+  const explicit = [t.signalOrigin,t.system,t.origin,t.signalSystem,t.aiSystem,t.strategy].map(v=>String(v||'').trim().toUpperCase());
+  const source = [t.source,t.provider,t.aiProvider,t.model,t.geminiModel,t._usedModel].map(v=>String(v||'').toUpperCase()).join(' ');
   const id = String(t.id || '').toUpperCase();
-  if (explicit === 'ENGINE' || source.includes('ENGINE_INDEPENDENT') || id.startsWith('ENGINE-')) return 'ENGINE';
-  if (explicit === 'GEMINI' || source.includes('GEMINI') || id.startsWith('GEMINI-') || t.geminiModel || t._usedModel) return 'GEMINI';
+  if (explicit.some(v=>['ENGINE','SMC_ENGINE','SMC ENGINE','ENGINE_INDEPENDENT'].includes(v)) || source.includes('ENGINE_INDEPENDENT') || source.includes('SMC-ENGINE') || id.startsWith('ENGINE-')) return 'ENGINE';
+  if (explicit.some(v=>['GEMINI','GOOGLE_GEMINI'].includes(v)) || source.includes('GEMINI') || id.startsWith('GEMINI-') || t.geminiModel || t._usedModel) return 'GEMINI';
   return 'UNKNOWN';
 }
 function normalizeTrade(t) {
