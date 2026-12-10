@@ -12,7 +12,12 @@ export default function Analytics(){
   const [tradeLedger, setTradeLedger] = useState([]);
 
   useEffect(() => {
-    fetchHistory().then(j => setTradeLedger(Array.isArray(j) ? j : (j?.trades || []))).catch(() => {});
+    const refreshLedger = () => fetchHistory().then(j => setTradeLedger(Array.isArray(j) ? j : (j?.trades || j?.data || []))).catch(() => {});
+    refreshLedger();
+    const timer = setInterval(refreshLedger, 15000);
+    const onFocus = () => { if (document.visibilityState === 'visible') refreshLedger(); };
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onFocus);
     try {
       const histRaw = localStorage.getItem('backtestHistory');
       const parsed = histRaw ? JSON.parse(histRaw) : [];
@@ -27,6 +32,7 @@ export default function Analytics(){
       if (entry) applyEntry(entry);
     } catch {}
     setLoading(false);
+    return () => { clearInterval(timer); window.removeEventListener('focus', onFocus); document.removeEventListener('visibilitychange', onFocus); };
   }, []);
 
   const applyEntry = (entry) => {
@@ -53,14 +59,29 @@ export default function Analytics(){
   }, [history]);
 
   const systemStats = useMemo(() => Object.fromEntries(['ENGINE','GEMINI'].map(system => {
-    const rows = tradeLedger.filter(t => String(t.signalOrigin || (t.source === 'ENGINE_INDEPENDENT' ? 'ENGINE' : 'GEMINI')).toUpperCase() === system);
-    const closed = rows.filter(t => ['WIN','LOSS','BE'].includes(String(t.result || '').toUpperCase()));
-    const wins = closed.filter(t => t.result === 'WIN').length;
-    const losses = closed.filter(t => t.result === 'LOSS').length;
-    const netR = closed.reduce((sum,t)=>sum+(Number(t.pnlR)||0),0);
-    const grossWin = closed.filter(t=>Number(t.pnlR)>0).reduce((sum,t)=>sum+Number(t.pnlR),0);
-    const grossLoss = Math.abs(closed.filter(t=>Number(t.pnlR)<0).reduce((sum,t)=>sum+Number(t.pnlR),0));
-    return [system,{signals:rows.length,closed:closed.length,winRate:closed.length?+(wins/closed.length*100).toFixed(1):null,profitFactor:grossLoss?+(grossWin/grossLoss).toFixed(2):grossWin?Infinity:null,expectancy:closed.length?+(netR/closed.length).toFixed(2):null,netR:+netR.toFixed(2),wins,losses}];
+    const rows = tradeLedger.filter(t => {
+      const origin = String(t.signalOrigin || t.system || t.origin || '').toUpperCase();
+      const source = String(t.source || t.provider || '').toUpperCase();
+      if (['ENGINE','SMC_ENGINE','ENGINE_INDEPENDENT'].includes(origin) || source.includes('ENGINE_INDEPENDENT') || source.includes('SMC-ENGINE')) return system === 'ENGINE';
+      if (['GEMINI','GOOGLE_GEMINI'].includes(origin) || source.includes('GEMINI') || t.geminiModel || t._usedModel) return system === 'GEMINI';
+      return false;
+    });
+    const closed = rows.map(t => {
+      const raw = t.pnlR ?? t.pnl_r ?? t.realizedR ?? t.realized_r;
+      const pnl = raw == null || raw === '' ? null : Number(raw);
+      const rawOutcome = String(t.result || t.status || '').toUpperCase();
+      const outcome = Number.isFinite(pnl) ? (pnl > 0 ? 'WIN' : pnl < 0 ? 'LOSS' : 'BE') : rawOutcome;
+      return { ...t, outcome, pnl };
+    }).filter(t => ['WIN','LOSS','BE'].includes(t.outcome) && Number.isFinite(t.pnl))
+      .sort((a,b) => new Date(a.closedAt || a.closed_at || a.updatedAt || a.createdAt || 0) - new Date(b.closedAt || b.closed_at || b.updatedAt || b.createdAt || 0));
+    const wins = closed.filter(t => t.outcome === 'WIN');
+    const losses = closed.filter(t => t.outcome === 'LOSS');
+    const netR = closed.reduce((sum,t)=>sum+t.pnl,0);
+    const avgWin = wins.length ? wins.reduce((sum,t)=>sum+Math.max(0,t.pnl),0)/wins.length : null;
+    const avgLoss = losses.length ? Math.abs(losses.reduce((sum,t)=>sum+Math.min(0,t.pnl),0)/losses.length) : null;
+    let equity=0, peak=0, maxDD=0;
+    for (const t of closed) { equity += t.pnl; peak = Math.max(peak,equity); maxDD = Math.max(maxDD,peak-equity); }
+    return [system,{signals:rows.length,closed:closed.length,winRate:(wins.length+losses.length)?+(wins.length/(wins.length+losses.length)*100).toFixed(1):null,avgWin:avgWin==null?null:+avgWin.toFixed(2),avgLoss:avgLoss==null?null:+avgLoss.toFixed(2),maxDD:+maxDD.toFixed(2),netR:+netR.toFixed(2),wins:wins.length,losses:losses.length}];
   })),[tradeLedger]);
 
   const totalPnl = useMemo(() => {
@@ -76,11 +97,11 @@ export default function Analytics(){
   };
 
   return (
-    <div className="smc-page smc-analytics-page smc-page-analytics smc-component-analytics space-y-5">
+    <div className="smc-ui-module smc-page smc-analytics-page smc-page-analytics space-y-5">
       <section className="space-y-3">
         <div><h3 className="font-semibold text-[16px]">Independent live-trading performance</h3><p className="text-[11px] text-zinc-400 mt-1">Only manually resolved signal records are used. ENGINE and GEMINI remain separate.</p></div>
         <div className="grid md:grid-cols-2 gap-3">
-          {['ENGINE','GEMINI'].map(system=>{const x=systemStats[system];const engine=system==='ENGINE';return <div key={system} className={`rounded-2xl border p-4 ${engine?'border-violet-200 bg-violet-50/40':'border-amber-200 bg-amber-50/40'}`}><p className={`text-xs font-extrabold ${engine?'text-violet-700':'text-amber-800'}`}>{engine?'SMC ENGINE':'GEMINI'}</p><div className="mt-3 grid grid-cols-3 gap-2 text-[11px]"><div><p className="text-zinc-400">Signals</p><b>{x.signals}</b></div><div><p className="text-zinc-400">Win rate</p><b>{x.winRate==null?'—':`${x.winRate}%`}</b></div><div><p className="text-zinc-400">Profit factor</p><b>{x.profitFactor==null?'—':x.profitFactor===Infinity?'∞':`${x.profitFactor}x`}</b></div><div><p className="text-zinc-400">Expectancy</p><b>{x.expectancy==null?'—':`${x.expectancy}R`}</b></div><div><p className="text-zinc-400">Net R</p><b className={x.netR>=0?'text-emerald-700':'text-rose-700'}>{x.netR>0?'+':''}{x.netR}R</b></div><div><p className="text-zinc-400">W / L</p><b>{x.wins} / {x.losses}</b></div></div></div>})}
+          {['ENGINE','GEMINI'].map(system=>{const x=systemStats[system];const engine=system==='ENGINE';return <div key={system} className={`rounded-2xl border p-4 ${engine?'border-violet-200 bg-violet-50/40':'border-amber-200 bg-amber-50/40'}`}><p className={`text-xs font-extrabold ${engine?'text-violet-700':'text-amber-800'}`}>{engine?'SMC ENGINE':'GEMINI'}</p><div className="mt-3 grid grid-cols-3 gap-2 text-[11px]"><div><p className="text-zinc-400">Signals</p><b>{x.signals}</b></div><div><p className="text-zinc-400">Win rate</p><b>{x.winRate==null?'—':`${x.winRate}%`}</b></div><div><p className="text-zinc-400">Average win</p><b className="text-emerald-700">{x.avgWin==null?'—':`+${x.avgWin}R`}</b></div><div><p className="text-zinc-400">Average loss</p><b className="text-rose-700">{x.avgLoss==null?'—':`-${x.avgLoss}R`}</b></div><div><p className="text-zinc-400">Max drawdown</p><b className="text-rose-700">{x.closed?`${x.maxDD.toFixed(2)}R`:'—'}</b></div><div><p className="text-zinc-400">W / L</p><b>{x.wins} / {x.losses}</b></div></div></div>})}
         </div>
       </section>
       {history.length > 0 && (
