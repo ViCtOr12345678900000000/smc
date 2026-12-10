@@ -25,6 +25,7 @@ import { getSystemEvaluations } from './services/evaluations.js';
 import { getDailyNews, getNewsSnapshot } from './services/news.js';
 import { getLockdownState, requireUnlocked } from './services/lockdown.js';
 import { persistSet, loadServerAlertState, saveServerAlertState, isSupabaseConfigured } from './services/persist.js';
+import { registerAnalyticsRuntimeReset } from './services/analyticsReset.js';
 
 const app = express();
 const ALLOWED_ORIGINS = [
@@ -75,6 +76,16 @@ const lastStatus = new Map(Object.entries(_persisted.lastStatus || {}).map(([k, 
 const ALERT_COOLDOWN_MS = 15 * 60 * 1000;
 const lastAlertAt = new Map();
 const lastTelegramAt = new Map();
+
+registerAnalyticsRuntimeReset(async () => {
+  if (_persistTimer) { clearTimeout(_persistTimer); _persistTimer = null; }
+  alertHistory = [];
+  lastStatus.clear();
+  lastAlertAt.clear();
+  lastTelegramAt.clear();
+  try { if (fs.existsSync(ALERT_FILE)) fs.unlinkSync(ALERT_FILE); } catch (error) { console.warn('[Analytics reset] Could not remove local alert file:', error.message); }
+  if (isSupabaseConfigured) await saveServerAlertState({ history: [], lastStatus: {} });
+});
 
 function alertKeyFor(sym, status, entry, sl) {
   return `${sym}-${String(status || '').toUpperCase()}-${entry ?? ''}-${sl ?? ''}`;
