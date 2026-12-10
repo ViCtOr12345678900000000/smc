@@ -76,7 +76,7 @@ export default function Analytics(){
   };
 
   return (
-    <div className="smc-page smc-analytics-page smc-page-analytics space-y-5">
+    <div className="smc-page smc-analytics-page smc-page-analytics smc-component-analytics space-y-5">
       <section className="space-y-3">
         <div><h3 className="font-semibold text-[16px]">Independent live-trading performance</h3><p className="text-[11px] text-zinc-400 mt-1">Only manually resolved signal records are used. ENGINE and GEMINI remain separate.</p></div>
         <div className="grid md:grid-cols-2 gap-3">
