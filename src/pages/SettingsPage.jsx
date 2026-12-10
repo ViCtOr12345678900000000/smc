@@ -156,7 +156,7 @@ export default function SettingsPage() {
       const result = await response.json().catch(() => ({}));
       if (!response.ok || result.error) throw new Error(result.error || `Reset failed (${response.status})`);
       // Clear browser-side analytics/backtest caches only; do not touch settings or trade cache.
-      for (const key of ['backtestHistory', 'lastBacktest']) { try { localStorage.removeItem(key); } catch {} }
+      for (const key of ['backtestHistory', 'lastBacktest', 'smc:backtest-history', 'smc:last-backtest', 'analyticsCache', 'scannerCache']) { try { localStorage.removeItem(key); } catch {} }
       window.dispatchEvent(new CustomEvent('smc:analytics-reset', { detail: result.cleared || {} }));
       alert(`Analytics reset complete. Cleared: ${result.cleared?.alerts || 0} alerts, ${result.cleared?.evaluations || 0} Engine/Gemini evaluations. Trade journal and settings were preserved.`);
     } catch (e) { setError(e.message || 'Analytics reset failed.'); }
