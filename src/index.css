@@ -107,7 +107,7 @@ button,input,select,textarea{touch-action:manipulation} button{min-height:40px} 
 
 /* SMC V7 — ATELIER TERMINAL / bespoke page-level visual language */
 @import url('https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Manrope:wght@400;500;600;700;800&family=Playfair+Display:wght@500;600;700&display=swap');
-:root{--smc-display:'Playfair Display',Georgia,serif;--smc-ui:'Manrope',sans-serif;--smc-data:'DM Mono',monospace;--smc-line:color-mix(in srgb,var(--smc-border) 82%,transparent);--smc-glass:color-mix(in srgb,var(--smc-surface) 88%,transparent)}
+:root{--smc-display:'Outfit',sans-serif;--smc-ui:'Inter',sans-serif;--smc-data:'IBM Plex Mono',monospace;--smc-line:color-mix(in srgb,var(--smc-border) 82%,transparent);--smc-glass:color-mix(in srgb,var(--smc-surface) 88%,transparent)}
 body,#root,#smc-terminal{font-family:var(--smc-ui)!important;letter-spacing:-.012em}
 #smc-terminal h1,#smc-terminal h2,#smc-terminal h3{font-family:var(--smc-display)!important;letter-spacing:-.045em;font-weight:600}
 #smc-terminal .font-mono,#smc-terminal .tabular{font-family:var(--smc-data)!important;letter-spacing:-.025em}
