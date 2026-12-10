@@ -307,7 +307,7 @@ export default function App() {
 
   const sidebarContent = (
     <>
-      <div className="flex items-center gap-3 px-1">
+      <div className="smc-brand-lockup flex items-center gap-3 px-1">
         <div className="w-10 h-10 bg-gradient-to-br from-cyan-400 to-teal-500 rounded-[13px] flex items-center justify-center font-black text-slate-950 text-[19px] shadow-lg shadow-cyan-500/20">S</div>
         <div className="flex-1"><p className="font-bold text-[16px] leading-none tracking-tight text-[#1A1815]">SMC V7</p><p className="text-[11.5px] text-zinc-400 mt-1">Market Intelligence Terminal</p></div>
         <button onClick={() => setMenuOpen(false)} className="p-2 rounded-xl hover:bg-[#FBF9F6] text-zinc-400"><X size={18} /></button>
@@ -355,10 +355,10 @@ export default function App() {
         @media(max-width:640px){#smc-terminal .smc-main{padding:16px 12px 108px!important}#smc-terminal .smc-topbar{min-height:64px;padding:9px 12px!important}#smc-terminal main .grid{min-width:0}#smc-terminal main .overflow-x-auto{max-width:calc(100vw - 24px)}}
       `}</style>
       {menuOpen && <button aria-label="Close navigation" className="smc-drawer-backdrop" onClick={() => setMenuOpen(false)} />}
-      <aside className={`smc-drawer ${menuOpen ? 'is-open' : ''}`}>{sidebarContent}</aside>
+      <aside id="smc-primary-navigation" aria-label="Primary navigation" className={`smc-drawer ${menuOpen ? 'is-open' : ''}`}>{sidebarContent}</aside>
       <div className="smc-shell-body flex-1 min-w-0 overflow-x-clip">
         <header className="smc-topbar sticky top-0 z-30 px-3 sm:px-5 lg:px-8 py-3 flex items-center gap-3">
-          <button aria-label="Open navigation" onClick={() => setMenuOpen(true)} className="smc-menu-button"><Menu size={19} /></button>
+          <button aria-label="Open navigation" aria-expanded={menuOpen} aria-controls="smc-primary-navigation" onClick={() => setMenuOpen(true)} className="smc-menu-button"><Menu size={19} /></button>
           <div className="flex items-center gap-2 bg-white border border-[#EDE6D6] rounded-full px-3.5 py-2.5 flex-1 max-w-[440px] min-w-0 focus-within:border-[#C9A227]/50 focus-within:ring-2 focus-within:ring-[#C9A227]/10 transition shadow-sm">
             <Search size={16} className="text-zinc-400 shrink-0" />
             <input value={search} onChange={e => { setSearch(e.target.value); if (e.target.value && page !== 'scanner') setPage('scanner'); }} placeholder="Search markets..." className="bg-transparent outline-none text-[13.5px] w-full placeholder:text-zinc-400 text-[#1A1815]" />
@@ -374,7 +374,7 @@ export default function App() {
         {lockdown.locked && <section role="alert" aria-live="assertive" className="smc-lockdown-banner mx-3 mt-3 sm:mx-5 lg:mx-8 rounded-2xl border border-rose-300 bg-rose-950 text-white p-4 sm:p-5">
           <div className="flex flex-wrap items-center justify-between gap-3"><div className="min-w-0"><div className="flex items-center gap-2 font-extrabold text-sm sm:text-base"><AlertTriangle size={18}/> TRADING LOCKDOWN ACTIVE</div><p className="mt-1 text-xs sm:text-sm text-rose-100">New analysis, signal generation and backtesting are paused. Existing position monitoring and trade management remain available.</p><p className="mt-2 text-[11px] text-rose-200">{(lockdown.reasons || []).map(r => r.replaceAll('_',' ')).join(' • ') || 'Lockdown status unavailable'} · Africa/Lagos (WAT)</p></div><div className="flex flex-col items-end gap-1"><span className="rounded-full bg-rose-800 px-3 py-2 text-xs font-bold whitespace-nowrap">ANALYSIS PAUSED</span><span className="text-[11px] font-mono text-rose-100 tabular" aria-live="off">Unlock in {lockdownCountdown}</span></div></div>
         </section>}
-        <main className="smc-main p-3 sm:p-5 lg:p-8 pb-24 lg:pb-8 max-w-[1600px] mx-auto space-y-6 min-w-0">
+        <main id="smc-main-content" tabIndex="-1" className="smc-main p-3 sm:p-5 lg:p-8 pb-24 lg:pb-8 max-w-[1600px] mx-auto space-y-6 min-w-0">
           {page === 'overview' && (
             <>
               <div className="flex flex-wrap items-end justify-between gap-2">
