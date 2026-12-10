@@ -183,11 +183,25 @@ export async function deleteDuplicates() {
 export async function getTradesToday(symbol) { const today=new Date().toISOString().slice(0,10); return (await getHistory()).filter(t=>t.symbol===symbol&&t.createdAt?.startsWith(today)&&t.result!=='CANCELLED'); }
 export async function getTradesForZone(symbol,zoneKey) { if(!zoneKey)return[]; return (await getHistory()).filter(t=>t.symbol===symbol&&t.zoneKey===zoneKey&&t.result!=='CANCELLED'); }
 export async function getStats() {
-  const list=await getHistory(), closed=list.filter(t=>['WIN','LOSS','BE'].includes(t.result)), open=list.filter(t=>!t.result||t.result==='OPEN');
-  const wins=closed.filter(t=>t.result==='WIN'), losses=closed.filter(t=>t.result==='LOSS'), totalR=closed.reduce((s,t)=>s+Number(t.pnlR||0),0);
-  const winRate=closed.length?wins.length/closed.length:null, avgWin=wins.length?wins.reduce((s,t)=>s+Number(t.pnlR||0),0)/wins.length:0, avgLoss=losses.length?Math.abs(losses.reduce((s,t)=>s+Number(t.pnlR||0),0)/losses.length):0;
-  const bySystem=Object.fromEntries(['ENGINE','GEMINI'].map(system=>{const rows=list.filter(t=>inferOrigin(t)===system),done=rows.filter(t=>['WIN','LOSS','BE'].includes(t.result)),w=done.filter(t=>t.result==='WIN').length,gp=done.filter(t=>Number(t.pnlR)>0).reduce((s,t)=>s+Number(t.pnlR),0),gl=Math.abs(done.filter(t=>Number(t.pnlR)<0).reduce((s,t)=>s+Number(t.pnlR),0)),net=done.reduce((s,t)=>s+Number(t.pnlR||0),0);return[system,{signals:rows.length,closed:done.length,open:rows.filter(t=>!t.result||t.result==='OPEN').length,wins:w,losses:done.filter(t=>t.result==='LOSS').length,winRate:done.length?+(w/done.length*100).toFixed(1):null,profitFactor:gl?+(gp/gl).toFixed(2):(gp?null:0),expectancy:done.length?+(net/done.length).toFixed(3):null,totalR:+net.toFixed(3)}];}));
-  return {bySystem,total:list.length,closed:closed.length,open:open.length,wins:wins.length,losses:losses.length,breakevens:closed.filter(t=>t.result==='BE').length,winRate:winRate==null?null:+(winRate*100).toFixed(1),winRateLabel:winRate==null?'—':`${(winRate*100).toFixed(1)}%`,avgWin:+avgWin.toFixed(2),avgLoss:+avgLoss.toFixed(2),expectancy:closed.length?+((winRate*avgWin-(1-winRate)*avgLoss)).toFixed(2):0,totalR:+totalR.toFixed(2),openPotentialR:+open.reduce((s,t)=>s+Number(t.rr||0),0).toFixed(2)};
+  const list=await getHistory();
+  const resultOf=t=>String(t.result||t.status||'OPEN').toUpperCase();
+  const closed=list.filter(t=>['WIN','LOSS','BE'].includes(resultOf(t)));
+  const open=list.filter(t=>!['WIN','LOSS','BE','EXPIRED','CANCELLED'].includes(resultOf(t)));
+  const wins=closed.filter(t=>resultOf(t)==='WIN'), losses=closed.filter(t=>resultOf(t)==='LOSS');
+  const totalR=closed.reduce((s,t)=>s+(Number(t.pnlR)||0),0), decisive=wins.length+losses.length;
+  const avgWin=wins.length?wins.reduce((s,t)=>s+Math.max(0,Number(t.pnlR)||0),0)/wins.length:0;
+  const avgLoss=losses.length?Math.abs(losses.reduce((s,t)=>s+Math.min(0,Number(t.pnlR)||0),0)/losses.length):0;
+  const bySystem=Object.fromEntries(['ENGINE','GEMINI'].map(system=>{
+    const rows=list.filter(t=>inferOrigin(t)===system), done=rows.filter(t=>['WIN','LOSS','BE'].includes(resultOf(t)));
+    const w=done.filter(t=>resultOf(t)==='WIN'), l=done.filter(t=>resultOf(t)==='LOSS');
+    const gp=w.reduce((s,t)=>s+Math.max(0,Number(t.pnlR)||0),0), gl=Math.abs(l.reduce((s,t)=>s+Math.min(0,Number(t.pnlR)||0),0));
+    const net=done.reduce((s,t)=>s+(Number(t.pnlR)||0),0), decisiveCount=w.length+l.length;
+    const ordered=[...done].sort((a,b)=>new Date(a.closedAt||a.updatedAt||a.createdAt||0)-new Date(b.closedAt||b.updatedAt||b.createdAt||0));
+    let equity=0,peak=0,maxDD=0; for(const t of ordered){equity+=Number(t.pnlR)||0;peak=Math.max(peak,equity);maxDD=Math.max(maxDD,peak-equity);}
+    return [system,{signals:rows.length,closed:done.length,open:rows.filter(t=>!['WIN','LOSS','BE','EXPIRED','CANCELLED'].includes(resultOf(t))).length,wins:w.length,losses:l.length,be:done.filter(t=>resultOf(t)==='BE').length,winRate:decisiveCount?+(w.length/decisiveCount*100).toFixed(1):null,profitFactor:gl?+(gp/gl).toFixed(2):null,expectancy:done.length?+(net/done.length).toFixed(3):null,totalR:+net.toFixed(3),maxDrawdownR:+maxDD.toFixed(3)}];
+  }));
+  const winRate=decisive?wins.length/decisive:null;
+  return {bySystem,total:list.length,closed:closed.length,open:open.length,wins:wins.length,losses:losses.length,breakevens:closed.filter(t=>resultOf(t)==='BE').length,winRate:winRate==null?null:+(winRate*100).toFixed(1),winRateLabel:winRate==null?'—':`${(winRate*100).toFixed(1)}%`,avgWin:+avgWin.toFixed(3),avgLoss:+avgLoss.toFixed(3),expectancy:closed.length?+(totalR/closed.length).toFixed(3):null,totalR:+totalR.toFixed(3),openPotentialR:+open.reduce((s,t)=>s+(Number(t.rr)||0),0).toFixed(2)};
 }
 
 // Reads the legacy JSON only for an explicit one-time migration; it never becomes a write fallback.
