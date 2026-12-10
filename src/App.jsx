@@ -130,6 +130,7 @@ function SignalCard({ s, onOpen }) {
 }
 
 export default function App() {
+  const [lockdown, setLockdown] = useState({ locked: false, reasons: [], timezone: 'Africa/Lagos', daily: {}, news: {} });
   const [page, setPage] = useState('overview');
   const [menuOpen, setMenuOpen] = useState(false);
   const [selected, setSelected] = useState({ symbol: 'XAUUSD', price: 2648 });
@@ -140,8 +141,25 @@ export default function App() {
   const [signalsTab, setSignalsTab] = useState('LIVE');
   const [search, setSearch] = useState('');
   const [now, setNow] = useState(() => new Date());
-  useEffect(() => { const t = setInterval(() => setNow(new Date()), 60000); return () => clearInterval(t); }, []);
+  useEffect(() => { const t = setInterval(() => setNow(new Date()), 1000); return () => clearInterval(t); }, []);
   const session = getSession(now);
+  const lockdownCountdown = (() => {
+    if (!lockdown.locked) return null;
+    let target = lockdown.daily?.locked && lockdown.daily?.unlockAt ? new Date(lockdown.daily.unlockAt) : null;
+    if (lockdown.news?.locked && Array.isArray(lockdown.news.events)) {
+      const newsEnds = lockdown.news.events.map(event => {
+        const raw = Number(event.ts) > 0 ? Number(event.ts) * (Number(event.ts) < 1e12 ? 1000 : 1) : new Date(event.time).getTime();
+        return Number.isFinite(raw) ? raw + 30 * 60 * 1000 : null;
+      }).filter(Boolean);
+      if (newsEnds.length) { const nearest = new Date(Math.max(...newsEnds)); if (!target || nearest > target) target = nearest; }
+    }
+    if (!target || Number.isNaN(target.getTime())) return 'Until the lock clears';
+    const seconds = Math.max(0, Math.floor((target.getTime() - now.getTime()) / 1000));
+    const hh = String(Math.floor(seconds / 3600)).padStart(2, '0');
+    const mm = String(Math.floor((seconds % 3600) / 60)).padStart(2, '0');
+    const ss = String(seconds % 60).padStart(2, '0');
+    return `${hh}:${mm}:${ss}`;
+  })();
   const shouldLoadLive = page === 'live';
   const { data, loading, live } = useLiveAnalysis(shouldLoadLive ? selected.symbol : null, tf);
   const [scannerRows, setScannerRows] = useState([]);
@@ -278,6 +296,12 @@ export default function App() {
         </button>); })}</nav>
     </div>
   );
+  useEffect(() => {
+    let alive = true;
+    const refreshLock = async () => { try { const response = await fetch(`${import.meta.env.VITE_API_URL || ''}/api/lockdown`, { cache: 'no-store' }); const value = await response.json(); if (alive) setLockdown(response.ok ? value : { locked: true, reasons: ['LOCKDOWN_STATUS_UNAVAILABLE'], timezone: 'Africa/Lagos' }); } catch { if (alive) setLockdown({ locked: true, reasons: ['LOCKDOWN_STATUS_UNAVAILABLE'], timezone: 'Africa/Lagos' }); } };
+    refreshLock(); const timer = setInterval(refreshLock, 30000); return () => { alive = false; clearInterval(timer); };
+  }, []);
+
   const sidebarContent = (
     <>
       <div className="flex items-center gap-3 px-1">
@@ -343,6 +367,9 @@ export default function App() {
           <div className="ml-auto shrink-0"><AlertBell symbol={selected.symbol} scannerRows={scannerRows} liveData={liveData} onOpenSignal={(a) => { setSelected({ symbol: a.symbol, price: a.entry || a.price || selected.price }); setOpenSignal(null); setPage('live'); window.scrollTo({ top: 0 }); }} /></div>
           <div className="w-9 h-9 shrink-0 rounded-full bg-gradient-to-br from-sky-400 to-violet-400 flex items-center justify-center text-white text-[13px] font-bold">V</div>
         </header>
+        {lockdown.locked && <section role="alert" aria-live="assertive" className="smc-lockdown-banner mx-3 mt-3 sm:mx-5 lg:mx-8 rounded-2xl border border-rose-300 bg-rose-950 text-white p-4 sm:p-5">
+          <div className="flex flex-wrap items-center justify-between gap-3"><div className="min-w-0"><div className="flex items-center gap-2 font-extrabold text-sm sm:text-base"><AlertTriangle size={18}/> TRADING LOCKDOWN ACTIVE</div><p className="mt-1 text-xs sm:text-sm text-rose-100">New analysis, signal generation and backtesting are paused. Existing position monitoring and trade management remain available.</p><p className="mt-2 text-[11px] text-rose-200">{(lockdown.reasons || []).map(r => r.replaceAll('_',' ')).join(' • ') || 'Lockdown status unavailable'} · Africa/Lagos (WAT)</p></div><div className="flex flex-col items-end gap-1"><span className="rounded-full bg-rose-800 px-3 py-2 text-xs font-bold whitespace-nowrap">ANALYSIS PAUSED</span><span className="text-[11px] font-mono text-rose-100 tabular" aria-live="off">Unlock in {lockdownCountdown}</span></div></div>
+        </section>}
         <main className="smc-main p-3 sm:p-5 lg:p-8 pb-24 lg:pb-8 max-w-[1600px] mx-auto space-y-6 min-w-0">
           {page === 'overview' && (
             <>
