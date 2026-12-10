@@ -152,6 +152,8 @@ export async function addPartialResult(id, { exitPrice, pnlR, percentClosed }) {
 export async function moveTradeStopToBE(id) {
   return mutate(id, t => {
     const now = new Date().toISOString();
+    // Preserve the original structural stop so realized R can still be calculated after BE.
+    if (t.initialSl == null && t.sl != null) t.initialSl = t.sl;
     t.sl = t.entry;
     t.beAt = now;
     t.stopMovedToBEAt = now;
