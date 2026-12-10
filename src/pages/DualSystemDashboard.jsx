@@ -4,9 +4,9 @@ import { API_URL, fetchHistory, fetchSystemEvaluations } from '../lib/api';
 
 const DECIMALS = { XAUUSD: 2, XAGUSD: 2, BTCUSD: 0, ETHUSD: 2, EURUSD: 5, GBPUSD: 5, AUDUSD: 5, USDJPY: 3 };
 const fmt = (symbol, value) => value == null || value === '' || !Number.isFinite(Number(value)) ? '—' : Number(value).toFixed(DECIMALS[symbol] ?? 2);
-const dateOf = t => { const value = t.closedAt || t.updatedAt || t.createdAt || t.created_at || t.confirmedAt || t.timestamp || 0; const n = new Date(value).getTime(); return Number.isFinite(n) ? n : 0; };
+const dateOf = t => { const value = t.closedAt || t.closed_at || t.updatedAt || t.updated_at || t.createdAt || t.created_at || t.confirmedAt || t.timestamp || 0; const n = new Date(value).getTime(); return Number.isFinite(n) ? n : 0; };
 const resultOf = t => String(t.result || t.status || 'OPEN').trim().toUpperCase();
-const pnlOf = t => { const raw = t.pnlR ?? t.pnl_r ?? t.realizedR; if (raw == null || raw === '') return null; const n = Number(raw); return Number.isFinite(n) ? n : null; };
+const pnlOf = t => { const raw = t.pnlR ?? t.pnl_r ?? t.realizedR ?? t.realized_r; if (raw == null || raw === '') return null; const n = Number(raw); return Number.isFinite(n) ? n : null; };
 const originOf = t => {
   const origin = [t.signalOrigin,t.system,t.origin,t.signalSystem,t.aiSystem,t.strategy].map(v=>String(v||'').trim().toUpperCase());
   const source = [t.source,t.provider,t.aiProvider,t.model,t.geminiModel,t._usedModel].map(v=>String(v||'').toUpperCase()).join(' ');
@@ -17,7 +17,7 @@ const originOf = t => {
 const isClosed = t => ['WIN', 'LOSS', 'BE', 'EXPIRED', 'CANCELLED'].includes(resultOf(t));
 
 function summarize(rows) {
-  const outcomes = rows.map(t => ({ trade: t, result: resultOf(t), pnl: pnlOf(t) }));
+  const outcomes = rows.map(t => { const rawResult = resultOf(t), pnl = pnlOf(t); const result = pnl == null ? rawResult : pnl > 0 ? 'WIN' : pnl < 0 ? 'LOSS' : 'BE'; return { trade: t, result, pnl }; });
   const closed = outcomes.filter(x => ['WIN', 'LOSS', 'BE'].includes(x.result) && x.pnl != null).sort((a, b) => dateOf(a.trade) - dateOf(b.trade));
   const missingR = outcomes.filter(x => ['WIN','LOSS','BE'].includes(x.result) && x.pnl == null).length;
   const resolved = outcomes.filter(x => ['WIN', 'LOSS', 'BE', 'EXPIRED', 'CANCELLED'].includes(x.result));
@@ -40,8 +40,8 @@ function summarize(rows) {
     wins: wins.length, losses: losses.length, be,
     // BE is neither a win nor a loss; excluding it avoids depressing the hit rate.
     winRate: decisive ? wins.length / decisive * 100 : null,
-    profitFactor: grossLoss > 0 ? grossWin / grossLoss : grossWin > 0 ? Infinity : null,
-    expectancy: closed.length ? totalR / closed.length : null,
+    avgWin: wins.length ? grossWin / wins.length : null,
+    avgLoss: losses.length ? grossLoss / losses.length : null,
     totalR, maxDD,
   };
 }
@@ -69,18 +69,18 @@ function SystemPanel({ title, subtitle, stats, tone }) {
   const engine = tone === 'engine';
   const color = engine ? 'text-violet-700' : 'text-[#92752F]';
   const border = engine ? 'border-violet-200' : 'border-[#E8D9A9]';
-  const pf = stats.profitFactor == null ? '—' : stats.profitFactor === Infinity ? '∞' : `${stats.profitFactor.toFixed(2)}x`;
   const wr = stats.winRate == null ? '—' : `${stats.winRate.toFixed(1)}%`;
-  const exp = stats.expectancy == null ? '—' : `${stats.expectancy >= 0 ? '+' : ''}${stats.expectancy.toFixed(2)}R`;
+  const avgWin = stats.avgWin == null ? '—' : `+${stats.avgWin.toFixed(2)}R`;
+  const avgLoss = stats.avgLoss == null ? '—' : `-${stats.avgLoss.toFixed(2)}R`;
+  const drawdown = stats.closed ? `${stats.maxDD.toFixed(2)}R` : '—';
   return <section className={`rounded-[22px] border ${border} bg-white p-4 sm:p-5 shadow-sm`}>
     <div className="flex items-center justify-between gap-3 mb-4"><div><div className={`text-[11px] font-extrabold tracking-[0.14em] uppercase ${color}`}>{title}</div><p className="text-[11px] text-zinc-400 mt-1">{subtitle}</p></div><span className={`w-9 h-9 rounded-xl flex items-center justify-center ${engine ? 'bg-violet-50 text-violet-700' : 'bg-[#FEF9E7] text-[#92752F]'}`}>{engine ? <GitCompare size={18}/> : <Activity size={18}/>}</span></div>
     <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
       <Metric label="Signals" value={stats.signals} note={`${stats.open} open · ${stats.closed} closed`}/>
       <Metric label="Win rate" value={wr} note={`${stats.wins}W · ${stats.losses}L · ${stats.be} BE`}/>
-      <Metric label="Profit factor" value={pf} note="Gross winning R ÷ gross losing R"/>
-      <Metric label="Expectancy" value={exp} note={stats.missingR ? `${stats.missingR} closed trade(s) missing realized R` : "Net R ÷ closed trades (BE included)"} positive={stats.expectancy == null ? null : stats.expectancy >= 0}/>
-      <Metric label="Net result" value={stats.missingR ? 'Incomplete' : `${stats.totalR >= 0 ? '+' : ''}${stats.totalR.toFixed(2)}R`} note={stats.missingR ? "Incomplete: missing realized R data" : "Closed trades only"} positive={stats.totalR >= 0}/>
-      <Metric label="Max drawdown" value={stats.missingR ? 'Incomplete' : `${stats.maxDD.toFixed(2)}R`} note={stats.missingR ? "Incomplete: missing realized R data" : "Peak-to-trough in closed-trade order"} positive={false}/>
+      <Metric label="Average win" value={avgWin} note="Mean realized R across winning trades" positive={true}/>
+      <Metric label="Average loss" value={avgLoss} note="Mean absolute realized R across losses" positive={false}/>
+      <Metric label="Max drawdown" value={drawdown} note={stats.missingR ? `${stats.missingR} closed trade(s) missing R` : "Peak-to-trough across closed trades"} positive={false}/>
     </div>
   </section>;
 }
