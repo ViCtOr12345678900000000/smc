@@ -8,6 +8,8 @@
 // Now: 1W->1D, 1D->4H, 4H->1H, 1H->30M. Entry TF below 1H is not a setup TF (next step would be 15M/5M).
 
 import { renderChartImage } from './chartImage.js';
+import { buildMarketLocations } from '../engine/marketLocations.js';
+import { evaluateHTFLocationGate } from '../engine/htfLocationGate.js';
 
 const GEMINI_MODELS = ['gemini-3.5-flash', 'gemini-3.5-flash-lite'];
 export function keyFor(purpose) {
@@ -234,7 +236,7 @@ function resolveActiveZone(parsed, enrichedZones) {
 }
 
 export function enforceStructuralGate(parsed, opts = {}) {
-  const { livePrice, symbol, htfBias, candles1H, priceAction } = opts;
+  const { livePrice, symbol, htfBias, candles1H, htfCandles, setupTf, priceAction } = opts;
   const failures = [];
   let score = Number(parsed.score20 ?? 0);
   const side = toSide(parsed.side || parsed.direction || parsed.finalDecision);
@@ -244,6 +246,12 @@ export function enforceStructuralGate(parsed, opts = {}) {
   const live = Number(livePrice);
   const pa = priceAction || parsed.priceAction || null;
   const htfDir = htfDirectionFromStructured(parsed, { htfBias });
+  const htfRows = (htfCandles || []).filter(c => c && c.complete !== false);
+  const htfMap = htfRows.length >= 20 ? buildMarketLocations(htfRows, { price: live, tf: setupTf || '4H' }) : null;
+  const paSweepReversal = !!(pa?.sweepReversal?.isReversal || (pa?.liquidity?.isSweep && pa?.sweepReversal?.isReversal));
+  const paDisplacement = !!(pa?.displacement?.isDisplacement && pa?.displacement?.confirmed !== false);
+  const htfLocationGate = evaluateHTFLocationGate({ htfMarketMap: htfMap, score, sweepReversal: paSweepReversal, displacement: paDisplacement });
+  if (!htfLocationGate.allowed) failures.push(`MANDATORY HTF LOCATION GATE: ${htfLocationGate.reason}`);
 
   // v4.7: HTF CONFLICT IS NOT A HARD BLOCK — counter-trend reversals are valid, just harder.
   const htfConflict = (side === 'BUY' && htfDir === 'BEARISH') || (side === 'SELL' && htfDir === 'BULLISH');
@@ -440,7 +448,7 @@ Analyse the following timeframes for context:
 
 * Weekly: Major market direction and significant structural levels.
 * Daily: Overall directional bias, major support/resistance and liquidity.
-* 4H: PRIMARY institutional-location map for 1H and lower entries: identify external swing structure, unmitigated OB/FVG, major S/R and liquidity pools. 1H/30M refine and confirm; they must not silently replace the 4H map. For 4H entries, use Daily as the primary map.
+* 4H: MANDATORY PRIMARY institutional-location map for 1H entries: identify external swing structure, unmitigated OB/FVG, major S/R, reaction zones and liquidity pools. 1H/30M refine and confirm; they must not replace the 4H map. For 4H entries, use Daily as the mandatory primary map.
 * 1H: Structural confirmation and important trading zones.
 * 30M: Reaction zones and confirmation when entry TF is 1H. 15M: confirmation only when entry TF is 30M.
 
@@ -1139,7 +1147,7 @@ Rules:
 - 7) SCORE BREAKDOWN MUST SUM TO score20: score20 = sum of all 10 breakdown fields. If breakdown sums to 13, score20 = 13, not 16. Check your math before returning.
 - Return up to 8 evidence-backed reactionZones, including fresh zones when their origin is valid. Include quality and freshness separately. Do not fabricate touches; use 0 or null when unknown. Sort by relevance, then distance. Zones within 2% of live price (5% BTC/ETH).
 - activeZone = the specific location currently being tested/rejected/broken, otherwise nearest relevant location. Report lifecycle state accurately. No confirmed location interaction = no CONFIRMED signal.
-- If no mapped zone interaction exists, other independently valid setup families (liquidity sweep reversal, OB mitigation, FVG retracement, failed breakout or trend pullback) may still qualify on their own completed-candle trigger. Do not force WAITING solely because BOS/CHOCH is absent.
+- MANDATORY HTF LOCATION GATE: For 1H entries, a valid 4H institutional zone (reaction zone or major S/R) or mapped 4H liquidity level must be actively approached/tested/rejected/retested before ANY setup can be CONFIRMED. For 4H entries, apply the same rule using Daily locations. Lower-timeframe OB/FVG/SR cannot substitute for the primary HTF location. Exception: an exceptional liquidity-sweep reversal may bypass the location gate ONLY with score >=17, a completed sweep + reversal candle, and confirmed displacement. Otherwise keep WAITING/TESTING with no executable setup. Do not force WAITING solely because BOS/CHOCH is absent.
 - If ANY hard rule fails (except HTF conflict alone which has its own 17+ rule above) -> TESTING / WAITING / INVALIDATED, NEVER CONFIRMED. Do NOT double-count: BOS + displacement + FVG from SAME move = ONE event.
 - If entryModel is null or entry/sl/tp1 is null -> CANNOT be CONFIRMED.
 - RR = |tp1-entry| / |entry-sl|. SL must be BEYOND the actual structural invalidation + a volatility-aware buffer. TP1 must be BEFORE the nearest opposing zone.
@@ -1268,6 +1276,8 @@ Rules:
       symbol: marketData.symbol,
       htfBias: null,
       candles1H: candles['1H'] || [],
+      htfCandles: candles[marketData.setupTf] || candles['4H'] || [],
+      setupTf: marketData.setupTf || '4H',
       priceAction: parsed.priceAction || null,
     });
     if (gate.structuralFailures.length > 0) {

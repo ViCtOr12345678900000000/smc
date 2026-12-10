@@ -254,7 +254,7 @@ async function _generateSignal(symbol, tf = '1H', opts = {}) {
       // INTEGRATED PATCH — ONLY CHANGE IN THIS FILE (from previous fix, kept):
       // Was: eng = runSMCEngine(entryCandles, sym, 'Neutral', entryTf) — HTF bias always Neutral, HTF +3 never fired.
       // Now: compute HTF first, pass its real direction. Gemini still decides.
-      const engineMtfContext={candles1H:entryTf==='1H'?entryCandles:[],candles4H:setupTf==='4H'?setupCandles:[],candles1D:d1,candles1W:w1,srZonesHTF:[...(staticSR?.weekly||[]),...(staticSR?.daily||[])]};
+      const engineMtfContext={candles1H:entryTf==='1H'?entryCandles:[],candles4H:setupTf==='4H'?setupCandles:[],candles1D:d1,candles1W:w1,candlesSetup:setupCandles,setupTf,srZonesHTF:[...(staticSR?.weekly||[]),...(staticSR?.daily||[])]};
       engHTF = runSMCEngine(setupCandles, sym, 'Neutral', setupTf, engineMtfContext);
       eng = runSMCEngine(entryCandles, sym, engHTF?.direction || 'Neutral', entryTf, engineMtfContext);
     }
