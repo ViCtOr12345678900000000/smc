@@ -218,3 +218,38 @@ html,body,#root,#smc-terminal{width:100%;max-width:100%;min-width:0;overflow-x:c
   #smc-terminal button { min-height: 38px; }
   #smc-terminal input, #smc-terminal select, #smc-terminal textarea { font-size: 16px; }
 }
+
+
+/* Calendar grid must retain seven weekday columns on phones. The global mobile
+   grid rule intentionally stacks dashboard grids, but must not collapse dates. */
+#smc-terminal .smc-calendar-weekdays,
+#smc-terminal .smc-calendar-grid {
+  display: grid !important;
+  grid-template-columns: repeat(7, minmax(0, 1fr)) !important;
+  width: 100%;
+  min-width: 0;
+}
+#smc-terminal .smc-calendar-grid {
+  grid-auto-rows: minmax(66px, auto);
+  gap: clamp(3px, 1vw, 8px) !important;
+}
+#smc-terminal .smc-calendar-grid > button {
+  width: 100%;
+  min-width: 0;
+  min-height: 66px;
+  padding: 6px 2px !important;
+  border-radius: 12px !important;
+  overflow: hidden;
+}
+#smc-terminal .smc-calendar-grid > button > span {
+  max-width: 100%;
+  overflow-wrap: normal;
+  white-space: nowrap;
+}
+@media (max-width: 480px) {
+  #smc-terminal .smc-calendar-weekdays { font-size: 9px !important; }
+  #smc-terminal .smc-calendar-grid { gap: 4px !important; grid-auto-rows: minmax(64px, auto); }
+  #smc-terminal .smc-calendar-grid > button { min-height: 64px; padding: 5px 1px !important; border-radius: 10px !important; }
+  #smc-terminal .smc-calendar-grid > button > span:nth-child(2) { font-size: 8px !important; }
+  #smc-terminal .smc-calendar-grid > button > span:nth-child(3) { font-size: 7px !important; }
+}
