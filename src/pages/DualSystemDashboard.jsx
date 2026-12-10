@@ -4,35 +4,41 @@ import { API_URL, fetchHistory, fetchSystemEvaluations } from '../lib/api';
 
 const DECIMALS = { XAUUSD: 2, XAGUSD: 2, BTCUSD: 0, ETHUSD: 2, EURUSD: 5, GBPUSD: 5, AUDUSD: 5, USDJPY: 3 };
 const fmt = (symbol, value) => value == null || value === '' || !Number.isFinite(Number(value)) ? '—' : Number(value).toFixed(DECIMALS[symbol] ?? 2);
-const dateOf = t => new Date(t.closedAt || t.updatedAt || t.createdAt || t.confirmedAt || 0).getTime();
+const dateOf = t => { const value = t.closedAt || t.updatedAt || t.createdAt || t.created_at || t.confirmedAt || t.timestamp || 0; const n = new Date(value).getTime(); return Number.isFinite(n) ? n : 0; };
+const resultOf = t => String(t.result || t.status || 'OPEN').trim().toUpperCase();
+const pnlOf = t => { const n = Number(t.pnlR ?? t.pnl_r); return Number.isFinite(n) ? n : 0; };
 const originOf = t => {
-  const origin = String(t.signalOrigin || '').toUpperCase();
-  if (origin === 'ENGINE' || String(t.source || '').toUpperCase() === 'ENGINE_INDEPENDENT' || String(t.id || '').startsWith('ENGINE-')) return 'ENGINE';
-  if (origin === 'GEMINI' || String(t.source || t.provider || '').toUpperCase().includes('GEMINI') || String(t.id || '').toUpperCase().startsWith('GEMINI-') || t.geminiModel || t._usedModel) return 'GEMINI';
+  const origin = String(t.signalOrigin || t.system || '').toUpperCase();
+  const source = String(t.source || t.provider || t.aiProvider || '').toUpperCase();
+  if (origin === 'ENGINE' || source.includes('ENGINE_INDEPENDENT') || String(t.id || '').toUpperCase().startsWith('ENGINE-')) return 'ENGINE';
+  if (origin === 'GEMINI' || source.includes('GEMINI') || String(t.id || '').toUpperCase().startsWith('GEMINI-') || t.geminiModel || t._usedModel) return 'GEMINI';
   return 'UNKNOWN';
 };
-const isClosed = t => ['WIN', 'LOSS', 'BE', 'EXPIRED', 'CANCELLED'].includes(String(t.result || '').toUpperCase());
+const isClosed = t => ['WIN', 'LOSS', 'BE', 'EXPIRED', 'CANCELLED'].includes(resultOf(t));
 
 function summarize(rows) {
-  const closed = rows.filter(t => ['WIN', 'LOSS', 'BE'].includes(String(t.result || '').toUpperCase())).sort((a, b) => dateOf(a) - dateOf(b));
-  const resolved = rows.filter(isClosed);
-  const wins = closed.filter(t => t.result === 'WIN');
-  const losses = closed.filter(t => t.result === 'LOSS');
-  const grossWin = wins.reduce((s, t) => s + Math.max(0, Number(t.pnlR) || 0), 0);
-  const grossLoss = Math.abs(losses.reduce((s, t) => s + Math.min(0, Number(t.pnlR) || 0), 0));
-  const totalR = closed.reduce((s, t) => s + (Number(t.pnlR) || 0), 0);
+  const outcomes = rows.map(t => ({ trade: t, result: resultOf(t), pnl: pnlOf(t) }));
+  const closed = outcomes.filter(x => ['WIN', 'LOSS', 'BE'].includes(x.result)).sort((a, b) => dateOf(a.trade) - dateOf(b.trade));
+  const resolved = outcomes.filter(x => ['WIN', 'LOSS', 'BE', 'EXPIRED', 'CANCELLED'].includes(x.result));
+  const wins = closed.filter(x => x.result === 'WIN');
+  const losses = closed.filter(x => x.result === 'LOSS');
+  const be = closed.filter(x => x.result === 'BE').length;
+  const grossWin = wins.reduce((sum, x) => sum + Math.max(0, x.pnl), 0);
+  const grossLoss = Math.abs(losses.reduce((sum, x) => sum + Math.min(0, x.pnl), 0));
+  const totalR = closed.reduce((sum, x) => sum + x.pnl, 0);
   let equity = 0, peak = 0, maxDD = 0;
-  for (const t of closed) {
-    equity += Number(t.pnlR) || 0;
+  for (const x of closed) {
+    equity += x.pnl;
     peak = Math.max(peak, equity);
     maxDD = Math.max(maxDD, peak - equity);
   }
-  const open = rows.filter(t => !isClosed(t) && !['CANCELLED'].includes(String(t.result || '').toUpperCase()));
-  const be = closed.filter(t => t.result === 'BE').length;
+  const open = outcomes.filter(x => !['WIN', 'LOSS', 'BE', 'EXPIRED', 'CANCELLED'].includes(x.result));
+  const decisive = wins.length + losses.length;
   return {
-    signals: rows.length, open: open.length, closed: resolved.length,
+    signals: rows.length, open: open.length, closed: closed.length, resolved: resolved.length,
     wins: wins.length, losses: losses.length, be,
-    winRate: closed.length ? wins.length / closed.length * 100 : null,
+    // BE is neither a win nor a loss; excluding it avoids depressing the hit rate.
+    winRate: decisive ? wins.length / decisive * 100 : null,
     profitFactor: grossLoss > 0 ? grossWin / grossLoss : grossWin > 0 ? Infinity : null,
     expectancy: closed.length ? totalR / closed.length : null,
     totalR, maxDD,
@@ -47,10 +53,11 @@ function segmentBreakdown(rows, dimension, getKey) {
     list.push(trade); buckets.set(key, list);
   }
   return [...buckets.entries()].map(([segment, items]) => {
-    const closed = items.filter(t => ['WIN', 'LOSS', 'BE'].includes(String(t.result || '').toUpperCase()));
-    const wins = closed.filter(t => t.result === 'WIN').length;
-    const losses = closed.filter(t => t.result === 'LOSS').length;
-    return { dimension, segment, signals: items.length, closed: closed.length, winRate: closed.length ? `${(wins / closed.length * 100).toFixed(1)}%` : '—', netR: closed.reduce((sum, t) => sum + (Number(t.pnlR) || 0), 0) };
+    const closed = items.filter(t => ['WIN', 'LOSS', 'BE'].includes(resultOf(t)));
+    const wins = closed.filter(t => resultOf(t) === 'WIN').length;
+    const losses = closed.filter(t => resultOf(t) === 'LOSS').length;
+    const decisive = wins + losses;
+    return { dimension, segment, signals: items.length, closed: closed.length, winRate: decisive ? `${(wins / decisive * 100).toFixed(1)}%` : '—', netR: closed.reduce((sum, t) => sum + pnlOf(t), 0) };
   }).sort((a, b) => b.signals - a.signals);
 }
 
@@ -69,8 +76,8 @@ function SystemPanel({ title, subtitle, stats, tone }) {
     <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
       <Metric label="Signals" value={stats.signals} note={`${stats.open} open · ${stats.closed} closed`}/>
       <Metric label="Win rate" value={wr} note={`${stats.wins}W · ${stats.losses}L · ${stats.be} BE`}/>
-      <Metric label="Profit factor" value={pf} note="Gross profit ÷ gross loss"/>
-      <Metric label="Expectancy" value={exp} note="Average R per closed trade" positive={stats.expectancy == null ? null : stats.expectancy >= 0}/>
+      <Metric label="Profit factor" value={pf} note="Gross winning R ÷ gross losing R"/>
+      <Metric label="Expectancy" value={exp} note="Net R ÷ closed trades (BE included)" positive={stats.expectancy == null ? null : stats.expectancy >= 0}/>
       <Metric label="Net result" value={`${stats.totalR >= 0 ? '+' : ''}${stats.totalR.toFixed(2)}R`} note="Closed trades only" positive={stats.totalR >= 0}/>
       <Metric label="Max drawdown" value={`${stats.maxDD.toFixed(2)}R`} note="Peak-to-trough in closed-trade order" positive={false}/>
     </div>
@@ -133,6 +140,9 @@ export default function DualSystemDashboard() {
         const pnlR = window.prompt('R multiple reached by the remaining position before weighting (e.g. +1.20R or -0.50R):');
         if (pnlR == null) return;
         endpoint = 'close'; body = { exitPrice: Number(exitPrice), pnlR: Number(pnlR) };
+      } else if (action === 'beClose') {
+        if (!window.confirm('Confirm the remaining position actually exited at its breakeven stop? This records a paper-tracking close at 0R; it does not send a broker order.')) return;
+        endpoint = 'close'; body = { exitPrice: Number(trade.entry), pnlR: 0 };
       } else if (action === 'be') {
         if (!window.confirm('Move the recorded stop loss to the entry price? This will NOT close the trade.')) return;
         endpoint = 'be';
@@ -158,9 +168,9 @@ export default function DualSystemDashboard() {
       <div className="grid lg:grid-cols-2 gap-4"><SystemPanel title="SMC Engine" subtitle="Independent rule-based engine signals" stats={grouped.engineStats} tone="engine"/><SystemPanel title="Gemini" subtitle="AI-decided signals, tracked separately" stats={grouped.geminiStats} tone="gemini"/></div>
       <section className="grid lg:grid-cols-2 gap-4">{['ENGINE','GEMINI'].map(system => { const e=evaluationStats[system]; const engine=system==='ENGINE'; return <div key={system} className={`rounded-2xl border p-4 ${engine?'border-violet-200 bg-violet-50/20':'border-amber-200 bg-amber-50/20'}`}><div className="flex items-center justify-between"><h2 className="font-bold text-sm">{engine?'SMC Engine':'Gemini'} · Evaluation log</h2><span className="text-[10px] text-zinc-500">5-minute snapshots</span></div><div className="grid grid-cols-3 gap-2 mt-3"><Metric label="Evaluations" value={e.total}/><Metric label="Scored" value={e.scored}/><Metric label="Average score" value={e.average==null?'—':`${e.average.toFixed(1)}/20`}/></div><div className="flex flex-wrap gap-2 mt-3 text-[10px]">{Object.entries(e.counts).map(([status,count])=><span key={status} className="rounded-full bg-white border border-zinc-200 px-2 py-1">{status}: <b>{count}</b></span>)}</div><div className="mt-3 text-[10px] text-zinc-500">Latest: {e.recent.slice(0,4).map(x=>`${x.symbol} ${x.score20==null?'—':`${x.score20}/20`} ${x.status}`).join(' · ') || 'No evaluation snapshots yet'}</div></div>; })}</section>
       <section className="card overflow-hidden"><div className="p-4 sm:p-5 border-b border-[#E8E0D3]"><h2 className="text-[17px] font-semibold">Score evaluation comparison</h2><p className="text-[11px] text-zinc-400 mt-1">Independent score snapshots are logged even when a setup is only TESTING or WAITING. These are evaluation counts, not trade outcomes.</p></div><div className="overflow-x-auto"><table className="w-full min-w-[760px] text-[11px]"><thead className="bg-[#FBF9F6] text-zinc-400"><tr>{['System','Time','Market','TF','Status','Direction','Score','Price'].map(h=><th key={h} className="text-left px-4 py-3 uppercase tracking-wider font-bold">{h}</th>)}</tr></thead><tbody>{evaluations.filter(e=>marketFilter==='ALL'||e.symbol===marketFilter).slice(0,30).map(e=><tr key={e.id} className="border-t border-[#F0EBE2]"><td className="px-4 py-2 font-bold">{e.system}</td><td className="px-4 py-2 whitespace-nowrap text-zinc-500">{e.updatedAt?new Date(e.updatedAt).toLocaleString():'—'}</td><td className="px-4 py-2 font-bold">{e.symbol}</td><td className="px-4 py-2">{e.tf}</td><td className="px-4 py-2">{e.status}</td><td className="px-4 py-2">{e.direction}</td><td className="px-4 py-2 font-mono">{e.score20==null?'—':`${e.score20}/20`}</td><td className="px-4 py-2 font-mono">{fmt(e.symbol,e.price)}</td></tr>)}</tbody></table>{!evaluations.length&&<div className="p-6 text-center text-xs text-zinc-400">No score evaluations recorded yet. New scanner cycles will populate this section.</div>}</div></section>
-      <section className="card overflow-hidden"><div className="p-4 sm:p-5 border-b border-[#E8E0D3]"><h2 className="text-[17px] font-semibold">Performance breakdown</h2><p className="text-[11px] text-zinc-400 mt-1">By market, timeframe, session and direction. BE is included as a resolved trade; expired signals are excluded from win-rate calculations.</p></div><div className="overflow-x-auto"><table className="w-full min-w-[680px] text-[11px]"><thead className="bg-[#FBF9F6] text-zinc-400"><tr>{['Dimension','Segment','Signals','Resolved','Win rate','Net R'].map(h=><th key={h} className="text-left px-4 py-3 uppercase tracking-wider font-bold">{h}</th>)}</tr></thead><tbody>{breakdown.map((r,i)=><tr key={`${r.dimension}-${r.segment}-${i}`} className="border-t border-[#F0EBE2]"><td className="px-4 py-2 text-zinc-500">{r.dimension}</td><td className="px-4 py-2 font-semibold">{r.segment}</td><td className="px-4 py-2">{r.signals}</td><td className="px-4 py-2">{r.closed}</td><td className="px-4 py-2">{r.winRate}</td><td className={`px-4 py-2 font-mono ${r.netR >= 0 ? 'text-emerald-700' : 'text-rose-700'}`}>{r.netR >= 0 ? '+' : ''}{r.netR.toFixed(2)}R</td></tr>)}</tbody></table></div></section>
+      <section className="card overflow-hidden"><div className="p-4 sm:p-5 border-b border-[#E8E0D3]"><h2 className="text-[17px] font-semibold">Performance breakdown</h2><p className="text-[11px] text-zinc-400 mt-1">By market, timeframe, session and direction. Win rate = wins ÷ (wins + losses); BE is neutral. Expectancy includes BE trades; expired/cancelled signals are excluded from outcome metrics.</p></div><div className="overflow-x-auto"><table className="w-full min-w-[680px] text-[11px]"><thead className="bg-[#FBF9F6] text-zinc-400"><tr>{['Dimension','Segment','Signals','Resolved','Win rate','Net R'].map(h=><th key={h} className="text-left px-4 py-3 uppercase tracking-wider font-bold">{h}</th>)}</tr></thead><tbody>{breakdown.map((r,i)=><tr key={`${r.dimension}-${r.segment}-${i}`} className="border-t border-[#F0EBE2]"><td className="px-4 py-2 text-zinc-500">{r.dimension}</td><td className="px-4 py-2 font-semibold">{r.segment}</td><td className="px-4 py-2">{r.signals}</td><td className="px-4 py-2">{r.closed}</td><td className="px-4 py-2">{r.winRate}</td><td className={`px-4 py-2 font-mono ${r.netR >= 0 ? 'text-emerald-700' : 'text-rose-700'}`}>{r.netR >= 0 ? '+' : ''}{r.netR.toFixed(2)}R</td></tr>)}</tbody></table></div></section>
       <section className="card overflow-hidden"><div className="p-4 sm:p-5 border-b border-[#E8E0D3] flex flex-wrap items-center justify-between gap-2"><div><h2 className="text-[17px] font-semibold">Recent signal ledger</h2><p className="text-[11px] text-zinc-400 mt-1">Latest 20 records · refreshes every 30 seconds</p></div><span className="text-[10px] text-zinc-400">{lastUpdated ? `Updated ${lastUpdated.toLocaleTimeString()}` : 'Not yet updated'}</span></div>
-        {!recent.length ? <div className="p-9 text-center"><p className="text-[13px] font-semibold text-zinc-600">No recorded signals yet</p><p className="text-[11px] text-zinc-400 mt-1">Once either system publishes a signal, it will appear here.</p></div> : <div className="overflow-x-auto"><table className="w-full min-w-[1100px] text-[11px]"><thead className="bg-[#FBF9F6] text-zinc-400"><tr>{['System','Time','Market','Direction','Entry','SL','TP1','Score','Result','Realized R','Manage'].map(h=><th key={h} className="text-left px-4 py-3 uppercase tracking-wider font-bold">{h}</th>)}</tr></thead><tbody>{recent.map((t, i) => { const engine = originOf(t) === 'ENGINE'; const result = String(t.result || 'OPEN').toUpperCase(); const dir = String(t.side || t.direction || '').toUpperCase(); return <tr key={t.id || i} className="border-t border-[#F0EBE2]"><td className="px-4 py-3"><span className={`px-2 py-1 rounded-full font-bold ${engine ? 'bg-violet-50 text-violet-700' : originOf(t) === 'GEMINI' ? 'bg-[#FEF9E7] text-[#92752F]' : 'bg-zinc-100 text-zinc-600'}`}>{engine ? 'SMC ENGINE' : originOf(t) === 'GEMINI' ? 'GEMINI' : 'UNKNOWN'}</span></td><td className="px-4 py-3 whitespace-nowrap text-zinc-500">{dateOf(t) ? new Date(dateOf(t)).toLocaleString() : '—'}</td><td className="px-4 py-3 font-bold">{t.symbol || '—'}</td><td className={`px-4 py-3 font-bold ${dir.includes('SELL') || dir.includes('BEAR') || dir.includes('SHORT') ? 'text-rose-700' : 'text-emerald-700'}`}>{dir || '—'}</td><td className="px-4 py-3 font-mono">{fmt(t.symbol,t.entry)}</td><td className="px-4 py-3 font-mono">{fmt(t.symbol,t.sl)}</td><td className="px-4 py-3 font-mono">{fmt(t.symbol,t.tp1)}</td><td className="px-4 py-3 font-mono">{t.score20 ?? t.engineScore20 ?? '—'}/20</td><td className="px-4 py-3"><span className={`px-2 py-1 rounded-full font-bold ${result === 'WIN' ? 'bg-emerald-50 text-emerald-700' : result === 'LOSS' ? 'bg-rose-50 text-rose-700' : result === 'BE' ? 'bg-sky-50 text-sky-700' : 'bg-zinc-100 text-zinc-600'}`}>{result}</span></td><td className="px-4 py-3 font-mono">{Number(t.pnlR) !== 0 || ['WIN','LOSS','BE'].includes(result) ? `${Number(t.pnlR) > 0 ? '+' : ''}${(Number(t.pnlR) || 0).toFixed(2)}R` : '—'}{t.partials?.length ? <div className="text-[9px] text-zinc-400">{t.partials.length} partial(s) · {Number(t.partials.reduce((sum,p)=>sum+Number(p.percentClosed||0),0)).toFixed(0)}% closed</div> : null}</td><td className="px-4 py-3"><div className="flex flex-wrap gap-1 min-w-[220px]"><button disabled={isClosed(t)} onClick={() => manageTrade(t,'partial')} className="px-2 py-1 rounded bg-emerald-50 text-emerald-700 font-bold disabled:opacity-40">Partial close</button><button disabled={isClosed(t)} onClick={() => manageTrade(t,'close')} className="px-2 py-1 rounded bg-rose-50 text-rose-700 font-bold disabled:opacity-40">Final close</button><button disabled={isClosed(t)} onClick={() => manageTrade(t,'be')} className="px-2 py-1 rounded bg-sky-50 text-sky-700 font-bold disabled:opacity-40">Move SL to BE</button><button disabled={isClosed(t)} onClick={() => manageTrade(t,'cancel')} className="px-2 py-1 rounded bg-zinc-100 text-zinc-700 font-bold disabled:opacity-40">Cancel</button></div></td></tr>; })}</tbody></table></div>}
+        {!recent.length ? <div className="p-9 text-center"><p className="text-[13px] font-semibold text-zinc-600">No recorded signals yet</p><p className="text-[11px] text-zinc-400 mt-1">Once either system publishes a signal, it will appear here.</p></div> : <div className="overflow-x-auto"><table className="w-full min-w-[1100px] text-[11px]"><thead className="bg-[#FBF9F6] text-zinc-400"><tr>{['System','Time','Market','Direction','Entry','SL','TP1','Score','Result','Realized R','Manage'].map(h=><th key={h} className="text-left px-4 py-3 uppercase tracking-wider font-bold">{h}</th>)}</tr></thead><tbody>{recent.map((t, i) => { const engine = originOf(t) === 'ENGINE'; const result = String(t.result || 'OPEN').toUpperCase(); const dir = String(t.side || t.direction || '').toUpperCase(); return <tr key={t.id || i} className="border-t border-[#F0EBE2]"><td className="px-4 py-3"><span className={`px-2 py-1 rounded-full font-bold ${engine ? 'bg-violet-50 text-violet-700' : originOf(t) === 'GEMINI' ? 'bg-[#FEF9E7] text-[#92752F]' : 'bg-zinc-100 text-zinc-600'}`}>{engine ? 'SMC ENGINE' : originOf(t) === 'GEMINI' ? 'GEMINI' : 'UNKNOWN'}</span></td><td className="px-4 py-3 whitespace-nowrap text-zinc-500">{dateOf(t) ? new Date(dateOf(t)).toLocaleString() : '—'}</td><td className="px-4 py-3 font-bold">{t.symbol || '—'}</td><td className={`px-4 py-3 font-bold ${dir.includes('SELL') || dir.includes('BEAR') || dir.includes('SHORT') ? 'text-rose-700' : 'text-emerald-700'}`}>{dir || '—'}</td><td className="px-4 py-3 font-mono">{fmt(t.symbol,t.entry)}</td><td className="px-4 py-3 font-mono">{fmt(t.symbol,t.sl)}</td><td className="px-4 py-3 font-mono">{fmt(t.symbol,t.tp1)}</td><td className="px-4 py-3 font-mono">{t.score20 ?? t.engineScore20 ?? '—'}/20</td><td className="px-4 py-3"><span className={`px-2 py-1 rounded-full font-bold ${result === 'WIN' ? 'bg-emerald-50 text-emerald-700' : result === 'LOSS' ? 'bg-rose-50 text-rose-700' : result === 'BE' ? 'bg-sky-50 text-sky-700' : 'bg-zinc-100 text-zinc-600'}`}>{result}</span></td><td className="px-4 py-3 font-mono">{Number(t.pnlR) !== 0 || ['WIN','LOSS','BE'].includes(result) ? `${Number(t.pnlR) > 0 ? '+' : ''}${(Number(t.pnlR) || 0).toFixed(2)}R` : '—'}{t.partials?.length ? <div className="text-[9px] text-zinc-400">{t.partials.length} partial(s) · {Number(t.partials.reduce((sum,p)=>sum+Number(p.percentClosed||0),0)).toFixed(0)}% closed</div> : null}</td><td className="px-4 py-3"><div className="flex flex-wrap gap-1 min-w-[220px]"><button disabled={isClosed(t)} onClick={() => manageTrade(t,'partial')} className="px-2 py-1 rounded bg-emerald-50 text-emerald-700 font-bold disabled:opacity-40">Partial close</button><button disabled={isClosed(t)} onClick={() => manageTrade(t,'close')} className="px-2 py-1 rounded bg-rose-50 text-rose-700 font-bold disabled:opacity-40">Final close</button><button disabled={isClosed(t)} onClick={() => manageTrade(t,'be')} className="px-2 py-1 rounded bg-sky-50 text-sky-700 font-bold disabled:opacity-40">Move SL to BE</button>{String(t.beStatus || t.status).toUpperCase().includes('BE') && <button disabled={isClosed(t)} onClick={() => manageTrade(t,'beClose')} className="px-2 py-1 rounded bg-cyan-50 text-cyan-800 font-bold disabled:opacity-40">Record BE exit</button>}<button disabled={isClosed(t)} onClick={() => manageTrade(t,'cancel')} className="px-2 py-1 rounded bg-zinc-100 text-zinc-700 font-bold disabled:opacity-40">Cancel</button></div></td></tr>; })}</tbody></table></div>}
       </section>
     </>}
     <div className="text-[10px] text-zinc-400 flex items-center gap-2"><TrendingUp size={13}/> Compare after a meaningful sample. A few trades are not enough to establish which system has an edge.</div>
