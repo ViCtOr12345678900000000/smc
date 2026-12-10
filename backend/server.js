@@ -23,6 +23,7 @@ import { getSettings } from './services/settings.js';
 import { renderChartImage } from './services/chartImage.js';
 import { getSystemEvaluations } from './services/evaluations.js';
 import { getDailyNews, getNewsSnapshot } from './services/news.js';
+import { getLockdownState, requireUnlocked } from './services/lockdown.js';
 import { persistSet, loadServerAlertState, saveServerAlertState, isSupabaseConfigured } from './services/persist.js';
 
 const app = express();
@@ -98,6 +99,8 @@ function pushAlert(alert) {
 }
 
 async function sendTelegramGuarded(decided, livePrice, brokerPrice) {
+  const lock = await getLockdownState().catch(() => ({ locked: true, reasons: ['LOCKDOWN_CHECK_FAILED'] }));
+  if (lock.locked) { console.log(`[Telegram] BLOCKED by lockdown: ${(lock.reasons || []).join(', ')}`); return null; }
   const st = String(decided?.validatedStatus || decided?.status || '').toUpperCase();
   if (st !== 'CONFIRMED') return null;
   if (isHalfSignal(decided)) {
@@ -265,6 +268,7 @@ function normalizeSide(d) {
 app.get('/', (req, res) => res.json({ status: 'ok', service: 'smc-backend', time: new Date().toISOString() }));
 app.get('/health', (req, res) => res.json({ status: 'ok', model: 'v7-independent-dual-system', time: new Date().toISOString(), priceFeed: getPriceFeedHealth() }));
 app.get('/api/health', (req, res) => res.json({ status: 'ok', model: 'v7-independent-dual-system', time: new Date().toISOString(), priceFeed: getPriceFeedHealth() }));
+app.get('/api/lockdown', async (req, res) => { try { res.set('Cache-Control', 'no-store'); res.json(await getLockdownState()); } catch (e) { res.status(503).json({ locked: true, canAnalyze: false, reasons: ['LOCKDOWN_CHECK_FAILED'], error: e.message }); } });
 
 // Chart candle endpoint: serve the exact requested timeframe (30m / 1H / 4H).
 // The previous frontend called this path, but no route was registered, so ChartPanel
@@ -287,12 +291,12 @@ app.get('/api/candles/:symbol', async (req, res) => {
   }
 });
 
-app.use('/api/chat', chatRouter);
-app.use('/api/optimization', optimizationRouter);
-app.use('/api/analysis', analysisRouter);
+app.use('/api/chat', requireUnlocked, chatRouter);
+app.use('/api/optimization', requireUnlocked, optimizationRouter);
+app.use('/api/analysis', requireUnlocked, analysisRouter);
 // V7 scanner uses the same independent dual-system pipeline as single-symbol analysis.
-app.use('/api/scanner', analysisRouter);
-app.use('/api/backtest', backtestRouter);
+app.use('/api/scanner', requireUnlocked, analysisRouter);
+app.use('/api/backtest', requireUnlocked, backtestRouter);
 app.use('/api/history', historyRouter);
 
 app.get('/api/news/today', async (req, res) => {
