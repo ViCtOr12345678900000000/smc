@@ -2,10 +2,13 @@ import { persistGet, persistSet } from './persist.js';
 
 const CALENDAR_URL = 'https://showmytrades.com/api/public/calendar/v1';
 const CACHE_KEY = 'smc:high-impact-news:v1';
+const CALENDAR_CACHE_KEY = 'smc:usd-calendar:v1';
 const CACHE_MS = 15 * 60 * 1000;
-const CURRENCIES = 'USD,EUR,GBP,JPY,AUD,NZD,CAD,CHF,CNY';
+const CURRENCIES = 'USD';
 const INSTRUMENTS = ['XAUUSD','XAGUSD','BTCUSD','ETHUSD','EURUSD','GBPUSD','AUDUSD','USDJPY'];
 let memoryCache = null;
+let calendarMemoryCache = null;
+let calendarInflight = null;
 let inflight = null;
 
 function dateInLagos() {
@@ -70,6 +73,27 @@ Return schema: {"date":"${today}","summary":"...","instrumentBias":[{"symbol":"X
     } catch (error) { lastError = error; }
   }
   throw lastError || new Error('All Gemini news models failed');
+}
+
+// Calendar retrieval is deliberately independent of Gemini. The lockdown must
+// still work when Gemini is rate-limited or temporarily unavailable.
+export async function getEconomicCalendar({ force = false } = {}) {
+  if (!force && calendarMemoryCache && Date.now() - calendarMemoryCache.cachedAt < CACHE_MS) return calendarMemoryCache.value;
+  if (!force && calendarInflight) return calendarInflight;
+  calendarInflight = (async () => {
+    try {
+      const value = await fetchCalendar();
+      const cachedAt = Date.now();
+      calendarMemoryCache = { value, cachedAt };
+      await persistSet(CALENDAR_CACHE_KEY, { value, cachedAt }).catch(e => console.error('[News] Calendar cache save failed:', e.message));
+      return value;
+    } catch (error) {
+      const old = await persistGet(CALENDAR_CACHE_KEY).catch(() => null);
+      if (old?.value) return { ...old.value, stale: true, fetchedAt: new Date(old.cachedAt || 0).toISOString(), refreshError: error.message };
+      throw error;
+    }
+  })().finally(() => { calendarInflight = null; });
+  return calendarInflight;
 }
 
 export async function getDailyNews({ force = false } = {}) {

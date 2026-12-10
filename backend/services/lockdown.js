@@ -1,9 +1,12 @@
-import { getDailyNews } from './news.js';
+import { getEconomicCalendar } from './news.js';
 
 const TZ = 'Africa/Lagos';
 const WINDOW_MS = 30 * 60 * 1000;
 const CALENDAR_MAX_AGE_MS = 30 * 60 * 1000;
-const HIGH_IMPACT = new Set(['high', 'holiday']);
+
+export function isRelevantNewsEvent(event) {
+  return String(event?.currency || '').toUpperCase() === 'USD' && String(event?.impact || '').toLowerCase() === 'high' && !['cancelled', 'canceled'].includes(String(event?.status || '').toLowerCase());
+}
 
 function partsInLagos(date = new Date()) {
   const parts = new Intl.DateTimeFormat('en-GB', { timeZone: TZ, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }).formatToParts(date);
@@ -26,12 +29,12 @@ export async function getLockdownState(now = new Date()) {
   const daily = dailyLockState(now);
   let news = { locked: false, reason: null, events: [], calendarStatus: 'unknown' };
   try {
-    const briefing = await getDailyNews();
-    const fetchedAt = new Date(briefing.fetchedAt || briefing.calendar?.generatedAt || 0).getTime();
-    if (!briefing.calendar?.events || briefing.stale || !Number.isFinite(fetchedAt) || Date.now() - fetchedAt > CALENDAR_MAX_AGE_MS) {
+    const calendar = await getEconomicCalendar();
+    const fetchedAt = new Date(calendar.generatedAt || calendar.serverTime || 0).getTime();
+    if (!calendar.events || calendar.stale || !Number.isFinite(fetchedAt) || Date.now() - fetchedAt > CALENDAR_MAX_AGE_MS) {
       news = { locked: true, reason: 'NEWS_CALENDAR_UNAVAILABLE', events: [], calendarStatus: 'stale_or_missing' };
     } else {
-      const events = briefing.calendar.events.filter(e => HIGH_IMPACT.has(String(e.impact || '').toLowerCase()) && !['cancelled', 'canceled'].includes(String(e.status || '').toLowerCase()));
+      const events = calendar.events.filter(isRelevantNewsEvent);
       const active = events.filter(e => {
         const ts = Number(e.ts) > 0 ? Number(e.ts) * (Number(e.ts) < 1e12 ? 1000 : 1) : new Date(e.time).getTime();
         return Number.isFinite(ts) && Math.abs(now.getTime() - ts) <= WINDOW_MS;
