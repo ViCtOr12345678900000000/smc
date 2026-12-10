@@ -92,6 +92,9 @@ const ENGINE_SENT = new Map();
 // Keep the route-level publication threshold aligned with the Engine's own 12/20
 // setup qualification. A stricter default here silently discarded valid Engine setups.
 const ENGINE_MIN_SCORE = Math.max(0, Math.min(20, Number(process.env.ENGINE_MIN_SCORE || 12)));
+// Hard release threshold shared by Engine, Gemini and Telegram. This is the app's
+// model-estimated setup probability, not a statistically calibrated win probability.
+const MIN_SIGNAL_PROBABILITY = 60;
 function engineCandidate(engine, symbol, tf, livePrice, brokerPrice, staticSR, htfBias) {
   const side = engine?.direction === 'Bullish' ? 'BUY' : engine?.direction === 'Bearish' ? 'SELL' : null;
   const entry = Number(engine?.entry), sl = Number(engine?.sl), tp1 = Number(engine?.tp1);
@@ -103,14 +106,15 @@ function engineCandidate(engine, symbol, tf, livePrice, brokerPrice, staticSR, h
   const setupEvidenceOK = locationReactionOK || independentTriggerOK;
   const aligned = htfBias === 'Neutral' || (side === 'BUY' && htfBias === 'Bullish') || (side === 'SELL' && htfBias === 'Bearish');
   const counterTrendQualified = !aligned && Number(engine?.score?.total || 0) >= 17 && (!!engine?.displacement?.isDisplacement || !!engine?.liquidity?.sweepReversal?.isReversal);
-  const valid = !!side && setupEvidenceOK && Number.isFinite(entry) && Number.isFinite(sl) && Number.isFinite(tp1) && risk > 0 && reward > 0 && rr >= 2 && (aligned || counterTrendQualified) && Number(engine?.score?.total || 0) >= ENGINE_MIN_SCORE;
+  const probability = calcProbability({ symbol, score20: Number(engine?.score?.total || 0), livePrice, brokerPrice, side, entry, sl, tp1, rr, activeZone: engine?.activeZone, displacement: engine?.displacement, htfAligned: aligned });
+  const valid = probability >= MIN_SIGNAL_PROBABILITY && !!side && setupEvidenceOK && Number.isFinite(entry) && Number.isFinite(sl) && Number.isFinite(tp1) && risk > 0 && reward > 0 && rr >= 2 && (aligned || counterTrendQualified) && Number(engine?.score?.total || 0) >= ENGINE_MIN_SCORE;
   if (!valid) return null;
   // Avoid stale/chasing entries: entry must be within 0.8% of live price for FX/metals, 1.5% crypto.
   const maxDist = ['BTCUSD','ETHUSD'].includes(symbol) ? 1.5 : 0.8;
   const distance = Math.abs(livePrice-entry)/livePrice*100;
   if (!livePrice || distance > maxDist) return null;
   const key = `${symbol}:${tf}:${side}:${entry.toFixed(5)}:${sl.toFixed(5)}`;
-  return { id:`ENGINE-${key}`, source:'ENGINE_INDEPENDENT', signalOrigin:'ENGINE', symbol, tf, entryTf:tf, side, direction:side, bias:engine.direction, status:'CONFIRMED', validatedStatus:'CONFIRMED', entry, sl, tp1, tp2:engine.tp2 ?? null, rr:+rr.toFixed(2), score20:Number(engine.score.total), score:{total:Number(engine.score.total),grade:engine.grade,breakdown:engine.score.breakdown}, grade:engine.grade, entryModel:engine.entryModel, setupCategory:engine.setupCategory||null, triggerEvidence:engine.triggerEvidence||null, triggerConfirmed:!!engine.triggerConfirmed, activeZone:engine.activeZone, reactionEvent:engine.reactionEvent, reactionZones:engine.reactionZones, marketLocations:engine.marketLocations, orderBlocks:engine.orderBlocks, liquidity:engine.liquidity, structure:engine.structure, displacement:engine.displacement, livePrice, brokerPrice:brokerPrice||null, distanceFromEntryPct:+distance.toFixed(3), probability:null, alertType:`ENGINE ${side} SIGNAL`, reason:`Independent SMC engine: ${engine.reason}`, aiExplanation:`Independent SMC engine: ${engine.reason}`, confirmedAt:new Date().toISOString(), lifecycle:'LIVE', engineMinScore:ENGINE_MIN_SCORE, counterTrendQualified, candidateModels:engine.candidateModels||[], rejectionDiagnostics:engine.rejectionDiagnostics||null, staticSR };
+  return { id:`ENGINE-${key}`, source:'ENGINE_INDEPENDENT', signalOrigin:'ENGINE', symbol, tf, entryTf:tf, side, direction:side, bias:engine.direction, status:'CONFIRMED', validatedStatus:'CONFIRMED', entry, sl, tp1, tp2:engine.tp2 ?? null, rr:+rr.toFixed(2), score20:Number(engine.score.total), score:{total:Number(engine.score.total),grade:engine.grade,breakdown:engine.score.breakdown}, grade:engine.grade, entryModel:engine.entryModel, setupCategory:engine.setupCategory||null, triggerEvidence:engine.triggerEvidence||null, triggerConfirmed:!!engine.triggerConfirmed, activeZone:engine.activeZone, reactionEvent:engine.reactionEvent, reactionZones:engine.reactionZones, marketLocations:engine.marketLocations, orderBlocks:engine.orderBlocks, liquidity:engine.liquidity, structure:engine.structure, displacement:engine.displacement, livePrice, brokerPrice:brokerPrice||null, distanceFromEntryPct:+distance.toFixed(3), probability, minSignalProbability:MIN_SIGNAL_PROBABILITY, alertType:`ENGINE ${side} SIGNAL`, reason:`Independent SMC engine: ${engine.reason}`, aiExplanation:`Independent SMC engine: ${engine.reason}`, confirmedAt:new Date().toISOString(), lifecycle:'LIVE', engineMinScore:ENGINE_MIN_SCORE, counterTrendQualified, candidateModels:engine.candidateModels||[], rejectionDiagnostics:engine.rejectionDiagnostics||null, staticSR };
 }
 async function publishEngineSignal(signal) {
   if (!signal) return;
@@ -331,6 +335,12 @@ router.get('/:symbol', async (req,res)=>{
 
     let finalStatus=ai.validatedStatus||'TESTING';
     const side=toSide(ai.side||ai.direction);
+    const geminiProbability = calcProbability({ symbol, score20: ai.score20, livePrice, brokerPrice: brokerPrice || null, side, entry: ai.entry, sl: ai.sl, tp1: ai.tp1, rr: ai.rr, activeZone: ai.activeZone, entryZone: ai.entryZone, displacement: ai.displacement, htfAligned: ai.htfAligned });
+    if (finalStatus === 'CONFIRMED' && geminiProbability < MIN_SIGNAL_PROBABILITY) {
+      finalStatus = 'TESTING';
+      ai.missingConditions = [...(ai.missingConditions || []), `Model-estimated probability ${geminiProbability}% is below the ${MIN_SIGNAL_PROBABILITY}% release threshold.`];
+      ai.alertType = 'NO ALERT';
+    }
     const activeStatus=String(ai.activeZone?.status||'').toUpperCase();
     const hasLocationReaction=ai.reactionConfirmed===true || ['REJECTED','REACTION DETECTED','CONFIRMED','BREAKOUT RETEST CONFIRMED'].includes(activeStatus);
     const setupCategory=String(ai.setupCategory||ai.entryModel||'').toUpperCase();
@@ -390,7 +400,7 @@ router.get('/:symbol', async (req,res)=>{
       aiExplanation:ai.aiExplanation||'', finalDecision:ai.finalDecision||null, entryModel:ai.entryModel||null,
       geminiEntryFar, geminiEntryDistPct, orderType, zoneSource:'GEMINI-TRADER',
       htfSRBlocked, htfSRBlockingZone, srWarning,
-      probability:calcProbability({livePrice, brokerPrice:brokerPrice||null, side, entry:ai.entry, sl:ai.sl, tp1:ai.tp1}),
+      probability:geminiProbability, minSignalProbability:MIN_SIGNAL_PROBABILITY,
       priceGap:brokerPrice?Math.abs(brokerPrice-livePrice):null,
       distanceFromEntryPct:ai.entry?(Math.abs(livePrice-ai.entry)/livePrice*100):null,
       confirmedAt:finalStatus==='CONFIRMED'?new Date().toISOString():null,
@@ -511,8 +521,10 @@ async function buildIndependentScannerResults() {
           const side=toSide(ai.side||ai.direction);
           const activeStatus=String(ai.activeZone?.status||'').toUpperCase();
           const hasLocationReaction=ai.reactionConfirmed===true || ['REJECTED','REACTION DETECTED','CONFIRMED','BREAKOUT RETEST CONFIRMED'].includes(activeStatus);
-          const aiStatus = (ai.validatedStatus === 'CONFIRMED' && (!hasLocationReaction || isHalfSignal({ validatedStatus: 'CONFIRMED', entry: ai.entry, sl: ai.sl, tp1: ai.tp1 }))) ? 'TESTING' : ai.validatedStatus;
-          await recordSystemEvaluation('GEMINI', { ...ai, symbol:s, tf:'1H', livePrice, status:aiStatus, validatedStatus:aiStatus });
+          const scannerProbability = calcProbability({ symbol:s, score20:ai.score20, livePrice, side, entry:ai.entry, sl:ai.sl, tp1:ai.tp1, rr:ai.rr, activeZone:ai.activeZone, entryZone:ai.entryZone, displacement:ai.displacement, htfAligned:ai.htfAligned });
+          let aiStatus = (ai.validatedStatus === 'CONFIRMED' && (!hasLocationReaction || isHalfSignal({ validatedStatus: 'CONFIRMED', entry: ai.entry, sl: ai.sl, tp1: ai.tp1 }))) ? 'TESTING' : ai.validatedStatus;
+          if (aiStatus === 'CONFIRMED' && scannerProbability < MIN_SIGNAL_PROBABILITY) aiStatus = 'TESTING';
+          await recordSystemEvaluation('GEMINI', { ...ai, probability:scannerProbability, minSignalProbability:MIN_SIGNAL_PROBABILITY, symbol:s, tf:'1H', livePrice, status:aiStatus, validatedStatus:aiStatus });
           const farList = entryFarCheck(side, ai.entry, livePrice, s);
           // INTEGRATED FIX: scanner keeps PRIOR_CONFIRMED in sync too.
           if (aiStatus === 'CONFIRMED') setPriorConfirmed(s, '1H', { ...ai, side, direction: side, status: 'CONFIRMED', validatedStatus: 'CONFIRMED' });
@@ -526,7 +538,7 @@ async function buildIndependentScannerResults() {
             rr:ai.rr??null,
             entryModel:ai.entryModel||null,entry:ai.entry??null,sl:ai.sl??null,tp1:ai.tp1??null,tp2:ai.tp2??null,
             entryZone:buildEntryZone({...ai,entryZone:ai.entryZone||null,activeZone:ai.activeZone||null}),
-            probability:calcProbability({livePrice,side,entry:ai.entry,sl:ai.sl,tp1:ai.tp1}),
+            probability:scannerProbability,minSignalProbability:MIN_SIGNAL_PROBABILITY,
             reactionZones:ai.reactionZones||[],activeZone:ai.activeZone||null, zoneSource:'GEMINI-TRADER',
             signalType:ai.signalType||null,alertType:ai.alertType||'NO ALERT',alertReason:ai.alertReason||'',
             finalDecision:ai.finalDecision||null,aiExplanation:ai.aiExplanation||'',source:ai.source||'gemini-independent-v7',
@@ -535,7 +547,7 @@ async function buildIndependentScannerResults() {
             orderType: farList.orderType, geminiEntryFar: farList.far, geminiEntryDistPct: farList.distPct,
           });
           if (aiStatus === 'CONFIRMED') {
-            const geminiTrade = { ...ai, id:`GEMINI-${s}-${ai.entry}-${Date.now()}`, symbol:s, tf:'1H', entryTf:'1H', side, direction:side, status:'CONFIRMED', validatedStatus:'CONFIRMED', signalOrigin:'GEMINI', system:'GEMINI', livePrice, price:livePrice };
+            const geminiTrade = { ...ai, probability:scannerProbability, minSignalProbability:MIN_SIGNAL_PROBABILITY, id:`GEMINI-${s}-${ai.entry}-${Date.now()}`,  symbol:s, tf:'1H', entryTf:'1H', side, direction:side, status:'CONFIRMED', validatedStatus:'CONFIRMED', signalOrigin:'GEMINI', system:'GEMINI', livePrice, price:livePrice };
             try { await addTrade(geminiTrade); } catch(e) { console.warn('[GEMINI SCANNER HISTORY]',e.message); }
             try { await sendTradeAlert(geminiTrade); } catch(e) { console.warn('[GEMINI SCANNER TELEGRAM]',e.message); }
             try { globalThis.__broadcastAlert?.({...geminiTrade,type:'alert',newStatus:'CONFIRMED',prevStatus:'FIRST_SEEN',time:Date.now()}); } catch {}
