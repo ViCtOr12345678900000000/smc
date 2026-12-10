@@ -35,11 +35,10 @@ export async function getLockdownState(now = new Date()) {
       news = { locked: true, reason: 'NEWS_CALENDAR_UNAVAILABLE', events: [], calendarStatus: 'stale_or_missing' };
     } else {
       const events = calendar.events.filter(isRelevantNewsEvent);
-      const active = events.filter(e => {
-        const ts = Number(e.ts) > 0 ? Number(e.ts) * (Number(e.ts) < 1e12 ? 1000 : 1) : new Date(e.time).getTime();
-        return Number.isFinite(ts) && Math.abs(now.getTime() - ts) <= WINDOW_MS;
-      });
-      news = { locked: active.length > 0, reason: active.length ? 'HIGH_IMPACT_NEWS_WINDOW' : null, events: active.map(e => ({ id: e.id, title: e.title, currency: e.currency, time: e.time })), calendarStatus: 'fresh' };
+      const withTimes = events.map(e => ({ ...e, eventTs: Number(e.ts) > 0 ? Number(e.ts) * (Number(e.ts) < 1e12 ? 1000 : 1) : new Date(e.time).getTime() })).filter(e => Number.isFinite(e.eventTs));
+      const active = withTimes.filter(e => Math.abs(now.getTime() - e.eventTs) <= WINDOW_MS);
+      const upcoming = withTimes.filter(e => e.eventTs > now.getTime() && e.eventTs - now.getTime() <= 10 * 60 * 1000);
+      news = { locked: active.length > 0, reason: active.length ? 'HIGH_IMPACT_NEWS_WINDOW' : null, events: active.map(e => ({ id: e.id, title: e.title, currency: e.currency, time: e.time, ts: e.eventTs })), upcomingEvents: upcoming.map(e => ({ id: e.id, title: e.title, currency: e.currency, time: e.time, ts: e.eventTs })), calendarStatus: 'fresh' };
     }
   } catch (error) {
     news = { locked: true, reason: 'NEWS_CALENDAR_UNAVAILABLE', events: [], calendarStatus: 'error', error: error.message };
