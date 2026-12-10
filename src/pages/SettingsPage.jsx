@@ -31,16 +31,31 @@ const THEMES = [
   { id: 'rose', name: 'Rose Quartz', desc: 'Plum, violet and warm copper accents', swatches: ['#FFF3F5','#7356C8','#D88A45'] },
   { id: 'classic-white', name: 'Classic White', desc: 'Traditional white canvas and black typography', swatches: ['#FFFFFF','#F3F4F6','#111827'] },
   { id: 'classic-black', name: 'Classic Black', desc: 'Traditional black canvas and white typography', swatches: ['#050505','#171717','#FFFFFF'] },
+  { id: 'carbon-slate', name: 'Carbon Slate', desc: 'Graphite surfaces with electric blue accents', swatches: ['#111820','#273747','#4D9FFF','#DCE8F5'] },
+  { id: 'crimson-circuit', name: 'Crimson Circuit', desc: 'Deep charcoal with crimson and silver highlights', swatches: ['#151014','#3A1B28','#E34D68','#D9DDE5'] },
+  { id: 'copper-dusk', name: 'Copper Dusk', desc: 'Dark umber, copper and muted sand', swatches: ['#1C1714','#38271F','#C4774B','#E7C7A6'] },
+  { id: 'solar-flare', name: 'Solar Flare', desc: 'Warm light surfaces with amber and orange accents', swatches: ['#FFF8E9','#F2E4C7','#E59A24','#D65B32'] },
+  { id: 'ocean-depth', name: 'Ocean Depth', desc: 'Deep navy with turquoise and sea-glass accents', swatches: ['#071A24','#103746','#12A6A0','#8AD9D0'] },
+  { id: 'violet-nebula', name: 'Violet Nebula', desc: 'Midnight plum with violet and magenta highlights', swatches: ['#171126','#30204D','#9670F5','#E17ACB'] },
+  { id: 'sandstone-pro', name: 'Sandstone Pro', desc: 'Soft stone neutrals with forest-green accents', swatches: ['#F1EDE4','#FBF9F3','#52745D','#273A30'] },
 ];
 function ThemePalettePicker() {
-  const [theme, setTheme] = useState(() => { try { return localStorage.getItem(THEME_KEY) || 'aurora'; } catch { return 'aurora'; } });
+  const [theme, setTheme] = useState(() => { try { const saved = localStorage.getItem(THEME_KEY) || 'aurora'; return THEMES.some(t => t.id === saved) ? saved : 'aurora'; } catch { return 'aurora'; } });
+  const selectedTheme = THEMES.find(t => t.id === theme) || THEMES[0];
   useEffect(() => { document.documentElement.dataset.smcTheme = theme; try { localStorage.setItem(THEME_KEY, theme); } catch {} }, [theme]);
   return <section className="theme-picker rounded-2xl border p-4 sm:p-5 space-y-3">
-    <div><h3 className="font-bold text-[15px]">Workspace appearance</h3><p className="text-[12px] opacity-70 mt-1">Choose a palette. Your selection is saved on this device.</p></div>
-    <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3">{THEMES.map(t => <button key={t.id} type="button" aria-pressed={theme===t.id} onClick={() => setTheme(t.id)} className={`theme-option flex items-center gap-3 text-left rounded-xl border p-3 transition ${theme===t.id?'is-selected':''}`}>
-      <span className="flex shrink-0 overflow-hidden rounded-lg border w-14 h-10">{t.swatches.map(c=><i key={c} className="flex-1" style={{background:c}} />)}</span>
-      <span className="min-w-0 flex-1"><b className="block text-[12px]">{t.name}</b><small className="block text-[10px] opacity-65 mt-0.5">{t.desc}</small></span><span className="text-xs font-bold">{theme===t.id?'✓':''}</span>
-    </button>)}</div>
+    <div><h3 className="font-bold text-[15px]">Workspace appearance</h3><p className="text-[12px] opacity-70 mt-1">Choose from 14 palettes. Your selection is saved on this device.</p></div>
+    <label className="block space-y-2" htmlFor="smc-theme-select"><span className="text-[11px] font-bold uppercase tracking-[0.12em] opacity-70">Theme</span>
+      <select id="smc-theme-select" className="theme-select w-full rounded-xl border px-4 py-3 text-sm font-semibold" value={theme} onChange={e => setTheme(e.target.value)}>
+        <optgroup label="Original themes">{THEMES.slice(0, 7).map(t => <option key={t.id} value={t.id}>{t.name}</option>)}</optgroup>
+        <optgroup label="New themes">{THEMES.slice(7).map(t => <option key={t.id} value={t.id}>{t.name}</option>)}</optgroup>
+      </select>
+    </label>
+    <div className="flex items-center gap-3 rounded-xl border p-3" style={{borderColor:'var(--smc-border)',background:'var(--smc-surface-raised)'}}>
+      <span className="flex h-10 w-20 shrink-0 overflow-hidden rounded-lg border" style={{borderColor:'var(--smc-border)'}}>{selectedTheme.swatches.map(c=><i key={c} className="flex-1" style={{background:c}} />)}</span>
+      <span className="min-w-0"><b className="block text-[12px]">{selectedTheme.name}</b><small className="mt-0.5 block text-[10px] opacity-70">{selectedTheme.desc}</small></span>
+      <span className="ml-auto text-xs font-bold" aria-live="polite">Active</span>
+    </div>
   </section>;
 }
 
