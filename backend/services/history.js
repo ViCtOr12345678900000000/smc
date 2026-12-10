@@ -185,6 +185,17 @@ export async function deleteTrade(id) {
   if(error)throw new Error(`Supabase delete failed: ${error.message}`);
   return getHistory();
 }
+// Reset only automatically generated Engine/Gemini setup rows used by the
+// dual-system test metrics. Manually recorded/unknown-origin journal entries remain.
+export async function clearSystemSetupHistory() {
+  const rows = await getHistory();
+  const ids = rows.filter(t => ['ENGINE','GEMINI'].includes(inferOrigin(t))).map(t => String(t.id));
+  if (!ids.length) return { removed: 0 };
+  const { error } = await requireSupabase().from(TABLE).delete().in('id', ids);
+  if (error) throw new Error(`System setup history reset failed: ${error.message}`);
+  return { removed: ids.length };
+}
+
 export async function deleteDuplicates() {
   const list=await getHistory(), seen=new Set(), remove=[];
   for(const t of list){const key=`${inferOrigin(t)}-${t.symbol}-${t.entry}-${normalizeDirection(t.direction)}-${t.createdAt?.slice(0,10)}`;if(seen.has(key))remove.push(t.id);else seen.add(key);}
