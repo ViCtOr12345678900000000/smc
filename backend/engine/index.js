@@ -1,6 +1,7 @@
 import { buildMarketLocations } from './marketLocations.js';
 import { runRegimeEngine } from './regime.js';
 import { runBreakoutEngine } from './breakout.js';
+import { evaluateHTFLocationGate } from './htfLocationGate.js';
 // V7 deterministic SMC trader. Its own signal qualification is evaluated independently from Gemini.
 // Engine now SCORES (0-20) + proposes entry/SL/TP + entryModel. It can NEVER send CONFIRMED.
 function lastCandle(candles) {
@@ -141,8 +142,9 @@ export function runSMCEngine(candles = [], symbol = 'XAUUSD', htfBias = 'Neutral
   // at a mapped location can create a reversal candidate.
   const marketLocations = buildMarketLocations(candles, { price, tf, atr });
   const regime = runRegimeEngine({ candles1H: context.candles1H || (tf === '1H' ? candles : []), candles4H: context.candles4H || (tf === '4H' ? candles : []), candles1D: context.candles1D || (tf === '1D' ? candles : []) });
-  const htfCandles = context.candles4H || (tf === '4H' ? candles : []);
-  const htfMarketMap = htfCandles.length >= 20 ? buildMarketLocations(htfCandles, { price, tf: '4H', atr: calcATR(htfCandles, 14) || atr }) : null;
+  const htfCandles = context.candlesSetup || context.candles4H || (tf === '4H' ? (context.candles1D || candles) : []);
+  const htfTf = context.setupTf || (tf === '1H' ? '4H' : tf === '4H' ? '1D' : '1W');
+  const htfMarketMap = htfCandles.length >= 20 ? buildMarketLocations(htfCandles, { price, tf: htfTf, atr: calcATR(htfCandles, 14) || atr }) : null;
   const breakout = runBreakoutEngine({ candles, srZonesHTF: [...(marketLocations.supportResistance || []).filter(z => z.timeframe === '4H' || z.tf === '4H'), ...(context.srZonesHTF || [])] });
   const activeZone = marketLocations.activeZone;
   const interaction = marketLocations.interaction || { confirmed:false, direction:'Neutral', status:'WAITING' };
@@ -266,6 +268,21 @@ export function runSMCEngine(candles = [], symbol = 'XAUUSD', htfBias = 'Neutral
   score = Object.values(breakdown).reduce((a, b) => a + b, 0);
   grade = gradeFrom20(score);
 
+  // Mandatory HTF location gate: for 1H entries the 4H map is authoritative.
+  // Only an exceptional liquidity-sweep reversal (17+ with displacement) may bypass it.
+  const htfLocationGate = evaluateHTFLocationGate({
+    htfMarketMap,
+    score,
+    sweepReversal: !!sweepSide,
+    displacement: !!isDisplacement,
+  });
+  if (entry != null && !htfLocationGate.allowed) {
+    entry = sl = tp1 = tp2 = null;
+    rr = 0;
+    entryModel = null;
+    triggerEvidence = null;
+  }
+
   // V2 opportunity map: preserve independent evidence for several setup families.
   // These are candidates/watch states, not extra confirmed trades. A setup still needs
   // a completed-candle trigger, structural invalidation and >=2R geometry.
@@ -280,13 +297,13 @@ export function runSMCEngine(candles = [], symbol = 'XAUUSD', htfBias = 'Neutral
   const candidateCount = candidateModels.filter(c => c.state !== 'NOT_PRESENT').length;
   const rejectionDiagnostics = {
     candlesAvailable: candles.length, activeLocation: !!activeZone, locationInteraction: !!interaction.confirmed,
-    regime: regime.regime, volatility: regime.volatility, breakoutEvents: breakout.events?.length || 0, htfMapAvailable: !!htfMarketMap, htfActiveLocation: htfMarketMap?.activeZone?.type || null,
+    regime: regime.regime, volatility: regime.volatility, breakoutEvents: breakout.events?.length || 0, htfMapAvailable: !!htfMarketMap, htfActiveLocation: htfMarketMap?.activeZone?.type || null, htfLocationAllowed: htfLocationGate.allowed,
     liquiditySweep: !!liquiditySwept, displacement: !!isDisplacement, alignedOB: !!nearestOB,
     directionalFVG: !!hasFVG, htfAligned: !!htfAligned, candidateModels: candidateCount,
     entryGeometryValid: !!(entry != null && sl != null && tp1 != null && rr >= 2),
-    rejectedAt: entry == null ? (setupCategory && score < 12 ? 'SCORE_BELOW_THRESHOLD' : !activeZone && !setupCategory ? 'NO_QUALIFYING_SETUP_LOCATION_OR_TRIGGER' : !interaction.confirmed && !setupCategory ? 'WAITING_FOR_LOCATION_REACTION_OR_INDEPENDENT_TRIGGER' : 'RISK_REWARD_OR_GEOMETRY') : null,
+    rejectedAt: entry == null ? (!htfLocationGate.allowed ? 'WAITING_FOR_4H_LOCATION' : setupCategory && score < 12 ? 'SCORE_BELOW_THRESHOLD' : !activeZone && !setupCategory ? 'NO_QUALIFYING_SETUP_LOCATION_OR_TRIGGER' : !interaction.confirmed && !setupCategory ? 'WAITING_FOR_LOCATION_REACTION_OR_INDEPENDENT_TRIGGER' : 'RISK_REWARD_OR_GEOMETRY') : null,
   };
-  const reason = score >= 12
+  const reason = score >= 12 && entry != null
     ? `SMC engine candidate: ${structureType} ${direction} • Score ${score}/20 • ${entryModel} • Entry ${entry?.toFixed(2) ?? '—'} — The SMC engine evaluates its own setup.`
     : `Engine: ${structureType} ${direction} • Score ${score}/20 • ${candidateCount} setup model(s) under observation — ${rejectionDiagnostics.rejectedAt}.`;
 
@@ -315,7 +332,7 @@ export function runSMCEngine(candles = [], symbol = 'XAUUSD', htfBias = 'Neutral
     entry, sl, tp1, tp2, rr, invalidation: sl,
     score: { total: score, grade, label: `SMC engine score ${score}/20`, breakdown }, grade,
     score20: score, scoreBreakdown: breakdown,
-    candidateModels, rejectionDiagnostics, regime, breakout, htfMarketMap, primaryHTFZone: htfMarketMap?.activeZone || null, lifecycleState: entry != null && score >= 12 ? 'CONFIRMED_CANDIDATE' : interaction.confirmed ? 'WAITING_CONFIRMATION' : activeZone || candidateCount ? 'TESTING' : 'SCANNING',
+    candidateModels, rejectionDiagnostics, regime, breakout, htfMarketMap, htfLocationGate, primaryHTFZone: htfMarketMap?.activeZone || null, lifecycleState: entry != null && score >= 12 ? 'CONFIRMED_CANDIDATE' : interaction.confirmed ? 'WAITING_CONFIRMATION' : activeZone || candidateCount ? 'TESTING' : 'SCANNING',
     reason, explanation: reason,
     entryModel, setupCategory, triggerConfirmed: !!triggerEvidence || !!interaction.confirmed || breakoutEvent?.status === 'RETEST_HELD' || !!failedBreakoutEvent, triggerEvidence: triggerEvidence || (breakoutEvent ? { category: 'BREAKOUT_RETEST', event: breakoutEvent, candleTime: last.time ?? null } : failedBreakoutEvent ? { category: 'FAILED_BREAKOUT_REVERSAL', event: failedBreakoutEvent, candleTime: last.time ?? null } : null),
     activeZone,
