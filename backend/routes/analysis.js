@@ -306,7 +306,18 @@ router.get('/:symbol', async (req,res)=>{
       direction:engineContext?.direction||'Neutral', score20:Number(engineContext?.score?.total||0),
       score:engineContext?.score||{total:0}, entry:null, sl:null, tp1:null, tp2:null, rr:null,
       reason:engineContext?.reason||'No engine candidate passed its existing validation rules.', candidateModels:engineContext?.candidateModels||[], rejectionDiagnostics:engineContext?.rejectionDiagnostics||null, regime:engineContext?.regime||regime, breakout:engineContext?.breakout||breakout, htfMarketMap:engineContext?.htfMarketMap||null, lifecycleState:engineContext?.lifecycleState||'SCANNING', alertType:'NO ALERT',
+      smcEvidence: engineContext ? {
+        structure: engineContext.structure || null, liquidity: engineContext.liquidity || null,
+        orderBlocks: engineContext.orderBlocks || [], fvgs: engineContext.fvgs || [],
+        displacement: engineContext.displacement || null, activeZone: engineContext.activeZone || null,
+        reactionEvent: engineContext.reactionEvent || null, reactionConfirmed: !!engineContext.reactionConfirmed,
+        marketLocations: engineContext.marketLocations || null, htfMarketMap: engineContext.htfMarketMap || null,
+        scoreBreakdown: engineContext.scoreBreakdown || engineContext.score?.breakdown || {},
+        candidateModels: engineContext.candidateModels || [], regime: engineContext.regime || regime,
+        breakout: engineContext.breakout || breakout, htfBias,
+      } : null,
     };
+    if (engineSignal && engineContext) engineSignal.smcEvidence = engineSystem.smcEvidence;
     engineSystem.system='ENGINE'; engineSystem.signalOrigin='ENGINE';
     await recordSystemEvaluation('ENGINE', { ...engineSystem, symbol, tf:entryTf, livePrice });
 
