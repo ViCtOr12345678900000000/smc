@@ -211,6 +211,26 @@ export default function App() {
   const isGeminiSR = srData.length > 0;
   const smcData = liveData?.geminiSMC || null;
   const isGeminiSMC = !!liveData?.geminiSMC?.length;
+  const engineSMC = liveData?.systems?.engine?.smcEvidence || liveData?.engineSignal?.smcEvidence || null;
+  const engineSMCGroups = engineSMC ? [
+    { title: 'Market structure & liquidity', items: [
+      { label: `Structure: ${engineSMC.structure?.type || 'Not established'}`, ok: ['BOS_UP','BOS_DOWN'].includes(engineSMC.structure?.type) },
+      { label: `Liquidity sweep: ${engineSMC.liquidity?.swept || 'Not detected'}`, ok: !!engineSMC.liquidity?.liquiditySwept },
+      { label: `Displacement: ${engineSMC.displacement?.isDisplacement ? 'Detected' : 'Not detected'}`, ok: !!engineSMC.displacement?.isDisplacement },
+      { label: `HTF bias: ${engineSMC.htfBias || 'Neutral'}`, ok: ['Bullish','Bearish','BUY','SELL'].includes(engineSMC.htfBias) },
+    ]},
+    { title: 'Institutional locations', items: [
+      { label: `Active location: ${engineSMC.activeZone?.name || engineSMC.activeZone?.type || 'None'}`, ok: !!engineSMC.activeZone },
+      { label: `Location reaction: ${engineSMC.reactionEvent?.status || 'Waiting'}`, ok: !!engineSMC.reactionConfirmed },
+      { label: `Live order blocks: ${engineSMC.orderBlocks?.length || 0}`, ok: (engineSMC.orderBlocks?.length || 0) > 0 },
+      { label: `Unmitigated FVGs: ${engineSMC.fvgs?.length || 0}`, ok: (engineSMC.fvgs?.length || 0) > 0 },
+    ]},
+    { title: 'Execution context', items: [
+      { label: `Regime: ${engineSMC.regime?.regime || 'Unavailable'}`, ok: !!engineSMC.regime?.regime && !String(engineSMC.regime.regime).includes('RANGE') },
+      { label: `Breakout events: ${engineSMC.breakout?.events?.length || 0}`, ok: (engineSMC.breakout?.events?.length || 0) > 0 },
+      { label: `Setup models observed: ${engineSMC.candidateModels?.filter(x => x.state !== 'NOT_PRESENT').length || 0}`, ok: (engineSMC.candidateModels?.filter(x => x.state !== 'NOT_PRESENT').length || 0) > 0 },
+    ]},
+  ] : [];
   const isVision = !!isGeminiMTF || !!isGeminiSR || !!isGeminiSMC;
   const showTesting = liveData && (String(liveData.validatedStatus || liveData.status || '').toUpperCase() === 'TESTING' || (String(liveData.validatedStatus || liveData.status || '').toUpperCase() === 'WAITING' && (liveData.score20 ?? liveData.score?.total ?? 0) >= 12));
   useEffect(() => {
@@ -307,9 +327,9 @@ export default function App() {
 
   const sidebarContent = (
     <>
-      <div className="smc-brand-lockup flex items-center gap-3 px-1">
+      <div className="flex items-center gap-3 px-1">
         <div className="w-10 h-10 bg-gradient-to-br from-cyan-400 to-teal-500 rounded-[13px] flex items-center justify-center font-black text-slate-950 text-[19px] shadow-lg shadow-cyan-500/20">S</div>
-        <div className="flex-1"><p className="font-bold text-[16px] leading-none tracking-tight text-[#1A1815]">SMC V7</p><p className="text-[11.5px] text-zinc-400 mt-1">Market Intelligence Terminal</p></div>
+        <div className="flex-1"><p className="font-bold text-[16px] leading-none tracking-tight text-[#1A1815]">SMC INTELLIGENCE</p><p className="text-[11.5px] text-zinc-400 mt-1">Trading operations workspace</p></div>
         <button onClick={() => setMenuOpen(false)} className="p-2 rounded-xl hover:bg-[#FBF9F6] text-zinc-400"><X size={18} /></button>
       </div>
       <div className="mt-7 space-y-6 flex-1 overflow-y-auto pr-1"><NavGroup title="Trade Desk" items={NAV_TRADE} /><NavGroup title="Intelligence" items={NAV_INTELLIGENCE} /><NavGroup title="Portfolio & Review" items={NAV_MANAGE} /></div>
@@ -355,10 +375,10 @@ export default function App() {
         @media(max-width:640px){#smc-terminal .smc-main{padding:16px 12px 108px!important}#smc-terminal .smc-topbar{min-height:64px;padding:9px 12px!important}#smc-terminal main .grid{min-width:0}#smc-terminal main .overflow-x-auto{max-width:calc(100vw - 24px)}}
       `}</style>
       {menuOpen && <button aria-label="Close navigation" className="smc-drawer-backdrop" onClick={() => setMenuOpen(false)} />}
-      <aside id="smc-primary-navigation" aria-label="Primary navigation" className={`smc-drawer ${menuOpen ? 'is-open' : ''}`}>{sidebarContent}</aside>
-      <div className="smc-shell-body flex-1 min-w-0 overflow-x-clip">
+      <aside className={`smc-drawer ${menuOpen ? 'is-open' : ''}`}>{sidebarContent}</aside>
+      <div className="smc-shell-body flex-1 min-w-0 overflow-x-clip"><div className="smc-workspace-frame">
         <header className="smc-topbar sticky top-0 z-30 px-3 sm:px-5 lg:px-8 py-3 flex items-center gap-3">
-          <button aria-label="Open navigation" aria-expanded={menuOpen} aria-controls="smc-primary-navigation" onClick={() => setMenuOpen(true)} className="smc-menu-button"><Menu size={19} /></button>
+          <button aria-label="Open navigation" onClick={() => setMenuOpen(true)} className="smc-menu-button"><Menu size={19} /></button>
           <div className="flex items-center gap-2 bg-white border border-[#EDE6D6] rounded-full px-3.5 py-2.5 flex-1 max-w-[440px] min-w-0 focus-within:border-[#C9A227]/50 focus-within:ring-2 focus-within:ring-[#C9A227]/10 transition shadow-sm">
             <Search size={16} className="text-zinc-400 shrink-0" />
             <input value={search} onChange={e => { setSearch(e.target.value); if (e.target.value && page !== 'scanner') setPage('scanner'); }} placeholder="Search markets..." className="bg-transparent outline-none text-[13.5px] w-full placeholder:text-zinc-400 text-[#1A1815]" />
@@ -374,7 +394,7 @@ export default function App() {
         {lockdown.locked && <section role="alert" aria-live="assertive" className="smc-lockdown-banner mx-3 mt-3 sm:mx-5 lg:mx-8 rounded-2xl border border-rose-300 bg-rose-950 text-white p-4 sm:p-5">
           <div className="flex flex-wrap items-center justify-between gap-3"><div className="min-w-0"><div className="flex items-center gap-2 font-extrabold text-sm sm:text-base"><AlertTriangle size={18}/> TRADING LOCKDOWN ACTIVE</div><p className="mt-1 text-xs sm:text-sm text-rose-100">New analysis, signal generation and backtesting are paused. Existing position monitoring and trade management remain available.</p><p className="mt-2 text-[11px] text-rose-200">{(lockdown.reasons || []).map(r => r.replaceAll('_',' ')).join(' • ') || 'Lockdown status unavailable'} · Africa/Lagos (WAT)</p></div><div className="flex flex-col items-end gap-1"><span className="rounded-full bg-rose-800 px-3 py-2 text-xs font-bold whitespace-nowrap">ANALYSIS PAUSED</span><span className="text-[11px] font-mono text-rose-100 tabular" aria-live="off">Unlock in {lockdownCountdown}</span></div></div>
         </section>}
-        <main id="smc-main-content" tabIndex="-1" className="smc-main p-3 sm:p-5 lg:p-8 pb-24 lg:pb-8 max-w-[1600px] mx-auto space-y-6 min-w-0">
+        <main id="smc-main-content" tabIndex="-1" className="smc-main p-3 sm:p-5 lg:p-8 pb-24 lg:pb-8 max-w-[1600px] mx-auto space-y-6 min-w-0"><div className="smc-page-heading"><div><p className="smc-eyebrow">WORKSPACE / {NAV.find(n=>n.id===page)?.label || "Command Center"}</p><p className="smc-page-context">Independent Engine + Gemini · Paper-analysis environment</p></div><div className="smc-context-chip"><span className="smc-context-dot"/>{session.label}</div></div>
           {page === 'overview' && (
             <>
               <div className="flex flex-wrap items-end justify-between gap-2">
@@ -471,12 +491,20 @@ export default function App() {
                   {liveData && <QualityScore result={liveData} />}
                   {showTesting && (<div className="bg-[#FEF9E7] border border-[#F3D97A]/60 rounded-[20px] p-4 text-[12px] text-[#8A6D1B] font-medium">Gemini's independent result: {liveData.status}. The SMC engine is evaluated separately in the comparison panels below.</div>)}
                 </div>
-                <div className="bg-white border border-[#EDE6D6] rounded-[24px] p-5 h-fit shadow-sm"><h3 className="font-bold text-[15px] tracking-tight">Gemini's Independent SMC Breakdown — {selected.symbol}</h3>
-                  {isGeminiSMC ? smcData.map(group => (
-                    <div key={group.title} className="mt-5"><p className="text-[11px] uppercase tracking-[0.14em] text-zinc-400 font-bold">{group.title}</p><div className="mt-2.5 space-y-2">{(group.items || []).map(i => <div key={i.label} className="flex items-center gap-2 text-[12px]">{i.ok ? <Check size={14} className="text-emerald-600" /> : <X size={14} className="text-zinc-300" />}<span className={i.ok ? 'text-zinc-700' : 'text-zinc-400'}>{i.label}</span></div>)}</div></div>
-                  )) : <p className="text-[12px] text-zinc-500 mt-3">Gemini has not returned its independent SMC breakdown yet.</p>}
-                  <div className="mt-5 flex gap-2 p-3 bg-sky-50 border border-sky-200 rounded-2xl text-[11px] text-sky-800 leading-relaxed"><AlertTriangle size={14} className="shrink-0 mt-0.5" /> The SMC Engine and Gemini are separate traders. Neither receives the other's proposed direction or trade levels.</div>
+                <div className="grid md:grid-cols-2 gap-4 items-start">
+                  <div className="bg-white border border-violet-200 rounded-[24px] p-5 h-fit shadow-sm"><div className="flex items-center justify-between gap-2"><h3 className="font-bold text-[15px] tracking-tight">SMC Engine's Independent Breakdown — {selected.symbol}</h3><span className="text-[9px] font-extrabold tracking-wider text-violet-700 bg-violet-50 px-2 py-1 rounded-full">DETERMINISTIC</span></div>
+                    {engineSMC ? engineSMCGroups.map(group => (
+                      <div key={group.title} className="mt-5"><p className="text-[11px] uppercase tracking-[0.14em] text-zinc-400 font-bold">{group.title}</p><div className="mt-2.5 space-y-2">{group.items.map(i => <div key={i.label} className="flex items-center gap-2 text-[12px]">{i.ok ? <Check size={14} className="text-emerald-600" /> : <X size={14} className="text-zinc-300" />}<span className={i.ok ? 'text-zinc-700' : 'text-zinc-400'}>{i.label}</span></div>)}</div></div>
+                    )) : <p className="text-[12px] text-zinc-500 mt-3">Engine SMC evidence is not available for this analysis yet.</p>}
+                    <p className="mt-4 text-[10px] text-zinc-400">Calculated from the SMC Engine's own candle, structure, liquidity and zone analysis. No Gemini interpretation is used.</p>
+                  </div>
+                  <div className="bg-white border border-[#EDE6D6] rounded-[24px] p-5 h-fit shadow-sm"><h3 className="font-bold text-[15px] tracking-tight">Gemini's Independent SMC Breakdown — {selected.symbol}</h3>
+                    {isGeminiSMC ? smcData.map(group => (
+                      <div key={group.title} className="mt-5"><p className="text-[11px] uppercase tracking-[0.14em] text-zinc-400 font-bold">{group.title}</p><div className="mt-2.5 space-y-2">{(group.items || []).map(i => <div key={i.label} className="flex items-center gap-2 text-[12px]">{i.ok ? <Check size={14} className="text-emerald-600" /> : <X size={14} className="text-zinc-300" />}<span className={i.ok ? 'text-zinc-700' : 'text-zinc-400'}>{i.label}</span></div>)}</div></div>
+                    )) : <p className="text-[12px] text-zinc-500 mt-3">Gemini has not returned its independent SMC breakdown yet.</p>}
+                  </div>
                 </div>
+                <div className="mt-4 flex gap-2 p-3 bg-sky-50 border border-sky-200 rounded-2xl text-[11px] text-sky-800 leading-relaxed"><AlertTriangle size={14} className="shrink-0 mt-0.5" /> The SMC Engine and Gemini are separate traders. Neither receives the other's proposed direction or trade levels.</div>
               </div>
               <details className="bg-white border border-[#EDE6D6] rounded-[24px] p-5 shadow-sm"><summary className="cursor-pointer font-bold text-[15px] tracking-tight list-none flex justify-between">Independent Systems — SMC Engine vs Gemini <span className="text-[12px] font-sans font-medium text-zinc-400">Tap to expand ↓</span></summary><div className="mt-4"><QualityScoreList items={displayRows} selected={selected.symbol} onSelect={(symbol) => { const row = displayRows.find(r => r.symbol === symbol); handleSelect({ symbol, price: row?.price ?? row?.currentPrice ?? 0 }); }} /></div></details>
             </>
@@ -524,9 +552,9 @@ export default function App() {
           {page === 'backtest' && <BacktestPage />}
           <p className="text-center text-[11px] text-zinc-400 pb-4">SMC V7 • Independent Engine + Gemini • Paper-analysis mode</p>
         </main>
-      </div>
+      </div></div>
       <nav className="smc-mobile-nav fixed bottom-0 left-0 right-0 z-40 lg:hidden px-2 py-2 flex justify-around">
-        {NAV_TRADE.slice(0, 4).map(n => { const Icon = n.icon; const active = page === n.id; return <button key={n.id} onClick={() => go(n.id)} className={`flex flex-col items-center gap-0.5 px-2 py-1.5 rounded-xl text-[10px] font-bold ${active ? 'text-[#1A1815] bg-[#FEF9E7]' : 'text-zinc-400'}`}><Icon size={20} />{n.label.split(' ')[0]}</button>; })}
+        {[{id:'overview',label:'Home',icon:LayoutDashboard},{id:'scanner',label:'Scan',icon:ScanSearch},{id:'live',label:'Market',icon:CandlestickChart},{id:'signals',label:'Signals',icon:Zap}].map(n => { const Icon = n.icon; const active = page === n.id; return <button key={n.id} onClick={() => go(n.id)} aria-current={active?'page':undefined} className={`flex min-w-0 flex-1 flex-col items-center justify-center gap-1 rounded-xl px-1 py-2 text-[10px] font-bold ${active ? 'text-[#1A1815] bg-[#FEF9E7]' : 'text-zinc-400'}`}><Icon size={19} />{n.label}</button>; })}
         <button onClick={() => setMenuOpen(true)} className="flex flex-col items-center gap-0.5 px-2 py-1.5 rounded-xl text-[10px] font-bold text-zinc-400"><Menu size={20} />More</button>
       </nav>
       {openSignal && (
