@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { fetchSettings, saveSettings, API_URL, clearScannerCache } from '../lib/api';
+import { getDailyThemeId, THEME_KEY } from '../lib/dailyTheme';
 
 const ALLOWED_SYMBOLS = ['XAUUSD', 'XAGUSD', 'BTCUSD', 'ETHUSD', 'EURUSD', 'GBPUSD', 'AUDUSD', 'USDJPY'];
 const inputCls = "bg-[#FBF9F6] border border-[#EDE6D6] rounded-full px-4 py-2.5 text-[13px] outline-none focus:bg-white focus:border-[#C9A227] focus:ring-2 focus:ring-[#C9A227]/15 disabled:opacity-50 w-full transition text-[#1A1815] placeholder:text-zinc-400";
@@ -22,7 +23,6 @@ const DEFAULTS = {
   frozenRules: { minRR: FROZEN_MIN_RR, minScore: FROZEN_MIN_SCORE, requireSweep: true, requireDisplacement: true, requireHTFAlignment: true, requireFreshZone: true },
 };
 
-const THEME_KEY = 'smc-v7-theme';
 const THEMES = [
   { id: 'aurora', name: 'Aurora Gradient', desc: 'Original sapphire, cyan, jade and violet gradients', swatches: ['#EAF4FF','#2F6BFF','#16B8A6','#8067F2'] },
   { id: 'ivory', name: 'Obsidian Gold', desc: 'Warm ivory, champagne and deep teal', swatches: ['#FBF7EF','#B8872E','#D95F45'] },
@@ -40,21 +40,21 @@ const THEMES = [
   { id: 'sandstone-pro', name: 'Sandstone Pro', desc: 'Soft stone neutrals with forest-green accents', swatches: ['#F1EDE4','#FBF9F3','#52745D','#273A30'] },
 ];
 function ThemePalettePicker() {
-  const [theme, setTheme] = useState(() => { try { const saved = localStorage.getItem(THEME_KEY) || 'aurora'; return THEMES.some(t => t.id === saved) ? saved : 'aurora'; } catch { return 'aurora'; } });
+  const [theme, setTheme] = useState(() => getDailyThemeId());
   const selectedTheme = THEMES.find(t => t.id === theme) || THEMES[0];
+  useEffect(() => {
+    const applyDailyTheme = () => setTheme(getDailyThemeId());
+    applyDailyTheme();
+    const timer = setInterval(applyDailyTheme, 30000);
+    return () => clearInterval(timer);
+  }, []);
   useEffect(() => { document.documentElement.dataset.smcTheme = theme; try { localStorage.setItem(THEME_KEY, theme); } catch {} }, [theme]);
   return <section className="theme-picker rounded-2xl border p-4 sm:p-5 space-y-3">
-    <div><h3 className="font-bold text-[15px]">Workspace appearance</h3><p className="text-[12px] opacity-70 mt-1">Choose from 14 palettes. Your selection is saved on this device.</p></div>
-    <label className="block space-y-2" htmlFor="smc-theme-select"><span className="text-[11px] font-bold uppercase tracking-[0.12em] opacity-70">Theme</span>
-      <select id="smc-theme-select" className="theme-select w-full rounded-xl border px-4 py-3 text-sm font-semibold" value={theme} onChange={e => setTheme(e.target.value)}>
-        <optgroup label="Original themes">{THEMES.slice(0, 7).map(t => <option key={t.id} value={t.id}>{t.name}</option>)}</optgroup>
-        <optgroup label="New themes">{THEMES.slice(7).map(t => <option key={t.id} value={t.id}>{t.name}</option>)}</optgroup>
-      </select>
-    </label>
-    <div className="flex items-center gap-3 rounded-xl border p-3" style={{borderColor:'var(--smc-border)',background:'var(--smc-surface-raised)'}}>
+    <div><h3 className="font-bold text-[15px]">Workspace appearance</h3><p className="text-[12px] opacity-70 mt-1">All 14 palettes are locked. The workspace selects a different theme automatically each day (Africa/Lagos).</p></div>
+    <div className="flex items-center justify-between gap-3 rounded-xl border p-3" style={{borderColor:'var(--smc-border)',background:'var(--smc-surface-raised)'}}>
       <span className="flex h-10 w-20 shrink-0 overflow-hidden rounded-lg border" style={{borderColor:'var(--smc-border)'}}>{selectedTheme.swatches.map(c=><i key={c} className="flex-1" style={{background:c}} />)}</span>
       <span className="min-w-0"><b className="block text-[12px]">{selectedTheme.name}</b><small className="mt-0.5 block text-[10px] opacity-70">{selectedTheme.desc}</small></span>
-      <span className="ml-auto text-xs font-bold" aria-live="polite">Active</span>
+      <span className="ml-auto text-[10px] font-extrabold tracking-wider rounded-full px-2.5 py-1 border" style={{borderColor:'var(--smc-border)'}}>DAILY LOCK</span>
     </div>
   </section>;
 }
