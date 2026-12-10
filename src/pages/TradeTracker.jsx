@@ -141,7 +141,7 @@ export default function TradeTracker({ onAskAI }) {
   const verdictColor = { MOVE_TO_BE: 'bg-emerald-500 text-white border-emerald-500', HOLD_SL: 'bg-sky-500 text-white border-sky-500', CLOSE_PARTIAL_THEN_BE: 'bg-violet-500 text-white border-violet-500', CLOSE_NOW: 'bg-rose-500 text-white border-rose-500' };
 
   return (
-    <div className="smc-page smc-tracker-page smc-page-tracker space-y-5">
+    <div className="smc-page smc-tracker-page smc-page-tracker smc-view-tracker space-y-5">
       <div className="flex flex-wrap gap-3 items-center justify-between">
         <div>
           <h1 className="font-bold tracking-tight text-[22px] text-[#1A1815]">📋 Trade Tracker</h1>

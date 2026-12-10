@@ -110,7 +110,7 @@ export default function AIChatPage({ initialContext, symbol = 'XAUUSD', timefram
   ], []);
 
   return (
-    <section className="min-h-[calc(100vh-150px)] rounded-xl border border-[var(--smc-border)] bg-[var(--smc-surface)] overflow-hidden flex flex-col lg:flex-row shadow-[0_24px_70px_rgba(0,0,0,.16)]">
+    <section className="smc-page smc-page-chat smc-view-chat min-h-[calc(100vh-150px)] rounded-xl border border-[var(--smc-border)] bg-[var(--smc-surface)] overflow-hidden flex flex-col lg:flex-row shadow-[0_24px_70px_rgba(0,0,0,.16)]">
       <aside className={`${showHistory ? 'flex' : 'hidden'} w-full lg:w-[270px] shrink-0 border-b lg:border-b-0 lg:border-r border-[var(--smc-border)] bg-[var(--smc-surface-raised)] flex-col`}>
         <div className="p-4 border-b border-[var(--smc-border)] flex items-center justify-between"><div><p className="text-[10px] uppercase tracking-[.2em] font-bold text-[var(--smc-muted)]">Workspace</p><h2 className="text-lg font-semibold mt-1">Conversations</h2></div><button onClick={() => setShowHistory(false)} className="lg:hidden p-2 rounded-md border border-[var(--smc-border)]" aria-label="Hide conversations"><PanelLeftClose size={16}/></button></div>
         <button onClick={() => createConversation()} className="m-3 flex items-center justify-center gap-2 rounded-md bg-gradient-to-r from-[var(--smc-accent)] to-[var(--smc-violet)] text-white py-3 text-sm font-semibold"><Plus size={16}/> New conversation</button>

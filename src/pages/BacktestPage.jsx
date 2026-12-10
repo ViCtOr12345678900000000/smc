@@ -72,7 +72,7 @@ export default function BacktestPage(){
 
   const inputCls = "bg-[#FAF7F2] border border-[#E8E0D3] rounded-full px-3 py-2 text-[13px] outline-none focus:bg-white focus:border-[#C6A664]";
   return (
-    <div className="smc-page smc-backtest-page smc-page-backtest space-y-5">
+    <div className="smc-page smc-backtest-page smc-page-backtest smc-view-backtest space-y-5">
       <div className="card p-5">
         <h2 className="font-serif font-semibold tracking-tight text-[18px]">Strategy Backtesting — Real Engine Replay</h2>
         <p className="text-[12px] text-[#6B655A] mt-1">Replays closed candles only. No repainting. No future leak. Same engine + same frozen rules as live (Score ≥15, RR ≥2.0, $5000 / $50 risk).</p>

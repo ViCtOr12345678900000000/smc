@@ -9,7 +9,7 @@ export default function NewsPage(){
  const [data,setData]=useState(null),[loading,setLoading]=useState(true),[refreshing,setRefreshing]=useState(false),[error,setError]=useState('');
  const load=useCallback(async(force=false)=>{ if(force)setRefreshing(true);else setLoading(true);setError('');try{setData(await fetchDailyNews(force));}catch(e){setError(e.message||'Could not load high-impact news.');}finally{setLoading(false);setRefreshing(false);}},[]);
  useEffect(()=>{load(false);const id=setInterval(()=>load(false),15*60*1000);return()=>clearInterval(id);},[load]);
- return <div className="space-y-5">
+ return <div className="smc-page smc-page-news smc-view-news space-y-5">
   <div className="flex flex-wrap items-start justify-between gap-3"><div><div className="flex items-center gap-2 text-amber-700 text-xs font-bold"><CalendarDays size={15}/> DAILY MACRO BRIEFING</div><h1 className="text-2xl font-bold mt-1">High-impact news</h1><p className="text-xs text-zinc-500 mt-1">Today's scheduled red-folder events and Gemini's instrument-by-instrument impact assessment.</p></div><button onClick={()=>load(true)} disabled={refreshing} className="flex items-center gap-2 rounded-full border bg-white px-4 py-2.5 text-xs font-bold disabled:opacity-50"><RefreshCw size={14} className={refreshing?'animate-spin':''}/> Refresh analysis</button></div>
   {error&&<div className="rounded-2xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800"><AlertTriangle className="inline mr-2" size={16}/>{error}</div>}
   {loading&&!data?<div className="rounded-2xl border bg-white p-10 text-center text-sm text-zinc-500">Loading today's high-impact calendar and Gemini assessment…</div>:data&&<>

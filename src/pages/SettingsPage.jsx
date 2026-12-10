@@ -184,7 +184,7 @@ export default function SettingsPage() {
   );
 
   return (
-    <div className="smc-page smc-settings-page smc-page-settings space-y-5 w-full max-w-[1120px] min-w-0">
+    <div className="smc-page smc-settings-page smc-page-settings smc-view-settings space-y-5 w-full max-w-[1120px] min-w-0">
       <div>
         <h2 className="font-bold tracking-tight text-[24px] text-[#1A1815]">Settings</h2>
         <p className="text-[12.5px] text-zinc-500 mt-1">Control your risk, alerts and Telegram. Gold = saved & active.</p>
