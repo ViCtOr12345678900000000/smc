@@ -14,12 +14,10 @@ function partsInLagos(date = new Date()) {
 }
 
 export function isWeekendCryptoException(state, symbol) {
+  // BTCUSD and ETHUSD are exempt from the asset lockdown at all times.
+  // The helper name is retained for compatibility with existing callers.
   const normalized = String(symbol || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
-  // A missing/stale economic-calendar feed is not itself a confirmed USD news event.
-  // Keep the weekend BTC/ETH exception available in that case, while still
-  // respecting an actual active high-impact USD news blackout.
-  const newsBlocksCrypto = !!state?.news?.locked && state?.news?.reason !== 'NEWS_CALENDAR_UNAVAILABLE';
-  return !!state?.daily?.weekendCryptoOpen && !newsBlocksCrypto && ['BTCUSD', 'ETHUSD'].includes(normalized);
+  return ['BTCUSD', 'ETHUSD'].includes(normalized);
 }
 
 export function dailyLockState(now = new Date()) {
@@ -72,18 +70,15 @@ export async function requireUnlocked(req, res, next) {
   try {
     const state = await getLockdownState();
     if (!state.locked) { req.lockdown = state; return next(); }
-    // Friday-after-close and weekend exception is deliberately narrow: only
-    // BTCUSD/ETHUSD analysis and the scanner restricted to those two symbols.
-    // Actual high-impact USD news lockdown remains active.
+    // BTCUSD and ETHUSD are exempt from lockdown. When the scanner is called
+    // during any lockdown, restrict its work to those two symbols only.
     const path = String(req.originalUrl || req.path || '').split('?')[0].toUpperCase().replace(/\/+$/, '') || '/';
     const isScannerPath = path === '/API/SCANNER';
     const symbolMatch = path.match(/^\/API\/ANALYSIS\/(BTCUSD|ETHUSD)$/);
-    const isWeekendCryptoPath = isScannerPath
-      ? state.weekendCryptoOpen && (!state.news?.locked || state.news?.reason === 'NEWS_CALENDAR_UNAVAILABLE')
-      : !!symbolMatch && isWeekendCryptoException(state, symbolMatch[1]);
-    if (isWeekendCryptoPath) {
-      req.lockdown = { ...state, locked: false, canAnalyze: true, weekendCryptoOnly: true };
-      req.weekendCryptoOnly = true;
+    const isCryptoAnalysisPath = !!symbolMatch && isWeekendCryptoException(state, symbolMatch[1]);
+    if (isScannerPath || isCryptoAnalysisPath) {
+      req.lockdown = { ...state, locked: false, canAnalyze: true, cryptoOnly: true };
+      if (isScannerPath) req.weekendCryptoOnly = true;
       return next();
     }
     return res.status(423).json({ error: 'Trading lockdown is active. New analysis and trade generation are disabled.', code: 'TRADING_LOCKDOWN', lockdown: state });
