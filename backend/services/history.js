@@ -14,11 +14,11 @@ function requireSupabase() {
   return supabase;
 }
 function inferOrigin(t = {}) {
+  if (t.isContextual || String(t.signalOrigin || t.system || t.origin || '').toUpperCase() === 'CONTEXTUAL' || String(t.id || '').toUpperCase().startsWith('CONTEXTUAL-')) return 'CONTEXTUAL';
   // Older rows may store their provenance under different keys in details JSONB.
   const explicit = [t.signalOrigin, t.system, t.origin, t.signalSystem, t.aiSystem, t.strategy].map(v => String(v || '').trim().toUpperCase());
   const source = [t.source, t.provider, t.aiProvider, t.model, t.geminiModel, t._usedModel].map(v => String(v || '').toUpperCase()).join(' ');
   const id = String(t.id || '').toUpperCase();
-  if (explicit.some(v => ['CONTEXTUAL','CONTEXTUAL_SETUP'].includes(v)) || id.startsWith('CONTEXTUAL-')) return 'CONTEXTUAL';
   if (explicit.some(v => ['ENGINE','SMC_ENGINE','SMC ENGINE','ENGINE_INDEPENDENT'].includes(v)) || source.includes('ENGINE_INDEPENDENT') || source.includes('SMC-ENGINE') || id.startsWith('ENGINE-')) return 'ENGINE';
   if (explicit.some(v => ['GEMINI','GOOGLE_GEMINI'].includes(v)) || source.includes('GEMINI') || id.startsWith('GEMINI-') || t.geminiModel || t._usedModel) return 'GEMINI';
   return 'UNKNOWN';
@@ -105,9 +105,8 @@ export async function importLegacyHistory(trades = []) {
 
 export async function addTrade(trade, opts = {}) {
   const origin = inferOrigin(trade);
-  const contextual = origin === 'CONTEXTUAL' || trade?.isContextual === true;
   const confirmed = ['CONFIRMED','TP1_HIT'].includes(String(trade?.validatedStatus || trade?.status || '').toUpperCase()) && trade?.entry != null;
-  if (!opts.force && !confirmed && !trade?.isSample && !contextual) return null;
+  if (!opts.force && !confirmed && !trade?.isSample) return null;
   const list = await getHistory();
   const direction = normalizeDirection(trade.direction || trade.side);
   if (!opts.force) {
@@ -122,7 +121,7 @@ export async function addTrade(trade, opts = {}) {
     ...trade, id: trade.id || `${origin}-${trade.symbol}-${trade.entry}-${Date.now()}`,
     symbol: String(trade.symbol).toUpperCase(), signalOrigin: origin, direction,
     score20, score: { ...(typeof trade.score === 'object' ? trade.score : {}), ...(score20 == null ? {} : { total: score20 }) },
-    session: trade.session || getSession(), status: 'OPEN', validatedStatus: contextual ? 'CONTEXTUAL' : (trade.validatedStatus || 'CONFIRMED'),
+    session: trade.session || getSession(), status: 'OPEN', validatedStatus: trade.validatedStatus || 'CONFIRMED',
     result: 'OPEN', pnlR: null, rrAchieved: null, exitPrice: null,
     confirmedAt: trade.confirmedAt || new Date().toISOString(),
     createdAt: trade.createdAt || trade.timestamp || new Date().toISOString(),
@@ -166,6 +165,12 @@ export async function moveTradeStopToBE(id) {
     return t;
   });
 }
+export async function updateTradeMilestones(id, patch = {}) {
+  return mutate(id, trade => {
+    trade.contextualMilestones = { ...(trade.contextualMilestones || {}), ...patch, updatedAt: new Date().toISOString() };
+    return trade;
+  });
+}
 export async function updateTradeResult(id, result, exitPrice, pnlR, opts = {}) {
   if (result === 'CANCELLED') {
     const rows=await getHistory(), t=rows.find(x=>String(x.id)===String(id)); if(!t)return null;
@@ -193,7 +198,7 @@ export async function deleteTrade(id) {
 // dual-system test metrics. Manually recorded/unknown-origin journal entries remain.
 export async function clearSystemSetupHistory() {
   const rows = await getHistory();
-  const ids = rows.filter(t => ['ENGINE','GEMINI'].includes(inferOrigin(t))).map(t => String(t.id));
+  const ids = rows.filter(t => ['ENGINE','GEMINI','CONTEXTUAL'].includes(inferOrigin(t))).map(t => String(t.id));
   if (!ids.length) return { removed: 0 };
   const { error } = await requireSupabase().from(TABLE).delete().in('id', ids);
   if (error) throw new Error(`System setup history reset failed: ${error.message}`);

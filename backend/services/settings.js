@@ -37,7 +37,6 @@ export const DEFAULT_SETTINGS = {
   blockNewsMinutes: 30,
   geminiEnabled: true, // default true. Only a saved false in settings.json turns it OFF.
   alertsEnabled: true,
-  contextualAlertsEnabled: true,
   alertTelegram: true,
   telegramChatId: '',
   telegramBotToken: '',
@@ -86,7 +85,7 @@ function cleanSettings(s) {
   if (out.minScore == null && out.minScore20 != null) out.minScore = out.minScore20;
   // Only Telegram is forced ON. Alert toggles are NEVER forced here.
   out.alertTelegram = true;
-  for (const k of ['alertsEnabled', 'contextualAlertsEnabled', 'alertOnTesting', 'alertOnConfirmed', 'alertOnInvalidated', 'alertOnPending']) {
+  for (const k of ['alertsEnabled', 'alertOnTesting', 'alertOnConfirmed', 'alertOnInvalidated', 'alertOnPending']) {
     if (typeof out[k] !== 'boolean') out[k] = DEFAULT_SETTINGS[k];
   }
   if (Array.isArray(out.symbols)) {
