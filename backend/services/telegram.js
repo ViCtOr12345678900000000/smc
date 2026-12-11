@@ -392,8 +392,21 @@ export async function sendTradeAlert(signal) {
     if (ok) _sentTrade.add(key);
     return ok;
   }
-  if (status === 'INVALIDATED' && signal._movedToInvalidated) {
-    return sendInvalidatedAlert(signal);
+  if (status === 'TESTING' || status === 'INVALIDATED') {
+    const key = `${status}:${signal.signalOrigin || signal.system || 'SYSTEM'}:${sym}:${signal.entry ?? ''}:${signal.sl ?? ''}`;
+    if (_sentTrade.has(key)) return false;
+    const isInvalid = status === 'INVALIDATED';
+    const emoji = isInvalid ? '⛔' : '👀';
+    const title = isInvalid ? 'SETUP INVALIDATED — DO NOT ENTER' : 'SETUP UNDER TEST — WAIT FOR CONFIRMATION';
+    const { lines, prob } = sharedLines({ ...signal, symbol: sym });
+    const msg = `<b>${emoji} ${sym} — ${title} — ${prob}% Probability</b>\n\n` +
+      `<b>Status:</b> ${status}\n` +
+      lines.join('\n') + `\n` +
+      `<b>Reason:</b> ${escapeHtml(pickReason(signal))}\n\n` +
+      `<i>SMC Intelligence • ${new Date().toLocaleString()}</i>`;
+    const ok = await sendTelegram(msg);
+    if (ok) _sentTrade.add(key);
+    return ok;
   }
   return false;
 }
