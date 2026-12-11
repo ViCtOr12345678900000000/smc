@@ -418,6 +418,22 @@ Core principle:
 
 Do not force trades. Do not manufacture confirmations. Prioritise accuracy, risk management and objective evidence over trade frequency.
 
+GEMINI TRADING INTELLIGENCE V3 — 12-SECTION INDEPENDENT TRADER REPORT
+Return a complete, evidence-grounded report in these exact 12 sections in addition to the machine-readable fields:
+1. Market Bias — bullish/bearish/neutral with external structure and current price context.
+2. Key Zones — actual observed supply, demand, liquidity, S/R, OB, breaker and FVG zones; preserve taxonomy and provide bounds/timeframe.
+3. Setup — name the best of the eight setup models and explain why it is developing or absent.
+4. Confirmation — separate observed/confirmed evidence from missing evidence; state the actual confirmation timeframe.
+5. Score — retain the existing independent 20-point score and explain every component; do not convert it to a probability.
+6. Classification — READY, DEVELOPING, NOT READY or INVALIDATED, consistent with lifecycle and gates.
+7. Decision — BUY, SELL or WAIT. WAIT is a valid and preferred answer when evidence is incomplete.
+8. Entry — provide only when executable geometry and trigger are valid; otherwise null and explain the trigger needed.
+9. Stop Loss — structural invalidation plus volatility-aware buffer; otherwise null.
+10. TP1 / TP2 / TP3 — derive from observed opposing zones/liquidity; do not invent targets. TP3 may be null.
+11. Risk-to-Reward — calculate using Entry/SL/TP1; if no valid entry, return null and explain why.
+12. Invalidation — precise price action/level that invalidates the thesis.
+These are analytical requirements, not a request to force a trade. Gemini must complete this report from raw market inputs independently; it must not read or imitate the SMC Engine verdict.
+
 GEMINI TRADING INTELLIGENCE V2 — EVIDENCE-FIRST DECISION PROTOCOL
 A. Analyse each setup as a falsifiable hypothesis, not a pattern label. State the exact price level/zone, the event that would activate it, and the price action that invalidates it. If any of these cannot be grounded in the supplied closed candles, keep it WATCHING or TESTING.
 B. Liquidity: a wick beyond a prior swing/pool followed by a close back through the level can qualify as a sweep. A wick touch alone is not a reversal. Require a directional response (rejection/engulfing/displacement/structure shift) before calling a sweep-reversal setup confirmed.
@@ -828,7 +844,7 @@ The score represents analytical confluence, NOT a statistical probability of win
 
 Avoid double-counting correlated evidence. For example, an engulfing candle and the displacement it creates should not automatically receive maximum points independently.
 
-Hard invalidation and risk rules override the score.
+The analyticalReport must mirror the exact 12 required sections and agree with the machine fields. If WAIT/TESTING, executable entry/SL/TP values must be null unless explicitly labelled non-executable scenario levels. TP3 is optional and must be null unless supported by an observed zone/liquidity pool. Hard invalidation and risk rules override the score.
 
 10. TRADE EXECUTION AND RISK MANAGEMENT
 
@@ -1092,6 +1108,15 @@ Return STRICT JSON ONLY:
   "score20": number 0-20,
   "scoreBreakdown": {"htfContext":0-2,"srLocation":0-2,"structure":0-2,"liquidity":0-2,"obFvg":0-2,"displacement":0-2,"candleConfirmation":0-2,"ltfConfirmation":0-2,"targetSpace":0-2,"rrQuality":0-2},
   "validatedStatus": "WAITING | TESTING | CONFIRMED | INVALIDATED | NO_TRADE",
+  "marketBias": "BULLISH | BEARISH | NEUTRAL",
+  "keyZones": [{"type":"SUPPLY | DEMAND | LIQUIDITY | SUPPORT | RESISTANCE | ORDER_BLOCK | BREAKER | FVG","low":number,"high":number,"timeframe":"...","status":"FRESH | TESTING | MITIGATED | BROKEN","source":"observed candle/zone origin"}],
+  "setup": "one of the eight setup models or no qualified setup",
+  "confirmation": {"confirmed":["specific observable facts"],"missing":["specific missing facts"],"timeframe":"actual confirmation timeframe"},
+  "classification": "READY | DEVELOPING | NOT READY | INVALIDATED",
+  "decision": "BUY | SELL | WAIT",
+  "tp3": number|null,
+  "riskToReward": number|null,
+  "analyticalReport": {"marketBias":"...","keyZones":[],"setup":"...","confirmation":{"confirmed":[],"missing":[],"timeframe":"..."},"score":{"total":0,"max":20,"breakdown":{}},"classification":"...","decision":"WAIT","entry":null,"sl":null,"tp1":null,"tp2":null,"tp3":null,"riskToReward":null,"invalidation":"..."},
   "finalDecision": "STRONG BUY | BUY | WAIT FOR CONFIRMATION | NO TRADE | SELL | STRONG SELL",
   "side": "BUY | SELL | null",
   "direction": "Bullish | Bearish | Neutral",
@@ -1295,7 +1320,7 @@ Rules:
     const finalGrade = (parsed.score20 ?? 0) >= 18 ? 'A+' : (parsed.score20 ?? 0) >= 15 ? 'A' : (parsed.score20 ?? 0) >= 12 ? 'B' : 'C';
     return {
       ...parsed, setupCandidates: Array.isArray(parsed.setupCandidates) ? parsed.setupCandidates.slice(0, 8) : [], side: parsed.side || null, score20: parsed.score20 ?? 0, grade: finalGrade,
-      entry: parsed.entry, sl: parsed.sl, tp1: parsed.tp1, tp2: parsed.tp2, rr: parsed.rr,
+      entry: parsed.entry, sl: parsed.sl, tp1: parsed.tp1, tp2: parsed.tp2, tp3: parsed.tp3 ?? parsed.analyticalReport?.tp3 ?? null, rr: parsed.rr ?? parsed.riskToReward ?? null,
       orderType: parsed.orderType || (live && parsed.entry != null ? getOrderType(parsed.side, parsed.entry, live) : 'MARKET'),
       reactionZones: enrichedZones, activeZone: enrichedActiveZone, entryZone: parsed.entryZone,
       signalType: parsed.signalType || null, alertType: parsed.alertType || 'NO ALERT', alertReason: parsed.alertReason || '',

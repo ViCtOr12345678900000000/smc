@@ -1,0 +1,84 @@
+const clean = (v) => Array.isArray(v) ? v.filter(x => x != null && String(x).trim()).map(x => String(x).trim()).slice(0, 12) : [];
+const sideOf = (v) => { const s=String(v||'').toUpperCase(); return s.includes('BUY')||s.includes('BULL')||s.includes('LONG')?'BUY':s.includes('SELL')||s.includes('BEAR')||s.includes('SHORT')?'SELL':null; };
+const statusOf = (v) => String(v?.validatedStatus || v?.status || 'WAITING').toUpperCase();
+const normalizeClassification = (value, fallback) => { const s=String(value||fallback||'NOT READY').toUpperCase().replaceAll('_',' '); if (['EXCEPTIONAL','STRONG','READY'].includes(s)) return 'READY'; if (['DEVELOPING','TESTING'].includes(s)) return 'DEVELOPING'; if (['INVALIDATED','EXPIRED'].includes(s)) return 'INVALIDATED'; return 'NOT READY'; };
+
+export function buildEngineFramework(engine = {}, { symbol, tf, livePrice, status: statusOverride } = {}) {
+  const a = engine.analysis || {};
+  const score = Number(engine.score20 ?? engine.score?.total ?? a.score?.total ?? 0);
+  const reportStatus = String(statusOverride || statusOf(engine)).toUpperCase();
+  const decision = reportStatus === 'CONFIRMED' ? String(engine.decision || a.decision || sideOf(engine.direction) || 'WAIT').toUpperCase() : 'WAIT';
+  const side = sideOf(engine.direction || decision);
+  const zones = (a.keyZones || engine.keyZones || []).slice(0, 12).map(z => ({
+    type: z.type || z.category || 'ZONE', low: z.low ?? z.price ?? null, high: z.high ?? z.price ?? null,
+    timeframe: z.timeframe || z.tf || tf || null, status: z.status || 'MAPPED', source: z.source || z.id || null,
+  }));
+  const confirmed = clean(a.confirmation?.observed || engine.confirmation?.observed);
+  const missing = clean(a.confirmation?.missing || engine.confirmation?.missing || engine.rejectionDiagnostics?.rejectedAt);
+  const classification = normalizeClassification(a.classification || engine.classification, reportStatus==='CONFIRMED'?'READY':score>=10?'DEVELOPING':'NOT READY');
+  const tp3 = engine.tp3 ?? a.tp3 ?? null;
+  return {
+    version: '12-SECTION-V1', analyst: 'SMC_ENGINE', symbol: symbol || engine.symbol, timeframe: tf || engine.tf || engine.entryTf,
+    marketBias: a.marketBias || engine.bias || engine.trend || engine.direction || 'NEUTRAL',
+    keyZones: zones,
+    setup: a.setup || engine.setupCategory || engine.entryModel || engine.candidateModels?.find(x=>x.state!=='NOT_PRESENT')?.model || 'No qualified setup identified',
+    confirmation: { confirmed, missing, timeframe: engine.confirmTf || null },
+    score: { total: score, max: 20, breakdown: engine.scoreBreakdown || engine.score?.breakdown || a.score?.breakdown || {} },
+    classification: reportStatus === 'CONFIRMED' ? classification : (classification === 'READY' ? 'DEVELOPING' : classification), decision: ['BUY','SELL','WAIT'].includes(decision) ? decision : 'WAIT',
+    entry: reportStatus === 'CONFIRMED' ? (engine.entry ?? a.entry ?? null) : null, sl: reportStatus === 'CONFIRMED' ? (engine.sl ?? a.sl ?? null) : null,
+    tp1: reportStatus === 'CONFIRMED' ? (engine.tp1 ?? a.tp1 ?? null) : null, tp2: reportStatus === 'CONFIRMED' ? (engine.tp2 ?? a.tp2 ?? null) : null, tp3: reportStatus === 'CONFIRMED' ? tp3 : null,
+    riskToReward: reportStatus === 'CONFIRMED' ? (engine.rr ?? a.riskReward ?? null) : null,
+    invalidation: engine.invalidation ?? a.invalidation ?? engine.sl ?? null,
+    rationale: engine.reason || engine.rationale || a.rationale || '', currentPrice: livePrice ?? engine.price ?? a.currentPrice ?? null,
+    status: reportStatus, side,
+  };
+}
+
+export function buildGeminiFramework(gemini = {}, { symbol, tf, livePrice } = {}) {
+  const score = Number(gemini.score20 ?? 0);
+  const side = sideOf(gemini.side || gemini.direction);
+  const zones = [ ...(gemini.reactionZones || []), ...(gemini.geminiSR || []), ...(gemini.orderBlocks || []), ...(gemini.fvgs || []) ].slice(0, 12).map(z => ({
+    type: z.type || z.category || 'ZONE', low: z.low ?? z.price ?? null, high: z.high ?? z.price ?? null,
+    timeframe: z.timeframe || z.tf || tf || null, status: z.status || 'MAPPED', source: z.source || z.id || null,
+  }));
+  const classification = normalizeClassification(gemini.classification, statusOf(gemini)==='CONFIRMED'?'READY':statusOf(gemini)==='TESTING'?'DEVELOPING':score>=10?'DEVELOPING':'NOT READY');
+  return {
+    version: '12-SECTION-V1', analyst: 'GEMINI', symbol: symbol || gemini.symbol, timeframe: tf || gemini.tf || gemini.entryTf,
+    marketBias: gemini.marketBias || gemini.direction || 'NEUTRAL', keyZones: zones,
+    setup: gemini.setup || gemini.setupCategory || gemini.entryModel || 'No qualified setup identified',
+    confirmation: { confirmed: clean(gemini.confirmation?.confirmed || gemini.independentEvidence || gemini.smcEvidence || gemini.priceActionEvidence), missing: clean(gemini.confirmation?.missing || gemini.missingConditions), timeframe: gemini.confirmTf || null },
+    score: { total: score, max: 20, breakdown: gemini.scoreBreakdown || {} },
+    classification, decision: statusOf(gemini) === 'CONFIRMED' ? (side || 'WAIT') : 'WAIT',
+    entry: statusOf(gemini) === 'CONFIRMED' ? (gemini.entry ?? null) : null, sl: statusOf(gemini) === 'CONFIRMED' ? (gemini.sl ?? null) : null, tp1: statusOf(gemini) === 'CONFIRMED' ? (gemini.tp1 ?? null) : null, tp2: statusOf(gemini) === 'CONFIRMED' ? (gemini.tp2 ?? null) : null, tp3: statusOf(gemini) === 'CONFIRMED' ? (gemini.tp3 ?? null) : null,
+    riskToReward: statusOf(gemini) === 'CONFIRMED' ? (gemini.rr ?? null) : null, invalidation: gemini.invalidation ?? null,
+    rationale: gemini.aiExplanation || gemini.reasoningFor || '', currentPrice: livePrice ?? gemini.livePrice ?? null,
+    status: statusOf(gemini), side,
+  };
+}
+
+// Deliberately advisory: confluence classifies independent opinions but never
+// overwrites either analyst's status or blocks a valid single-system setup.
+export function buildConfluence(engine, gemini) {
+  const es = statusOf(engine), gs = statusOf(gemini);
+  const ed = sideOf(engine?.side || engine?.direction || engine?.decision);
+  const gd = sideOf(gemini?.side || gemini?.direction || gemini?.decision);
+  let classification = 'NO-TRADE / BOTH WAITING';
+  let note = 'Neither analyst currently has a confirmed directional setup.';
+  let finalDecision = 'WAIT';
+  if (es === 'CONFIRMED' && gs === 'CONFIRMED' && ed && ed === gd) {
+    classification = 'HIGH CONFLUENCE'; finalDecision = ed; note = `Both independent analysts confirm ${ed}. Risk and evidence checks still apply.`;
+  } else if (es === 'CONFIRMED' && gs === 'CONFIRMED' && ed && gd && ed !== gd) {
+    classification = 'DIRECTIONAL CONFLICT'; finalDecision = 'WAIT'; note = 'The analysts have confirmed opposing directions. Do not combine these signals; review the evidence and risk.';
+  } else if ((es === 'CONFIRMED' || gs === 'CONFIRMED') && ed && gd && ed !== gd) {
+    classification = 'CONFIRMED SIGNAL / OPPOSING VIEW'; finalDecision = 'WAIT'; note = `One analyst has a confirmed ${es === 'CONFIRMED' ? ed : gd} setup while the other currently leans ${es === 'CONFIRMED' ? gd : ed}. Keep the confirmed signal separate and review the opposing evidence before execution.`;
+  } else if (es === 'CONFIRMED' && ed) {
+    classification = 'ENGINE-ONLY VALIDATED'; finalDecision = ed; note = `SMC Engine has a confirmed ${ed} setup; Gemini has not independently confirmed it.`;
+  } else if (gs === 'CONFIRMED' && gd) {
+    classification = 'GEMINI-ONLY VALIDATED'; finalDecision = gd; note = `Gemini has a confirmed ${gd} setup; SMC Engine has not independently confirmed it.`;
+  } else if (ed && gd && ed !== gd) {
+    classification = 'DIRECTIONAL DIVERGENCE'; note = 'The analysts currently lean in opposite directions; wait for clearer evidence.';
+  } else if (es === 'TESTING' || gs === 'TESTING') {
+    classification = 'SETUP DEVELOPING'; note = 'At least one analyst is tracking a developing setup, but confirmation is incomplete.';
+  }
+  return { classification, finalDecision, note, engine: { status: es, side: ed }, gemini: { status: gs, side: gd }, agreement: !!(ed && gd && ed === gd), generatedAt: new Date().toISOString() };
+}

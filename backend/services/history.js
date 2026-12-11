@@ -89,13 +89,14 @@ export function getSession(date = new Date()) {
   if (h >= 17 && h < 22) return 'New York';
   return 'Asia';
 }
-export async function getHistory() { return readRows(); }
+// Contextual ideas are alerts only, never trade-history records. Legacy CONTEXTUAL rows are hidden from all trading-history consumers.
+export async function getHistory() { return (await readRows()).filter(t => inferOrigin(t) !== 'CONTEXTUAL'); }
 
 // One-time safe import helper. Uses stable IDs and upsert, so retries never duplicate trades.
 export async function importLegacyHistory(trades = []) {
   if (!Array.isArray(trades)) throw new Error('trades must be an array');
   const client = requireSupabase();
-  const clean = trades.filter(t => t && t.id && t.symbol && t.entry != null);
+  const clean = trades.filter(t => t && t.id && t.symbol && t.entry != null && inferOrigin(t) !== 'CONTEXTUAL');
   if (!clean.length) return { imported: 0, skipped: trades.length };
   const payload = clean.map(t => toDb({ ...t, result: t.result || 'OPEN', status: t.status || 'OPEN' }));
   const { data, error } = await client.from(TABLE).upsert(payload, { onConflict: 'id' }).select('id');
@@ -105,6 +106,7 @@ export async function importLegacyHistory(trades = []) {
 
 export async function addTrade(trade, opts = {}) {
   const origin = inferOrigin(trade);
+  if (origin === 'CONTEXTUAL' || trade?.isContextual) return null;
   const confirmed = ['CONFIRMED','TP1_HIT'].includes(String(trade?.validatedStatus || trade?.status || '').toUpperCase()) && trade?.entry != null;
   if (!opts.force && !confirmed && !trade?.isSample) return null;
   const list = await getHistory();
@@ -210,7 +212,7 @@ export async function deleteTrade(id) {
 // dual-system test metrics. Manually recorded/unknown-origin journal entries remain.
 export async function clearSystemSetupHistory() {
   const rows = await getHistory();
-  const ids = rows.filter(t => ['ENGINE','GEMINI','CONTEXTUAL'].includes(inferOrigin(t))).map(t => String(t.id));
+  const ids = rows.filter(t => ['ENGINE','GEMINI'].includes(inferOrigin(t))).map(t => String(t.id));
   if (!ids.length) return { removed: 0 };
   const { error } = await requireSupabase().from(TABLE).delete().in('id', ids);
   if (error) throw new Error(`System setup history reset failed: ${error.message}`);
@@ -234,7 +236,7 @@ export async function getStats() {
   const totalR=closed.reduce((s,t)=>s+(Number(t.pnlR)||0),0), decisive=wins.length+losses.length;
   const avgWin=wins.length?wins.reduce((s,t)=>s+Math.max(0,Number(t.pnlR)||0),0)/wins.length:0;
   const avgLoss=losses.length?Math.abs(losses.reduce((s,t)=>s+Math.min(0,Number(t.pnlR)||0),0)/losses.length):0;
-  const bySystem=Object.fromEntries(['ENGINE','GEMINI','CONTEXTUAL'].map(system=>{
+  const bySystem=Object.fromEntries(['ENGINE','GEMINI'].map(system=>{
     const rows=list.filter(t=>inferOrigin(t)===system), done=rows.filter(t=>['WIN','LOSS','BE'].includes(resultOf(t)));
     const w=done.filter(t=>resultOf(t)==='WIN'), l=done.filter(t=>resultOf(t)==='LOSS');
     const gp=w.reduce((s,t)=>s+Math.max(0,Number(t.pnlR)||0),0), gl=Math.abs(l.reduce((s,t)=>s+Math.min(0,Number(t.pnlR)||0),0));
