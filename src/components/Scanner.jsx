@@ -143,6 +143,21 @@ function SystemCard({ name, data, symbol }) {
         </p>
       )}
 
+      {!engine && data?.directionalAudit && (
+        <div className="mt-2 grid grid-cols-2 gap-2 rounded-lg border border-amber-100 bg-white/90 p-2 text-[9px]">
+          {[['BUY', data.directionalAudit.buyAssessment], ['SELL', data.directionalAudit.sellAssessment]].map(([label, assessment]) => (
+            <div key={label}>
+              <p className={`font-extrabold uppercase ${label === 'BUY' ? 'text-emerald-700' : 'text-rose-700'}`}>{label} side · {assessment?.state || 'NOT EVALUATED'}</p>
+              <p className="mt-0.5 text-zinc-600">Score: {assessment?.score20 == null ? '—' : `${assessment.score20}/20`}</p>
+              {(assessment?.missingConditions || []).slice(0, 2).map((item, index) => <p key={index} className="mt-0.5 text-zinc-500">{item}</p>)}
+            </div>
+          ))}
+        </div>
+      )}
+      {!engine && data?.setupCandidates?.length > 0 && (
+        <p className="mt-2 text-[9px] text-zinc-500">Other candidates: {data.setupCandidates.map(c => `${c.side || '—'} ${c.model} (${c.state})`).join(' · ')}</p>
+      )}
+
       {engine && (data?.regime?.regime || data?.lifecycleState || data?.rejectionDiagnostics?.rejectedAt) && (
         <div className="mt-2 rounded-lg border border-violet-100 bg-white/85 p-2 text-[9px] text-zinc-500">
           <div className="flex flex-wrap gap-x-3 gap-y-1">
@@ -333,6 +348,15 @@ export default function Scanner({ onSelect, selected }) {
           <div className="rounded-2xl bg-violet-50 p-3">
             <p className="text-[9px] font-sans font-bold uppercase tracking-wider text-violet-700">Gemini reviews</p>
             <b className="mt-1 block text-2xl text-violet-800">{diagnostics.geminiSubmitted}</b>
+          </div>
+          <div className="col-span-2 rounded-2xl border border-zinc-100 bg-white p-3 sm:col-span-4">
+            <p className="text-[10px] font-sans font-extrabold uppercase tracking-wider text-zinc-500">Gemini two-sided opportunity audit</p>
+            <div className="mt-2 flex flex-wrap gap-3 text-[10px] font-mono">
+              <span className="rounded-lg bg-emerald-50 px-2 py-1 text-emerald-800">BUY candidates: <b>{diagnostics.geminiBullishCandidates ?? 0}</b></span>
+              <span className="rounded-lg bg-rose-50 px-2 py-1 text-rose-800">SELL candidates: <b>{diagnostics.geminiBearishCandidates ?? 0}</b></span>
+              <span className="rounded-lg bg-emerald-50 px-2 py-1 text-emerald-800">BUY confirmed: <b>{diagnostics.geminiBuyConfirmed ?? 0}</b></span>
+              <span className="rounded-lg bg-rose-50 px-2 py-1 text-rose-800">SELL confirmed: <b>{diagnostics.geminiSellConfirmed ?? 0}</b></span>
+            </div>
           </div>
           <div className="col-span-2 rounded-2xl border border-zinc-100 bg-white p-3 sm:col-span-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
