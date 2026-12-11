@@ -1,81 +1,132 @@
-import { useCallback, useEffect, useState } from 'react';
-import { WS_URL, fetchAnalysis } from '../lib/api';
+import { useEffect, useState, useRef } from 'react';
+import { API_URL, WS_URL } from '../lib/api';
 
-const analysisCache = new Map();
+const cache = new Map();
+const CACHE_TTL = 60 * 1000;
+const CHART_ANALYSIS_INTERVAL = 5 * 60 * 1000;
 
-// Chart navigation and timeframe changes are read-only. The chart uses the
-// already-computed scanner snapshot; Gemini runs only on explicit user action.
-export function useLiveAnalysis(symbol, tf = '30m', scannerSnapshot = null) {
+export function useLiveAnalysis(symbol, tf = '30m') {
   const safeTf = ['30m', '1H', '4H'].includes(tf) ? tf : '30m';
-  const key = `${symbol || 'none'}-${safeTf}`;
-  const [data, setData] = useState(() => scannerSnapshot || analysisCache.get(key) || null);
-  const [loading, setLoading] = useState(false);
+  const key = `${symbol}-${safeTf}`;
+  const [data, setData] = useState(() => {
+    const hit = cache.get(key);
+    return hit && Date.now() - hit.time < CACHE_TTL ? hit.data : null;
+  });
+  const [loading, setLoading] = useState(() => {
+    const hit = cache.get(key);
+    return !(hit && Date.now() - hit.time < CACHE_TTL);
+  });
   const [live, setLive] = useState(false);
+  const wsRef = useRef(null);
+  const retryRef = useRef(null);
+  const pollRef = useRef(null);
+  const lastWsUpdate = useRef(0);
+  const requestIdRef = useRef(0);
 
-  // Refresh displayed context when the shared scanner snapshot changes, without
-  // reconnecting the price socket on every market tick.
   useEffect(() => {
-    if (scannerSnapshot && scannerSnapshot.symbol === symbol) {
-      setData(scannerSnapshot);
-      analysisCache.set(key, scannerSnapshot);
-    } else if (analysisCache.has(key)) {
-      setData(analysisCache.get(key));
+    if (!symbol) {
+      setLoading(false);
+      return;
     }
-  }, [symbol, key, scannerSnapshot]);
 
-  // Price subscription only. No analysis/Gemini HTTP request is made here.
-  useEffect(() => {
-    if (!symbol) { setLive(false); return undefined; }
     let mounted = true;
-    let ws;
-    let retry;
+    let requestInFlight = false;
+    let activeController = null;
+    const thisKey = `${symbol}-${safeTf}`;
+    const hit = cache.get(thisKey);
+
+    if (hit && Date.now() - hit.time < CACHE_TTL) {
+      setData(hit.data);
+      setLoading(false);
+    }
+    setLive(false);
+    lastWsUpdate.current = 0;
+
+    // Initial analysis runs immediately. Subsequent chart analyses run every five minutes
+    // while this chart is active; they bypass the backend response cache deliberately.
+    const refreshAnalysis = async (force = false) => {
+      if (!mounted || requestInFlight) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden' && !force) return;
+      requestInFlight = true;
+      const myRequestId = ++requestIdRef.current;
+      const controller = new AbortController();
+      activeController = controller;
+      try {
+        const refreshParam = force ? '&refresh=1' : '';
+        const response = await fetch(`${API_URL}/api/analysis/${symbol}?tf=${safeTf}${refreshParam}`, { signal: controller.signal });
+        if (!response.ok) throw new Error(`Analysis ${response.status}`);
+        const result = await response.json();
+        if (!mounted || myRequestId !== requestIdRef.current) return;
+        if (!result?.symbol || result.symbol === 'null' || result.symbol === 'undefined') return;
+        cache.set(thisKey, { data: result, time: Date.now() });
+        setData(result);
+        setLoading(false);
+      } catch (error) {
+        if (error.name !== 'AbortError' && mounted && myRequestId === requestIdRef.current) {
+          // Preserve the last successful analysis during temporary API/network failures.
+          setLoading(false);
+        }
+      } finally {
+        requestInFlight = false;
+        if (activeController === controller) activeController = null;
+      }
+    };
+
+    refreshAnalysis(false);
+    pollRef.current = setInterval(() => refreshAnalysis(true), CHART_ANALYSIS_INTERVAL);
+
     const connect = () => {
       if (!mounted) return;
-      try { ws = new WebSocket(`${WS_URL}/ws`); } catch { retry = setTimeout(connect, 5000); return; }
+      const ws = new WebSocket(`${WS_URL}/ws`);
+      wsRef.current = ws;
       ws.onopen = () => {
-        try { ws.send(JSON.stringify({ type: 'subscribe', symbol, tf: safeTf })); } catch {}
+        ws.send(JSON.stringify({ type: 'subscribe', symbol, tf: safeTf }));
         if (mounted) setLive(true);
       };
       ws.onmessage = (event) => {
         try {
           const msg = JSON.parse(event.data);
-          if (msg.symbol !== symbol) return;
-          if (msg.type === 'price' || msg.type === 'tick' || msg.type === 'update') {
-            const price = Number(msg.price ?? msg.currentPrice ?? msg.livePrice);
-            if (!Number.isFinite(price)) return;
-            setData(prev => prev ? { ...prev, price, livePrice: price } : prev);
+          if (msg.type === 'update' && msg.symbol === symbol) {
+            const now = Date.now();
+            if (now - lastWsUpdate.current < 1000) return;
+            lastWsUpdate.current = now;
+            setData((previous) => {
+              if (!previous) return previous;
+              const next = { ...previous, price: msg.price ?? previous.price, candles: msg.candles ?? previous.candles, lastCandle: msg.candle ?? previous.lastCandle };
+              cache.set(thisKey, { data: next, time: cache.get(thisKey)?.time || Date.now() });
+              return next;
+            });
           }
         } catch {}
       };
       ws.onclose = () => {
-        if (!mounted) return;
-        setLive(false);
-        retry = setTimeout(connect, 5000);
+        if (mounted) {
+          setLive(false);
+          retryRef.current = setTimeout(connect, 5000);
+        }
       };
-      ws.onerror = () => { try { ws?.close(); } catch {} };
+      ws.onerror = () => ws.close();
     };
     connect();
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') refreshAnalysis(true);
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+
     return () => {
       mounted = false;
-      clearTimeout(retry);
-      try { ws?.close(); } catch {}
+      requestIdRef.current++;
+      if (activeController) activeController.abort();
+      clearInterval(pollRef.current);
+      clearTimeout(retryRef.current);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      if (wsRef.current) {
+        try { wsRef.current.close(); } catch {}
+        wsRef.current = null;
+      }
     };
   }, [symbol, safeTf]);
 
-  const refresh = useCallback(async () => {
-    if (!symbol) return null;
-    setLoading(true);
-    try {
-      const fresh = await fetchAnalysis(symbol, safeTf, { force: true });
-      if (fresh?.symbol) {
-        analysisCache.set(key, fresh);
-        setData(fresh);
-      }
-      return fresh;
-    } finally {
-      setLoading(false);
-    }
-  }, [symbol, safeTf, key]);
-
-  return { data, loading, live, refresh };
+  return { data, loading, live };
 }
