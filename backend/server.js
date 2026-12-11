@@ -26,6 +26,7 @@ import { getDailyNews, getNewsSnapshot } from './services/news.js';
 import { getLockdownState, requireUnlocked } from './services/lockdown.js';
 import { persistSet, loadServerAlertState, saveServerAlertState, isSupabaseConfigured } from './services/persist.js';
 import { registerAnalyticsRuntimeReset } from './services/analyticsReset.js';
+import { startContextualMonitor } from './services/contextualMonitor.js';
 
 const app = express();
 const ALLOWED_ORIGINS = [
@@ -391,7 +392,7 @@ globalThis.__broadcastAlert = (msg) => {
   if (msg?.isGeminiPending || msg?.geminiError) return;
   const st = String(msg?.validatedStatus || msg?.newStatus || msg?.status || '').toUpperCase();
   if (st.startsWith('PENDING_')) {
-  } else if (!['TESTING', 'CONFIRMED', 'INVALIDATED', 'EXPIRED', 'TP2_HIT'].includes(st)) return;
+  } else if (!['TESTING', 'CONFIRMED', 'INVALIDATED', 'EXPIRED', 'TP2_HIT', 'CONTEXTUAL', 'WIN', 'LOSS', 'BE'].includes(st)) return;
   const out = { ...msg, type: 'alert', validatedStatus: st, status: st, alertType: msg.alertType || st, isGlobal: true, time: msg.time || new Date().toISOString() };
   for (const c of clients) {
     if (c.ws.readyState !== 1) continue;
@@ -433,5 +434,5 @@ async function bootstrapPersistentState() {
   }
 }
 bootstrapPersistentState().finally(() => {
-  server.listen(PORT, () => { console.log(`✅ SMC Backend on http://localhost:${PORT} | V7 independent SMC Engine + Gemini | Manual Exness outcome tracking`); startPriceWS(); });
+  server.listen(PORT, () => { console.log(`✅ SMC Backend on http://localhost:${PORT} | V7 independent SMC Engine + Gemini | Manual Exness outcome tracking`); startPriceWS(); startContextualMonitor(); });
 });
