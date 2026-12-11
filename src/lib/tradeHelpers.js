@@ -90,6 +90,8 @@ export function resolveOrigin(trade) {
     .map((v) => String(v || '').toUpperCase())
     .join(' ');
 
+  if (originVals.some((v) => ['CONTEXTUAL', 'CONTEXTUAL_SETUP'].includes(v)) || sourceVals.includes('CONTEXTUAL-')) return 'CONTEXTUAL';
+
   if (
     originVals.some((v) => ['ENGINE', 'SMC_ENGINE', 'SMC ENGINE', 'ENGINE_INDEPENDENT'].includes(v)) ||
     sourceVals.includes('ENGINE_INDEPENDENT') ||
