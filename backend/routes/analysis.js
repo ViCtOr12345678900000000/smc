@@ -462,7 +462,14 @@ router.get('/:symbol', async (req,res)=>{
     else if(finalResult.status==='INVALIDATED'||finalResult.status==='EXPIRED') clearPriorConfirmed(symbol, entryTf);
     if(finalResult.status==='CONFIRMED') {
       await addTrade({...geminiOnly,id:`GEMINI-${symbol}-${finalResult.entry}-${Date.now()}`,signalOrigin:'GEMINI',rulesSnapshot:settings.rulesFrozen?settings.frozenRules:{minRR:settings.minRR,minScore:settings.minScore},mode:settings.mode});
-      try { await sendTradeAlert({...geminiOnly,signalOrigin:'GEMINI',livePrice}); } catch(e) { console.warn('[GEMINI TELEGRAM]',e.message); }
+    }
+    // Publish lifecycle alerts from chart Gemini as well as confirmed trades.
+    if(['CONFIRMED','TESTING','INVALIDATED'].includes(String(finalResult.status||'').toUpperCase())) {
+      const telegramToggle = finalResult.status === 'CONFIRMED' ? 'alertOnConfirmed' : finalResult.status === 'TESTING' ? 'alertOnTesting' : 'alertOnInvalidated';
+      if (settings.alertsEnabled !== false && settings[telegramToggle] !== false) {
+        try { await sendTradeAlert({...geminiOnly, status:finalResult.status, validatedStatus:finalResult.status, signalOrigin:'GEMINI', system:'GEMINI', livePrice}); }
+        catch(e) { console.warn('[GEMINI TELEGRAM]',e.message); }
+      }
     }
     broadcastAlert(finalResult,symbol);
 
@@ -608,6 +615,13 @@ async function buildIndependentScannerResults({ cryptoOnly = false } = {}) {
             try { await addTrade(geminiTrade); } catch(e) { console.warn('[GEMINI SCANNER HISTORY]',e.message); }
             try { await sendTradeAlert(geminiTrade); } catch(e) { console.warn('[GEMINI SCANNER TELEGRAM]',e.message); }
             try { globalThis.__broadcastAlert?.({...geminiTrade,type:'alert',newStatus:'CONFIRMED',prevStatus:'FIRST_SEEN',time:Date.now()}); } catch {}
+          } else if (aiStatus === 'TESTING' || aiStatus === 'INVALIDATED') {
+            const lifecycleAlert = { ...ai, probability:scannerProbability, minSignalProbability:MIN_SIGNAL_PROBABILITY, symbol:s, tf:'1H', entryTf:'1H', side, direction:side, status:aiStatus, validatedStatus:aiStatus, signalOrigin:'GEMINI', system:'GEMINI', livePrice, price:livePrice };
+            const telegramToggle = aiStatus === 'TESTING' ? 'alertOnTesting' : 'alertOnInvalidated';
+            if (settings.alertsEnabled !== false && settings[telegramToggle] !== false) {
+              try { await sendTradeAlert(lifecycleAlert); } catch(e) { console.warn(`[GEMINI SCANNER TELEGRAM] ${aiStatus}`,e.message); }
+            }
+            try { globalThis.__broadcastAlert?.({...lifecycleAlert,type:'alert',newStatus:aiStatus,prevStatus:'FIRST_SEEN',time:Date.now()}); } catch {}
           }
         }
       }
