@@ -177,14 +177,26 @@ export async function updateTradeResult(id, result, exitPrice, pnlR, opts = {}) 
     t.result='CANCELLED'; t.status='CANCELLED'; t.pnlR=0; t.rrAchieved=0; t.cancelledAt=new Date().toISOString(); t.closedAt=t.cancelledAt; t.updatedAt=t.cancelledAt; return writeRow(t);
   }
   return mutate(id, t => {
-    const finalR=Number(pnlR), price=Number(exitPrice);
-    if(!Number.isFinite(finalR)||!Number.isFinite(price)) throw new Error('A valid final exit price and realized R are required');
+    const price=Number(exitPrice);
+    if(!Number.isFinite(price)||price<=0) throw new Error('A valid final exit price is required');
     const partialR=(t.partials||[]).reduce((s,p)=>s+Number(p.pnlR||0)*Number(p.percentClosed||0)/100,0);
     const closedPct=(t.partials||[]).reduce((s,p)=>s+Number(p.percentClosed||0),0);
     const remaining=Math.max(0,100-closedPct); if(remaining<=0)throw new Error('All position size has already been closed in partial exits');
-    t.exitPrice=price; t.finalLegR=finalR; t.remainingPercentClosed=remaining;
-    t.pnlR=Math.round((partialR+finalR*remaining/100)*10000)/10000; t.rrAchieved=t.pnlR;
-    t.result=t.pnlR>0?'WIN':t.pnlR<0?'LOSS':'BE'; t.status=t.result;
+    t.exitPrice=price; t.remainingPercentClosed=remaining;
+    if (pnlR == null && ['WIN','LOSS','BE'].includes(String(result || '').toUpperCase())) {
+      // Outcome-only close for records whose initial SL is missing or equals
+      // entry. Preserve R as unavailable instead of fabricating a zero-risk R.
+      t.finalLegR=null; t.pnlR=null; t.rrAchieved=null;
+      t.result=String(result).toUpperCase(); t.realizedRUnavailable=true;
+    } else {
+      const finalR=Number(pnlR);
+      if(!Number.isFinite(finalR)) throw new Error('A valid realized R value is required');
+      t.finalLegR=finalR;
+      t.pnlR=Math.round((partialR+finalR*remaining/100)*10000)/10000; t.rrAchieved=t.pnlR;
+      t.result=t.pnlR>0?'WIN':t.pnlR<0?'LOSS':'BE';
+      t.realizedRUnavailable=false;
+    }
+    t.status=t.result;
     if (t.result === 'BE') t.beStatus = 'BE_CLOSED';
     t.closedAt=new Date().toISOString(); return t;
   });
