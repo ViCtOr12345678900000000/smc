@@ -200,6 +200,8 @@ export default function Scanner({ onSelect, selected }) {
   const [rows, setRows] = useState([]);
   const diagnostics = rows.find((r) => r.scannerDiagnostics)?.scannerDiagnostics;
   const [loading, setLoading] = useState(true);
+  const [manualRefreshing, setManualRefreshing] = useState(false);
+  const manualRefreshLock = useRef(false);
   const hasLoaded = useRef(false);
   const [error, setError] = useState('');
   const [query, setQuery] = useState('');
@@ -219,6 +221,17 @@ export default function Scanner({ onSelect, selected }) {
       setError(e.message || 'Scanner unavailable');
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleManualRefresh = async () => {
+    if (manualRefreshLock.current) return;
+    manualRefreshLock.current = true;
+    setManualRefreshing(true);
+    try { await load(true); }
+    finally {
+      manualRefreshLock.current = false;
+      setManualRefreshing(false);
     }
   };
 
@@ -306,11 +319,11 @@ export default function Scanner({ onSelect, selected }) {
           </div>
           <button
             type="button"
-            onClick={() => load(true)}
-            disabled={loading}
+            onClick={handleManualRefresh}
+            disabled={manualRefreshing}
             className="flex items-center gap-2 rounded-xl border border-white/15 bg-white/10 px-4 py-2.5 text-xs font-bold transition hover:bg-white/15"
           >
-            <RefreshCw size={14} className={loading ? 'animate-spin' : ''} /> Refresh scan
+            <RefreshCw size={14} className={manualRefreshing ? 'animate-spin' : ''} /> {manualRefreshing ? 'Refreshing…' : 'Refresh scan'}
           </button>
         </div>
         <div className="relative mt-5 flex flex-wrap items-center gap-2">
