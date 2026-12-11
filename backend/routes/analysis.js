@@ -226,7 +226,12 @@ router.get('/:symbol', async (req,res)=>{
   if(!ALLOWED_ENTRY_TFS.includes(entryTf)) entryTf='30m';
   const setupTf=SETUP_MAP[entryTf]||'4H';
   const cacheKey=`${symbol}:${entryTf}:setup-${setupTf}:v7-independent-dual`; 
-  const cached=getCached(cacheKey);
+  // Chart clients pass refresh=1 on their five-minute timer. This deliberately
+  // bypasses the normal response cache so Gemini receives a fresh chart-analysis
+  // request instead of returning the previous timeframe snapshot. Scanner caching
+  // remains unchanged because its endpoint uses a separate cache.
+  const forceRefresh = String(req.query.refresh || '') === '1';
+  const cached=forceRefresh ? null : getCached(cacheKey);
   if(cached) {
     // A cache hit is still a response serving these levels. Re-save the
     // snapshot so cached chart requests cannot bypass Supabase persistence.
