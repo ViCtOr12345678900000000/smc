@@ -18,6 +18,7 @@ function inferOrigin(t = {}) {
   const explicit = [t.signalOrigin, t.system, t.origin, t.signalSystem, t.aiSystem, t.strategy].map(v => String(v || '').trim().toUpperCase());
   const source = [t.source, t.provider, t.aiProvider, t.model, t.geminiModel, t._usedModel].map(v => String(v || '').toUpperCase()).join(' ');
   const id = String(t.id || '').toUpperCase();
+  if (explicit.some(v => ['CONTEXTUAL','CONTEXTUAL_SETUP'].includes(v)) || id.startsWith('CONTEXTUAL-')) return 'CONTEXTUAL';
   if (explicit.some(v => ['ENGINE','SMC_ENGINE','SMC ENGINE','ENGINE_INDEPENDENT'].includes(v)) || source.includes('ENGINE_INDEPENDENT') || source.includes('SMC-ENGINE') || id.startsWith('ENGINE-')) return 'ENGINE';
   if (explicit.some(v => ['GEMINI','GOOGLE_GEMINI'].includes(v)) || source.includes('GEMINI') || id.startsWith('GEMINI-') || t.geminiModel || t._usedModel) return 'GEMINI';
   return 'UNKNOWN';
@@ -104,8 +105,9 @@ export async function importLegacyHistory(trades = []) {
 
 export async function addTrade(trade, opts = {}) {
   const origin = inferOrigin(trade);
+  const contextual = origin === 'CONTEXTUAL' || trade?.isContextual === true;
   const confirmed = ['CONFIRMED','TP1_HIT'].includes(String(trade?.validatedStatus || trade?.status || '').toUpperCase()) && trade?.entry != null;
-  if (!opts.force && !confirmed && !trade?.isSample) return null;
+  if (!opts.force && !confirmed && !trade?.isSample && !contextual) return null;
   const list = await getHistory();
   const direction = normalizeDirection(trade.direction || trade.side);
   if (!opts.force) {
@@ -120,7 +122,7 @@ export async function addTrade(trade, opts = {}) {
     ...trade, id: trade.id || `${origin}-${trade.symbol}-${trade.entry}-${Date.now()}`,
     symbol: String(trade.symbol).toUpperCase(), signalOrigin: origin, direction,
     score20, score: { ...(typeof trade.score === 'object' ? trade.score : {}), ...(score20 == null ? {} : { total: score20 }) },
-    session: trade.session || getSession(), status: 'OPEN', validatedStatus: trade.validatedStatus || 'CONFIRMED',
+    session: trade.session || getSession(), status: 'OPEN', validatedStatus: contextual ? 'CONTEXTUAL' : (trade.validatedStatus || 'CONFIRMED'),
     result: 'OPEN', pnlR: null, rrAchieved: null, exitPrice: null,
     confirmedAt: trade.confirmedAt || new Date().toISOString(),
     createdAt: trade.createdAt || trade.timestamp || new Date().toISOString(),
@@ -215,7 +217,7 @@ export async function getStats() {
   const totalR=closed.reduce((s,t)=>s+(Number(t.pnlR)||0),0), decisive=wins.length+losses.length;
   const avgWin=wins.length?wins.reduce((s,t)=>s+Math.max(0,Number(t.pnlR)||0),0)/wins.length:0;
   const avgLoss=losses.length?Math.abs(losses.reduce((s,t)=>s+Math.min(0,Number(t.pnlR)||0),0)/losses.length):0;
-  const bySystem=Object.fromEntries(['ENGINE','GEMINI'].map(system=>{
+  const bySystem=Object.fromEntries(['ENGINE','GEMINI','CONTEXTUAL'].map(system=>{
     const rows=list.filter(t=>inferOrigin(t)===system), done=rows.filter(t=>['WIN','LOSS','BE'].includes(resultOf(t)));
     const w=done.filter(t=>resultOf(t)==='WIN'), l=done.filter(t=>resultOf(t)==='LOSS');
     const gp=w.reduce((s,t)=>s+Math.max(0,Number(t.pnlR)||0),0), gl=Math.abs(l.reduce((s,t)=>s+Math.min(0,Number(t.pnlR)||0),0));
