@@ -1090,6 +1090,8 @@ export async function interpretWithGemini(marketData, opts = {}) {
 Independently scan for valid BUY and SELL opportunities. Determine your own market structure, liquidity, institutional zones, support/resistance, confirmation, entry, stop loss, targets and invalidation. Do not infer a directional bias from another system. Every candidate must cite observable evidence from the supplied data. Never fabricate prices, candles, zones, touch counts or indicators. If evidence is insufficient, return WAITING / NO_TRADE.
 You are solely responsible for your own signal decision. Apply the objective structural and risk validation gates below; never bypass them. Your output must stand alone and must not refer to, agree with, disagree with, or copy another system.
 STRUCTURE IS NOT A GATE: Never require BOS or CHOCH before sending a WATCHING/TESTING setup. A setup may be discovered and evaluated from location + price action + liquidity/OB/FVG evidence before a structural break occurs. BOS/CHOCH is one optional confluence item; it must not be a hard prerequisite for CONFIRMED either when the setup's own completed-candle trigger, invalidation, target geometry and risk gates are satisfied. If a break forms and is later reclaimed, explicitly mark that structural break FAILED/RECLAIMED and do not keep counting it as valid directional evidence.
+MANDATORY TWO-SIDED OPPORTUNITY SCAN (NO BULLISH ANCHORING): Before selecting a primary setup, conduct two separate passes over the same raw candles: (A) BUY-side opportunities and (B) SELL-side opportunities. For the BUY pass, actively test demand/support, sell-side liquidity sweeps, bullish OB/FVG/breaker retests, bullish rejection, bullish displacement, bullish accepted breakout-retests and bullish trend pullbacks. For the SELL pass, actively test supply/resistance, buy-side liquidity sweeps, bearish OB/FVG/breaker retests, bearish rejection, bearish displacement, bearish accepted breakdown-retests and bearish trend pullbacks. Apply the SAME evidence standard, scoring rubric, confirmation timeframe, structural invalidation, entry-distance and RR rules to both sides. Do not treat a bullish higher-timeframe bias as a reason to skip the SELL pass: valid counter-trend SELL reversals remain eligible under the existing 17+/displacement-or-sweep rule. Do not treat a bearish bias as a reason to skip BUY opportunities. If no SELL setup is valid, explicitly say why in sellAssessment.missingConditions; do not fabricate one. If valid BUY and SELL candidates both exist, return both in setupCandidates and choose the strongest defensible primary candidate without hiding the opposite-side candidate. Include a required directionalAudit object with buyAssessment and sellAssessment, each containing state (WATCHING/TESTING/CONFIRMED/NO_TRADE), score20, evidence[], missingConditions[], and setupModel.
+
 V2 OPPORTUNITY DISCOVERY: Evaluate each setup family independently before selecting the strongest defensible candidate: (1) liquidity sweep + reversal, (2) unmitigated order-block mitigation/rejection, (3) fair-value-gap retracement, (4) breaker retest, (5) support/resistance rejection, (6) genuine breakout + retest, (7) trend-pullback continuation, and (8) failed-breakout reversal. Do not require every model to be present. Do not invent a zone or trigger to fill a model. Return the best current candidate and list other credible candidates as WATCHING/TESTING in setupCandidates. A candidate is not a trade signal until its own completed-candle trigger, invalidation and target geometry are valid. Distinguish market bias from setup lifecycle: bias may be BULLISH/BEARISH/NEUTRAL while status is WATCHING/TESTING/CONFIRMED/INVALIDATED/NO_TRADE. Explain the exact missing condition for each WATCHING/TESTING candidate. Opportunity discovery should broaden the search, not weaken confirmation or risk gates.
 USER SETTINGS: minRR = ${minRR} | minScore20 = ${minScore20} | Entry TF = ${entryTf}, Confirmation TF = ${confirmTf}, Setup TF = ${marketData.setupTf}, SetupLabel = "${marketData.setupLabel || ''}" | LIVE PRICE = ${opts.livePrice ?? marketData.price} — ALL entry/SL/TP/zones MUST be within 2% of this (5% for BTC/ETH).
 TF RULE (HARD): Entry TF = ${entryTf}, Confirmation TF = ${confirmTf}. Confirmation must use completed candles on that TF. 5M is never a confirmation TF. 15M may confirm only a 30M entry; it must not confirm 1H or higher entries.
@@ -1123,6 +1125,7 @@ Return STRICT JSON ONLY:
   "signalOrigin": "GEMINI",
   "independentEvidence": ["specific observed candle/structure/zone facts supporting this candidate"],
   "setupCandidates": [{"model":"LIQUIDITY_SWEEP_REVERSAL | OB_MITIGATION | FVG_RETRACEMENT | BREAKER_RETEST | SR_REJECTION | BREAKOUT_RETEST | TREND_PULLBACK_CONTINUATION | FAILED_BREAKOUT_REVERSAL","side":"BUY | SELL | null","state":"WATCHING | TESTING | CONFIRMED | INVALIDATED | NO_TRADE","evidence":["observable evidence"],"missingConditions":["specific missing trigger"]}],
+  "directionalAudit": {"buyAssessment":{"state":"WATCHING | TESTING | CONFIRMED | NO_TRADE","score20":0,"evidence":[],"missingConditions":[],"setupModel":null},"sellAssessment":{"state":"WATCHING | TESTING | CONFIRMED | NO_TRADE","score20":0,"evidence":[],"missingConditions":[],"setupModel":null}},
   "entryModel": "SR Rejection | OB Mitigation | Breaker Retest | FVG Retracement | Liquidity Sweep Reversal | Breakout Retest | Trend Pullback Continuation | Failed Breakout Reversal | null",
   "entry": number|null, "entryZone": {"low":number,"high":number,"mid":number,"source":"identified zone id/type"}|null, "sl": number|null, "tp1": number|null, "tp2": number|null, "rr": number|null,
   "invalidation": "exact price action that kills thesis",
@@ -1219,6 +1222,20 @@ Rules:
     }
     parsed = normalizeLocationTaxonomy(parsed);
     parsed = auditGeminiPrimary(parsed);
+    const normalizeDirectionalAssessment = (value, side) => ({
+      state: ['WATCHING','TESTING','CONFIRMED','NO_TRADE'].includes(String(value?.state || '').toUpperCase()) ? String(value.state).toUpperCase() : 'NOT_EVALUATED',
+      score20: Number.isFinite(Number(value?.score20)) ? Math.max(0, Math.min(20, Number(value.score20))) : null,
+      evidence: cleanEvidence(value?.evidence),
+      missingConditions: cleanEvidence(value?.missingConditions),
+      setupModel: value?.setupModel || null,
+      side,
+    });
+    parsed.directionalAudit = {
+      buyAssessment: normalizeDirectionalAssessment(parsed.directionalAudit?.buyAssessment, 'BUY'),
+      sellAssessment: normalizeDirectionalAssessment(parsed.directionalAudit?.sellAssessment, 'SELL'),
+    };
+    if (parsed.directionalAudit.sellAssessment.state === 'NOT_EVALUATED' && !parsed.directionalAudit.sellAssessment.missingConditions.length) parsed.directionalAudit.sellAssessment.missingConditions.push('Gemini did not return a separate SELL-side assessment for this scan.');
+    if (parsed.directionalAudit.buyAssessment.state === 'NOT_EVALUATED' && !parsed.directionalAudit.buyAssessment.missingConditions.length) parsed.directionalAudit.buyAssessment.missingConditions.push('Gemini did not return a separate BUY-side assessment for this scan.');
     if (!parsed.priceAction || typeof parsed.priceAction !== 'object') {
       parsed.priceAction = null;
       parsed.missingConditions = [...(parsed.missingConditions || []), 'Gemini must return its own candle-derived priceAction validation object'];

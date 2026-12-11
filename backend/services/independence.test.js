@@ -20,3 +20,12 @@ test('Engine has its own publication path independent of Gemini availability', a
   assert.match(source, /if\(!settings\.geminiEnabled\)[\s\S]*?engineSignal/);
   assert.match(source, /Gemini is unavailable\. The independent SMC engine remains active\./);
 });
+
+
+test('Gemini prompt explicitly requires a separate bearish SELL opportunity scan', async () => {
+  const source = await read('../services/gemini.js');
+  assert.match(source, /MANDATORY TWO-SIDED OPPORTUNITY SCAN/);
+  assert.match(source, /SELL-side opportunities/);
+  assert.match(source, /Do not treat a bullish higher-timeframe bias as a reason to skip the SELL pass/);
+  assert.match(source, /sellAssessment/);
+});
