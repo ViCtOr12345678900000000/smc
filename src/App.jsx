@@ -1,6 +1,6 @@
 import { useState, useEffect, useMemo } from 'react';
 import { getDailyThemeId, THEME_KEY } from './lib/dailyTheme';
-import { LayoutDashboard, ScanSearch, CandlestickChart, Zap, BarChart3, History, Settings, Search, CircleDot, Check, X, AlertTriangle, Menu, ChevronRight, ArrowUpRight, TrendingUp, Activity, FlaskConical, GitCompare, CalendarDays, MessageSquare, ShieldCheck, Layers, RefreshCw } from 'lucide-react';
+import { LayoutDashboard, ScanSearch, CandlestickChart, Zap, BarChart3, History, Settings, Search, CircleDot, Check, X, AlertTriangle, Menu, ChevronRight, ArrowUpRight, TrendingUp, Activity, FlaskConical, GitCompare, CalendarDays, MessageSquare, ShieldCheck, Layers } from 'lucide-react';
 import Scanner from './components/Scanner';
 import ChartPanel from './components/ChartPanel';
 import QualityScore, { QualityScoreList } from './components/QualityScore';
@@ -14,7 +14,7 @@ import BacktestPage from './pages/BacktestPage';
 import NewsPage from './pages/NewsPage';
 import AIChatPage from './pages/AIChatPage';
 import { useLiveAnalysis } from './hooks/useLiveAnalysis';
-import { fetchScanner, refreshScanner, fetchHistory, connectLivePrices } from './lib/api';
+import { fetchScanner, fetchHistory, connectLivePrices } from './lib/api';
 
 const NAV_TRADE = [
   { id: 'overview', label: 'Command Center', icon: LayoutDashboard },
@@ -317,9 +317,8 @@ export default function App() {
   }, []);
 
   const shouldLoadLive = page === 'live';
+  const { data, loading, live } = useLiveAnalysis(shouldLoadLive ? selected.symbol : null, tf);
   const [scannerRows, setScannerRows] = useState([]);
-  const selectedScannerRow = scannerRows.find(r => r.symbol === selected.symbol) || null;
-  const { data, loading, live, refresh: refreshLiveAnalysis } = useLiveAnalysis(shouldLoadLive ? selected.symbol : null, tf, selectedScannerRow);
   const [history, setHistory] = useState([]);
   const [historyStats, setHistoryStats] = useState({});
 
@@ -456,9 +455,9 @@ export default function App() {
   );
 
   useEffect(() => {
-    const load = async (refresh = false) => {
+    const load = async () => {
       try {
-        const res = refresh ? await refreshScanner(false) : await fetchScanner();
+        const res = await fetchScanner();
         const rows = Array.isArray(res) ? res : res?.data || [];
         if (rows.length) {
           setScannerRows(rows);
@@ -478,7 +477,7 @@ export default function App() {
       } catch {}
     };
     load();
-    const t = setInterval(() => load(true), 300000);
+    const t = setInterval(load, 300000);
     return () => clearInterval(t);
   }, []);
 
@@ -829,7 +828,7 @@ export default function App() {
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="min-w-0">
                   <div className="flex items-center gap-2 font-extrabold text-sm sm:text-base">
-                    <AlertTriangle size={18} /> TRADING LOCKDOWN ACTIVE
+                    <AlertTriangle size={18} /> {lockdown.weekendCryptoOpen ? 'CRYPTO WEEKEND MODE' : 'TRADING LOCKDOWN ACTIVE'}
                   </div>
                   <p className="mt-1 text-xs sm:text-sm text-rose-100">
                     {lockdown.weekendCryptoOpen
@@ -1032,16 +1031,6 @@ export default function App() {
                       </button>
                     ))}
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => refreshLiveAnalysis().catch(err => console.error('[Manual analysis]', err))}
-                    disabled={loading}
-                    className="flex items-center gap-2 rounded-lg border border-[#C9A227]/40 bg-[#FEF9E7] px-3 py-2 text-[11px] font-bold text-[#765B12] hover:bg-[#FDF2C8] disabled:opacity-50"
-                    title="Runs a fresh SMC + Gemini analysis for this instrument and timeframe"
-                  >
-                    <RefreshCw size={13} className={loading ? 'animate-spin' : ''} />
-                    {loading ? 'Analysing…' : 'Run New Analysis'}
-                  </button>
                 </div>
 
                 <div className="grid lg:grid-cols-[1fr_340px] gap-4">
