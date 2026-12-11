@@ -6,17 +6,62 @@ import { getSettings } from './settings.js';
 import { getHistory, addTrade, updateTradeResult, updateTradeMilestones } from './history.js';
 import { sendTelegram, fmt } from './telegram.js';
 
-const TIMEFRAMES = ['30m', '1H', '4H'];
+// Quality gate requested: contextual alerts are emitted only from 4H chart ideas.
+const TIMEFRAMES = ['4H'];
+const MIN_CONTEXTUAL_SCORE_4H = 14;
+const MIN_CONTEXTUAL_PROBABILITY = 50;
 const DATA_DIR = process.env.DATA_DIR || process.cwd();
 const STATE_FILE = path.join(DATA_DIR, 'contextual-alert-state.json');
 const sent = new Set();
+// Keep a durable catalogue of previously delivered setups so small price/level
+// changes do not create repeated alerts for effectively the same idea.
+const sentSetups = [];
+const MAX_SENT_SETUPS = 2500;
+const ENTRY_NEAR_PCT = Number(process.env.CONTEXTUAL_DEDUPE_ENTRY_PCT || 0.15);
+const LEVEL_NEAR_PCT = Number(process.env.CONTEXTUAL_DEDUPE_LEVEL_PCT || 0.25);
 let timer = null;
 let running = false;
 const finite = v => v !== null && v !== undefined && Number.isFinite(Number(v)) && Number(v) > 0;
+function metricNumber(value) {
+  if (value === null || value === undefined || value === '') return null;
+  const parsed = typeof value === 'number' ? value : Number.parseFloat(String(value).replace('%', '').trim());
+  return Number.isFinite(parsed) ? parsed : null;
+}
 const normTf = v => String(v || '').toUpperCase() === '30M' ? '30m' : String(v || '').toUpperCase();
-function loadState() { try { const j = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8')); (j.sent || []).forEach(k => sent.add(k)); } catch {} }
-function saveState() { try { fs.mkdirSync(path.dirname(STATE_FILE), { recursive: true }); fs.writeFileSync(STATE_FILE, JSON.stringify({ sent: [...sent].slice(-2500), savedAt: new Date().toISOString() })); } catch (e) { console.warn('[Contextual] state save failed:', e.message); } }
+function loadState() {
+  try {
+    const j = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8'));
+    (j.sent || []).forEach(k => sent.add(k));
+    (j.sentSetups || []).filter(x => x && x.symbol && x.tf && x.side).forEach(x => sentSetups.push(x));
+  } catch {}
+}
+function saveState() {
+  try {
+    fs.mkdirSync(path.dirname(STATE_FILE), { recursive: true });
+    fs.writeFileSync(STATE_FILE, JSON.stringify({ sent: [...sent].slice(-MAX_SENT_SETUPS), sentSetups: sentSetups.slice(-MAX_SENT_SETUPS), savedAt: new Date().toISOString() }));
+  } catch (e) { console.warn('[Contextual] state save failed:', e.message); }
+}
 function stableKey(s) { return [s.symbol, s.tf, s.side, s.entry, s.sl, s.tp1, s.tp2 ?? ''].join('|'); }
+function withinPct(a, b, pct) {
+  const x = Number(a), y = Number(b);
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return a == null && b == null;
+  const scale = Math.max(Math.abs(x), Math.abs(y), 1e-9);
+  return Math.abs(x - y) / scale * 100 <= pct;
+}
+function similarSetup(a, b) {
+  if (String(a.symbol).toUpperCase() !== String(b.symbol).toUpperCase() || String(a.tf).toUpperCase() !== String(b.tf).toUpperCase() || String(a.side).toUpperCase() !== String(b.side).toUpperCase()) return false;
+  return withinPct(a.entry, b.entry, ENTRY_NEAR_PCT)
+    && withinPct(a.sl, b.sl, LEVEL_NEAR_PCT)
+    && withinPct(a.tp1, b.tp1, LEVEL_NEAR_PCT)
+    && withinPct(a.tp2, b.tp2, LEVEL_NEAR_PCT);
+}
+function rememberSent(setup, key) {
+  sent.add(key);
+  sentSetups.push({ symbol: setup.symbol, tf: setup.tf, side: setup.side, entry: setup.entry, sl: setup.sl, tp1: setup.tp1, tp2: setup.tp2 ?? null, sentAt: new Date().toISOString() });
+  if (sent.size > MAX_SENT_SETUPS) sent.delete(sent.values().next().value);
+  if (sentSetups.length > MAX_SENT_SETUPS) sentSetups.splice(0, sentSetups.length - MAX_SENT_SETUPS);
+  saveState();
+}
 function message(s) {
   return `◇ <b>CONTEXTUAL SETUP — NOT A CONFIRMED TRADE</b>\n\n<b>Instrument:</b> ${s.symbol}\n<b>Timeframe:</b> ${s.tf}\n<b>Direction:</b> ${s.side}\n<b>Entry:</b> ${fmt(s.symbol, s.entry)}\n<b>Stop Loss:</b> ${fmt(s.symbol, s.sl)}\n<b>TP1:</b> ${fmt(s.symbol, s.tp1)}\n<b>TP2:</b> ${finite(s.tp2) ? fmt(s.symbol, s.tp2) : '—'}\n<b>R:R:</b> ${Number(s.rr || 0).toFixed(2)}R\n<b>Score:</b> ${s.score20 ?? '—'}/20\n<b>Model estimate:</b> ${s.probability ?? '—'}% (not a backtested win rate)\n\n<i>These are the existing GEMINI IDEA levels from the website analysis response. No levels or strategy rules were recalculated.</i>`;
 }
@@ -42,12 +87,23 @@ async function capture(base, symbol, tf) {
   const side = sideRaw.includes('BUY') || sideRaw.includes('BULL') ? 'BUY' : sideRaw.includes('SELL') || sideRaw.includes('BEAR') ? 'SELL' : null;
   if (!side) return;
   if ((side === 'BUY' && !(sl < entry && tp1 > entry)) || (side === 'SELL' && !(sl > entry && tp1 < entry))) return;
+  const score20 = metricNumber(gem.score20 ?? gem.score?.total ?? data.score20 ?? data.score?.total);
+  const probability = metricNumber(gem.probability ?? data.probability);
+  // Missing metrics are not treated as passing: only explicitly qualified 4H ideas alert.
+  if (score20 === null || score20 < MIN_CONTEXTUAL_SCORE_4H) {
+    console.info(`[Contextual] filtered ${symbol} ${tf}: score ${score20 ?? 'unavailable'}/${20}; minimum ${MIN_CONTEXTUAL_SCORE_4H}/20`);
+    return;
+  }
+  if (probability === null || probability < MIN_CONTEXTUAL_PROBABILITY) {
+    console.info(`[Contextual] filtered ${symbol} ${tf}: probability ${probability ?? 'unavailable'}%; minimum ${MIN_CONTEXTUAL_PROBABILITY}%`);
+    return;
+  }
   const setup = {
     symbol: String(symbol).toUpperCase(), tf, timeframe: tf, entryTf: tf, side, direction: side,
     entry, sl, initialSl: sl, tp1, tp2: finite(tp2) ? tp2 : null,
     rr: Number(gem.rr ?? data.rr) || Math.abs(tp1-entry)/Math.abs(entry-sl),
-    score20: gem.score20 ?? gem.score?.total ?? data.score20 ?? null,
-    probability: gem.probability ?? data.probability ?? null,
+    score20,
+    probability,
     status: 'CONTEXTUAL', validatedStatus: 'CONTEXTUAL', result: 'OPEN',
     signalOrigin: 'CONTEXTUAL', system: 'CONTEXTUAL', isContextual: true,
     source: 'existing-gemini-chart-idea-levels', detectedAt: new Date().toISOString(),
@@ -55,15 +111,31 @@ async function capture(base, symbol, tf) {
     reason: 'Captured directly from the existing GEMINI IDEA chart levels; not a confirmed main signal.',
   };
   const key = stableKey(setup);
-  if (sent.has(key)) return;
+  if (sent.has(key) || sentSetups.some(previous => similarSetup(previous, setup))) {
+    console.info(`[Contextual] suppressed repeat/near-duplicate: ${symbol} ${tf} ${side}`);
+    return;
+  }
   const id = `CONTEXTUAL-${Buffer.from(key).toString('hex').slice(0, 36)}`;
-  const existing = (await getHistory()).find(t => String(t.id) === id);
-  if (!existing) {
-    await addTrade({ ...setup, id, createdAt: setup.detectedAt, timestamp: setup.detectedAt }, { force: true });
-    try { globalThis.__broadcastAlert?.({ ...setup, id, type: 'alert', newStatus: 'CONTEXTUAL', alertType: 'CONTEXTUAL', time: setup.detectedAt, reason: setup.reason }); } catch {}
+  const history = await getHistory();
+  const existing = history.find(t => String(t.id) === id || (t.isContextual && similarSetup({
+    symbol: t.symbol, tf: t.tf || t.timeframe || t.entryTf, side: t.side || t.direction,
+    entry: t.entry, sl: t.initialSl ?? t.sl, tp1: t.tp1, tp2: t.tp2,
+  }, setup)));
+  // Existing journal records also count as previously sent: do not re-notify them.
+  if (existing) {
+    rememberSent(setup, key);
+    console.info(`[Contextual] suppressed setup already in journal: ${symbol} ${tf}`);
+    return;
   }
   const ok = await sendTelegram(message(setup));
-  if (ok) { sent.add(key); if (sent.size > 2500) sent.delete(sent.values().next().value); saveState(); }
+  if (!ok) return;
+  // Persist the dedupe marker immediately after successful delivery, so a later
+  // database hiccup cannot cause the same Telegram alert to be sent again.
+  rememberSent(setup, key);
+  try {
+    await addTrade({ ...setup, id, createdAt: setup.detectedAt, timestamp: setup.detectedAt }, { force: true });
+  } catch (e) { console.error('[Contextual] alert delivered but journal write failed:', e.message); }
+  try { globalThis.__broadcastAlert?.({ ...setup, id, type: 'alert', newStatus: 'CONTEXTUAL', alertType: 'CONTEXTUAL', time: setup.detectedAt, reason: setup.reason }); } catch {}
 }
 async function evaluateOutcomes() {
   const { getCandles } = await import('./marketData.js');
