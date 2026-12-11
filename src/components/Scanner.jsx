@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { RefreshCw, Search, Activity, Bot, Cpu, Clock3, FlaskConical, BadgeCheck } from 'lucide-react';
-import { fetchScanner, connectLivePrices } from '../lib/api';
+import { fetchScanner, refreshScanner, connectLivePrices } from '../lib/api';
 
 const fmt = (v, d = 2) => (v == null || !Number.isFinite(Number(v)) ? '—' : Number(v).toFixed(d));
 const dec = (s) => ({ BTCUSD: 0, EURUSD: 5, GBPUSD: 5, USDJPY: 3, ETHUSD: 2 }[s] ?? 2);
@@ -209,7 +209,7 @@ export default function Scanner({ onSelect, selected }) {
   const load = async (force = false) => {
     if (force || !hasLoaded.current) setLoading(true);
     try {
-      const result = await fetchScanner(force);
+      const result = force ? await refreshScanner(true) : await fetchScanner();
       const data = Array.isArray(result) ? result : result?.data || [];
       setRows(data);
       hasLoaded.current = true;
@@ -224,7 +224,6 @@ export default function Scanner({ onSelect, selected }) {
 
   useEffect(() => {
     load();
-    const t = setInterval(() => load(), 60000);
     const stop = connectLivePrices((tick) => {
       if (tick?.type === 'price') {
         setRows((prev) =>
@@ -257,7 +256,6 @@ export default function Scanner({ onSelect, selected }) {
       }
     });
     return () => {
-      clearInterval(t);
       stop?.();
     };
   }, []);
