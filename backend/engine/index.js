@@ -307,9 +307,35 @@ export function runSMCEngine(candles = [], symbol = 'XAUUSD', htfBias = 'Neutral
     ? `SMC engine candidate: ${structureType} ${direction} • Score ${score}/20 • ${entryModel} • Entry ${entry?.toFixed(2) ?? '—'} — The SMC engine evaluates its own setup.`
     : `Engine: ${structureType} ${direction} • Score ${score}/20 • ${candidateCount} setup model(s) under observation — ${rejectionDiagnostics.rejectedAt}.`;
 
+  const classification = entry != null && score >= 18 ? 'EXCEPTIONAL' : entry != null && score >= 15 ? 'STRONG' : candidateCount > 0 ? (score >= 10 ? 'DEVELOPING' : 'NOT_READY') : 'NOT_READY';
+  const decision = entry != null && score >= 12 && htfLocationGate.allowed ? (direction === 'Bullish' ? 'BUY' : direction === 'Bearish' ? 'SELL' : 'WAIT') : 'WAIT';
+  const keyZones = [
+    ...(marketLocations.supportResistance || []).slice(0, 8),
+    ...(marketLocations.reactionZones || []).slice(0, 8),
+    ...liveOBs.slice(0, 6), ...liveFVGs.slice(-6),
+  ];
+  const analysis = {
+    marketBias: direction === 'Neutral' ? trend : direction,
+    structure: structureType,
+    currentPrice: price,
+    keyZones,
+    setup: setupCategory || candidateModels.find(c => c.state !== 'NOT_PRESENT')?.model || null,
+    confirmation: {
+      observed: [interaction.confirmed && 'Closed-candle reaction at mapped location', liquiditySwept && 'Liquidity sweep', isDisplacement && 'Displacement', breakoutEvent && 'Breakout retest held', failedBreakoutEvent && 'Failed breakout'].filter(Boolean),
+      missing: [!interaction.confirmed && 'No confirmed reaction at mapped location', !liquiditySwept && 'No current-candle liquidity sweep', !isDisplacement && 'No qualifying displacement', !htfMarketMap && 'Higher-timeframe map unavailable', !htfAligned && 'Higher-timeframe directional alignment not established'].filter(Boolean),
+      htfLocation: htfLocationGate.reason,
+    },
+    score: { total: score, max: 20, grade, breakdown },
+    classification, decision,
+    entry: entry ?? null, sl: sl ?? null, tp1: tp1 ?? null, tp2: tp2 ?? null,
+    riskReward: rr || null,
+    invalidation: sl ?? null,
+    rationale: reason,
+  };
+
   return {
     symbol, tf, entryTf: tf, setupTf: tf === '1H' ? '4H' : tf === '4H' ? '1D' : tf === '1D' ? '1W' : '1W',
-    price, direction, trend, bias: direction,
+    price, direction, trend, bias: direction, analysis,
     status: 'TESTING', validatedStatus: 'TESTING',
     noTrade: entry == null || score < 12,
     structure: { type: structureType, label: structureType, bias: direction, valid: structureType === 'BOS_UP' || structureType === 'BOS_DOWN' },
@@ -332,7 +358,7 @@ export function runSMCEngine(candles = [], symbol = 'XAUUSD', htfBias = 'Neutral
     entry, sl, tp1, tp2, rr, invalidation: sl,
     score: { total: score, grade, label: `SMC engine score ${score}/20`, breakdown }, grade,
     score20: score, scoreBreakdown: breakdown,
-    candidateModels, rejectionDiagnostics, regime, breakout, htfMarketMap, htfLocationGate, primaryHTFZone: htfMarketMap?.activeZone || null, lifecycleState: entry != null && score >= 12 ? 'CONFIRMED_CANDIDATE' : interaction.confirmed ? 'WAITING_CONFIRMATION' : activeZone || candidateCount ? 'TESTING' : 'SCANNING',
+    candidateModels, rejectionDiagnostics, regime, breakout, htfMarketMap, htfLocationGate, primaryHTFZone: htfMarketMap?.activeZone || null, classification, decision, lifecycleState: entry != null && score >= 12 ? 'CONFIRMED_CANDIDATE' : interaction.confirmed ? 'WAITING_CONFIRMATION' : activeZone || candidateCount ? 'TESTING' : 'SCANNING',
     reason, explanation: reason,
     entryModel, setupCategory, triggerConfirmed: !!triggerEvidence || !!interaction.confirmed || breakoutEvent?.status === 'RETEST_HELD' || !!failedBreakoutEvent, triggerEvidence: triggerEvidence || (breakoutEvent ? { category: 'BREAKOUT_RETEST', event: breakoutEvent, candleTime: last.time ?? null } : failedBreakoutEvent ? { category: 'FAILED_BREAKOUT_REVERSAL', event: failedBreakoutEvent, candleTime: last.time ?? null } : null),
     activeZone,
