@@ -23,7 +23,7 @@ import { getSettings } from './services/settings.js';
 import { renderChartImage } from './services/chartImage.js';
 import { getSystemEvaluations } from './services/evaluations.js';
 import { getDailyNews, getNewsSnapshot } from './services/news.js';
-import { getLockdownState, requireUnlocked } from './services/lockdown.js';
+import { getLockdownState, isWeekendCryptoException, requireUnlocked } from './services/lockdown.js';
 import { persistSet, loadServerAlertState, saveServerAlertState, isSupabaseConfigured } from './services/persist.js';
 import { registerAnalyticsRuntimeReset } from './services/analyticsReset.js';
 import { startContextualMonitor } from './services/contextualMonitor.js';
@@ -112,7 +112,7 @@ function pushAlert(alert) {
 
 async function sendTelegramGuarded(decided, livePrice, brokerPrice) {
   const lock = await getLockdownState().catch(() => ({ locked: true, reasons: ['LOCKDOWN_CHECK_FAILED'] }));
-  if (lock.locked) { console.log(`[Telegram] BLOCKED by lockdown: ${(lock.reasons || []).join(', ')}`); return null; }
+  if (lock.locked && !isWeekendCryptoException(lock, decided?.symbol)) { console.log(`[Telegram] BLOCKED by lockdown: ${(lock.reasons || []).join(', ')}`); return null; }
   const st = String(decided?.validatedStatus || decided?.status || '').toUpperCase();
   if (st !== 'CONFIRMED') return null;
   if (isHalfSignal(decided)) {
