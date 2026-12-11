@@ -3,6 +3,10 @@ import { getEconomicCalendar } from './news.js';
 const TZ = 'Africa/Lagos';
 const WINDOW_MS = 30 * 60 * 1000;
 const CALENDAR_MAX_AGE_MS = 30 * 60 * 1000;
+// TEMPORARY DIAGNOSTIC SWITCH: lockdown is bypassed for all assets so we can
+// isolate whether lockdown is interfering with scanner/Gemini requests.
+// Restore to false after the diagnostic run.
+export const LOCKDOWN_DISABLED_FOR_DIAGNOSTICS = true;
 
 export function isRelevantNewsEvent(event) {
   return String(event?.currency || '').toUpperCase() === 'USD' && String(event?.impact || '').toLowerCase() === 'high' && !['cancelled', 'canceled'].includes(String(event?.status || '').toLowerCase());
@@ -62,8 +66,9 @@ export async function getLockdownState(now = new Date()) {
   } catch (error) {
     news = { locked: true, reason: 'NEWS_CALENDAR_UNAVAILABLE', events: [], calendarStatus: 'error', error: error.message };
   }
-  const locked = daily.locked || news.locked;
-  return { locked, prelock: daily.prelock && !news.locked, canAnalyze: !locked, weekendCryptoOpen: daily.weekendCryptoOpen, weekendCryptoSymbols: daily.weekendCryptoOpen ? ['BTCUSD','ETHUSD'] : [], timezone: TZ, reasons: [daily.reason, news.reason].filter(Boolean), daily, news, checkedAt: now.toISOString() };
+  const underlyingLocked = daily.locked || news.locked;
+  const locked = LOCKDOWN_DISABLED_FOR_DIAGNOSTICS ? false : underlyingLocked;
+  return { locked, prelock: LOCKDOWN_DISABLED_FOR_DIAGNOSTICS ? false : daily.prelock && !news.locked, canAnalyze: !locked, lockdownDisabledForDiagnostics: LOCKDOWN_DISABLED_FOR_DIAGNOSTICS, underlyingLocked, weekendCryptoOpen: daily.weekendCryptoOpen, weekendCryptoSymbols: daily.weekendCryptoOpen ? ['BTCUSD','ETHUSD'] : [], timezone: TZ, reasons: [daily.reason, news.reason].filter(Boolean), daily, news, checkedAt: now.toISOString() };
 }
 
 export async function requireUnlocked(req, res, next) {
