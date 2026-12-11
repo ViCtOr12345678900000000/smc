@@ -114,15 +114,16 @@ async function sendTelegramGuarded(decided, livePrice, brokerPrice) {
   const lock = await getLockdownState().catch(() => ({ locked: true, reasons: ['LOCKDOWN_CHECK_FAILED'] }));
   if (lock.locked && !isWeekendCryptoException(lock, decided?.symbol)) { console.log(`[Telegram] BLOCKED by lockdown: ${(lock.reasons || []).join(', ')}`); return null; }
   const st = String(decided?.validatedStatus || decided?.status || '').toUpperCase();
-  if (st !== 'CONFIRMED') return null;
-  if (isHalfSignal(decided)) {
+  if (!['CONFIRMED', 'TESTING', 'INVALIDATED'].includes(st)) return null;
+  if (st === 'CONFIRMED' && isHalfSignal(decided)) {
     console.log(`[Telegram] BLOCKED half-signal ${decided.symbol} CONFIRMED but entry/sl/tp1 missing — not sending`);
     return null;
   }
   try {
     const settings = await getSettings();
     if (!settings.alertsEnabled) { console.log(`[Telegram] BLOCKED ${decided.symbol} — alertsEnabled OFF`); return null; }
-    if (settings.alertOnConfirmed === false) { console.log(`[Telegram] BLOCKED ${decided.symbol} — alertOnConfirmed OFF`); return null; }
+    const toggle = st === 'CONFIRMED' ? 'alertOnConfirmed' : st === 'TESTING' ? 'alertOnTesting' : 'alertOnInvalidated';
+    if (settings[toggle] === false) { console.log(`[Telegram] BLOCKED ${decided.symbol} ${st} — ${toggle} OFF`); return null; }
   } catch {}
   const key = alertKeyFor(normalizeSymbol(decided.symbol), st, decided.entry, decided.sl);
   const last = lastTelegramAt.get(key) || 0;
