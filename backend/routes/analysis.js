@@ -226,7 +226,8 @@ router.get('/:symbol', async (req,res)=>{
   if(!ALLOWED_ENTRY_TFS.includes(entryTf)) entryTf='30m';
   const setupTf=SETUP_MAP[entryTf]||'4H';
   const cacheKey=`${symbol}:${entryTf}:setup-${setupTf}:v7-independent-dual`; 
-  const cached=getCached(cacheKey);
+  const forceAnalysis = req.query.force === 'true';
+  const cached=forceAnalysis ? null : getCached(cacheKey);
   if(cached) {
     // A cache hit is still a response serving these levels. Re-save the
     // snapshot so cached chart requests cannot bypass Supabase persistence.
@@ -485,6 +486,9 @@ let scannerCache = null;
 let scannerCacheAt = 0;
 let scannerInFlight = null;
 let scannerCacheHydrated = false;
+let weekendScannerCache = null;
+let weekendScannerCacheAt = 0;
+let weekendScannerInFlight = null;
 const SCANNER_CACHE_TTL = 300000;
 
 async function buildIndependentScannerResults({ cryptoOnly = false } = {}) {
@@ -613,8 +617,26 @@ async function buildIndependentScannerResults({ cryptoOnly = false } = {}) {
 router.get('/', async (req,res)=>{
   const force = req.query.force === 'true';
   if (req.weekendCryptoOnly) {
-    try { const cryptoResults = await buildIndependentScannerResults({ cryptoOnly: true }); return res.json(cryptoResults); }
-    catch (e) { console.error('[WEEKEND CRYPTO SCANNER]', e); return res.status(500).json({ error: e.message }); }
+    if (!force && weekendScannerCache && Date.now() - weekendScannerCacheAt < SCANNER_CACHE_TTL) {
+      return res.json(weekendScannerCache);
+    }
+    if (weekendScannerInFlight) {
+      try { return res.json(await weekendScannerInFlight); }
+      catch (e) { console.error('[WEEKEND CRYPTO SCANNER IN-FLIGHT]', e); }
+    }
+    const weekendJob = buildIndependentScannerResults({ cryptoOnly: true });
+    weekendScannerInFlight = weekendJob;
+    try {
+      const cryptoResults = await weekendJob;
+      weekendScannerCache = cryptoResults;
+      weekendScannerCacheAt = Date.now();
+      return res.json(cryptoResults);
+    } catch (e) {
+      console.error('[WEEKEND CRYPTO SCANNER]', e);
+      return res.status(500).json({ error: e.message });
+    } finally {
+      if (weekendScannerInFlight === weekendJob) weekendScannerInFlight = null;
+    }
   }
   if (!scannerCacheHydrated) {
     scannerCacheHydrated = true;
