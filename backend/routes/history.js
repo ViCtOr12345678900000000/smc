@@ -109,8 +109,8 @@ router.post('/:id/partial', async (req, res) => {
 });
 router.post('/:id/close', async (req, res) => {
   try {
-    const { exitPrice, pnlR } = req.body || {};
-    res.json(await updateTradeResult(req.params.id, null, exitPrice, pnlR) || { error: 'not found' });
+    const { exitPrice, pnlR, result } = req.body || {};
+    res.json(await updateTradeResult(req.params.id, result || null, exitPrice, pnlR) || { error: 'not found' });
   } catch (e) { res.status(400).json({ error: e.message }); }
 });
 router.post('/:id/be', async (req, res) => {
