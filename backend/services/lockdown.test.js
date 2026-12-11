@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { dailyLockState, isRelevantNewsEvent, isWeekendCryptoException } from './lockdown.js';
+import { dailyLockState, isRelevantNewsEvent, isWeekendCryptoException, LOCKDOWN_DISABLED_FOR_DIAGNOSTICS } from './lockdown.js';
 
 test('daily lockdown follows Lagos 19:30–07:00 window', () => {
   assert.equal(dailyLockState(new Date('2026-12-08T18:19:00Z')).prelock, false); // 19:19 WAT
@@ -54,4 +54,8 @@ test('BTCUSD and ETHUSD are exempt from all lockdown states; other assets are no
     assert.equal(isWeekendCryptoException(state, 'XAUUSD'), false);
     assert.equal(isWeekendCryptoException(state, 'EURUSD'), false);
   }
+});
+
+test('diagnostic lockdown bypass is disabled in the restored build', () => {
+  assert.equal(LOCKDOWN_DISABLED_FOR_DIAGNOSTICS, false);
 });

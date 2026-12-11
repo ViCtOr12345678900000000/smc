@@ -6,7 +6,7 @@ const CALENDAR_MAX_AGE_MS = 30 * 60 * 1000;
 // TEMPORARY DIAGNOSTIC SWITCH: lockdown is bypassed for all assets so we can
 // isolate whether lockdown is interfering with scanner/Gemini requests.
 // Restore to false after the diagnostic run.
-export const LOCKDOWN_DISABLED_FOR_DIAGNOSTICS = true;
+export const LOCKDOWN_DISABLED_FOR_DIAGNOSTICS = false;
 
 export function isRelevantNewsEvent(event) {
   return String(event?.currency || '').toUpperCase() === 'USD' && String(event?.impact || '').toLowerCase() === 'high' && !['cancelled', 'canceled'].includes(String(event?.status || '').toLowerCase());
