@@ -19,7 +19,7 @@ export function isWeekendCryptoException(state, symbol) {
   // Keep the weekend BTC/ETH exception available in that case, while still
   // respecting an actual active high-impact USD news blackout.
   const newsBlocksCrypto = !!state?.news?.locked && state?.news?.reason !== 'NEWS_CALENDAR_UNAVAILABLE';
-  return !!state?.daily?.weekend && !!state?.daily?.weekendCryptoOpen && !newsBlocksCrypto && ['BTCUSD', 'ETHUSD'].includes(normalized);
+  return !!state?.daily?.weekendCryptoOpen && !newsBlocksCrypto && ['BTCUSD', 'ETHUSD'].includes(normalized);
 }
 
 export function dailyLockState(now = new Date()) {
@@ -29,6 +29,9 @@ export function dailyLockState(now = new Date()) {
   const prelockMinute = lockMinute - 10;
   const weekday = new Date(Date.UTC(p.year, p.month - 1, p.day)).getUTCDay();
   const weekend = weekday === 0 || weekday === 6;
+  // Crypto-only mode begins as soon as Friday's daily rest window starts,
+  // and continues through the weekend until Monday 07:00 WAT.
+  const weekendCryptoOpen = weekend || (weekday === 5 && minute >= lockMinute);
   const dailyWindowLocked = minute >= lockMinute || minute < 7 * 60;
   const locked = weekend || dailyWindowLocked;
   const prelock = !locked && minute >= prelockMinute && minute < lockMinute;
@@ -36,11 +39,11 @@ export function dailyLockState(now = new Date()) {
   let unlockDayOffset = minute >= 19 * 60 + 30 ? 1 : 0;
   // During the weekend, non-crypto markets remain locked until Monday 07:00 WAT.
   if (weekend) unlockDayOffset = weekday === 6 ? 2 : 1;
-  else if (weekday === 5 && minute >= 19 * 60 + 30) unlockDayOffset = 3;
+  else if (weekendCryptoOpen) unlockDayOffset = 3;
   const target = new Date(Date.UTC(p.year, p.month - 1, p.day + unlockDayOffset, 7, 0));
   // Convert the Lagos wall-clock unlock to UTC (Lagos is UTC+1, no DST).
   target.setUTCHours(target.getUTCHours() - 1);
-  return { locked, prelock, weekend, weekendCryptoOpen: weekend, reason: weekend ? 'WEEKEND_CRYPTO_ONLY' : locked ? 'DAILY_REST_WINDOW' : null, timezone: TZ, lockAt: prelock || !locked ? lockAt.toISOString() : null, prelockAt: prelock ? new Date(lockAt.getTime() - 10 * 60 * 1000).toISOString() : null, unlockAt: locked ? target.toISOString() : null };
+  return { locked, prelock, weekend, weekendCryptoOpen, reason: weekendCryptoOpen ? 'WEEKEND_CRYPTO_ONLY' : locked ? 'DAILY_REST_WINDOW' : null, timezone: TZ, lockAt: prelock || !locked ? lockAt.toISOString() : null, prelockAt: prelock ? new Date(lockAt.getTime() - 10 * 60 * 1000).toISOString() : null, unlockAt: locked ? target.toISOString() : null };
 }
 
 export async function getLockdownState(now = new Date()) {
@@ -69,8 +72,9 @@ export async function requireUnlocked(req, res, next) {
   try {
     const state = await getLockdownState();
     if (!state.locked) { req.lockdown = state; return next(); }
-    // Weekend exception is deliberately narrow: only BTCUSD/ETHUSD analysis and
-    // the scanner restricted to those two symbols. News-calendar lockdown remains active.
+    // Friday-after-close and weekend exception is deliberately narrow: only
+    // BTCUSD/ETHUSD analysis and the scanner restricted to those two symbols.
+    // Actual high-impact USD news lockdown remains active.
     const path = String(req.originalUrl || req.path || '').split('?')[0].toUpperCase().replace(/\/+$/, '') || '/';
     const isScannerPath = path === '/API/SCANNER';
     const symbolMatch = path.match(/^\/API\/ANALYSIS\/(BTCUSD|ETHUSD)$/);

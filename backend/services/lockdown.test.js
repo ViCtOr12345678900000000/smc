@@ -25,8 +25,14 @@ test('news blackout only considers active high-impact USD events', () => {
 });
 
 test('weekend crypto exception is identified in Lagos time', () => {
+  const fridayBeforeClose = dailyLockState(new Date('2026-12-11T18:29:00Z')); // Friday 19:29 WAT
+  const fridayAfterClose = dailyLockState(new Date('2026-12-11T18:30:00Z')); // Friday 19:30 WAT
   const saturday = dailyLockState(new Date('2026-12-12T01:00:00Z')); // Saturday 02:00 WAT
   const monday = dailyLockState(new Date('2026-12-14T01:00:00Z'));
+  assert.equal(fridayBeforeClose.weekendCryptoOpen, false);
+  assert.equal(fridayAfterClose.locked, true);
+  assert.equal(fridayAfterClose.weekendCryptoOpen, true);
+  assert.equal(new Date(fridayAfterClose.unlockAt).toISOString(), '2026-12-14T06:00:00.000Z'); // Monday 07:00 WAT
   assert.equal(saturday.weekendCryptoOpen, true);
   assert.equal(saturday.locked, true);
   assert.equal(dailyLockState(new Date('2026-12-12T10:00:00Z')).locked, true); // Saturday daytime still crypto-only
@@ -37,7 +43,7 @@ test('weekend crypto exception is identified in Lagos time', () => {
 
 
 test('weekend exception permits only BTCUSD and ETHUSD and still respects news lockdown', () => {
-  const state = { daily: { weekend: true, weekendCryptoOpen: true }, news: { locked: false } };
+  const state = { daily: { weekend: false, weekendCryptoOpen: true }, news: { locked: false } }; // Friday after 19:30 WAT
   assert.equal(isWeekendCryptoException(state, 'BTCUSD'), true);
   assert.equal(isWeekendCryptoException(state, 'ETHUSD'), true);
   assert.equal(isWeekendCryptoException(state, 'XAUUSD'), false);
@@ -46,7 +52,7 @@ test('weekend exception permits only BTCUSD and ETHUSD and still respects news l
 
 
 test('weekend crypto exception remains open when news calendar is unavailable, but not during an actual USD news blackout', () => {
-  const base = { daily: { weekend: true, weekendCryptoOpen: true } };
+  const base = { daily: { weekend: false, weekendCryptoOpen: true } }; // Friday after 19:30 WAT
   assert.equal(isWeekendCryptoException({ ...base, news: { locked: true, reason: 'NEWS_CALENDAR_UNAVAILABLE' } }, 'BTCUSD'), true);
   assert.equal(isWeekendCryptoException({ ...base, news: { locked: true, reason: 'HIGH_IMPACT_NEWS_WINDOW' } }, 'BTCUSD'), false);
   assert.equal(isWeekendCryptoException({ ...base, news: { locked: false } }, 'ETHUSD'), true);
