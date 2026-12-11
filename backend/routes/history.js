@@ -5,10 +5,10 @@ import { importLegacyHistory, migrateLocalHistoryFile } from '../services/histor
 const router = Router();
 
 function originOf(t = {}) {
+  if (t.isContextual || String(t.signalOrigin || t.system || t.origin || '').toUpperCase() === 'CONTEXTUAL' || String(t.id || '').toUpperCase().startsWith('CONTEXTUAL-')) return 'CONTEXTUAL';
   const explicit = [t.signalOrigin,t.system,t.origin,t.signalSystem,t.aiSystem,t.strategy].map(v=>String(v||'').trim().toUpperCase());
   const source = [t.source,t.provider,t.aiProvider,t.model,t.geminiModel,t._usedModel].map(v=>String(v||'').toUpperCase()).join(' ');
   const id = String(t.id || '').toUpperCase();
-  if (explicit.some(v=>['CONTEXTUAL','CONTEXTUAL_SETUP'].includes(v)) || id.startsWith('CONTEXTUAL-')) return 'CONTEXTUAL';
   if (explicit.some(v=>['ENGINE','SMC_ENGINE','SMC ENGINE','ENGINE_INDEPENDENT'].includes(v)) || source.includes('ENGINE_INDEPENDENT') || source.includes('SMC-ENGINE') || id.startsWith('ENGINE-')) return 'ENGINE';
   if (explicit.some(v=>['GEMINI','GOOGLE_GEMINI'].includes(v)) || source.includes('GEMINI') || id.startsWith('GEMINI-') || t.geminiModel || t._usedModel) return 'GEMINI';
   return 'UNKNOWN';
@@ -81,7 +81,7 @@ router.post('/', async (req, res) => {
     const t = req.body;
     if (!t?.symbol || t?.entry == null) return res.status(400).json({ error: 'symbol + entry required' });
     const origin = originOf(t);
-    if (!['ENGINE','GEMINI','CONTEXTUAL'].includes(origin)) return res.status(400).json({ error: 'signalOrigin must be ENGINE, GEMINI or CONTEXTUAL' });
+    if (!['ENGINE','GEMINI','CONTEXTUAL'].includes(origin)) return res.status(400).json({ error: 'signalOrigin must be ENGINE or GEMINI' });
     if (origin !== 'CONTEXTUAL' && (t.isGeminiPending || t.geminiError || String(t.validatedStatus || t.status || '').toUpperCase() !== 'CONFIRMED')) {
       return res.status(400).json({ error: 'Only independently CONFIRMED signals can be saved.' });
     }

@@ -24,7 +24,6 @@ router.get('/status', async (req, res) => {
       hasTelegramToken: !!(s.telegramBotToken || process.env.TELEGRAM_BOT_TOKEN),
       telegramSource: s.telegramBotToken ? 'settings' : (process.env.TELEGRAM_BOT_TOKEN ? 'env' : 'none'),
       alertsEnabled: s.alertsEnabled !== false,
-      contextualAlertsEnabled: s.contextualAlertsEnabled !== false,
       alertOnPending: s.alertOnPending !== false,
       alertOnConfirmed: s.alertOnConfirmed !== false,
       alertOnTesting: s.alertOnTesting === true,
