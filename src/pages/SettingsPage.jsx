@@ -28,6 +28,7 @@ const DEFAULTS = {
   unfrozenAt: null,
   geminiEnabled: true,
   alertsEnabled: true,
+  contextualAlertsEnabled: true,
   alertOnTesting: false,
   alertOnConfirmed: true,
   alertOnInvalidated: true,
@@ -178,6 +179,7 @@ export default function SettingsPage() {
           telegramChannelId: local.telegramChannelId || data.telegramChannelId || data.channelId || '',
           symbols: data.symbols?.length ? data.symbols : local.symbols || DEFAULTS.symbols,
           alertsEnabled: data.alertsEnabled ?? local.alertsEnabled ?? DEFAULTS.alertsEnabled,
+          contextualAlertsEnabled: data.contextualAlertsEnabled ?? local.contextualAlertsEnabled ?? DEFAULTS.contextualAlertsEnabled,
           alertOnTesting: data.alertOnTesting ?? local.alertOnTesting ?? DEFAULTS.alertOnTesting,
           alertOnConfirmed: data.alertOnConfirmed ?? local.alertOnConfirmed ?? DEFAULTS.alertOnConfirmed,
           alertOnInvalidated: data.alertOnInvalidated ?? local.alertOnInvalidated ?? DEFAULTS.alertOnInvalidated,
@@ -646,6 +648,16 @@ export default function SettingsPage() {
               Alignment, and Fresh Zone enforced.
             </p>
           )}
+        </div>
+      </Field>
+
+      <Field label="Contextual Setups & Alerts" help="Master switch for background monitoring and delivery of chart-generated contextual ideas. Disabling this stops new contextual setup alerts; existing records and outcome tracking remain available.">
+        <div className="flex items-center justify-between gap-3 py-2">
+          <div>
+            <p className="font-semibold text-[13px]">Contextual Setups & Alerts</p>
+            <p className="text-[11.5px] text-[var(--smc-muted)]">{s.contextualAlertsEnabled ? 'ON — qualifying contextual ideas can be monitored and alerted.' : 'OFF — no new contextual ideas or alerts will be generated.'}</p>
+          </div>
+          <Toggle checked={s.contextualAlertsEnabled !== false} label="Contextual Setups and Alerts" onChange={(v) => update({ contextualAlertsEnabled: v })} />
         </div>
       </Field>
 
