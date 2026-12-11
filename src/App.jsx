@@ -189,6 +189,7 @@ function SignalCard({ s, onOpen }) {
             {isPending ? `⏳ ${st.replace('PENDING_', 'PENDING ')}` : (s.validatedStatus || s.status)}
           </Badge>
           {s.srConfluence?.atSR && <Badge tone="gold">★ SR Confluence</Badge>}
+          {s.confluence?.classification && <Badge tone={s.confluence.classification === 'HIGH CONFLUENCE' ? 'green' : s.confluence.classification.includes('CONFLICT') || s.confluence.classification.includes('DIVERGENCE') ? 'red' : 'sky'}>{s.confluence.classification}</Badge>}
         </div>
         <span className="flex items-center gap-1 text-[11px] text-zinc-400 font-semibold group-hover:text-[#1A1815] transition">
           Inspect <ChevronRight size={13} className="group-hover:translate-x-0.5 transition" />
@@ -211,6 +212,82 @@ function SignalCard({ s, onOpen }) {
         {s.aiExplanation || s.explanation || s.reason || 'Awaiting detailed commentary.'}
       </p>
     </button>
+  );
+}
+
+
+function FrameworkSection({ title, children }) {
+  return (
+    <section className="rounded-xl border border-[#EDE6D6] bg-white p-3.5">
+      <h4 className="text-[10px] font-extrabold uppercase tracking-[0.14em] text-zinc-400 mb-2">{title}</h4>
+      <div className="text-[12.5px] leading-relaxed text-zinc-700">{children || 'Not provided by this analysis.'}</div>
+    </section>
+  );
+}
+
+function AnalystFramework({ report, origin }) {
+  if (!report) return (
+    <div className="rounded-xl border border-dashed border-[#EDE6D6] bg-[#FBF9F6] p-4">
+      <p className="text-[12px] font-bold text-zinc-600">{origin} analytical report unavailable</p>
+      <p className="text-[11px] text-zinc-400 mt-1">The scanner response did not include a structured 12-section report for this analyst.</p>
+    </div>
+  );
+  const zones = Array.isArray(report.keyZones) ? report.keyZones : [];
+  const confirmed = report.confirmation?.confirmed || [];
+  const missing = report.confirmation?.missing || [];
+  const scoreBreakdown = report.score?.breakdown || {};
+  const breakdownEntries = Array.isArray(scoreBreakdown)
+    ? scoreBreakdown.map((v, i) => [v.label || v.category || `Factor ${i + 1}`, v.score ?? v.points ?? v.value ?? '—'])
+    : Object.entries(scoreBreakdown);
+  const zoneText = zones.length ? zones.map((z, i) => `${z.type || 'Zone'}: ${z.low ?? '—'}–${z.high ?? '—'}${z.timeframe ? ` (${z.timeframe})` : ''}${z.status ? ` • ${z.status}` : ''}`).join('\n') : 'No key zones supplied.';
+  const tp3 = report.tp3 == null ? '—' : report.tp3;
+  return (
+    <div className="space-y-2.5">
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+        <div className="rounded-lg bg-[#FBF9F6] border border-[#EDE6D6] p-2.5"><p className="text-[9px] uppercase tracking-wider text-zinc-400 font-bold">Bias</p><p className="font-bold text-[12px] mt-1">{report.marketBias || 'NEUTRAL'}</p></div>
+        <div className="rounded-lg bg-[#FBF9F6] border border-[#EDE6D6] p-2.5"><p className="text-[9px] uppercase tracking-wider text-zinc-400 font-bold">Score</p><p className="font-bold text-[12px] mt-1">{report.score?.total ?? '—'}/{report.score?.max ?? 20}</p></div>
+        <div className="rounded-lg bg-[#FBF9F6] border border-[#EDE6D6] p-2.5"><p className="text-[9px] uppercase tracking-wider text-zinc-400 font-bold">Classification</p><p className="font-bold text-[12px] mt-1">{report.classification || 'NOT READY'}</p></div>
+        <div className="rounded-lg bg-[#FBF9F6] border border-[#EDE6D6] p-2.5"><p className="text-[9px] uppercase tracking-wider text-zinc-400 font-bold">Decision</p><p className="font-bold text-[12px] mt-1">{report.decision || 'WAIT'}</p></div>
+      </div>
+      <FrameworkSection title="1. Market Bias">{report.marketBias || 'NEUTRAL'}</FrameworkSection>
+      <FrameworkSection title="2. Key Zones"><pre className="whitespace-pre-wrap font-sans">{zoneText}</pre></FrameworkSection>
+      <FrameworkSection title="3. Setup">{report.setup}</FrameworkSection>
+      <FrameworkSection title="4. Confirmation">
+        <div><b className="text-emerald-700">Confirmed:</b> {confirmed.length ? confirmed.join(' • ') : 'No confirmed evidence listed.'}</div>
+        <div className="mt-1"><b className="text-amber-700">Missing / required:</b> {missing.length ? missing.join(' • ') : 'No missing conditions reported.'}</div>
+      </FrameworkSection>
+      <FrameworkSection title={`5. Score (${report.score?.max ?? 20}-point scale)`}>
+        <div className="font-bold mb-1">{report.score?.total ?? '—'} / {report.score?.max ?? 20}</div>
+        {breakdownEntries.length ? <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-3 gap-y-1">{breakdownEntries.map(([k, v]) => <div key={k} className="flex justify-between gap-2 border-b border-[#F3EEE2] py-1"><span>{String(k).replaceAll('_',' ')}</span><b>{typeof v === 'object' ? JSON.stringify(v) : String(v)}</b></div>)}</div> : 'No score breakdown supplied.'}
+      </FrameworkSection>
+      <FrameworkSection title="6. Classification">{report.classification || 'NOT READY'}</FrameworkSection>
+      <FrameworkSection title="7. Decision">{report.decision || 'WAIT'}</FrameworkSection>
+      <FrameworkSection title="8–10. Entry, Stop Loss & Targets">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+          {[['Entry', report.entry], ['Stop Loss', report.sl], ['TP1', report.tp1], ['TP2', report.tp2], ['TP3', tp3]].map(([k,v]) => <div key={k} className="bg-[#FBF9F6] rounded-lg p-2"><p className="text-[9px] text-zinc-400 uppercase font-bold">{k}</p><p className="font-mono font-bold mt-1">{v ?? '—'}</p></div>)}
+        </div>
+      </FrameworkSection>
+      <FrameworkSection title="11. Risk-to-Reward">{report.riskToReward == null ? 'Not established / not provided.' : `${report.riskToReward}R`}</FrameworkSection>
+      <FrameworkSection title="12. Invalidation">{report.invalidation ?? 'Not specified.'}</FrameworkSection>
+      {report.rationale && <FrameworkSection title="Analyst Rationale">{report.rationale}</FrameworkSection>}
+    </div>
+  );
+}
+
+function SignalDeskConfluence({ confluence, engineReport, geminiReport }) {
+  if (!confluence && !engineReport && !geminiReport) return null;
+  const label = confluence?.classification || 'Comparison unavailable';
+  const tone = label === 'HIGH CONFLUENCE' ? 'green' : label.includes('CONFLICT') || label.includes('DIVERGENCE') ? 'red' : 'sky';
+  return (
+    <section className="rounded-xl border border-[#EDE6D6] bg-[#FBF9F6] p-3.5 space-y-2">
+      <div className="flex flex-wrap items-center justify-between gap-2"><h4 className="text-[11px] font-extrabold uppercase tracking-wider text-zinc-500">Independent analyst comparison</h4><Badge tone={tone}>{label}</Badge></div>
+      <p className="text-[12px] leading-relaxed text-zinc-700">{confluence?.note || 'Both analyst reports are shown independently. No combined verdict was supplied.'}</p>
+      <div className="grid grid-cols-2 gap-2">
+        <div className="rounded-lg bg-white border border-[#EDE6D6] p-2.5"><p className="text-[9px] uppercase font-bold text-zinc-400">SMC Engine</p><p className="font-bold text-[12px] mt-1">{engineReport?.decision || confluence?.engine?.side || 'WAIT'} • {engineReport?.status || confluence?.engine?.status || '—'}</p></div>
+        <div className="rounded-lg bg-white border border-[#EDE6D6] p-2.5"><p className="text-[9px] uppercase font-bold text-zinc-400">Gemini</p><p className="font-bold text-[12px] mt-1">{geminiReport?.decision || confluence?.gemini?.side || 'WAIT'} • {geminiReport?.status || confluence?.gemini?.status || '—'}</p></div>
+      </div>
+      <p className="text-[10px] text-zinc-400">Advisory comparison only. It does not override either analyst or independently validate market evidence.</p>
+    </section>
   );
 }
 
@@ -291,6 +368,10 @@ export default function App() {
         validatedStatus: status,
         lifecycle: status === 'TP1_HIT' ? 'PREVIOUSLY_CONFIRMED' : ['INVALIDATED', 'EXPIRED', 'TP2_HIT'].includes(status) ? 'PREVIOUSLY_INVALIDATED' : 'LIVE',
         isPending: status.startsWith('PENDING_'),
+        confluence: row?.confluence || null,
+        engineReport: row?.systems?.engine?.analyticalReport || row?.systemResults?.ENGINE?.analyticalReport || (systemKey === 'engine' ? d.analyticalReport : null) || null,
+        geminiReport: row?.systems?.gemini?.analyticalReport || row?.systemResults?.GEMINI?.analyticalReport || (systemKey === 'gemini' ? d.analyticalReport : null) || null,
+        analyticalReport: d.analyticalReport || (systemKey === 'engine' ? row?.systems?.engine?.analyticalReport : row?.systems?.gemini?.analyticalReport) || null,
       });
     };
     for (const row of scannerRows) {
@@ -1190,7 +1271,7 @@ export default function App() {
               <>
                 <div className="flex flex-wrap justify-between gap-2 items-center">
                   <h1 className="font-bold text-[22px] tracking-tight">Independent System Signals</h1>
-                  <p className="text-[12px] text-zinc-500">SMC Engine and Gemini publish separate signals and outcomes.</p>
+                  <p className="text-[12px] text-zinc-500">Independent Gemini and SMC Engine signals, full 12-section reports, and advisory confluence.</p>
                 </div>
 
                 <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1283,14 +1364,17 @@ export default function App() {
                               <Badge tone={s.signalOrigin === 'ENGINE' ? 'violet' : 'gold'}>{s.signalOrigin === 'ENGINE' ? 'SMC ENGINE' : 'GEMINI'}</Badge>
                               <Badge tone="amber">TESTING — idea only</Badge>
                               <Badge tone="gray">{scoreLabel(s)}</Badge>
+                              {s.confluence?.classification && <Badge tone={s.confluence.classification === 'HIGH CONFLUENCE' ? 'green' : 'sky'}>{s.confluence.classification}</Badge>}
                             </div>
                             <p className="text-[13px] text-zinc-600 mt-3 leading-relaxed">{s.aiExplanation || s.explanation || 'Watching its own validation conditions.'}</p>
-                            <button
-                              onClick={() => handleSelect({ symbol: s.symbol, price: s.price ?? s.currentPrice })}
-                              className="mt-3 text-[12px] font-bold text-sky-600 underline underline-offset-4"
-                            >
-                              Open in Live Analysis →
-                            </button>
+                            {s.confluence?.note && <p className="text-[11px] text-zinc-500 mt-2">{s.confluence.note}</p>}
+                            <div className="flex flex-wrap gap-3 mt-3">
+                              <button onClick={() => setOpenSignal(s)} className="text-[12px] font-bold text-violet-600 underline underline-offset-4">Inspect full analysis →</button>
+                              <button
+                                onClick={() => handleSelect({ symbol: s.symbol, price: s.price ?? s.currentPrice })}
+                                className="text-[12px] font-bold text-sky-600 underline underline-offset-4"
+                              >Open in Live Analysis →</button>
+                            </div>
                           </div>
                         );
                       }
@@ -1391,8 +1475,20 @@ export default function App() {
                   </div>
                 ))}
               </div>
+              <SignalDeskConfluence confluence={openSignal.confluence} engineReport={openSignal.engineReport} geminiReport={openSignal.geminiReport} />
+              <div className="rounded-xl border border-[#EDE6D6] p-3.5 space-y-3">
+                <div className="flex flex-wrap justify-between items-center gap-2">
+                  <h3 className="font-extrabold text-[12px] uppercase tracking-wider text-[#1A1815]">{openSignal.signalOrigin === 'ENGINE' ? 'SMC Engine' : 'Gemini'} — 12-section analysis</h3>
+                  <Badge tone={openSignal.signalOrigin === 'ENGINE' ? 'violet' : 'gold'}>{openSignal.analyticalReport?.version || 'STRUCTURED REPORT'}</Badge>
+                </div>
+                <AnalystFramework report={openSignal.analyticalReport} origin={openSignal.signalOrigin === 'ENGINE' ? 'SMC Engine' : 'Gemini'} />
+              </div>
+              <details className="rounded-xl border border-[#EDE6D6] p-3.5">
+                <summary className="cursor-pointer text-[12px] font-bold text-zinc-600">View the other analyst's independent report</summary>
+                <div className="mt-3"><AnalystFramework report={openSignal.signalOrigin === 'ENGINE' ? openSignal.geminiReport : openSignal.engineReport} origin={openSignal.signalOrigin === 'ENGINE' ? 'Gemini' : 'SMC Engine'} /></div>
+              </details>
               <p className="text-[13px] leading-relaxed whitespace-pre-wrap break-words text-zinc-700">
-                {openSignal.aiExplanation || openSignal.explanation}
+                {openSignal.aiExplanation || openSignal.explanation || openSignal.reason}
               </p>
               {openSignal.reasoningFor && (
                 <p className="text-[12px] text-emerald-700">
