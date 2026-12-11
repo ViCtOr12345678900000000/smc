@@ -697,6 +697,12 @@ export default function App() {
                 scannerRows={scannerRows}
                 liveData={liveData}
                 onOpenSignal={(a) => {
+                  if (a?.isContextual || String(a?.validatedStatus || a?.status).toUpperCase() === 'CONTEXTUAL') {
+                    setPage('history');
+                    setOpenSignal(null);
+                    window.scrollTo({ top: 0 });
+                    return;
+                  }
                   setSelected({ symbol: a.symbol, price: a.entry || a.price || selected.price });
                   setOpenSignal(null);
                   setPage('live');
