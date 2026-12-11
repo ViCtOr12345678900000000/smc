@@ -19,11 +19,51 @@ const SCANNER_THEME_VARS = {
   '--smc-grad-gemini': 'linear-gradient(135deg, rgba(217,119,6,0.08) 0%, rgba(255,255,255,0.96) 100%)',
 };
 
+
+function AnalyticalReport({ report }) {
+  if (!report) return null;
+  const zones = Array.isArray(report.keyZones) ? report.keyZones : [];
+  const confirmed = report.confirmation?.confirmed || [];
+  const missing = report.confirmation?.missing || [];
+  const rows = [
+    ['1. Market Bias', report.marketBias || 'NEUTRAL'],
+    ['2. Key Zones', zones.length ? zones.map(z => `${z.type}: ${z.low ?? '—'}–${z.high ?? '—'} (${z.timeframe || 'TF n/a'})`).join(' · ') : 'No verified zones returned'],
+    ['3. Setup', report.setup || 'No qualified setup'],
+    ['4. Confirmation', `Confirmed: ${confirmed.length ? confirmed.join('; ') : 'None'} | Missing: ${missing.length ? missing.join('; ') : 'None reported'}`],
+    ['5. Score', `${report.score?.total ?? 0}/${report.score?.max ?? 20} · ${JSON.stringify(report.score?.breakdown || {})}`],
+    ['6. Classification', report.classification || 'NOT READY'],
+    ['7. Decision', report.decision || 'WAIT'],
+    ['8. Entry', report.entry ?? '—'],
+    ['9. Stop Loss', report.sl ?? '—'],
+    ['10. TP1 / TP2 / TP3', `${report.tp1 ?? '—'} / ${report.tp2 ?? '—'} / ${report.tp3 ?? '—'}`],
+    ['11. Risk-to-Reward', report.riskToReward == null ? 'Not valid / unavailable' : `${report.riskToReward}R`],
+    ['12. Invalidation', report.invalidation || 'Not specified'],
+  ];
+  return (
+    <details className="mt-3 rounded-lg border border-zinc-200 bg-white/90 p-2">
+      <summary className="cursor-pointer text-[10px] font-extrabold uppercase tracking-wider text-zinc-700">Open 12-section analytical report</summary>
+      <div className="mt-2 space-y-2">
+        {rows.map(([label, value]) => (
+          <div key={label} className="border-t border-zinc-100 pt-1.5">
+            <p className="text-[9px] font-extrabold uppercase tracking-wide text-zinc-500">{label}</p>
+            <p className="mt-0.5 break-words text-[10px] leading-relaxed text-zinc-700">{String(value)}</p>
+          </div>
+        ))}
+        {report.rationale && <p className="text-[10px] leading-relaxed text-zinc-600">{report.rationale}</p>}
+      </div>
+    </details>
+  );
+}
+
 function SystemCard({ name, data, symbol }) {
   const engine = name === 'SMC ENGINE';
   const status = statusOf(data);
   const side = String(data?.side || data?.direction || '—').toUpperCase();
   const score = data?.score20 ?? data?.score?.total;
+  const report = data?.analyticalReport;
+  const displayEntry = report ? report.entry : data?.entry;
+  const displaySL = report ? report.sl : data?.sl;
+  const displayTP1 = report ? report.tp1 : data?.tp1;
   const lowScore = status === 'CONFIRMED' && Number(score ?? 0) < 15;
   const statusTone =
     status === 'CONFIRMED'
@@ -80,20 +120,20 @@ function SystemCard({ name, data, symbol }) {
       <div className="mt-2 grid grid-cols-3 gap-2 text-[10px] font-mono tabular-nums">
         <div>
           <p className="text-zinc-400 font-sans">Entry</p>
-          <b>{fmt(data?.entry, dec(symbol))}</b>
+          <b>{fmt(displayEntry, dec(symbol))}</b>
         </div>
         <div>
           <p className="text-zinc-400 font-sans">SL</p>
-          <b>{fmt(data?.sl, dec(symbol))}</b>
+          <b>{fmt(displaySL, dec(symbol))}</b>
         </div>
         <div>
           <p className="text-zinc-400 font-sans">TP1</p>
-          <b>{fmt(data?.tp1, dec(symbol))}</b>
+          <b>{fmt(displayTP1, dec(symbol))}</b>
         </div>
       </div>
 
       <div className="mt-2 text-[10px] font-mono tabular-nums text-zinc-500">
-        R:R {data?.rr == null ? '—' : `${fmt(data.rr, 2)}R`}
+        R:R {report ? (report.riskToReward == null ? '—' : `${fmt(report.riskToReward, 2)}R`) : (data?.rr == null ? '—' : `${fmt(data.rr, 2)}R`)}
       </div>
 
       {data?.activeZone && (
@@ -129,6 +169,7 @@ function SystemCard({ name, data, symbol }) {
       )}
 
       {data?.reason && <p className="mt-2 text-[10px] leading-relaxed text-zinc-600 line-clamp-2">{data.reason}</p>}
+      <AnalyticalReport report={data?.analyticalReport} />
       {data?.error && <p className="mt-2 text-[10px] text-rose-600 line-clamp-2">{data.error}</p>}
     </div>
   );
@@ -398,6 +439,15 @@ export default function Scanner({ onSelect, selected }) {
                     {fmt(row.price ?? row.livePrice ?? row.currentPrice, dec(row.symbol))}
                   </span>
                 </button>
+                {row.confluence && (
+                  <div className="mx-3 mt-3 rounded-lg border border-sky-200 bg-sky-50 px-3 py-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <b className="text-[10px] uppercase tracking-wider text-sky-900">Decision & Confluence · {row.confluence.classification} · {row.confluence.finalDecision || 'WAIT'}</b>
+                      <span className="text-[9px] font-mono text-sky-700">Advisory · independent verdicts preserved</span>
+                    </div>
+                    <p className="mt-1 text-[10px] leading-relaxed text-sky-900">{row.confluence.note}</p>
+                  </div>
+                )}
                 <div className="grid grid-cols-1 gap-2 p-3 md:grid-cols-2">
                   <SystemCard
                     name="SMC ENGINE"
