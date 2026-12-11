@@ -204,16 +204,19 @@ export default function HistoryPage() {
     const originalStop = trade.initialSl ?? trade.originalSL ?? trade.sl;
     const risk = Math.abs(Number(trade.entry) - Number(originalStop));
 
-    if (!Number.isFinite(parsedExit) || parsedExit <= 0 || !Number.isFinite(risk) || risk <= 0) {
-      setError(
-        'Enter a valid exit price. This setup also requires its structural stop-loss distance to compute realized R.'
-      );
+    if (!Number.isFinite(parsedExit) || parsedExit <= 0) {
+      setError('Enter a valid positive exit price.');
       return;
     }
 
     const direction = String(trade.side || trade.direction || '').toUpperCase();
     const isSell = direction.includes('SELL') || direction.includes('SHORT') || direction.includes('BEAR');
-    const signedR = (isSell ? Number(trade.entry) - parsedExit : parsedExit - Number(trade.entry)) / risk;
+    const signedMove = isSell ? Number(trade.entry) - parsedExit : parsedExit - Number(trade.entry);
+    // Some contextual records have a missing/rounded-to-entry SL. Allow the
+    // user to close the record anyway; outcome can be classified from price,
+    // but R cannot honestly be calculated without a valid initial risk.
+    const canCalculateR = Number.isFinite(risk) && risk > 0;
+    const signedR = canCalculateR ? signedMove / risk : null;
     const partials = Array.isArray(trade.partials) ? trade.partials : [];
     const closedPct = partials.reduce((sum, part) => sum + Number(part.percentClosed || 0), 0);
     const remaining = Math.max(0, 100 - closedPct);
@@ -223,9 +226,10 @@ export default function HistoryPage() {
       return;
     }
 
-    const pnlR = Number(signedR.toFixed(4));
+    const pnlR = canCalculateR ? Number(signedR.toFixed(4)) : null;
+    const result = canCalculateR ? undefined : (signedMove > 0 ? 'WIN' : signedMove < 0 ? 'LOSS' : 'BE');
     setExitDialog(null);
-    await act(trade.id, () => closeHistoryTrade(trade.id, { exitPrice: parsedExit, pnlR }));
+    await act(trade.id, () => closeHistoryTrade(trade.id, { exitPrice: parsedExit, pnlR, result }));
   };
 
   const executeConfirmedAction = async () => {
@@ -388,7 +392,7 @@ export default function HistoryPage() {
                 </span>
               </h2>
               <p className="mt-1 text-[11px] text-[var(--smc-muted)]">
-                Confirmed main signals and contextual setups stay here until their outcome is recorded or automatically resolved.
+                Confirmed Engine and Gemini setups stay here until you record an exit or cancel them.
               </p>
             </div>
             <span className="text-[10px] uppercase tracking-wider text-[var(--smc-muted)]">
