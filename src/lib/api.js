@@ -8,27 +8,8 @@ const BASE = `${API_URL}/api`;
 
 let scannerCache = null;
 let scannerCacheTime = 0;
-const SCANNER_STORAGE_KEY = 'smc-scanner-snapshot-v1';
+const SCANNER_CACHE_TTL = 300000;
 let scannerInflight = null;
-
-function readPersistedScanner() {
-  if (scannerCache) return scannerCache;
-  try {
-    const saved = JSON.parse(localStorage.getItem(SCANNER_STORAGE_KEY) || 'null');
-    if (saved && Array.isArray(saved.data)) {
-      scannerCache = saved.data;
-      scannerCacheTime = Number(saved.time) || 0;
-      return scannerCache;
-    }
-  } catch {}
-  return null;
-}
-
-function saveScannerSnapshot(data) {
-  scannerCache = data;
-  scannerCacheTime = Date.now();
-  try { localStorage.setItem(SCANNER_STORAGE_KEY, JSON.stringify({ data, time: scannerCacheTime })); } catch {}
-}
 
 async function fetchWithTimeout(url, opts = {}, ms = 15000) {
   const ctrl = new AbortController();
@@ -36,40 +17,42 @@ async function fetchWithTimeout(url, opts = {}, ms = 15000) {
   try { const r = await fetch(url, { ...opts, signal: ctrl.signal }); return r; }
   finally { clearTimeout(t); }
 }
-export function clearScannerCache() {
-  scannerCache = null; scannerCacheTime = 0;
-  try { localStorage.removeItem(SCANNER_STORAGE_KEY); } catch {}
-}
+export function clearScannerCache() { scannerCache = null; scannerCacheTime = 0; }
 
-// Passive reads never force a scan just because the Scanner page mounted again.
-// Persisted snapshots are returned immediately, even when stale; scheduled refreshes
-// and the explicit Refresh scan action are responsible for network requests.
-export async function fetchScanner() {
-  const snapshot = readPersistedScanner();
-  if (snapshot) return snapshot;
-  return refreshScanner(false);
-}
-
-// force=true deliberately bypasses the backend scanner cache (manual user action).
-export async function refreshScanner(force = false) {
+// Scanner — /api/scanner is mounted to the V7 independent dual-system analysis router.
+export async function fetchScanner(force = false) {
+  if (force) {
+    // A manual refresh requested during an automatic scan is queued behind it.
+    // This avoids duplicate Gemini calls while ensuring the click starts a fresh scan.
+    if (scannerInflight) {
+      try { await scannerInflight; } catch { /* allow the forced retry below */ }
+    }
+    scannerCache = null;
+    scannerCacheTime = 0;
+  }
+  if (scannerCache && Date.now() - scannerCacheTime < SCANNER_CACHE_TTL) return scannerCache;
   if (scannerInflight) return scannerInflight;
   scannerInflight = (async () => {
     try {
       const r = await fetchWithTimeout(`${BASE}/scanner${force ? '?force=true' : ''}`, {}, 90000);
       if (!r.ok) { const txt = await r.text().catch(() => ''); throw new Error(`Scanner ${r.status}: ${txt.slice(0, 120)}`); }
       const data = await r.json();
-      saveScannerSnapshot(data);
+      scannerCache = data; scannerCacheTime = Date.now();
       return data;
     } finally { scannerInflight = null; }
   })();
   return scannerInflight;
 }
 
-export async function fetchAnalysis(symbol, tf = '1H', options = {}) {
+export async function fetchAnalysis(symbol, tf = '1H') {
   const safeTf = ['5m','15m','30m','1H','4H'].includes(tf) ? tf : '1H';
-  const forceQuery = options.force ? '&force=true' : '';
-  const r = await fetchWithTimeout(`${BASE}/analysis/${symbol}?tf=${safeTf}${forceQuery}`, {}, 90000);
+  const r = await fetchWithTimeout(`${BASE}/analysis/${symbol}?tf=${safeTf}`, {}, 90000);
   if (!r.ok) throw new Error(`Analysis ${r.status}`);
+  return r.json();
+}
+export async function fetchCandles(symbol, tf = '1H') {
+  const r = await fetchWithTimeout(`${BASE}/candles/${symbol}?tf=${tf}`, {}, 30000);
+  if (!r.ok) throw new Error(`Candles ${r.status}`);
   return r.json();
 }
 export async function fetchSystemEvaluations(limit = 500) {
