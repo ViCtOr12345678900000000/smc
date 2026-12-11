@@ -392,7 +392,7 @@ globalThis.__broadcastAlert = (msg) => {
   if (msg?.isGeminiPending || msg?.geminiError) return;
   const st = String(msg?.validatedStatus || msg?.newStatus || msg?.status || '').toUpperCase();
   if (st.startsWith('PENDING_')) {
-  } else if (!['TESTING', 'CONFIRMED', 'INVALIDATED', 'EXPIRED', 'TP2_HIT', 'CONTEXTUAL', 'WIN', 'LOSS', 'BE'].includes(st)) return;
+  } else if (!['TESTING', 'CONFIRMED', 'INVALIDATED', 'EXPIRED', 'TP2_HIT'].includes(st) && !(msg?.isContextual && ['CONTEXTUAL','WIN','LOSS','BE'].includes(st))) return;
   const out = { ...msg, type: 'alert', validatedStatus: st, status: st, alertType: msg.alertType || st, isGlobal: true, time: msg.time || new Date().toISOString() };
   for (const c of clients) {
     if (c.ws.readyState !== 1) continue;
