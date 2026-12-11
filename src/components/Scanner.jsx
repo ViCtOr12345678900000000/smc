@@ -2,52 +2,432 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { RefreshCw, Search, Activity, Bot, Cpu, Clock3, FlaskConical, BadgeCheck } from 'lucide-react';
 import { fetchScanner, connectLivePrices } from '../lib/api';
 
-const fmt = (v, d=2) => v == null || !Number.isFinite(Number(v)) ? '—' : Number(v).toFixed(d);
-const dec = s => ({BTCUSD:0,EURUSD:5,GBPUSD:5,USDJPY:3,ETHUSD:2}[s] ?? 2);
-const getSystems = row => row?.systems || (row?.systemResults && {engine:row.systemResults.ENGINE,gemini:row.systemResults.GEMINI}) || {engine:row?.engineSignal || null,gemini:row?.signalOrigin === 'GEMINI' ? row : null};
-const statusOf = data => String(data?.validatedStatus || data?.status || 'WAITING').toUpperCase();
-const sectionFor = status => status === 'CONFIRMED' ? 'CONFIRMED' : status === 'TESTING' ? 'TESTING' : 'WAITING';
-function SystemCard({name, data, symbol}) {
+const fmt = (v, d = 2) => (v == null || !Number.isFinite(Number(v)) ? '—' : Number(v).toFixed(d));
+const dec = (s) => ({ BTCUSD: 0, EURUSD: 5, GBPUSD: 5, USDJPY: 3, ETHUSD: 2 }[s] ?? 2);
+const getSystems = (row) =>
+  row?.systems ||
+  (row?.systemResults && { engine: row.systemResults.ENGINE, gemini: row.systemResults.GEMINI }) || {
+    engine: row?.engineSignal || null,
+    gemini: row?.signalOrigin === 'GEMINI' ? row : null,
+  };
+const statusOf = (data) => String(data?.validatedStatus || data?.status || 'WAITING').toUpperCase();
+
+const SCANNER_THEME_VARS = {
+  '--smc-grad-hero': 'linear-gradient(135deg, #0b101b 0%, #152238 55%, #1f2e48 100%)',
+  '--smc-grad-surface': 'linear-gradient(180deg, rgba(255,255,255,0.98) 0%, rgba(248,247,244,0.95) 100%)',
+  '--smc-grad-engine': 'linear-gradient(135deg, rgba(139,92,246,0.08) 0%, rgba(255,255,255,0.96) 100%)',
+  '--smc-grad-gemini': 'linear-gradient(135deg, rgba(217,119,6,0.08) 0%, rgba(255,255,255,0.96) 100%)',
+};
+
+function SystemCard({ name, data, symbol }) {
   const engine = name === 'SMC ENGINE';
   const status = statusOf(data);
   const side = String(data?.side || data?.direction || '—').toUpperCase();
   const score = data?.score20 ?? data?.score?.total;
   const lowScore = status === 'CONFIRMED' && Number(score ?? 0) < 15;
-  const statusTone = status === 'CONFIRMED' ? 'text-emerald-700 bg-emerald-50' : status === 'TESTING' ? 'text-amber-800 bg-amber-50' : ['UNAVAILABLE','OFF'].includes(status) ? 'text-rose-700 bg-rose-50' : 'text-zinc-600 bg-zinc-100';
-  return <div className={`smc-system-candidate rounded-xl border p-3 ${engine?'border-violet-200 bg-violet-50/30':'border-amber-200 bg-amber-50/30'}`}>
-    <div className="flex items-center justify-between gap-2"><span className={`flex items-center gap-1.5 text-[10px] font-extrabold tracking-wider ${engine?'text-violet-700':'text-amber-800'}`}>{engine?<Cpu size={13}/>:<Bot size={13}/>} {name}</span><span className={`rounded-full px-2 py-1 text-[9px] font-extrabold ${statusTone}`}>{status}</span></div>
-    {lowScore && <div className="mt-2 rounded-lg border border-amber-300 bg-amber-50 px-2 py-1.5 text-[9px] font-extrabold text-amber-800">⚠ LOW SCORE — {score}/20 (below 15). Review manually.</div>}
-    <div className="mt-2 flex items-baseline justify-between"><span className={`text-sm font-extrabold ${side.includes('SELL')||side.includes('BEAR')?'text-rose-700':side.includes('BUY')||side.includes('BULL')?'text-emerald-700':'text-zinc-500'}`}>{side}</span><span className="text-[11px] font-bold text-zinc-500">{score == null ? '—' : `${score}/20`}</span></div>
-    <div className="mt-2 grid grid-cols-3 gap-2 text-[10px]"><div><p className="text-zinc-400">Entry</p><b className="font-mono">{fmt(data?.entry,dec(symbol))}</b></div><div><p className="text-zinc-400">SL</p><b className="font-mono">{fmt(data?.sl,dec(symbol))}</b></div><div><p className="text-zinc-400">TP1</p><b className="font-mono">{fmt(data?.tp1,dec(symbol))}</b></div></div>
-    <div className="mt-2 text-[10px] text-zinc-500">R:R {data?.rr == null ? '—' : `${fmt(data.rr,2)}R`}</div>
-    {data?.activeZone && <p className="mt-2 text-[10px] text-zinc-500">Location: {data.activeZone.name||data.activeZone.type||'Mapped zone'} · {data.activeZone.status||data.reactionEvent?.status||'WATCHING'}</p>}
-    {engine && (data?.regime?.regime || data?.lifecycleState || data?.rejectionDiagnostics?.rejectedAt) && <div className="mt-2 rounded-lg border border-violet-100 bg-white/80 p-2 text-[9px] text-zinc-500"><div className="flex flex-wrap gap-x-3 gap-y-1"><span>Regime <b className="text-zinc-700">{String(data?.regime?.regime||'UNKNOWN').replaceAll('_',' ')}</b></span><span>Stage <b className="text-zinc-700">{String(data?.lifecycleState||'SCANNING').replaceAll('_',' ')}</b></span></div>{data?.candidateModels?.some(x=>x.state!=='NOT_PRESENT') && <p className="mt-1">Models: {data.candidateModels.filter(x=>x.state!=='NOT_PRESENT').map(x=>`${x.model.replaceAll('_',' ')} · ${x.state}`).join(' | ')}</p>}{data?.rejectionDiagnostics?.rejectedAt && <p className="mt-1">Waiting: {String(data.rejectionDiagnostics.rejectedAt).replaceAll('_',' ')}</p>}</div>}
-    {data?.reason && <p className="mt-2 text-[10px] leading-relaxed text-zinc-500 line-clamp-2">{data.reason}</p>}
-    {data?.error && <p className="mt-2 text-[10px] text-rose-600 line-clamp-2">{data.error}</p>}
-  </div>;
+  const statusTone =
+    status === 'CONFIRMED'
+      ? 'text-emerald-700 bg-emerald-50 border border-emerald-200'
+      : status === 'TESTING'
+      ? 'text-amber-800 bg-amber-50 border border-amber-200'
+      : ['UNAVAILABLE', 'OFF'].includes(status)
+      ? 'text-rose-700 bg-rose-50 border border-rose-200'
+      : 'text-zinc-600 bg-zinc-100 border border-zinc-200';
+
+  return (
+    <div
+      style={{ backgroundImage: engine ? 'var(--smc-grad-engine)' : 'var(--smc-grad-gemini)' }}
+      className={`smc-system-candidate rounded-xl border p-3 ${
+        engine ? 'border-violet-200/90' : 'border-amber-200/90'
+      }`}
+    >
+      <div className="flex items-center justify-between gap-2">
+        <span
+          className={`flex items-center gap-1.5 text-[10px] font-mono font-extrabold tracking-wider ${
+            engine ? 'text-violet-800' : 'text-amber-900'
+          }`}
+        >
+          {engine ? <Cpu size={13} /> : <Bot size={13} />} {name}
+        </span>
+        <span className={`rounded-full px-2 py-0.5 text-[9px] font-mono font-extrabold ${statusTone}`}>
+          {status}
+        </span>
+      </div>
+
+      {lowScore && (
+        <div className="mt-2 rounded-lg border border-amber-300 bg-amber-50 px-2 py-1.5 text-[9px] font-mono font-extrabold text-amber-800">
+          ⚠ LOW SCORE — {score}/20 (below 15). Review manually.
+        </div>
+      )}
+
+      <div className="mt-2 flex items-baseline justify-between">
+        <span
+          className={`text-sm font-mono font-extrabold ${
+            side.includes('SELL') || side.includes('BEAR')
+              ? 'text-rose-700'
+              : side.includes('BUY') || side.includes('BULL')
+              ? 'text-emerald-700'
+              : 'text-zinc-500'
+          }`}
+        >
+          {side}
+        </span>
+        <span className="text-[11px] font-mono tabular-nums font-bold text-zinc-500">
+          {score == null ? '—' : `${score}/20`}
+        </span>
+      </div>
+
+      <div className="mt-2 grid grid-cols-3 gap-2 text-[10px] font-mono tabular-nums">
+        <div>
+          <p className="text-zinc-400 font-sans">Entry</p>
+          <b>{fmt(data?.entry, dec(symbol))}</b>
+        </div>
+        <div>
+          <p className="text-zinc-400 font-sans">SL</p>
+          <b>{fmt(data?.sl, dec(symbol))}</b>
+        </div>
+        <div>
+          <p className="text-zinc-400 font-sans">TP1</p>
+          <b>{fmt(data?.tp1, dec(symbol))}</b>
+        </div>
+      </div>
+
+      <div className="mt-2 text-[10px] font-mono tabular-nums text-zinc-500">
+        R:R {data?.rr == null ? '—' : `${fmt(data.rr, 2)}R`}
+      </div>
+
+      {data?.activeZone && (
+        <p className="mt-2 text-[10px] text-zinc-500">
+          Location: {data.activeZone.name || data.activeZone.type || 'Mapped zone'} ·{' '}
+          {data.activeZone.status || data.reactionEvent?.status || 'WATCHING'}
+        </p>
+      )}
+
+      {engine && (data?.regime?.regime || data?.lifecycleState || data?.rejectionDiagnostics?.rejectedAt) && (
+        <div className="mt-2 rounded-lg border border-violet-100 bg-white/85 p-2 text-[9px] text-zinc-500">
+          <div className="flex flex-wrap gap-x-3 gap-y-1">
+            <span>
+              Regime <b className="font-mono text-zinc-700">{String(data?.regime?.regime || 'UNKNOWN').replaceAll('_', ' ')}</b>
+            </span>
+            <span>
+              Stage <b className="font-mono text-zinc-700">{String(data?.lifecycleState || 'SCANNING').replaceAll('_', ' ')}</b>
+            </span>
+          </div>
+          {data?.candidateModels?.some((x) => x.state !== 'NOT_PRESENT') && (
+            <p className="mt-1 font-mono">
+              Models:{' '}
+              {data.candidateModels
+                .filter((x) => x.state !== 'NOT_PRESENT')
+                .map((x) => `${x.model.replaceAll('_', ' ')} · ${x.state}`)
+                .join(' | ')}
+            </p>
+          )}
+          {data?.rejectionDiagnostics?.rejectedAt && (
+            <p className="mt-1">Waiting: {String(data.rejectionDiagnostics.rejectedAt).replaceAll('_', ' ')}</p>
+          )}
+        </div>
+      )}
+
+      {data?.reason && <p className="mt-2 text-[10px] leading-relaxed text-zinc-600 line-clamp-2">{data.reason}</p>}
+      {data?.error && <p className="mt-2 text-[10px] text-rose-600 line-clamp-2">{data.error}</p>}
+    </div>
+  );
 }
+
 const tabs = [
-  {id:'CONFIRMED',label:'Confirmed',icon:BadgeCheck,help:'Confirmed trade candidates from either independent system.'},
-  {id:'TESTING',label:'Testing',icon:FlaskConical,help:'Setups being evaluated; not published as trades.'},
-  {id:'WAITING',label:'Waiting',icon:Clock3,help:'No confirmation yet. Keep these under observation.'},
+  { id: 'CONFIRMED', label: 'Confirmed', icon: BadgeCheck, help: 'Confirmed trade candidates from either independent system.' },
+  { id: 'TESTING', label: 'Testing', icon: FlaskConical, help: 'Setups being evaluated; not published as trades.' },
+  { id: 'WAITING', label: 'Waiting', icon: Clock3, help: 'No confirmation yet. Keep these under observation.' },
 ];
-export default function Scanner({onSelect, selected}) {
-  const [rows,setRows]=useState([]); const diagnostics=rows.find(r=>r.scannerDiagnostics)?.scannerDiagnostics; const [loading,setLoading]=useState(true); const hasLoaded=useRef(false); const [error,setError]=useState(''); const [query,setQuery]=useState(''); const [updated,setUpdated]=useState(null); const [activeTab,setActiveTab]=useState('CONFIRMED');
-  const load=async(force=false)=>{if(force||!hasLoaded.current)setLoading(true);try{const result=await fetchScanner(force);const data=Array.isArray(result)?result:result?.data||[];setRows(data);hasLoaded.current=true;setError('');setUpdated(new Date());}catch(e){setError(e.message||'Scanner unavailable');}finally{setLoading(false);}};
-  useEffect(()=>{load();const t=setInterval(()=>load(),60000);const stop=connectLivePrices(tick=>{if(tick?.type==='price'){setRows(prev=>prev.map(r=>r.symbol===tick.symbol?{...r,price:tick.price,livePrice:tick.price,currentPrice:tick.price}:r));return;}if(tick?.type==='alert'&&tick.symbol){const origin=String(tick.signalOrigin||'').toUpperCase();const key=origin==='ENGINE'?'engine':origin==='GEMINI'?'gemini':null;setRows(prev=>{const idx=prev.findIndex(r=>r.symbol===tick.symbol);const base=idx>=0?prev[idx]:{symbol:tick.symbol};const systems=key?{...(base.systems||{}),[key]:{...(base.systems?.[key]||{}),...tick,system:origin}}:base.systems;const nextRow={...base,...(systems?{systems}:{}),price:tick.livePrice??tick.price??base.price,livePrice:tick.livePrice??tick.price??base.livePrice};if(idx<0)return [...prev,nextRow];const next=[...prev];next[idx]=nextRow;return next;});}});return()=>{clearInterval(t);stop?.();};},[]);
-  const filtered=useMemo(()=>rows.filter(r=>String(r.symbol||'').toUpperCase().includes(query.toUpperCase())),[rows,query]);
-  const grouped=useMemo(()=>{const result={CONFIRMED:[],TESTING:[],WAITING:[]};filtered.forEach(row=>{const systems=getSystems(row);const statuses=['engine','gemini'].map(k=>statusOf(systems[k]));const bucket=statuses.includes('CONFIRMED')?'CONFIRMED':statuses.includes('TESTING')?'TESTING':'WAITING';result[bucket].push(row);});return result;},[filtered]);
-  const active=grouped[activeTab]||[];
-  return <section className="smc-scanner-module smc-page-scanner overflow-hidden rounded-[26px] border border-[#E8E3D9] bg-[#F8F7F4] shadow-sm">
-    <header className="relative overflow-hidden bg-[#101827] p-5 text-white sm:p-7">
-      <div className="pointer-events-none absolute -right-12 -top-20 h-64 w-64 rounded-full border border-cyan-300/10"/><div className="pointer-events-none absolute -right-2 -top-10 h-44 w-44 rounded-full border border-cyan-300/10"/>
-      <div className="relative flex flex-wrap items-start justify-between gap-4"><div><div className="flex items-center gap-2 text-[10px] font-bold uppercase tracking-[.22em] text-cyan-300"><Activity size={13}/> Market intelligence</div><h2 className="mt-2 text-2xl font-black tracking-tight sm:text-3xl">Opportunity Scanner</h2><p className="mt-1 max-w-lg text-xs leading-relaxed text-slate-300">Two independent analysts. Both directions. Only validated setups advance.</p></div><button onClick={()=>load(true)} disabled={loading} className="flex items-center gap-2 rounded-xl border border-white/15 bg-white/10 px-4 py-2.5 text-xs font-bold transition hover:bg-white/15"><RefreshCw size={14} className={loading?'animate-spin':''}/> Refresh scan</button></div>
-      <div className="relative mt-5 flex flex-wrap items-center gap-2"><span className="rounded-lg border border-white/10 bg-white/[.07] px-3 py-2 text-[10px] text-slate-300">{updated?`Last scan · ${updated.toLocaleTimeString()}`:'Waiting for market data'}</span><label className="flex items-center gap-2 rounded-lg border border-white/10 bg-white/[.07] px-3 py-2"><Search size={12} className="text-slate-400"/><input value={query} onChange={e=>setQuery(e.target.value)} placeholder="Find instrument" className="w-32 bg-transparent text-xs outline-none placeholder:text-slate-400"/></label><span className="ml-auto flex items-center gap-1.5 text-[10px] text-emerald-300"><i className="h-1.5 w-1.5 rounded-full bg-emerald-400"/> Independent systems</span></div>
-    </header>
-    {diagnostics&&<div className="grid grid-cols-2 gap-2 border-b border-[#EAE6DE] bg-white p-3 sm:grid-cols-4"><div className="rounded-2xl bg-[#F6F5F2] p-3"><p className="text-[9px] font-bold uppercase tracking-wider text-zinc-400">Symbols scanned</p><b className="mt-1 block text-2xl text-zinc-900">{diagnostics.symbolsScanned}</b></div><div className="rounded-2xl bg-emerald-50 p-3"><p className="text-[9px] font-bold uppercase tracking-wider text-emerald-700">Bullish candidates</p><b className="mt-1 block text-2xl text-emerald-800">{diagnostics.bullishCandidates}</b></div><div className="rounded-2xl bg-rose-50 p-3"><p className="text-[9px] font-bold uppercase tracking-wider text-rose-700">Bearish candidates</p><b className="mt-1 block text-2xl text-rose-800">{diagnostics.bearishCandidates}</b></div><div className="rounded-2xl bg-violet-50 p-3"><p className="text-[9px] font-bold uppercase tracking-wider text-violet-700">Gemini reviews</p><b className="mt-1 block text-2xl text-violet-800">{diagnostics.geminiSubmitted}</b></div><div className="col-span-2 rounded-2xl border border-zinc-100 bg-white p-3 sm:col-span-4"><div className="flex flex-wrap items-center justify-between gap-2"><p className="text-[10px] font-extrabold uppercase tracking-wider text-zinc-500">Decision pipeline</p><div className="flex flex-wrap gap-3 text-[10px] text-zinc-500"><span>Engine rejected <b className="text-zinc-800">{diagnostics.engineRejected}</b></span><span>Gemini rejected <b className="text-zinc-800">{diagnostics.geminiRejected}</b></span><span>Gemini submitted <b className="text-zinc-800">{diagnostics.geminiSubmitted}</b></span></div></div>{Object.keys(diagnostics.rejections||{}).length>0&&<details className="mt-2"><summary className="cursor-pointer text-[10px] font-bold text-zinc-600">Inspect rejection reasons</summary><div className="mt-2 flex flex-wrap gap-2">{Object.entries(diagnostics.rejections).sort((a,b)=>b[1]-a[1]).map(([reason,count])=><span key={reason} className="rounded-lg bg-zinc-100 px-2 py-1 text-[9px] text-zinc-600">{count}× {reason}</span>)}</div></details>}</div></div>}
-    <div className="p-3 sm:p-5"><div className="grid grid-cols-3 gap-2">{tabs.map(tab=>{const Icon=tab.icon;const count=grouped[tab.id].length;return <button key={tab.id} onClick={()=>setActiveTab(tab.id)} aria-pressed={activeTab===tab.id} className={`flex min-w-0 items-center justify-center gap-2 rounded-2xl border px-2 py-3.5 text-xs font-extrabold transition ${activeTab===tab.id?'border-[#172638] bg-[#172638] text-white shadow-md':'border-[#E9E4DA] bg-white text-zinc-600 hover:border-zinc-300'}`}><Icon size={15}/><span>{tab.label}</span><span className={`rounded-full px-2 py-0.5 text-[10px] ${activeTab===tab.id?'bg-white/15':'bg-[#F1EFEA]'}`}>{count}</span></button>;})}</div>
-      <div className="mt-3 flex flex-wrap items-center justify-between gap-2"><p className="text-[10px] text-zinc-500">{tabs.find(t=>t.id===activeTab)?.help}</p><span className="text-[9px] font-semibold text-zinc-400">Engine ≠ Gemini · separate verdicts</span></div>
-      <div className="mt-3 grid grid-cols-1 gap-3 xl:grid-cols-2">{active.map(row=>{const systems=getSystems(row);return <article key={row.symbol} className="overflow-hidden rounded-2xl border border-[#E8E3D9] bg-white shadow-[0_2px_12px_rgba(20,25,30,.035)]"><button onClick={()=>onSelect?.({symbol:row.symbol,price:row.price??row.livePrice??row.currentPrice??0})} className="flex w-full items-center justify-between gap-3 border-b border-[#F0ECE5] bg-white px-4 py-3 text-left transition hover:bg-[#FBFAF7]"><div><span className="text-sm font-black tracking-wide text-zinc-900">{row.symbol}</span><span className="ml-2 rounded-md bg-[#F2F0EA] px-2 py-1 text-[9px] font-bold text-zinc-500">OPEN LIVE CHART ↗</span></div><span className="font-mono text-xs font-bold text-zinc-600">{fmt(row.price??row.livePrice??row.currentPrice,dec(row.symbol))}</span></button><div className="grid grid-cols-1 gap-2 p-3 md:grid-cols-2"><SystemCard name="SMC ENGINE" data={systems.engine||{status:'WAITING',reason:'No Engine candidate currently.'}} symbol={row.symbol}/><SystemCard name="GEMINI" data={systems.gemini||{status:'WAITING',reason:'No Gemini candidate currently.'}} symbol={row.symbol}/></div></article>;})}</div>
-      {!active.length&&<div className="rounded-2xl border border-dashed border-zinc-300 bg-white px-5 py-14 text-center"><Activity className="mx-auto text-zinc-300" size={28}/><p className="mt-3 text-sm font-bold text-zinc-700">{loading?'Scanning market conditions…':`No ${activeTab.toLowerCase()} setups found`}</p><p className="mt-1 text-[10px] text-zinc-400">No qualifying result is not a signal to force a trade.</p></div>}{error&&<p className="mt-3 rounded-xl bg-rose-50 p-3 text-xs text-rose-700">{error}</p>}</div>
-  </section>;
+
+export default function Scanner({ onSelect, selected }) {
+  const [rows, setRows] = useState([]);
+  const diagnostics = rows.find((r) => r.scannerDiagnostics)?.scannerDiagnostics;
+  const [loading, setLoading] = useState(true);
+  const hasLoaded = useRef(false);
+  const [error, setError] = useState('');
+  const [query, setQuery] = useState('');
+  const [updated, setUpdated] = useState(null);
+  const [activeTab, setActiveTab] = useState('CONFIRMED');
+
+  const load = async (force = false) => {
+    if (force || !hasLoaded.current) setLoading(true);
+    try {
+      const result = await fetchScanner(force);
+      const data = Array.isArray(result) ? result : result?.data || [];
+      setRows(data);
+      hasLoaded.current = true;
+      setError('');
+      setUpdated(new Date());
+    } catch (e) {
+      setError(e.message || 'Scanner unavailable');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    load();
+    const t = setInterval(() => load(), 60000);
+    const stop = connectLivePrices((tick) => {
+      if (tick?.type === 'price') {
+        setRows((prev) =>
+          prev.map((r) =>
+            r.symbol === tick.symbol ? { ...r, price: tick.price, livePrice: tick.price, currentPrice: tick.price } : r
+          )
+        );
+        return;
+      }
+      if (tick?.type === 'alert' && tick.symbol) {
+        const origin = String(tick.signalOrigin || '').toUpperCase();
+        const key = origin === 'ENGINE' ? 'engine' : origin === 'GEMINI' ? 'gemini' : null;
+        setRows((prev) => {
+          const idx = prev.findIndex((r) => r.symbol === tick.symbol);
+          const base = idx >= 0 ? prev[idx] : { symbol: tick.symbol };
+          const systems = key
+            ? { ...(base.systems || {}), [key]: { ...(base.systems?.[key] || {}), ...tick, system: origin } }
+            : base.systems;
+          const nextRow = {
+            ...base,
+            ...(systems ? { systems } : {}),
+            price: tick.livePrice ?? tick.price ?? base.price,
+            livePrice: tick.livePrice ?? tick.price ?? base.livePrice,
+          };
+          if (idx < 0) return [...prev, nextRow];
+          const next = [...prev];
+          next[idx] = nextRow;
+          return next;
+        });
+      }
+    });
+    return () => {
+      clearInterval(t);
+      stop?.();
+    };
+  }, []);
+
+  const filtered = useMemo(
+    () => rows.filter((r) => String(r.symbol || '').toUpperCase().includes(query.toUpperCase())),
+    [rows, query]
+  );
+
+  const grouped = useMemo(() => {
+    const result = { CONFIRMED: [], TESTING: [], WAITING: [] };
+    filtered.forEach((row) => {
+      const systems = getSystems(row);
+      const statuses = ['engine', 'gemini'].map((k) => statusOf(systems[k]));
+      const bucket = statuses.includes('CONFIRMED') ? 'CONFIRMED' : statuses.includes('TESTING') ? 'TESTING' : 'WAITING';
+      result[bucket].push(row);
+    });
+    return result;
+  }, [filtered]);
+
+  const active = grouped[activeTab] || [];
+
+  return (
+    <section
+      style={SCANNER_THEME_VARS}
+      className="smc-scanner-module smc-page-scanner overflow-hidden rounded-[26px] border border-[#E6DEC8] bg-[#F8F7F4] shadow-sm font-sans antialiased"
+    >
+      <header
+        style={{ backgroundImage: 'var(--smc-grad-hero)' }}
+        className="relative overflow-hidden p-5 text-white sm:p-7"
+      >
+        <div className="pointer-events-none absolute -right-12 -top-20 h-64 w-64 rounded-full border border-amber-300/15" />
+        <div className="pointer-events-none absolute -right-2 -top-10 h-44 w-44 rounded-full border border-cyan-300/15" />
+        <div className="relative flex flex-wrap items-start justify-between gap-4">
+          <div>
+            <div className="flex items-center gap-2 text-[10px] font-mono font-bold uppercase tracking-[.22em] text-amber-300">
+              <Activity size={13} /> Market intelligence
+            </div>
+            <h2 className="mt-2 font-serif text-2xl font-semibold tracking-tight sm:text-3xl">
+              Opportunity Scanner
+            </h2>
+            <p className="mt-1 max-w-lg text-xs leading-relaxed text-slate-300">
+              Two independent analysts. Both directions. Only validated setups advance.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => load(true)}
+            disabled={loading}
+            className="flex items-center gap-2 rounded-xl border border-white/15 bg-white/10 px-4 py-2.5 text-xs font-bold transition hover:bg-white/15"
+          >
+            <RefreshCw size={14} className={loading ? 'animate-spin' : ''} /> Refresh scan
+          </button>
+        </div>
+        <div className="relative mt-5 flex flex-wrap items-center gap-2">
+          <span className="rounded-lg border border-white/10 bg-white/[.07] px-3 py-2 text-[10px] font-mono tabular-nums text-slate-300">
+            {updated ? `Last scan · ${updated.toLocaleTimeString()}` : 'Waiting for market data'}
+          </span>
+          <label className="flex items-center gap-2 rounded-lg border border-white/10 bg-white/[.07] px-3 py-2">
+            <Search size={12} className="text-slate-400" />
+            <input
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Find instrument"
+              className="w-32 bg-transparent font-mono text-xs outline-none placeholder:text-slate-400"
+            />
+          </label>
+          <span className="ml-auto flex items-center gap-1.5 text-[10px] font-mono text-emerald-300">
+            <i className="h-1.5 w-1.5 rounded-full bg-emerald-400" /> Independent systems
+          </span>
+        </div>
+      </header>
+
+      {diagnostics && (
+        <div className="grid grid-cols-2 gap-2 border-b border-[#EAE6DE] bg-white p-3 sm:grid-cols-4 font-mono tabular-nums">
+          <div className="rounded-2xl bg-[#F6F5F2] p-3">
+            <p className="text-[9px] font-sans font-bold uppercase tracking-wider text-zinc-400">Symbols scanned</p>
+            <b className="mt-1 block text-2xl text-zinc-900">{diagnostics.symbolsScanned}</b>
+          </div>
+          <div className="rounded-2xl bg-emerald-50 p-3">
+            <p className="text-[9px] font-sans font-bold uppercase tracking-wider text-emerald-700">Bullish candidates</p>
+            <b className="mt-1 block text-2xl text-emerald-800">{diagnostics.bullishCandidates}</b>
+          </div>
+          <div className="rounded-2xl bg-rose-50 p-3">
+            <p className="text-[9px] font-sans font-bold uppercase tracking-wider text-rose-700">Bearish candidates</p>
+            <b className="mt-1 block text-2xl text-rose-800">{diagnostics.bearishCandidates}</b>
+          </div>
+          <div className="rounded-2xl bg-violet-50 p-3">
+            <p className="text-[9px] font-sans font-bold uppercase tracking-wider text-violet-700">Gemini reviews</p>
+            <b className="mt-1 block text-2xl text-violet-800">{diagnostics.geminiSubmitted}</b>
+          </div>
+          <div className="col-span-2 rounded-2xl border border-zinc-100 bg-white p-3 sm:col-span-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-[10px] font-sans font-extrabold uppercase tracking-wider text-zinc-500">
+                Decision pipeline
+              </p>
+              <div className="flex flex-wrap gap-3 text-[10px] text-zinc-500">
+                <span>
+                  Engine rejected <b className="text-zinc-800">{diagnostics.engineRejected}</b>
+                </span>
+                <span>
+                  Gemini rejected <b className="text-zinc-800">{diagnostics.geminiRejected}</b>
+                </span>
+                <span>
+                  Gemini submitted <b className="text-zinc-800">{diagnostics.geminiSubmitted}</b>
+                </span>
+              </div>
+            </div>
+            {Object.keys(diagnostics.rejections || {}).length > 0 && (
+              <details className="mt-2 font-sans">
+                <summary className="cursor-pointer text-[10px] font-bold text-zinc-600">
+                  Inspect rejection reasons
+                </summary>
+                <div className="mt-2 flex flex-wrap gap-2 font-mono">
+                  {Object.entries(diagnostics.rejections)
+                    .sort((a, b) => b[1] - a[1])
+                    .map(([reason, count]) => (
+                      <span key={reason} className="rounded-lg bg-zinc-100 px-2 py-1 text-[9px] text-zinc-600">
+                        {count}× {reason}
+                      </span>
+                    ))}
+                </div>
+              </details>
+            )}
+          </div>
+        </div>
+      )}
+
+      <div className="p-3 sm:p-5">
+        <div className="grid grid-cols-3 gap-2">
+          {tabs.map((tab) => {
+            const Icon = tab.icon;
+            const count = grouped[tab.id].length;
+            const isActive = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setActiveTab(tab.id)}
+                aria-pressed={isActive}
+                style={isActive ? { backgroundImage: 'var(--smc-grad-hero)' } : undefined}
+                className={`flex min-w-0 items-center justify-center gap-2 rounded-2xl border px-2 py-3.5 text-xs font-extrabold transition ${
+                  isActive
+                    ? 'border-[#152238] text-white shadow-md'
+                    : 'border-[#E6DEC8] bg-white text-zinc-600 hover:border-zinc-300'
+                }`}
+              >
+                <Icon size={15} />
+                <span>{tab.label}</span>
+                <span
+                  className={`rounded-full px-2 py-0.5 font-mono tabular-nums text-[10px] ${
+                    isActive ? 'bg-white/15' : 'bg-[#F1EFEA]'
+                  }`}
+                >
+                  {count}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+          <p className="text-[10px] text-zinc-500">{tabs.find((t) => t.id === activeTab)?.help}</p>
+          <span className="text-[9px] font-mono font-semibold text-zinc-400">
+            Engine ≠ Gemini · separate verdicts
+          </span>
+        </div>
+
+        <div className="mt-3 grid grid-cols-1 gap-3 xl:grid-cols-2">
+          {active.map((row) => {
+            const systems = getSystems(row);
+            const isCardSelected = selected === row.symbol;
+            return (
+              <article
+                key={row.symbol}
+                className={`overflow-hidden rounded-2xl border bg-white shadow-[0_2px_12px_rgba(20,25,30,.035)] ${
+                  isCardSelected ? 'border-[#C9A227]' : 'border-[#E6DEC8]'
+                }`}
+              >
+                <button
+                  type="button"
+                  onClick={() =>
+                    onSelect?.({ symbol: row.symbol, price: row.price ?? row.livePrice ?? row.currentPrice ?? 0 })
+                  }
+                  className="flex w-full items-center justify-between gap-3 border-b border-[#F0ECE5] bg-white px-4 py-3 text-left transition hover:bg-[#FBFAF7]"
+                >
+                  <div>
+                    <span className="font-mono text-sm font-black tracking-wide text-zinc-900">{row.symbol}</span>
+                    <span className="ml-2 rounded-md bg-[#F2F0EA] px-2 py-1 font-mono text-[9px] font-bold text-zinc-600">
+                      OPEN LIVE CHART ↗
+                    </span>
+                  </div>
+                  <span className="font-mono tabular-nums text-xs font-bold text-zinc-600">
+                    {fmt(row.price ?? row.livePrice ?? row.currentPrice, dec(row.symbol))}
+                  </span>
+                </button>
+                <div className="grid grid-cols-1 gap-2 p-3 md:grid-cols-2">
+                  <SystemCard
+                    name="SMC ENGINE"
+                    data={systems.engine || { status: 'WAITING', reason: 'No Engine candidate currently.' }}
+                    symbol={row.symbol}
+                  />
+                  <SystemCard
+                    name="GEMINI"
+                    data={systems.gemini || { status: 'WAITING', reason: 'No Gemini candidate currently.' }}
+                    symbol={row.symbol}
+                  />
+                </div>
+              </article>
+            );
+          })}
+        </div>
+
+        {!active.length && (
+          <div className="rounded-2xl border border-dashed border-zinc-300 bg-white px-5 py-14 text-center">
+            <Activity className="mx-auto text-zinc-300" size={28} />
+            <p className="mt-3 text-sm font-bold text-zinc-700">
+              {loading ? 'Scanning market conditions…' : `No ${activeTab.toLowerCase()} setups found`}
+            </p>
+            <p className="mt-1 text-[10px] text-zinc-400">
+              No qualifying result is not a signal to force a trade.
+            </p>
+          </div>
+        )}
+        {error && <p className="mt-3 rounded-xl bg-rose-50 p-3 text-xs text-rose-700">{error}</p>}
+      </div>
+    </section>
+  );
 }
