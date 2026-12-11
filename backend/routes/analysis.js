@@ -226,8 +226,7 @@ router.get('/:symbol', async (req,res)=>{
   if(!ALLOWED_ENTRY_TFS.includes(entryTf)) entryTf='30m';
   const setupTf=SETUP_MAP[entryTf]||'4H';
   const cacheKey=`${symbol}:${entryTf}:setup-${setupTf}:v7-independent-dual`; 
-  const forceAnalysis = req.query.force === 'true';
-  const cached=forceAnalysis ? null : getCached(cacheKey);
+  const cached=getCached(cacheKey);
   if(cached) {
     // A cache hit is still a response serving these levels. Re-save the
     // snapshot so cached chart requests cannot bypass Supabase persistence.
@@ -486,6 +485,8 @@ let scannerCache = null;
 let scannerCacheAt = 0;
 let scannerInFlight = null;
 let scannerCacheHydrated = false;
+// Weekend crypto-only mode has its own cache and in-flight lock so requests
+// cannot trigger duplicate Gemini analyses outside the normal six-symbol scan.
 let weekendScannerCache = null;
 let weekendScannerCacheAt = 0;
 let weekendScannerInFlight = null;
