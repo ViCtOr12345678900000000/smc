@@ -1,6 +1,6 @@
 import { useState, useEffect, useMemo } from 'react';
 import { getDailyThemeId, THEME_KEY } from './lib/dailyTheme';
-import { LayoutDashboard, ScanSearch, CandlestickChart, Zap, BarChart3, History, Settings, Search, CircleDot, Check, X, AlertTriangle, Menu, ChevronRight, ArrowUpRight, TrendingUp, Activity, FlaskConical, GitCompare, CalendarDays, MessageSquare } from 'lucide-react';
+import { LayoutDashboard, ScanSearch, CandlestickChart, Zap, BarChart3, History, Settings, Search, CircleDot, Check, X, AlertTriangle, Menu, ChevronRight, ArrowUpRight, TrendingUp, Activity, FlaskConical, GitCompare, CalendarDays, MessageSquare, ShieldCheck, Layers } from 'lucide-react';
 import Scanner from './components/Scanner';
 import ChartPanel from './components/ChartPanel';
 import QualityScore, { QualityScoreList } from './components/QualityScore';
@@ -35,14 +35,15 @@ const NAV_MANAGE = [
   { id: 'settings', label: 'System Settings', icon: Settings },
 ];
 const NAV = [...NAV_TRADE, ...NAV_INTELLIGENCE, ...NAV_MANAGE];
-// v4.7 INTEGRATED: was 8 — backend settings.json is now 6 (XAGUSD + AUDUSD removed).
-// If this stays 8, displayRows pre-fills 2 WAITING placeholders for symbols that will never scan.
+
 const FALLBACK_SYMBOLS = ['XAUUSD', 'BTCUSD', 'ETHUSD', 'EURUSD', 'GBPUSD', 'USDJPY'];
 const DECIMALS = { XAUUSD: 2, XAGUSD: 2, BTCUSD: 0, ETHUSD: 2, EURUSD: 5, GBPUSD: 5, AUDUSD: 5, USDJPY: 3 };
+
 function fmt(symbol, price) {
-  if (price === null || price === undefined || isNaN(Number(price))) return '—';
+  if (price === null || price === undefined || isNaN(Number(price)) || Number(price) === 0) return '—';
   return Number(price).toFixed(DECIMALS[symbol] ?? 2);
 }
+
 function Badge({ children, tone }) {
   const c = {
     green: 'bg-emerald-50 text-emerald-700 border-emerald-200',
@@ -55,15 +56,23 @@ function Badge({ children, tone }) {
   }[tone || 'gray'];
   return <span className={`px-2.5 py-1 text-[11px] font-bold border rounded-full whitespace-nowrap ${c}`}>{children}</span>;
 }
-// INTEGRATED PATCH — ONLY CHANGE IN THIS FILE: scoreLabel() is now split-aware.
-// Was: score20 first -> showed Engine score as if Gemini when pending (geminiDownSignal sets score20 = Engine).
-// Now: if pending -> Gemini is —, never Engine disguised as Gemini. If not pending -> prefer geminiScore20, fall back to score20 for old backend rows.
-function scoreLabel(d) { if (d?.score20 != null) return `${d.score20}/20`; if (d?.score?.total != null) return `${d.score.total}/20`; return '—'; }
-function geminiStatus(r) { return r?.validatedStatus || r?.status || 'WAITING'; }
-function isPendingStatus(v) { return String(v?.validatedStatus || v?.status || v || '').toUpperCase().startsWith('PENDING_'); }
-function isConfirmedStatus(v) { return String(v?.validatedStatus || v?.status || '').toUpperCase() === 'CONFIRMED'; }
-// INTEGRATED FIX: was CONFIRMED + entry => PREVIOUSLY_CONFIRMED. Fresh CONFIRMED is LIVE everywhere — Scanner, ChartPanel and signalLifecycle use the same lifecycle definitions.
-// Previously Confirmed is ONLY TP1_HIT now (TP1 closed, tracking TP2). CLOSED (TP2_HIT) maps to Previously Invalidated, not to a tab that doesn't exist.
+
+function scoreLabel(d) {
+  if (isPendingStatus(d)) return '—';
+  if (d?.geminiScore20 != null) return `${d.geminiScore20}/20`;
+  if (d?.score20 != null) return `${d.score20}/20`;
+  if (d?.score?.total != null) return `${d.score.total}/20`;
+  return '—';
+}
+
+function isPendingStatus(v) {
+  return String(v?.validatedStatus || v?.status || v || '').toUpperCase().startsWith('PENDING_');
+}
+
+function isConfirmedStatus(v) {
+  return String(v?.validatedStatus || v?.status || '').toUpperCase() === 'CONFIRMED';
+}
+
 function lifecycleOf(r) {
   if (isPendingStatus(r)) return 'LIVE';
   const st = String(r?.validatedStatus || r?.status || '').toUpperCase();
@@ -73,6 +82,7 @@ function lifecycleOf(r) {
   if (r?.lifecycle) return r.lifecycle;
   return 'LIVE';
 }
+
 function getSession(now = new Date()) {
   const h = now.getUTCHours() + now.getUTCMinutes() / 60;
   const inRange = (s, e) => s < e ? (h >= s && h < e) : (h >= s || h < e);
@@ -89,6 +99,7 @@ function getSession(now = new Date()) {
   if (sydney) return { label: 'Sydney Session', live: true };
   return { label: 'Off Hours', live: false };
 }
+
 function greetingFor(now = new Date()) {
   const h = now.getHours();
   if (h >= 5 && h < 12) return 'Good morning';
@@ -96,60 +107,40 @@ function greetingFor(now = new Date()) {
   if (h >= 17 && h < 22) return 'Good evening';
   return 'Good night';
 }
+
 function signalSide(s) {
   const v = String(s?.side || s?.direction || s?.finalDecision || s?.bias || '').toLowerCase();
   if (v.includes('buy') || v.includes('bull') || v.includes('long') || v.includes('up')) return 'LONG';
   if (v.includes('sell') || v.includes('bear') || v.includes('short') || v.includes('down')) return 'SHORT';
   return null;
 }
-function SignalCard({ s, onOpen }) {
-  const side = signalSide(s);
-  const isLong = side === 'LONG';
-  const isShort = side === 'SHORT';
-  const st = String(s.validatedStatus || s.status || '').toUpperCase();
-  const isPending = isPendingStatus(s) || !!s.isPending;
-  if (!isConfirmedStatus(s) && !isPending) return null;
-  return (
-    <button onClick={() => onOpen(s)} className={`w-full text-left bg-white border rounded-[22px] p-5 hover:border-[#C9A227]/40 hover:shadow-[0_8px_30px_rgba(201,162,39,0.10)] transition cursor-pointer group ${isPending ? 'border-amber-300 border-l-4 border-l-amber-400' : 'border-[#EDE6D6]'}`}>
-      <div className="flex flex-wrap gap-2 justify-between items-center">
-        <div className="flex items-center gap-2 flex-wrap">
-          <span className="text-[16px] font-bold tracking-tight text-[#1A1815]">{s.symbol}</span>
-          <Badge tone={isLong ? 'green' : isShort ? 'red' : 'gray'}>{isLong ? '▲ LONG' : isShort ? '▼ SHORT' : '—'}</Badge>
-          <Badge tone={s.signalOrigin==='ENGINE'?'violet':'gold'}>{s.signalOrigin==='ENGINE'?'SMC ENGINE':'GEMINI'}</Badge><Badge tone={isPending ? 'amber' : st === 'CONFIRMED' ? 'green' : 'gray'}>{isPending ? `⏳ ${st.replace('PENDING_', 'PENDING ')}` : (s.validatedStatus || s.status)}</Badge>
-          {s.srConfluence?.atSR && <Badge tone="gold">★ SR Confluence</Badge>}
-        </div>
-        <span className="flex items-center gap-1 text-[11px] text-zinc-400 font-semibold">Details <ChevronRight size={13} className="group-hover:translate-x-0.5 transition" /></span>
-      </div>
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-5">
-        {[['Entry', fmt(s.symbol, s.entry)], ['Stop Loss', fmt(s.symbol, s.sl)], ['TP1 / TP2', `${fmt(s.symbol, s.tp1)} / ${fmt(s.symbol, s.tp2)}`], ['R:R • Score', `${s.rr}R • ${scoreLabel(s)}`]].map(([l, v]) => (
-          <div key={l} className="bg-[#FBF9F6] border border-[#EDE6D6] rounded-2xl px-3.5 py-3"><p className="text-[11px] uppercase tracking-wider text-zinc-400 font-bold">{l}</p><p className="font-mono font-bold text-[13px] text-[#1A1815] mt-1 tabular">{v}</p></div>
-        ))}
-      </div>
-      <p className="text-[13.5px] text-zinc-600 mt-4 leading-relaxed line-clamp-2">{s.aiExplanation || s.explanation || s.reason}</p>
-    </button>
-  );
-}
 
-export default function App() {
-  const [lockdown, setLockdown] = useState({ locked: false, reasons: [], timezone: 'Africa/Lagos', daily: {}, news: {} });
-  const [page, setPage] = useState('overview');
-  const [menuOpen, setMenuOpen] = useState(false);
-  const [selected, setSelected] = useState({ symbol: 'XAUUSD', price: 2648 });
-  const [tf, setTf] = useState('30m');
-  const [openSignal, setOpenSignal] = useState(null);
-  const [chatContext, setChatContext] = useState(null);
-  // INTEGRATED FIX: was 'PREVIOUSLY_CONFIRMED' — you landed on history, not Live. Now Live is default, matching Scanner.
-  const [signalsTab, setSignalsTab] = useState('LIVE');
-  const [search, setSearch] = useState('');
+function LiveClock({ lockdown }) {
   const [now, setNow] = useState(() => new Date());
-  useEffect(() => { const t = setInterval(() => setNow(new Date()), 1000); return () => clearInterval(t); }, []);
-  useEffect(() => { const apply = () => { const id = getDailyThemeId(); document.documentElement.dataset.smcTheme = id; try { localStorage.setItem(THEME_KEY, id); } catch {} }; apply(); const timer = setInterval(apply, 30000); return () => clearInterval(timer); }, []);
+  useEffect(() => {
+    const t = setInterval(() => setNow(new Date()), 1000);
+    return () => clearInterval(t);
+  }, []);
+
   const session = getSession(now);
-  const newsPrelock = (lockdown.news?.upcomingEvents || []).filter(event => Number(event.ts) > now.getTime()).sort((a,b)=>a.ts-b.ts)[0] || null;
-  const dailyPrelockSeconds = lockdown.prelock && lockdown.daily?.lockAt ? Math.max(0, Math.floor((new Date(lockdown.daily.lockAt).getTime() - now.getTime()) / 1000)) : null;
-  const dailyPrelockCountdown = dailyPrelockSeconds == null ? null : `${String(Math.floor(dailyPrelockSeconds / 60)).padStart(2, '0')}:${String(dailyPrelockSeconds % 60).padStart(2, '0')}`;
-  const newsPrelockSeconds = newsPrelock ? Math.max(0, Math.floor((Number(newsPrelock.ts)-now.getTime())/1000)) : null;
-  const newsPrelockCountdown = newsPrelockSeconds == null ? null : `${String(Math.floor(newsPrelockSeconds/60)).padStart(2,'0')}:${String(newsPrelockSeconds%60).padStart(2,'0')}`;
+  const newsPrelock = (lockdown.news?.upcomingEvents || [])
+    .filter(event => Number(event.ts) > now.getTime())
+    .sort((a, b) => a.ts - b.ts)[0] || null;
+
+  const dailyPrelockSeconds = lockdown.prelock && lockdown.daily?.lockAt
+    ? Math.max(0, Math.floor((new Date(lockdown.daily.lockAt).getTime() - now.getTime()) / 1000))
+    : null;
+  const dailyPrelockCountdown = dailyPrelockSeconds == null
+    ? null
+    : `${String(Math.floor(dailyPrelockSeconds / 60)).padStart(2, '0')}:${String(dailyPrelockSeconds % 60).padStart(2, '0')}`;
+
+  const newsPrelockSeconds = newsPrelock
+    ? Math.max(0, Math.floor((Number(newsPrelock.ts) - now.getTime()) / 1000))
+    : null;
+  const newsPrelockCountdown = newsPrelockSeconds == null
+    ? null
+    : `${String(Math.floor(newsPrelockSeconds / 60)).padStart(2, '0')}:${String(newsPrelockSeconds % 60).padStart(2, '0')}`;
+
   const lockdownCountdown = (() => {
     if (!lockdown.locked) return null;
     let target = lockdown.daily?.locked && lockdown.daily?.unlockAt ? new Date(lockdown.daily.unlockAt) : null;
@@ -158,7 +149,10 @@ export default function App() {
         const raw = Number(event.ts) > 0 ? Number(event.ts) * (Number(event.ts) < 1e12 ? 1000 : 1) : new Date(event.time).getTime();
         return Number.isFinite(raw) ? raw + 30 * 60 * 1000 : null;
       }).filter(Boolean);
-      if (newsEnds.length) { const nearest = new Date(Math.max(...newsEnds)); if (!target || nearest > target) target = nearest; }
+      if (newsEnds.length) {
+        const nearest = new Date(Math.max(...newsEnds));
+        if (!target || nearest > target) target = nearest;
+      }
     }
     if (!target || Number.isNaN(target.getTime())) return 'Until the lock clears';
     const seconds = Math.max(0, Math.floor((target.getTime() - now.getTime()) / 1000));
@@ -167,83 +161,245 @@ export default function App() {
     const ss = String(seconds % 60).padStart(2, '0');
     return `${hh}:${mm}:${ss}`;
   })();
+
+  return { now, session, newsPrelock, dailyPrelockCountdown, newsPrelockCountdown, lockdownCountdown };
+}
+
+function SignalCard({ s, onOpen }) {
+  const side = signalSide(s);
+  const isLong = side === 'LONG';
+  const isShort = side === 'SHORT';
+  const st = String(s.validatedStatus || s.status || '').toUpperCase();
+  const isPending = isPendingStatus(s) || !!s.isPending;
+  if (!isConfirmedStatus(s) && !isPending) return null;
+
+  return (
+    <button
+      onClick={() => onOpen(s)}
+      className={`w-full text-left bg-white border rounded-[14px] p-5 hover:border-[#C9A227]/60 hover:shadow-[0_10px_30px_rgba(201,162,39,0.12)] transition cursor-pointer group ${
+        isPending ? 'border-amber-300 border-l-4 border-l-amber-400' : 'border-[#EDE6D6]'
+      }`}
+    >
+      <div className="flex flex-wrap gap-2 justify-between items-center">
+        <div className="flex items-center gap-2 flex-wrap">
+          <span className="text-[16px] font-bold tracking-tight text-[#1A1815]">{s.symbol}</span>
+          <Badge tone={isLong ? 'green' : isShort ? 'red' : 'gray'}>{isLong ? '▲ LONG' : isShort ? '▼ SHORT' : '—'}</Badge>
+          <Badge tone={s.signalOrigin === 'ENGINE' ? 'violet' : 'gold'}>{s.signalOrigin === 'ENGINE' ? 'SMC ENGINE' : 'GEMINI'}</Badge>
+          <Badge tone={isPending ? 'amber' : st === 'CONFIRMED' ? 'green' : 'gray'}>
+            {isPending ? `⏳ ${st.replace('PENDING_', 'PENDING ')}` : (s.validatedStatus || s.status)}
+          </Badge>
+          {s.srConfluence?.atSR && <Badge tone="gold">★ SR Confluence</Badge>}
+        </div>
+        <span className="flex items-center gap-1 text-[11px] text-zinc-400 font-semibold group-hover:text-[#1A1815] transition">
+          Inspect <ChevronRight size={13} className="group-hover:translate-x-0.5 transition" />
+        </span>
+      </div>
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 mt-4">
+        {[
+          ['Entry', fmt(s.symbol, s.entry)],
+          ['Stop Loss', fmt(s.symbol, s.sl)],
+          ['TP1 / TP2', `${fmt(s.symbol, s.tp1)} / ${fmt(s.symbol, s.tp2)}`],
+          ['R:R • Score', `${s.rr ?? '—'}R • ${scoreLabel(s)}`],
+        ].map(([l, v]) => (
+          <div key={l} className="bg-[#FBF9F6] border border-[#EDE6D6] rounded-lg px-3 py-2.5">
+            <p className="text-[10px] uppercase tracking-wider text-zinc-400 font-bold">{l}</p>
+            <p className="font-mono font-bold text-[13px] text-[#1A1815] mt-1 tabular">{v}</p>
+          </div>
+        ))}
+      </div>
+      <p className="text-[13px] text-zinc-600 mt-3.5 leading-relaxed line-clamp-2">
+        {s.aiExplanation || s.explanation || s.reason || 'Awaiting detailed commentary.'}
+      </p>
+    </button>
+  );
+}
+
+export default function App() {
+  const [lockdown, setLockdown] = useState({ locked: false, reasons: [], timezone: 'Africa/Lagos', daily: {}, news: {} });
+  const [page, setPage] = useState('overview');
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [selected, setSelected] = useState({ symbol: 'XAUUSD', price: 0 });
+  const [tf, setTf] = useState('30m');
+  const [openSignal, setOpenSignal] = useState(null);
+  const [chatContext, setChatContext] = useState(null);
+  const [signalsTab, setSignalsTab] = useState('LIVE');
+  const [originFilter, setOriginFilter] = useState('ALL');
+  const [search, setSearch] = useState('');
+
+  const { now, session, newsPrelock, dailyPrelockCountdown, newsPrelockCountdown, lockdownCountdown } = LiveClock({ lockdown });
+
+  useEffect(() => {
+    const apply = () => {
+      const id = getDailyThemeId();
+      document.documentElement.dataset.smcTheme = id;
+      try { localStorage.setItem(THEME_KEY, id); } catch {}
+    };
+    apply();
+    const timer = setInterval(apply, 30000);
+    return () => clearInterval(timer);
+  }, []);
+
   const shouldLoadLive = page === 'live';
   const { data, loading, live } = useLiveAnalysis(shouldLoadLive ? selected.symbol : null, tf);
   const [scannerRows, setScannerRows] = useState([]);
   const [history, setHistory] = useState([]);
   const [historyStats, setHistoryStats] = useState({});
+
   const displayRows = useMemo(() => {
     const bySym = new Map();
-    for (const sym of FALLBACK_SYMBOLS) bySym.set(sym, { symbol: sym, price: 0, currentPrice: 0, score20: 0, status: 'WAITING', validatedStatus: 'WAITING' });
-    for (const r of scannerRows) { if (!r?.symbol) continue; bySym.set(r.symbol, { ...bySym.get(r.symbol), ...r, systems: r.systems || bySym.get(r.symbol)?.systems, engineSignal: r.engineSignal || bySym.get(r.symbol)?.engineSignal }); }
-    if (bySym.has(selected.symbol)) { const cur = bySym.get(selected.symbol); bySym.set(selected.symbol, { ...cur, price: selected.price, currentPrice: selected.price }); }
+    for (const sym of FALLBACK_SYMBOLS) {
+      bySym.set(sym, { symbol: sym, price: 0, currentPrice: 0, score20: 0, status: 'WAITING', validatedStatus: 'WAITING' });
+    }
+    for (const r of scannerRows) {
+      if (!r?.symbol) continue;
+      bySym.set(r.symbol, {
+        ...bySym.get(r.symbol),
+        ...r,
+        systems: r.systems || bySym.get(r.symbol)?.systems,
+        engineSignal: r.engineSignal || bySym.get(r.symbol)?.engineSignal,
+      });
+    }
+    if (bySym.has(selected.symbol) && Number(selected.price) > 0) {
+      const cur = bySym.get(selected.symbol);
+      bySym.set(selected.symbol, { ...cur, price: selected.price, currentPrice: selected.price });
+    }
     return [...bySym.values()];
   }, [scannerRows, selected.symbol, selected.price]);
-  // Build two independent signal streams from each scanner symbol. Never collapse ENGINE and GEMINI into one signal.
+
   const { allSignals, signalsLive, signalsPrev, signalsInv } = useMemo(() => {
-    const records=[];
-    const addSystem=(row, systemKey)=>{
-      const d=row?.systems?.[systemKey] || row?.systemResults?.[systemKey.toUpperCase()] || (systemKey==='engine'&&(row?.engineSignal||String(row?.signalOrigin||'').toUpperCase()==='ENGINE')?row?.engineSignal||row:null) || (systemKey==='gemini'&&String(row?.signalOrigin||'').toUpperCase()==='GEMINI'?row:null);
-      if(!d) return;
-      const status=String(d.validatedStatus||d.status||'WAITING').toUpperCase();
-      if(['WAITING','OFF','UNAVAILABLE','NO_TRADE',''].includes(status) && d.entry==null) return;
-      const origin=systemKey==='engine'?'ENGINE':'GEMINI';
-      records.push({...row,...d,symbol:row.symbol||d.symbol,price:row.price??d.price,system:origin,signalOrigin:origin,status,validatedStatus:status,lifecycle:status==='TP1_HIT'?'PREVIOUSLY_CONFIRMED':['INVALIDATED','EXPIRED','TP2_HIT'].includes(status)?'PREVIOUSLY_INVALIDATED':'LIVE',isPending:status.startsWith('PENDING_')});
+    const records = [];
+    const addSystem = (row, systemKey) => {
+      const d =
+        row?.systems?.[systemKey] ||
+        row?.systemResults?.[systemKey.toUpperCase()] ||
+        (systemKey === 'engine' && (row?.engineSignal || String(row?.signalOrigin || '').toUpperCase() === 'ENGINE')
+          ? row?.engineSignal || row
+          : null) ||
+        (systemKey === 'gemini' && String(row?.signalOrigin || '').toUpperCase() === 'GEMINI' ? row : null);
+      if (!d) return;
+      const status = String(d.validatedStatus || d.status || 'WAITING').toUpperCase();
+      if (['WAITING', 'OFF', 'UNAVAILABLE', 'NO_TRADE', ''].includes(status) && d.entry == null) return;
+      const origin = systemKey === 'engine' ? 'ENGINE' : 'GEMINI';
+      records.push({
+        ...row,
+        ...d,
+        symbol: row.symbol || d.symbol,
+        price: row.price ?? d.price,
+        system: origin,
+        signalOrigin: origin,
+        status,
+        validatedStatus: status,
+        lifecycle: status === 'TP1_HIT' ? 'PREVIOUSLY_CONFIRMED' : ['INVALIDATED', 'EXPIRED', 'TP2_HIT'].includes(status) ? 'PREVIOUSLY_INVALIDATED' : 'LIVE',
+        isPending: status.startsWith('PENDING_'),
+      });
     };
-    for(const row of scannerRows){if(!row?.symbol)continue;addSystem(row,'engine');addSystem(row,'gemini');}
-    if(data?.systems){addSystem({...data,symbol:data.symbol,price:data.price??data.livePrice},'engine');addSystem({...data,symbol:data.symbol,price:data.price??data.livePrice},'gemini');}
-    const unique=new Map();
-    for(const r of records){const key=`${r.signalOrigin}-${r.symbol}-${r.entry??'none'}-${r.validatedStatus}`;unique.set(key,r);}
-    const all=[...unique.values()];
-    const liveAll=all.filter(r=>r.lifecycle==='LIVE' && (r.entry!=null || ['TESTING','PENDING_SL','PENDING_TP1','PENDING_TP2'].includes(r.validatedStatus)));
-    const prevAll=all.filter(r=>r.lifecycle==='PREVIOUSLY_CONFIRMED');
-    const invAll=all.filter(r=>r.lifecycle==='PREVIOUSLY_INVALIDATED');
-    return {allSignals:all,signalsLive:liveAll,signalsPrev:prevAll,signalsInv:invAll};
-  }, [scannerRows,data]);
-  const signals = signalsTab === 'LIVE' ? signalsLive : signalsTab === 'PREVIOUSLY_INVALIDATED' ? signalsInv : signalsPrev;
-  // V7 never substitutes one system's cached output for the other. The selected analysis stays symbol-local and system-separated.
+    for (const row of scannerRows) {
+      if (!row?.symbol) continue;
+      addSystem(row, 'engine');
+      addSystem(row, 'gemini');
+    }
+    if (data?.systems) {
+      addSystem({ ...data, symbol: data.symbol, price: data.price ?? data.livePrice }, 'engine');
+      addSystem({ ...data, symbol: data.symbol, price: data.price ?? data.livePrice }, 'gemini');
+    }
+    const unique = new Map();
+    for (const r of records) {
+      const key = `${r.signalOrigin}-${r.symbol}-${r.entry ?? 'none'}-${r.validatedStatus}`;
+      unique.set(key, r);
+    }
+    const all = [...unique.values()];
+    const liveAll = all.filter(r => r.lifecycle === 'LIVE' && (r.entry != null || ['TESTING', 'PENDING_SL', 'PENDING_TP1', 'PENDING_TP2'].includes(r.validatedStatus)));
+    const prevAll = all.filter(r => r.lifecycle === 'PREVIOUSLY_CONFIRMED');
+    const invAll = all.filter(r => r.lifecycle === 'PREVIOUSLY_INVALIDATED');
+    return { allSignals: all, signalsLive: liveAll, signalsPrev: prevAll, signalsInv: invAll };
+  }, [scannerRows, data]);
+
+  const rawSignals = signalsTab === 'LIVE' ? signalsLive : signalsTab === 'PREVIOUSLY_INVALIDATED' ? signalsInv : signalsPrev;
+  const signals = useMemo(() => {
+    if (originFilter === 'ALL') return rawSignals;
+    return rawSignals.filter(s => s.signalOrigin === originFilter);
+  }, [rawSignals, originFilter]);
+
   const liveData = data;
-  // INTEGRATED FIX: was liveData?.status === 'CONFIRMED'. Now validatedStatus wins, matching ChartPanel.
-  const isLegit = isConfirmedStatus(liveData) || String(liveData?.systems?.engine?.validatedStatus||liveData?.systems?.engine?.status||'').toUpperCase()==='CONFIRMED';
+  const isLegit = isConfirmedStatus(liveData) || String(liveData?.systems?.engine?.validatedStatus || liveData?.systems?.engine?.status || '').toUpperCase() === 'CONFIRMED';
   const mtfData = liveData?.geminiMTF || liveData?.mtf || null;
   const isGeminiMTF = !!liveData?.geminiMTF;
   const srData = Array.isArray(liveData?.geminiSR) ? liveData.geminiSR : [];
   const engineStaticSR = liveData?.systems?.engine?.staticSR || liveData?.engineSignal?.staticSR || liveData?.staticSR || liveData?.analysis?.staticSR || {};
   const asLevels = (value) => Array.isArray(value) ? value : Array.isArray(value?.levels) ? value.levels : Array.isArray(value?.zones) ? value.zones : [];
-  const engineSRData = [...asLevels(engineStaticSR.weekly || liveData?.srWeekly), ...asLevels(engineStaticSR.daily || liveData?.srDaily), ...asLevels(engineStaticSR.h1 || liveData?.srZones)].filter(z => z && Number.isFinite(Number(z.price)));
-  const uniqueEngineSR = [...new Map(engineSRData.map(z => [`${z.tf||''}:${z.type||''}:${Number(z.price).toFixed(8)}`, z])).values()];
+  const engineSRData = [
+    ...asLevels(engineStaticSR.weekly || liveData?.srWeekly),
+    ...asLevels(engineStaticSR.daily || liveData?.srDaily),
+    ...asLevels(engineStaticSR.h1 || liveData?.srZones),
+  ].filter(z => z && Number.isFinite(Number(z.price)));
+  const uniqueEngineSR = [...new Map(engineSRData.map(z => [`${z.tf || ''}:${z.type || ''}:${Number(z.price).toFixed(8)}`, z])).values()];
   const isGeminiSR = srData.length > 0;
   const smcData = liveData?.geminiSMC || null;
   const isGeminiSMC = !!liveData?.geminiSMC?.length;
   const engineSMC = liveData?.systems?.engine?.smcEvidence || liveData?.engineSignal?.smcEvidence || null;
+
   const engineSMCGroups = engineSMC ? [
-    { title: 'Market structure & liquidity', items: [
-      { label: `Structure: ${engineSMC.structure?.type || 'Not established'}`, ok: ['BOS_UP','BOS_DOWN'].includes(engineSMC.structure?.type) },
-      { label: `Liquidity sweep: ${engineSMC.liquidity?.swept || 'Not detected'}`, ok: !!engineSMC.liquidity?.liquiditySwept },
-      { label: `Displacement: ${engineSMC.displacement?.isDisplacement ? 'Detected' : 'Not detected'}`, ok: !!engineSMC.displacement?.isDisplacement },
-      { label: `HTF bias: ${engineSMC.htfBias || 'Neutral'}`, ok: ['Bullish','Bearish','BUY','SELL'].includes(engineSMC.htfBias) },
-    ]},
-    { title: 'Institutional locations', items: [
-      { label: `Active location: ${engineSMC.activeZone?.name || engineSMC.activeZone?.type || 'None'}`, ok: !!engineSMC.activeZone },
-      { label: `Location reaction: ${engineSMC.reactionEvent?.status || 'Waiting'}`, ok: !!engineSMC.reactionConfirmed },
-      { label: `Live order blocks: ${engineSMC.orderBlocks?.length || 0}`, ok: (engineSMC.orderBlocks?.length || 0) > 0 },
-      { label: `Unmitigated FVGs: ${engineSMC.fvgs?.length || 0}`, ok: (engineSMC.fvgs?.length || 0) > 0 },
-    ]},
-    { title: 'Execution context', items: [
-      { label: `Regime: ${engineSMC.regime?.regime || 'Unavailable'}`, ok: !!engineSMC.regime?.regime && !String(engineSMC.regime.regime).includes('RANGE') },
-      { label: `Breakout events: ${engineSMC.breakout?.events?.length || 0}`, ok: (engineSMC.breakout?.events?.length || 0) > 0 },
-      { label: `Setup models observed: ${engineSMC.candidateModels?.filter(x => x.state !== 'NOT_PRESENT').length || 0}`, ok: (engineSMC.candidateModels?.filter(x => x.state !== 'NOT_PRESENT').length || 0) > 0 },
-    ]},
+    {
+      title: 'Market structure & liquidity',
+      items: [
+        { label: `Structure: ${engineSMC.structure?.type || 'Not established'}`, ok: ['BOS_UP', 'BOS_DOWN'].includes(engineSMC.structure?.type) },
+        { label: `Liquidity sweep: ${engineSMC.liquidity?.swept || 'Not detected'}`, ok: !!engineSMC.liquidity?.liquiditySwept },
+        { label: `Displacement: ${engineSMC.displacement?.isDisplacement ? 'Detected' : 'Not detected'}`, ok: !!engineSMC.displacement?.isDisplacement },
+        { label: `HTF bias: ${engineSMC.htfBias || 'Neutral'}`, ok: ['Bullish', 'Bearish', 'BUY', 'SELL'].includes(engineSMC.htfBias) },
+      ],
+    },
+    {
+      title: 'Institutional locations',
+      items: [
+        { label: `Active location: ${engineSMC.activeZone?.name || engineSMC.activeZone?.type || 'None'}`, ok: !!engineSMC.activeZone },
+        { label: `Location reaction: ${engineSMC.reactionEvent?.status || 'Waiting'}`, ok: !!engineSMC.reactionConfirmed },
+        { label: `Live order blocks: ${engineSMC.orderBlocks?.length || 0}`, ok: (engineSMC.orderBlocks?.length || 0) > 0 },
+        { label: `Unmitigated FVGs: ${engineSMC.fvgs?.length || 0}`, ok: (engineSMC.fvgs?.length || 0) > 0 },
+      ],
+    },
+    {
+      title: 'Execution context',
+      items: [
+        { label: `Regime: ${engineSMC.regime?.regime || 'Unavailable'}`, ok: !!engineSMC.regime?.regime && !String(engineSMC.regime.regime).includes('RANGE') },
+        { label: `Breakout events: ${engineSMC.breakout?.events?.length || 0}`, ok: (engineSMC.breakout?.events?.length || 0) > 0 },
+        { label: `Setup models observed: ${engineSMC.candidateModels?.filter(x => x.state !== 'NOT_PRESENT').length || 0}`, ok: (engineSMC.candidateModels?.filter(x => x.state !== 'NOT_PRESENT').length || 0) > 0 },
+      ],
+    },
   ] : [];
+
   const isVision = !!isGeminiMTF || !!isGeminiSR || !!isGeminiSMC;
-  const showTesting = liveData && (String(liveData.validatedStatus || liveData.status || '').toUpperCase() === 'TESTING' || (String(liveData.validatedStatus || liveData.status || '').toUpperCase() === 'WAITING' && (liveData.score20 ?? liveData.score?.total ?? 0) >= 12));
+  const showTesting = liveData && (
+    String(liveData.validatedStatus || liveData.status || '').toUpperCase() === 'TESTING' ||
+    (String(liveData.validatedStatus || liveData.status || '').toUpperCase() === 'WAITING' && (liveData.score20 ?? liveData.score?.total ?? 0) >= 12)
+  );
+
   useEffect(() => {
     const load = async () => {
-      try { const res = await fetchScanner(); const rows = Array.isArray(res) ? res : res?.data || []; if (rows.length) setScannerRows(rows); } catch {}
-      try { const h = await fetchHistory(); const trades = Array.isArray(h) ? h : (h?.trades || h?.data || []); setHistory(trades); if (h?.stats) setHistoryStats(h.stats); } catch {}
+      try {
+        const res = await fetchScanner();
+        const rows = Array.isArray(res) ? res : res?.data || [];
+        if (rows.length) {
+          setScannerRows(rows);
+          setSelected(prev => {
+            if (Number(prev.price) > 0) return prev;
+            const match = rows.find(r => r.symbol === prev.symbol);
+            const initialPrice = Number(match?.price ?? match?.currentPrice ?? 0);
+            return initialPrice > 0 ? { ...prev, price: initialPrice } : prev;
+          });
+        }
+      } catch {}
+      try {
+        const h = await fetchHistory();
+        const trades = Array.isArray(h) ? h : (h?.trades || h?.data || []);
+        setHistory(trades);
+        if (h?.stats) setHistoryStats(h.stats);
+      } catch {}
     };
-    load(); const t = setInterval(load, 300000); return () => clearInterval(t);
+    load();
+    const t = setInterval(load, 300000);
+    return () => clearInterval(t);
   }, []);
+
   useEffect(() => {
     const stop = connectLivePrices((tick) => {
       if (tick?.type === 'alert') {
@@ -254,18 +410,19 @@ export default function App() {
             const tickSt = String(tick.validatedStatus || tick.newStatus || tick.status || '').toUpperCase();
             const tickIsPending = isPendingStatus(tickSt) || !!tick.isPending;
             if (tickIsPending) {
-              // INTEGRATED FIX: was only pendingStatus + isPending — validatedStatus/status stayed old, so isPendingStatus(r) returned false
-              // and the row never entered PENDING filters. Now the row IS PENDING, with lifecycle LIVE.
               if (idx < 0) return [...prev, { symbol: tick.symbol, status: tickSt, validatedStatus: tickSt, isPending: true, pendingStatus: tickSt, lifecycle: 'LIVE', price: tick.livePrice ?? tick.price ?? tick.currentPrice ?? 0, currentPrice: tick.livePrice ?? tick.price ?? tick.currentPrice ?? 0 }];
               const next = [...prev];
-              const origin=String(tick.signalOrigin||'').toUpperCase(); const key=origin==='ENGINE'?'engine':origin==='GEMINI'?'gemini':null;
-              const systems=key?{...(prev[idx].systems||{}),[key]:{...(prev[idx].systems?.[key]||{}),...tick,system:origin,status:tickSt,validatedStatus:tickSt}}:prev[idx].systems;
-              next[idx] = { ...prev[idx], ...(systems?{systems}:{}), status: tickSt, validatedStatus: tickSt, isPending: true, pendingStatus: tickSt, lifecycle: 'LIVE', price: tick.livePrice ?? tick.price ?? tick.currentPrice ?? prev[idx].price, currentPrice: tick.livePrice ?? tick.price ?? tick.currentPrice ?? prev[idx].currentPrice };
+              const origin = String(tick.signalOrigin || '').toUpperCase();
+              const key = origin === 'ENGINE' ? 'engine' : origin === 'GEMINI' ? 'gemini' : null;
+              const systems = key ? { ...(prev[idx].systems || {}), [key]: { ...(prev[idx].systems?.[key] || {}), ...tick, system: origin, status: tickSt, validatedStatus: tickSt } } : prev[idx].systems;
+              next[idx] = { ...prev[idx], ...(systems ? { systems } : {}), status: tickSt, validatedStatus: tickSt, isPending: true, pendingStatus: tickSt, lifecycle: 'LIVE', price: tick.livePrice ?? tick.price ?? tick.currentPrice ?? prev[idx].price, currentPrice: tick.livePrice ?? tick.price ?? tick.currentPrice ?? prev[idx].currentPrice };
               return next;
             }
-            const base=idx>=0?prev[idx]:{symbol:tick.symbol}; const origin=String(tick.signalOrigin||'').toUpperCase(); const key=origin==='ENGINE'?'engine':origin==='GEMINI'?'gemini':null;
-            const systems=key?{...(base.systems||{}),[key]:{...(base.systems?.[key]||{}),...tick,system:origin,status:tickSt,validatedStatus:tickSt}}:base.systems;
-            const merged = { ...base, ...tick, ...(systems?{systems}:{}), symbol: tick.symbol, validatedStatus: tickSt, status: tickSt, lifecycle: lifecycleOf({ ...tick, validatedStatus: tickSt, status: tickSt }), isPending: false, pendingStatus: null, price: tick.livePrice ?? tick.price ?? tick.currentPrice ?? (idx >= 0 ? prev[idx].price : 0), currentPrice: tick.livePrice ?? tick.price ?? tick.currentPrice ?? (idx >= 0 ? prev[idx].currentPrice : 0) };
+            const base = idx >= 0 ? prev[idx] : { symbol: tick.symbol };
+            const origin = String(tick.signalOrigin || '').toUpperCase();
+            const key = origin === 'ENGINE' ? 'engine' : origin === 'GEMINI' ? 'gemini' : null;
+            const systems = key ? { ...(base.systems || {}), [key]: { ...(base.systems?.[key] || {}), ...tick, system: origin, status: tickSt, validatedStatus: tickSt } } : base.systems;
+            const merged = { ...base, ...tick, ...(systems ? { systems } : {}), symbol: tick.symbol, validatedStatus: tickSt, status: tickSt, lifecycle: lifecycleOf({ ...tick, validatedStatus: tickSt, status: tickSt }), isPending: false, pendingStatus: null, price: tick.livePrice ?? tick.price ?? tick.currentPrice ?? (idx >= 0 ? prev[idx].price : 0), currentPrice: tick.livePrice ?? tick.price ?? tick.currentPrice ?? (idx >= 0 ? prev[idx].currentPrice : 0) };
             if (idx >= 0) { const next = [...prev]; next[idx] = merged; return next; }
             return [...prev, merged];
           });
@@ -278,77 +435,193 @@ export default function App() {
     });
     return stop;
   }, []);
+
   useEffect(() => {
-    const h = (e) => { const a = e.detail; if (!a?.symbol) return; setSelected({ symbol: a.symbol, price: a.entry || a.price || 0 }); setOpenSignal(null); setPage('live'); window.scrollTo({ top: 0 }); };
-    window.addEventListener('smc-open-signal', h); return () => window.removeEventListener('smc-open-signal', h);
+    const h = (e) => {
+      const a = e.detail;
+      if (!a?.symbol) return;
+      setSelected({ symbol: a.symbol, price: a.entry || a.price || 0 });
+      setOpenSignal(null);
+      setPage('live');
+      window.scrollTo({ top: 0 });
+    };
+    window.addEventListener('smc-open-signal', h);
+    return () => window.removeEventListener('smc-open-signal', h);
   }, []);
-  const handleSelect = (m) => { const price = Number(m?.price) > 0 ? Number(m.price) : (selected.price || 0); setSelected({ symbol: m.symbol, price }); setPage('live'); };
-  const go = (id) => { setPage(id); setMenuOpen(false); window.scrollTo({ top: 0 }); };
-  const askAboutSignal = (signal) => { setChatContext({ type: 'signal-analysis', ...signal }); setOpenSignal(null); go('ai-chat'); };
-  const askAboutTrade = (trade) => { setChatContext({ type: 'trade-journal-review', trade }); go('ai-chat'); };
-  const activeCount = scannerRows.reduce((n,r)=>n+['engine','gemini'].filter(k=>['CONFIRMED','TESTING'].includes(String(r.systems?.[k]?.validatedStatus||r.systems?.[k]?.status||'').toUpperCase())).length,0);
-  const confirmedCount = scannerRows.reduce((n,r)=>n+['engine','gemini'].filter(k=>String(r.systems?.[k]?.validatedStatus||r.systems?.[k]?.status||'').toUpperCase()==='CONFIRMED').length,0);
+
+  useEffect(() => {
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        if (openSignal) setOpenSignal(null);
+        else if (menuOpen) setMenuOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [openSignal, menuOpen]);
+
+  const handleSelect = (m) => {
+    const price = Number(m?.price) > 0 ? Number(m.price) : (selected.symbol === m.symbol ? selected.price : 0);
+    setSelected({ symbol: m.symbol, price });
+    setPage('live');
+  };
+
+  const go = (id) => {
+    setPage(id);
+    setMenuOpen(false);
+    window.scrollTo({ top: 0 });
+  };
+
+  const askAboutSignal = (signal) => {
+    setChatContext({ type: 'signal-analysis', ...signal });
+    setOpenSignal(null);
+    go('ai-chat');
+  };
+
+  const askAboutTrade = (trade) => {
+    setChatContext({ type: 'trade-journal-review', trade });
+    go('ai-chat');
+  };
+
+  const activeCount = scannerRows.reduce((n, r) => n + ['engine', 'gemini'].filter(k => ['CONFIRMED', 'TESTING'].includes(String(r.systems?.[k]?.validatedStatus || r.systems?.[k]?.status || '').toUpperCase())).length, 0);
+  const confirmedCount = scannerRows.reduce((n, r) => n + ['engine', 'gemini'].filter(k => String(r.systems?.[k]?.validatedStatus || r.systems?.[k]?.status || '').toUpperCase() === 'CONFIRMED').length, 0);
+  const engineConfirmedCount = scannerRows.filter(r => String(r.systems?.engine?.validatedStatus || r.systems?.engine?.status || '').toUpperCase() === 'CONFIRMED').length;
+  const geminiConfirmedCount = scannerRows.filter(r => String(r.systems?.gemini?.validatedStatus || r.systems?.gemini?.status || '').toUpperCase() === 'CONFIRMED').length;
+
   const wins = historyStats.wins ?? history.filter(t => t.result === 'WIN').length;
-  const totalTrades = historyStats.closed ?? history.filter(t => ['WIN','LOSS'].includes(t.result)).length;
+  const totalTrades = historyStats.closed ?? history.filter(t => ['WIN', 'LOSS'].includes(t.result)).length;
   const wrLabel = totalTrades > 0 ? `${((wins / totalTrades) * 100).toFixed(1)}% WR` : 'No live trades yet';
+
   const historyRRs = history.filter(t => typeof t.rr === 'number' && t.rr > 0).map(t => t.rr);
-  const confirmedRRs = scannerRows.flatMap(r=>['engine','gemini'].map(k=>r.systems?.[k]).filter(x=>String(x?.validatedStatus||x?.status||'').toUpperCase()==='CONFIRMED').map(x=>Number(x.rr))).filter(v=>Number.isFinite(v)&&v>0);
+  const confirmedRRs = scannerRows.flatMap(r => ['engine', 'gemini'].map(k => r.systems?.[k]).filter(x => String(x?.validatedStatus || x?.status || '').toUpperCase() === 'CONFIRMED').map(x => Number(x.rr))).filter(v => Number.isFinite(v) && v > 0);
   const rrs = historyRRs.length ? historyRRs : confirmedRRs;
-  const avgRR = rrs.length ? `${(rrs.reduce((a,b) => a+b,0)/rrs.length).toFixed(2)}R` : '—';
+  const avgRR = rrs.length ? `${(rrs.reduce((a, b) => a + b, 0) / rrs.length).toFixed(2)}R` : '—';
   const avgRRSub = rrs.length ? (historyRRs.length ? 'Closed trades' : 'Confirmed signals') : 'No trades yet';
-  const normalizeDir = (v) => { if (!v) return null; const s = String(v).toLowerCase(); if (['bullish','buy','long','uptrend','up'].includes(s)) return 'Bullish'; if (['bearish','sell','short','downtrend','down'].includes(s)) return 'Bearish'; return null; };
-  const geminiDir = (r) => normalizeDir(r.bias || r.htfBias || r.geminiMTF?.['4H']?.direction || r.geminiMTF?.['1H']?.direction || r['4hBias'] || r.bias4h || r.trend || r.direction || r.structure);
-  const bullCount = scannerRows.reduce((n,r)=>n+['engine','gemini'].filter(k=>normalizeDir(r.systems?.[k]?.bias||r.systems?.[k]?.direction)==='Bullish').length,0);
-  const bearCount = scannerRows.reduce((n,r)=>n+['engine','gemini'].filter(k=>normalizeDir(r.systems?.[k]?.bias||r.systems?.[k]?.direction)==='Bearish').length,0);
+
+  const normalizeDir = (v) => {
+    if (!v) return null;
+    const s = String(v).toLowerCase();
+    if (['bullish', 'buy', 'long', 'uptrend', 'up'].includes(s)) return 'Bullish';
+    if (['bearish', 'sell', 'short', 'downtrend', 'down'].includes(s)) return 'Bearish';
+    return null;
+  };
+
+  const bullCount = scannerRows.reduce((n, r) => n + ['engine', 'gemini'].filter(k => normalizeDir(r.systems?.[k]?.bias || r.systems?.[k]?.direction) === 'Bullish').length, 0);
+  const bearCount = scannerRows.reduce((n, r) => n + ['engine', 'gemini'].filter(k => normalizeDir(r.systems?.[k]?.bias || r.systems?.[k]?.direction) === 'Bearish').length, 0);
   const sentiment = bullCount > bearCount ? 'Bullish' : bearCount > bullCount ? 'Bearish' : 'Neutral';
+
   const stats = [
     ['Markets', String(displayRows.length || 6), 'Monitored', 'scanner', TrendingUp, 'from-[#C9A227] to-[#E7C95C]'],
     ['Active Setups', String(activeCount), activeCount ? 'Live now' : 'No setup', 'scanner', Activity, 'from-sky-400 to-sky-300'],
-    ['Confirmed', String(confirmedCount), 'Across both systems', 'signals', Zap, 'from-violet-400 to-violet-300'],
+    ['Confirmed', String(confirmedCount), `${engineConfirmedCount} ENG • ${geminiConfirmedCount} GEM`, 'signals', Zap, 'from-violet-400 to-violet-300'],
     ['Win Rate', totalTrades ? `${wins} / ${totalTrades}` : '0 / 0', wrLabel, 'history', Check, 'from-emerald-400 to-emerald-300'],
     ['Avg R:R', avgRR, avgRRSub, 'analytics', BarChart3, 'from-[#C9A227] to-violet-400'],
     ['Sentiment', sentiment, `${bullCount} Bull / ${bearCount} Bear`, 'scanner', CircleDot, 'from-sky-400 to-violet-400'],
   ];
+
   const filteredScanner = search ? displayRows.filter(r => r.symbol.includes(search.toUpperCase())) : displayRows;
-  const topScanner = [...filteredScanner].sort((a,b) => Math.max(Number(b.systems?.engine?.score20)||0,Number(b.systems?.gemini?.score20)||0)-Math.max(Number(a.systems?.engine?.score20)||0,Number(a.systems?.gemini?.score20)||0)).slice(0, 3);
-  // Top signal is selected from the independent ENGINE and GEMINI records.
+  const topScanner = [...filteredScanner]
+    .sort((a, b) => Math.max(Number(b.systems?.engine?.score20) || 0, Number(b.systems?.gemini?.score20) || 0) - Math.max(Number(a.systems?.engine?.score20) || 0, Number(a.systems?.gemini?.score20) || 0))
+    .slice(0, 3);
+
   const topSignal = signalsLive.find(s => isConfirmedStatus(s)) || signalsPrev[0] || null;
+
   const NavGroup = ({ title, items }) => (
     <div>
       <p className="px-3 text-[10px] font-bold tracking-[0.18em] text-zinc-400 uppercase mb-2">{title}</p>
-      <nav className="space-y-1">{items.map(n => { const Icon = n.icon; const badge = n.id === 'signals' ? signalsLive.filter(s => isConfirmedStatus(s)).length : n.id === 'scanner' ? activeCount : null; const active = page === n.id; return (
-        <button key={n.id} onClick={() => go(n.id)} className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-[13.5px] font-semibold transition ${active ? 'bg-gradient-to-r from-[#C9A227] to-[#E7C95C] text-white shadow-[0_4px_16px_rgba(201,162,39,0.35)]' : 'text-zinc-500 hover:text-[#1A1815] hover:bg-[#FBF9F6]'}`}>
-          <Icon size={17} />{n.label}
-          {badge ? <span className={`ml-auto text-[11px] font-bold px-2 py-0.5 rounded-full ${active ? 'bg-white text-[#1A1815]' : 'bg-[#1A1815] text-white'}`}>{badge}</span> : null}
-        </button>); })}</nav>
+      <nav className="space-y-1">
+        {items.map(n => {
+          const Icon = n.icon;
+          const badge = n.id === 'signals' ? signalsLive.filter(s => isConfirmedStatus(s)).length : n.id === 'scanner' ? activeCount : null;
+          const active = page === n.id;
+          return (
+            <button
+              key={n.id}
+              onClick={() => go(n.id)}
+              className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-[13.5px] font-semibold transition ${
+                active
+                  ? 'bg-gradient-to-r from-[#C9A227] to-[#E7C95C] text-white shadow-[0_4px_16px_rgba(201,162,39,0.35)]'
+                  : 'text-zinc-500 hover:text-[#1A1815] hover:bg-[#FBF9F6]'
+              }`}
+            >
+              <Icon size={17} />
+              {n.label}
+              {badge ? (
+                <span className={`ml-auto text-[11px] font-bold px-2 py-0.5 rounded-full ${active ? 'bg-white text-[#1A1815]' : 'bg-[#1A1815] text-white'}`}>
+                  {badge}
+                </span>
+              ) : null}
+            </button>
+          );
+        })}
+      </nav>
     </div>
   );
+
   useEffect(() => {
     let alive = true;
-    const refreshLock = async () => { try { const response = await fetch(`${import.meta.env.VITE_API_URL || ''}/api/lockdown`, { cache: 'no-store' }); const value = await response.json(); if (alive) setLockdown(response.ok ? value : { locked: true, reasons: ['LOCKDOWN_STATUS_UNAVAILABLE'], timezone: 'Africa/Lagos' }); } catch { if (alive) setLockdown({ locked: true, reasons: ['LOCKDOWN_STATUS_UNAVAILABLE'], timezone: 'Africa/Lagos' }); } };
-    refreshLock(); const timer = setInterval(refreshLock, 30000); return () => { alive = false; clearInterval(timer); };
+    const refreshLock = async () => {
+      try {
+        const response = await fetch(`${import.meta.env.VITE_API_URL || ''}/api/lockdown`, { cache: 'no-store' });
+        const value = await response.json();
+        if (alive) setLockdown(response.ok ? value : { locked: true, reasons: ['LOCKDOWN_STATUS_UNAVAILABLE'], timezone: 'Africa/Lagos' });
+      } catch {
+        if (alive) setLockdown({ locked: true, reasons: ['LOCKDOWN_STATUS_UNAVAILABLE'], timezone: 'Africa/Lagos' });
+      }
+    };
+    refreshLock();
+    const timer = setInterval(refreshLock, 30000);
+    return () => { alive = false; clearInterval(timer); };
   }, []);
 
   const sidebarContent = (
     <>
       <div className="flex items-center gap-3 px-1">
-        <div className="w-10 h-10 bg-gradient-to-br from-cyan-400 to-teal-500 rounded-[13px] flex items-center justify-center font-black text-slate-950 text-[19px] shadow-lg shadow-cyan-500/20">S</div>
-        <div className="flex-1"><p className="font-bold text-[16px] leading-none tracking-tight text-[#1A1815]">SMC INTELLIGENCE</p><p className="text-[11.5px] text-zinc-400 mt-1">Trading operations workspace</p></div>
-        <button onClick={() => setMenuOpen(false)} className="p-2 rounded-xl hover:bg-[#FBF9F6] text-zinc-400"><X size={18} /></button>
+        <div className="w-10 h-10 bg-gradient-to-br from-cyan-400 to-teal-500 rounded-[10px] flex items-center justify-center font-black text-slate-950 text-[19px] shadow-lg shadow-cyan-500/20">
+          S
+        </div>
+        <div className="flex-1">
+          <p className="font-bold text-[16px] leading-none tracking-tight text-[#1A1815]">SMC INTELLIGENCE</p>
+          <p className="text-[11.5px] text-zinc-400 mt-1">Trading operations workspace</p>
+        </div>
+        <button onClick={() => setMenuOpen(false)} aria-label="Close menu" className="lg:hidden p-2 rounded-lg hover:bg-[#FBF9F6] text-zinc-400">
+          <X size={18} />
+        </button>
       </div>
-      <div className="mt-7 space-y-6 flex-1 overflow-y-auto pr-1"><NavGroup title="Trade Desk" items={NAV_TRADE} /><NavGroup title="Intelligence" items={NAV_INTELLIGENCE} /><NavGroup title="Portfolio & Review" items={NAV_MANAGE} /></div>
-      <div className="space-y-3 border-t border-[#EDE6D6] pt-4 text-[12px]">
-        <div className="flex justify-between items-center"><span className="text-zinc-400">API</span><span className={`flex items-center gap-1.5 font-semibold ${live ? 'text-emerald-600' : 'text-[#A68A2E]'}`}><CircleDot size={11} />{live ? 'Live' : 'Mock'}</span></div>
-        <div className="flex justify-between"><span className="text-zinc-400">Gemini AI</span><span className="text-[#1A1815] font-semibold">Independent trader{isVision ? ' • Chart analysis' : ''}</span></div>
-        <div className="flex justify-between"><span className="text-zinc-400">Decision</span><span className="text-[#1A1815] font-semibold text-right truncate max-w-[120px]">{liveData?.source || '—'}</span></div>
-        <div className="flex items-center gap-2.5 pt-1">
-          <div className="w-8 h-8 rounded-full bg-gradient-to-br from-sky-400 to-violet-400 flex items-center justify-center text-[12px] text-white font-bold">V</div>
-          <div><p className="leading-none font-semibold text-[#1A1815] text-[13px]">Victor Verde</p><p className="text-[11px] text-zinc-400 mt-0.5">Analyst</p></div>
-          <span className="ml-auto text-zinc-400 text-[11px]">v1.0.0</span>
+      <div className="mt-7 space-y-6 flex-1 overflow-y-auto pr-1">
+        <NavGroup title="Trade Desk" items={NAV_TRADE} />
+        <NavGroup title="Intelligence" items={NAV_INTELLIGENCE} />
+        <NavGroup title="Portfolio & Review" items={NAV_MANAGE} />
+      </div>
+      <div className="space-y-2.5 border-t border-[#EDE6D6] pt-4 text-[12px]">
+        <div className="flex justify-between items-center">
+          <span className="text-zinc-400">Feed Status</span>
+          <span className={`flex items-center gap-1.5 font-semibold ${live ? 'text-emerald-600' : 'text-[#A68A2E]'}`}>
+            <CircleDot size={11} />{live ? 'Live' : 'Mock'}
+          </span>
+        </div>
+        <div className="flex justify-between">
+          <span className="text-zinc-400">Gemini AI</span>
+          <span className="text-[#1A1815] font-semibold">Independent{isVision ? ' • Vision' : ''}</span>
+        </div>
+        <div className="flex justify-between">
+          <span className="text-zinc-400">Decision</span>
+          <span className="text-[#1A1815] font-semibold text-right truncate max-w-[120px]">{liveData?.source || '—'}</span>
+        </div>
+        <div className="flex items-center gap-2.5 pt-2 border-t border-[#F3EEE2]">
+          <div className="w-8 h-8 rounded-full bg-gradient-to-br from-sky-400 to-violet-400 flex items-center justify-center text-[12px] text-white font-bold">
+            V
+          </div>
+          <div>
+            <p className="leading-none font-semibold text-[#1A1815] text-[13px]">Victor Verde</p>
+            <p className="text-[11px] text-zinc-400 mt-0.5">Analyst</p>
+          </div>
+          <span className="ml-auto text-zinc-400 text-[11px] font-mono">v1.1.0</span>
         </div>
       </div>
     </>
   );
+
   return (
     <div id="smc-terminal" className="smc-product-frame min-h-screen text-[var(--smc-text)] flex font-sans">
       <style>{`
@@ -359,7 +632,7 @@ export default function App() {
         #smc-terminal .smc-main{max-width:1840px!important;padding:clamp(18px,2.8vw,44px)!important}
         #smc-terminal .smc-topbar{min-height:78px;border-bottom:1px solid var(--smc-border);background:color-mix(in srgb,var(--smc-surface) 90%,transparent)!important;backdrop-filter:blur(24px)}
         #smc-terminal .smc-drawer{width:292px!important;padding:25px 18px 20px!important;background:linear-gradient(165deg,color-mix(in srgb,var(--smc-surface) 96%,var(--smc-accent)),var(--smc-page) 78%)!important;border-right:1px solid var(--smc-border)!important}
-        #smc-terminal .smc-drawer nav button{min-height:46px;border-radius:11px!important;font-size:12px;font-weight:700;letter-spacing:.01em}
+        #smc-terminal .smc-drawer nav button{min-height:46px;border-radius:10px!important;font-size:12px;font-weight:700;letter-spacing:.01em}
         #smc-terminal .smc-drawer nav button[class*='bg-gradient']{background:linear-gradient(105deg,var(--smc-accent),var(--smc-violet) 55%,var(--smc-accent-2))!important;box-shadow:0 8px 22px color-mix(in srgb,var(--smc-accent) 25%,transparent)}
         #smc-terminal main .smc-page,#smc-terminal main .smc-scanner-module,#smc-terminal main .smc-chart-workbench,#smc-terminal main .smc-quality-module{min-width:0}
         #smc-terminal main .smc-page>div:first-child h1,#smc-terminal main .smc-page>div:first-child h2{font-family:'Outfit',sans-serif}
@@ -380,205 +653,783 @@ export default function App() {
       `}</style>
       {menuOpen && <button aria-label="Close navigation" className="smc-drawer-backdrop" onClick={() => setMenuOpen(false)} />}
       <aside className={`smc-drawer ${menuOpen ? 'is-open' : ''}`}>{sidebarContent}</aside>
-      <div className="smc-shell-body flex-1 min-w-0 overflow-x-clip"><div className="smc-workspace-frame">
-        <header className="smc-topbar sticky top-0 z-30 px-3 sm:px-5 lg:px-8 py-3 flex items-center gap-3">
-          <button aria-label="Open navigation" onClick={() => setMenuOpen(true)} className="smc-menu-button"><Menu size={19} /></button>
-          <div className="flex items-center gap-2 bg-white border border-[#EDE6D6] rounded-full px-3.5 py-2.5 flex-1 max-w-[440px] min-w-0 focus-within:border-[#C9A227]/50 focus-within:ring-2 focus-within:ring-[#C9A227]/10 transition shadow-sm">
-            <Search size={16} className="text-zinc-400 shrink-0" />
-            <input value={search} onChange={e => { setSearch(e.target.value); if (e.target.value && page !== 'scanner') setPage('scanner'); }} placeholder="Search markets..." className="bg-transparent outline-none text-[13.5px] w-full placeholder:text-zinc-400 text-[#1A1815]" />
-          </div>
-          <div className="hidden md:flex items-center gap-2 text-[12px]">
-            <span className="px-3 py-1.5 bg-gradient-to-r from-[#C9A227] to-[#E7C95C] text-white rounded-full font-bold whitespace-nowrap shadow">{session.label}</span>
-            <span className={`flex items-center gap-2 px-3 py-1.5 rounded-full border font-semibold whitespace-nowrap ${live ? 'bg-white border-[#EDE6D6] text-[#1A1815]' : 'bg-[#FEF9E7] border-[#F3D97A]/50 text-[#8A6D1B]'}`}><span className="w-2 h-2 bg-emerald-500 rounded-full animate-pulse" />{live ? 'Live • OANDA + Binance' : 'Mock Feed'}</span>
-          </div>
-          <div className="ml-auto shrink-0"><AlertBell symbol={selected.symbol} scannerRows={scannerRows} liveData={liveData} onOpenSignal={(a) => { setSelected({ symbol: a.symbol, price: a.entry || a.price || selected.price }); setOpenSignal(null); setPage('live'); window.scrollTo({ top: 0 }); }} /></div>
-          <div className="w-9 h-9 shrink-0 rounded-full bg-gradient-to-br from-sky-400 to-violet-400 flex items-center justify-center text-white text-[13px] font-bold">V</div>
-        </header>
-        {!lockdown.locked && lockdown.prelock && <section role="status" aria-live="polite" className="mx-3 mt-3 sm:mx-5 lg:mx-8 rounded-2xl border border-amber-300 bg-amber-50 text-amber-950 p-3 sm:p-4"><div className="flex flex-wrap items-center justify-between gap-3"><div className="min-w-0"><div className="font-extrabold text-sm">DAILY LOCKDOWN IN 10 MINUTES</div><p className="text-xs mt-1">Engine and Gemini remain operational until 7:30 PM WAT. The Engine warns that open positions should be reviewed and considered for closure or active management before the rest window, because fresh analysis will be unavailable during lockdown.</p><p className="text-[11px] mt-1 font-semibold">No positions will be closed automatically. Existing trade records remain accessible.</p></div><div className="font-mono font-black text-2xl tabular whitespace-nowrap">{dailyPrelockCountdown}</div></div></section>}
-        {!lockdown.locked && newsPrelock && <section role="status" aria-live="polite" className="mx-3 mt-3 sm:mx-5 lg:mx-8 rounded-2xl border border-amber-300 bg-amber-50 text-amber-950 p-3 sm:p-4"><div className="flex flex-wrap items-center justify-between gap-2"><div><div className="font-extrabold text-sm">HIGH-IMPACT USD NEWS APPROACHING</div><p className="text-xs mt-1">{newsPrelock.title || 'Scheduled US event'} · Trading analysis locks 30 minutes before the event.</p></div><div className="font-mono font-bold text-lg tabular">Lock in {newsPrelockCountdown}</div></div></section>}
-        {lockdown.locked && <section role="alert" aria-live="assertive" className="smc-lockdown-banner mx-3 mt-3 sm:mx-5 lg:mx-8 rounded-2xl border border-rose-300 bg-rose-950 text-white p-4 sm:p-5">
-          <div className="flex flex-wrap items-center justify-between gap-3"><div className="min-w-0"><div className="flex items-center gap-2 font-extrabold text-sm sm:text-base"><AlertTriangle size={18}/> TRADING LOCKDOWN ACTIVE</div><p className="mt-1 text-xs sm:text-sm text-rose-100">New analysis, signal generation and backtesting are paused. Existing position monitoring and trade management remain available.</p><p className="mt-2 text-[11px] text-rose-200">{(lockdown.reasons || []).map(r => r.replaceAll('_',' ')).join(' • ') || 'Lockdown status unavailable'} · Africa/Lagos (WAT)</p></div><div className="flex flex-col items-end gap-1"><span className="rounded-full bg-rose-800 px-3 py-2 text-xs font-bold whitespace-nowrap">ANALYSIS PAUSED</span><span className="text-[11px] font-mono text-rose-100 tabular" aria-live="off">Unlock in {lockdownCountdown}</span></div></div>
-        </section>}
-        <main id="smc-main-content" tabIndex="-1" className="smc-main p-3 sm:p-5 lg:p-8 pb-24 lg:pb-8 max-w-[1600px] mx-auto space-y-6 min-w-0"><div className="smc-page-heading"><div><p className="smc-eyebrow">WORKSPACE / {NAV.find(n=>n.id===page)?.label || "Command Center"}</p><p className="smc-page-context">Independent Engine + Gemini · Paper-analysis environment</p></div><div className="smc-context-chip"><span className="smc-context-dot"/>{session.label}</div></div>
-          {page === 'overview' && (
-            <>
-              <div className="flex flex-wrap items-end justify-between gap-2">
-                <div><h1 className="text-[26px] sm:text-[30px] font-bold tracking-tight leading-none">{greetingFor(now)}, Victor</h1><p className="text-zinc-500 text-[13.5px] mt-2">Compare the independent SMC Engine and Gemini systems across your markets.</p></div>
-                <Badge tone={live ? 'green' : 'amber'}>{live ? '● Live Feed' : '● Mock Feed'}</Badge>
+      <div className="smc-shell-body flex-1 min-w-0 overflow-x-clip">
+        <div className="smc-workspace-frame">
+          <header className="smc-topbar sticky top-0 z-30 px-3 sm:px-5 lg:px-8 py-3 flex items-center gap-3">
+            <button aria-label="Open navigation" onClick={() => setMenuOpen(true)} className="smc-menu-button">
+              <Menu size={19} />
+            </button>
+            <div className="flex items-center gap-2 bg-white border border-[#EDE6D6] rounded-full px-3.5 py-2 flex-1 max-w-[440px] min-w-0 focus-within:border-[#C9A227]/60 focus-within:ring-2 focus-within:ring-[#C9A227]/15 transition shadow-sm">
+              <Search size={16} className="text-zinc-400 shrink-0" />
+              <input
+                value={search}
+                onChange={e => {
+                  const val = e.target.value;
+                  setSearch(val);
+                  if (val.trim() && page !== 'scanner') setPage('scanner');
+                }}
+                placeholder="Search markets..."
+                className="bg-transparent outline-none text-[13.5px] w-full placeholder:text-zinc-400 text-[#1A1815]"
+              />
+              {search && (
+                <button
+                  type="button"
+                  onClick={() => setSearch('')}
+                  aria-label="Clear search"
+                  className="p-1 rounded-full text-zinc-400 hover:text-zinc-700 hover:bg-zinc-100 transition"
+                >
+                  <X size={14} />
+                </button>
+              )}
+            </div>
+            <div className="hidden md:flex items-center gap-2 text-[12px]">
+              <span className="px-3 py-1.5 bg-gradient-to-r from-[#C9A227] to-[#E7C95C] text-white rounded-full font-bold whitespace-nowrap shadow">
+                {session.label}
+              </span>
+              <span className={`flex items-center gap-2 px-3 py-1.5 rounded-full border font-semibold whitespace-nowrap ${live ? 'bg-white border-[#EDE6D6] text-[#1A1815]' : 'bg-[#FEF9E7] border-[#F3D97A]/50 text-[#8A6D1B]'}`}>
+                <span className={`w-2 h-2 rounded-full ${live ? 'bg-emerald-500 animate-pulse' : 'bg-amber-400'}`} />
+                {live ? 'Live • OANDA + Binance' : 'Mock Feed'}
+              </span>
+            </div>
+            <div className="ml-auto shrink-0">
+              <AlertBell
+                symbol={selected.symbol}
+                scannerRows={scannerRows}
+                liveData={liveData}
+                onOpenSignal={(a) => {
+                  setSelected({ symbol: a.symbol, price: a.entry || a.price || selected.price });
+                  setOpenSignal(null);
+                  setPage('live');
+                  window.scrollTo({ top: 0 });
+                }}
+              />
+            </div>
+            <div className="w-9 h-9 shrink-0 rounded-full bg-gradient-to-br from-sky-400 to-violet-400 flex items-center justify-center text-white text-[13px] font-bold">
+              V
+            </div>
+          </header>
+
+          {!lockdown.locked && lockdown.prelock && (
+            <section role="status" aria-live="polite" className="mx-3 mt-3 sm:mx-5 lg:mx-8 rounded-xl border border-amber-300 bg-amber-50 text-amber-950 p-3 sm:p-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="font-extrabold text-sm">DAILY LOCKDOWN IN 10 MINUTES</div>
+                  <p className="text-xs mt-1">
+                    Engine and Gemini remain operational until 7:30 PM WAT. Open positions should be reviewed before the rest window, because fresh analysis will be unavailable during lockdown.
+                  </p>
+                  <p className="text-[11px] mt-1 font-semibold">No positions will be closed automatically. Existing trade records remain accessible.</p>
+                </div>
+                <div className="font-mono font-black text-2xl tabular whitespace-nowrap">{dailyPrelockCountdown}</div>
               </div>
-              <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
-                {stats.map(([l, v, s, target, Icon, grad]) => (
-                  <button key={l} onClick={() => go(target)} className="bg-white border border-[#EDE6D6] rounded-[20px] p-4 sm:p-5 min-w-0 overflow-hidden text-left hover:border-[#C9A227]/40 hover:shadow-[0_8px_30px_rgba(201,162,39,0.10)] transition cursor-pointer group relative">
-                    <div className={`absolute top-0 left-0 right-0 h-[3px] bg-gradient-to-r ${grad}`} />
-                    <div className="flex justify-between items-start"><p className="text-[11px] uppercase tracking-[0.12em] text-zinc-400 font-bold truncate">{l}</p><Icon size={15} className="text-zinc-400 shrink-0" /></div>
-                    <p className="text-[26px] sm:text-[28px] font-bold tracking-tight mt-3 tabular whitespace-nowrap text-[#1A1815]">{v}</p>
-                    <p className="text-[12px] text-zinc-500 mt-1 truncate flex items-center gap-1">{s} <ArrowUpRight size={12} className="opacity-0 group-hover:opacity-100 transition" /></p>
-                  </button>
-                ))}
+            </section>
+          )}
+
+          {!lockdown.locked && newsPrelock && (
+            <section role="status" aria-live="polite" className="mx-3 mt-3 sm:mx-5 lg:mx-8 rounded-xl border border-amber-300 bg-amber-50 text-amber-950 p-3 sm:p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="font-extrabold text-sm">HIGH-IMPACT USD NEWS APPROACHING</div>
+                  <p className="text-xs mt-1">{newsPrelock.title || 'Scheduled US event'} · Trading analysis locks 30 minutes before the event.</p>
+                </div>
+                <div className="font-mono font-bold text-lg tabular">Lock in {newsPrelockCountdown}</div>
               </div>
-              <div className="grid lg:grid-cols-2 gap-4">
-                <section className="bg-white border border-[#EDE6D6] rounded-[24px] p-5 shadow-[0_2px_16px_rgba(0,0,0,0.03)]">
-                  <div className="flex justify-between items-center"><h2 className="font-bold text-[16px] tracking-tight">Top Signal</h2><button onClick={() => go('signals')} className="text-[12px] font-bold text-sky-600 hover:text-sky-700 underline underline-offset-4">All signals →</button></div>
-                  {topSignal ? <div className="mt-4"><SignalCard s={topSignal} onOpen={setOpenSignal} /></div> : <p className="text-[13px] text-zinc-500 mt-4 leading-relaxed">Neither system has published a confirmed setup yet.</p>}
-                </section>
-                <section className="bg-white border border-[#EDE6D6] rounded-[24px] p-5 shadow-[0_2px_16px_rgba(0,0,0,0.03)]">
-                  <div className="flex justify-between items-center"><h2 className="font-bold text-[16px] tracking-tight">Top Scanner</h2><button onClick={() => go('scanner')} className="text-[12px] font-bold text-sky-600 hover:text-sky-700 underline underline-offset-4">Full scanner →</button></div>
-                  <div className="mt-4 space-y-2">
-                    {topScanner.map(r => (
-                      <button key={r.symbol} onClick={() => handleSelect({ symbol: r.symbol, price: r.price ?? r.currentPrice })} className="w-full flex items-center justify-between gap-2 bg-[#FBF9F6] border border-[#EDE6D6] rounded-2xl px-3.5 py-3 text-left hover:bg-white hover:border-[#C9A227]/30 transition">
-                        <span className="flex items-center gap-2.5 min-w-0 flex-wrap"><span className="font-bold text-[13.5px] text-[#1A1815]">{r.symbol}</span><Badge tone={r.systems?.engine?.status==='CONFIRMED'?'green':r.systems?.engine?.status==='TESTING'?'amber':'violet'}>ENG {r.systems?.engine?.validatedStatus||r.systems?.engine?.status||'WAIT'}</Badge><Badge tone={r.systems?.gemini?.status==='CONFIRMED'?'green':r.systems?.gemini?.status==='TESTING'?'amber':'gold'}>GEM {r.systems?.gemini?.validatedStatus||r.systems?.gemini?.status||'WAIT'}</Badge></span>
-                        <span className="flex items-center gap-2 shrink-0"><span className="font-mono tabular text-[12px] text-zinc-500">{fmt(r.symbol, r.price ?? r.currentPrice)}</span><span className="font-mono tabular text-[12px] font-bold text-[#1A1815]">{Math.max(Number(r.systems?.engine?.score20)||0,Number(r.systems?.gemini?.score20)||0)}/20</span><ChevronRight size={14} className="text-zinc-400" /></span>
+            </section>
+          )}
+
+          {lockdown.locked && (
+            <section role="alert" aria-live="assertive" className="smc-lockdown-banner mx-3 mt-3 sm:mx-5 lg:mx-8 rounded-xl border border-rose-300 bg-rose-950 text-white p-4 sm:p-5">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 font-extrabold text-sm sm:text-base">
+                    <AlertTriangle size={18} /> TRADING LOCKDOWN ACTIVE
+                  </div>
+                  <p className="mt-1 text-xs sm:text-sm text-rose-100">
+                    New analysis, signal generation and backtesting are paused. Existing position monitoring and trade management remain available.
+                  </p>
+                  <p className="mt-2 text-[11px] text-rose-200">
+                    {(lockdown.reasons || []).map(r => r.replaceAll('_', ' ')).join(' • ') || 'Lockdown status unavailable'} · Africa/Lagos (WAT)
+                  </p>
+                </div>
+                <div className="flex flex-col items-end gap-1">
+                  <span className="rounded-full bg-rose-800 px-3 py-2 text-xs font-bold whitespace-nowrap">ANALYSIS PAUSED</span>
+                  <span className="text-[11px] font-mono text-rose-100 tabular" aria-live="off">Unlock in {lockdownCountdown}</span>
+                </div>
+              </div>
+            </section>
+          )}
+
+          <main id="smc-main-content" tabIndex="-1" className="smc-main p-3 sm:p-5 lg:p-8 pb-24 lg:pb-8 max-w-[1600px] mx-auto space-y-6 min-w-0">
+            <div className="smc-page-heading">
+              <div>
+                <p className="smc-eyebrow">WORKSPACE / {NAV.find(n => n.id === page)?.label || 'Command Center'}</p>
+                <p className="smc-page-context">Independent Engine + Gemini · Paper-analysis environment</p>
+              </div>
+              <div className="smc-context-chip">
+                <span className="smc-context-dot" />
+                {session.label}
+              </div>
+            </div>
+
+            {page === 'overview' && (
+              <>
+                <div className="flex flex-wrap items-end justify-between gap-2">
+                  <div>
+                    <h1 className="text-[26px] sm:text-[30px] font-bold tracking-tight leading-none">{greetingFor(now)}, Victor</h1>
+                    <p className="text-zinc-500 text-[13.5px] mt-2">Compare the independent SMC Engine and Gemini systems across your markets.</p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Badge tone="violet">ENG {engineConfirmedCount} Live</Badge>
+                    <Badge tone="gold">GEM {geminiConfirmedCount} Live</Badge>
+                    <Badge tone={live ? 'green' : 'amber'}>{live ? '● Live Feed' : '● Mock Feed'}</Badge>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
+                  {stats.map(([l, v, s, target, Icon, grad]) => (
+                    <button
+                      key={l}
+                      onClick={() => go(target)}
+                      className="bg-white border border-[#EDE6D6] rounded-[14px] p-4 sm:p-5 min-w-0 overflow-hidden text-left hover:border-[#C9A227]/60 hover:shadow-[0_8px_30px_rgba(201,162,39,0.10)] transition cursor-pointer group relative"
+                    >
+                      <div className={`absolute top-0 left-0 right-0 h-[3px] bg-gradient-to-r ${grad}`} />
+                      <div className="flex justify-between items-start">
+                        <p className="text-[11px] uppercase tracking-[0.12em] text-zinc-400 font-bold truncate">{l}</p>
+                        <Icon size={15} className="text-zinc-400 shrink-0" />
+                      </div>
+                      <p className="text-[26px] sm:text-[28px] font-bold tracking-tight mt-3 tabular whitespace-nowrap text-[#1A1815]">{v}</p>
+                      <p className="text-[12px] text-zinc-500 mt-1 truncate flex items-center gap-1">
+                        {s} <ArrowUpRight size={12} className="opacity-0 group-hover:opacity-100 transition" />
+                      </p>
+                    </button>
+                  ))}
+                </div>
+
+                <div className="grid lg:grid-cols-2 gap-4">
+                  <section className="bg-white border border-[#EDE6D6] rounded-[16px] p-5 shadow-[0_2px_16px_rgba(0,0,0,0.03)]">
+                    <div className="flex justify-between items-center">
+                      <h2 className="font-bold text-[16px] tracking-tight">Top Signal</h2>
+                      <button onClick={() => go('signals')} className="text-[12px] font-bold text-sky-600 hover:text-sky-700 underline underline-offset-4">
+                        All signals ({signalsLive.length}) →
+                      </button>
+                    </div>
+                    {topSignal ? (
+                      <div className="mt-4">
+                        <SignalCard s={topSignal} onOpen={setOpenSignal} />
+                      </div>
+                    ) : (
+                      <p className="text-[13px] text-zinc-500 mt-4 leading-relaxed">Neither system has published a confirmed setup yet.</p>
+                    )}
+                  </section>
+
+                  <section className="bg-white border border-[#EDE6D6] rounded-[16px] p-5 shadow-[0_2px_16px_rgba(0,0,0,0.03)]">
+                    <div className="flex justify-between items-center">
+                      <h2 className="font-bold text-[16px] tracking-tight">Top Scanner</h2>
+                      <button onClick={() => go('scanner')} className="text-[12px] font-bold text-sky-600 hover:text-sky-700 underline underline-offset-4">
+                        Full scanner →
+                      </button>
+                    </div>
+                    <div className="mt-4 space-y-2">
+                      {topScanner.map(r => (
+                        <button
+                          key={r.symbol}
+                          onClick={() => handleSelect({ symbol: r.symbol, price: r.price ?? r.currentPrice })}
+                          className="w-full flex items-center justify-between gap-2 bg-[#FBF9F6] border border-[#EDE6D6] rounded-xl px-3.5 py-3 text-left hover:bg-white hover:border-[#C9A227]/40 transition"
+                        >
+                          <span className="flex items-center gap-2 min-w-0 flex-wrap">
+                            <span className="font-bold text-[13.5px] text-[#1A1815]">{r.symbol}</span>
+                            <Badge tone={r.systems?.engine?.status === 'CONFIRMED' ? 'green' : r.systems?.engine?.status === 'TESTING' ? 'amber' : 'violet'}>
+                              ENG {r.systems?.engine?.validatedStatus || r.systems?.engine?.status || 'WAIT'}
+                            </Badge>
+                            <Badge tone={r.systems?.gemini?.status === 'CONFIRMED' ? 'green' : r.systems?.gemini?.status === 'TESTING' ? 'amber' : 'gold'}>
+                              GEM {r.systems?.gemini?.validatedStatus || r.systems?.gemini?.status || 'WAIT'}
+                            </Badge>
+                          </span>
+                          <span className="flex items-center gap-2 shrink-0">
+                            <span className="font-mono tabular text-[12px] text-zinc-500">{fmt(r.symbol, r.price ?? r.currentPrice)}</span>
+                            <span className="font-mono tabular text-[12px] font-bold text-[#1A1815]">
+                              {Math.max(Number(r.systems?.engine?.score20) || 0, Number(r.systems?.gemini?.score20) || 0)}/20
+                            </span>
+                            <ChevronRight size={14} className="text-zinc-400" />
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                    <button
+                      onClick={() => handleSelect(selected)}
+                      className="mt-4 w-full py-3 rounded-lg bg-gradient-to-r from-[#C9A227] to-[#E7C95C] text-white text-[12.5px] font-bold shadow-[0_4px_16px_rgba(201,162,39,0.35)] hover:brightness-[1.03] transition"
+                    >
+                      Open Live Analysis — {selected.symbol} →
+                    </button>
+                  </section>
+                </div>
+
+                <section className="bg-white border border-[#EDE6D6] rounded-[16px] p-5 shadow-[0_2px_16px_rgba(0,0,0,0.03)]">
+                  <div className="flex items-center justify-between mb-3">
+                    <h2 className="font-bold text-[16px] tracking-tight">Quick Pick</h2>
+                    <span className="text-[11px] text-zinc-400 font-medium">6 Monitored Instruments</span>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {displayRows.map(r => (
+                      <button
+                        key={r.symbol}
+                        onClick={() => handleSelect({ symbol: r.symbol, price: r.price ?? r.currentPrice })}
+                        className={`px-4 py-2.5 rounded-lg border text-[12.5px] font-bold transition ${
+                          selected.symbol === r.symbol
+                            ? 'bg-[#1A1815] text-white border-[#1A1815] shadow'
+                            : 'bg-[#FBF9F6] border-[#EDE6D6] text-zinc-600 hover:border-[#C9A227]/50 hover:text-black'
+                        }`}
+                      >
+                        {r.symbol} • <span className="font-mono tabular">{fmt(r.symbol, r.price ?? r.currentPrice)}</span>
                       </button>
                     ))}
                   </div>
-                  <button onClick={() => handleSelect(selected)} className="mt-4 w-full py-3 rounded-full bg-gradient-to-r from-[#C9A227] to-[#E7C95C] text-white text-[12.5px] font-bold shadow-[0_4px_16px_rgba(201,162,39,0.35)] hover:brightness-[1.03] transition">Open Live Analysis — {selected.symbol} →</button>
+                  {!scannerRows.length && (
+                    <p className="text-[11px] text-[#A68A2E] mt-2">Scanner offline — showing all 6 instruments. Tap one to open Live anyway.</p>
+                  )}
                 </section>
-              </div>
-              <section className="bg-white border border-[#EDE6D6] rounded-[24px] p-5 shadow-[0_2px_16px_rgba(0,0,0,0.03)]">
-                <h2 className="font-bold text-[16px] tracking-tight">Quick Pick</h2>
-                <div className="mt-3 flex flex-wrap gap-2">
-                  {displayRows.map(r => (
-                    <button key={r.symbol} onClick={() => handleSelect({ symbol: r.symbol, price: r.price ?? r.currentPrice })} className={`px-4 py-2.5 rounded-full border text-[12.5px] font-bold transition ${selected.symbol === r.symbol ? 'bg-[#1A1815] text-white border-[#1A1815] shadow' : 'bg-[#FBF9F6] border-[#EDE6D6] text-zinc-600 hover:border-[#C9A227]/40 hover:text-black'}`}>{r.symbol} • {fmt(r.symbol, r.price ?? r.currentPrice)}</button>
-                  ))}
+              </>
+            )}
+
+            {page === 'news' && <NewsPage />}
+            {page === 'ai-chat' && <AIChatPage initialContext={chatContext} symbol={selected.symbol} timeframe={tf} onContextConsumed={() => setChatContext(null)} />}
+            {page === 'scanner' && (
+              <>
+                <div className="flex items-center justify-between">
+                  <h1 className="font-bold text-[22px] tracking-tight">Market Scanner</h1>
+                  <p className="text-[12px] text-zinc-500 hidden sm:block">Tap a row → Live Analysis</p>
                 </div>
-                {!scannerRows.length && <p className="text-[11px] text-[#A68A2E] mt-2">Scanner offline — showing all 6 instruments. Tap one to open Live anyway.</p>}
-              </section>
-            </>
-          )}
-          {page === 'news' && <NewsPage />}
-          {page === 'ai-chat' && <AIChatPage initialContext={chatContext} symbol={selected.symbol} timeframe={tf} onContextConsumed={() => setChatContext(null)} />}
-          {page === 'scanner' && (<><div className="flex items-center justify-between"><h1 className="font-bold text-[22px] tracking-tight">Market Scanner</h1><p className="text-[12px] text-zinc-500 hidden sm:block">Tap a row → Live Analysis</p></div><Scanner onSelect={handleSelect} selected={selected} /></>)}
-          {page === 'live' && (
-            <>
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div><h1 className="font-bold text-[22px] tracking-tight">Live Analysis — {selected.symbol}</h1><p className="font-mono text-[13px] text-zinc-500 mt-1 tabular">{fmt(selected.symbol, selected.price)}</p></div>
-                <div className="flex gap-1 bg-white border border-[#EDE6D6] rounded-full p-1 shadow-sm">{['30m','1H','4H'].map(t => <button key={t} onClick={() => setTf(t)} className={`px-4 py-1.5 text-[12px] font-bold rounded-full transition ${t === tf ? 'bg-[#1A1815] text-white shadow' : 'text-zinc-500 hover:text-black'}`}>{t}</button>)}</div>
-              </div>
-              <div className="grid lg:grid-cols-[1fr_320px] gap-4">
-                <div className="min-w-0">
-                  {!liveData && loading ? <div className="bg-white border border-[#EDE6D6] rounded-[24px] h-[360px] sm:h-[460px] flex items-center justify-center text-zinc-500 text-[13px] px-4 text-center">Loading live candles from {selected.symbol}...</div> : <ChartPanel symbol={selected.symbol} tf={tf} onTfChange={setTf} analysis={liveData} />}
-                  {liveData?.reactionZones?.length > 0 && (
-                    <details className="bg-white border border-[#EDE6D6] rounded-[24px] p-5 mt-4 group shadow-sm" open>
-                      <summary className="flex justify-between items-center cursor-pointer list-none"><span className="font-bold text-[15px] tracking-tight">Reaction Zones — Live</span>{liveData?.alertType && liveData.alertType !== 'NO ALERT' && <Badge tone={liveData.alertType.includes('BULLISH') || liveData.alertType === 'BUY SIGNAL' ? 'green' : 'amber'}>{liveData.alertType}</Badge>}</summary>
-                      {liveData?.alertReason && <p className="text-[12px] text-zinc-500 mt-2 leading-relaxed">{liveData.alertReason}</p>}
-                      <p className="text-[10.5px] text-zinc-400 mt-2">Zone location is not a trade signal. Wait for directional price-action confirmation and a valid risk/reward setup.</p>
-                      <div className="mt-3 space-y-2">{liveData.reactionZones.map(z => (
-                        <div key={z.id} className={`flex justify-between gap-3 border rounded-2xl p-3.5 text-[12px] ${liveData.activeZone?.id === z.id ? 'border-[#C9A227]/50 bg-[#FEF9E7]' : 'border-[#EDE6D6] bg-[#FBF9F6]'}`}>
-                          <div className="min-w-0"><p className="font-bold text-[#1A1815] truncate">{z.name} <span className="text-zinc-400 font-normal">• {z.timeframe}</span></p><p className="text-zinc-500 mt-0.5 truncate">{z.whyItMatters}</p><p className="text-[11px] text-zinc-400 mt-0.5">Touches: {z.touches ?? 0} • {z.freshness || 'Freshness unknown'} • Edge distance: {fmt(selected.symbol, z.distanceToPrice)}{z.distanceATR != null ? ` (${z.distanceATR} ATR)` : ''}</p></div>
-                          <div className="text-right shrink-0"><Badge tone={z.direction === 'Bullish' ? 'green' : z.direction === 'Bearish' ? 'red' : 'gray'}>{z.status}</Badge><p className="font-mono tabular mt-1.5 text-[#1A1815]">{fmt(selected.symbol, z.low)} — {fmt(selected.symbol, z.high)}</p><p className="text-[11px] text-zinc-400">{z.quality || (z.qualityScore != null ? `Zone quality ${z.qualityScore}/12` : 'Quality not scored')} • Mid {fmt(selected.symbol, z.midpoint)}</p></div>
+                <Scanner onSelect={handleSelect} selected={selected} />
+              </>
+            )}
+
+            {page === 'live' && (
+              <>
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-3 flex-wrap">
+                    <div>
+                      <h1 className="font-bold text-[22px] tracking-tight">Live Analysis — {selected.symbol}</h1>
+                      <p className="font-mono text-[13px] text-zinc-500 mt-1 tabular">{fmt(selected.symbol, selected.price)}</p>
+                    </div>
+                    <div className="flex gap-1.5 flex-wrap">
+                      {FALLBACK_SYMBOLS.map(sym => (
+                        <button
+                          key={sym}
+                          onClick={() => {
+                            const row = displayRows.find(r => r.symbol === sym);
+                            setSelected({ symbol: sym, price: Number(row?.price ?? row?.currentPrice ?? 0) });
+                          }}
+                          className={`px-2.5 py-1 text-[11px] font-bold rounded-md border transition ${
+                            selected.symbol === sym
+                              ? 'bg-[#1A1815] text-white border-[#1A1815]'
+                              : 'bg-white text-zinc-500 border-[#EDE6D6] hover:text-black'
+                          }`}
+                        >
+                          {sym}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="flex gap-1 bg-white border border-[#EDE6D6] rounded-lg p-1 shadow-sm">
+                    {['30m', '1H', '4H'].map(t => (
+                      <button
+                        key={t}
+                        onClick={() => setTf(t)}
+                        className={`px-4 py-1.5 text-[12px] font-bold rounded-md transition ${
+                          t === tf ? 'bg-[#1A1815] text-white shadow' : 'text-zinc-500 hover:text-black'
+                        }`}
+                      >
+                        {t}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="grid lg:grid-cols-[1fr_340px] gap-4">
+                  <div className="min-w-0">
+                    {!liveData && loading ? (
+                      <div className="bg-white border border-[#EDE6D6] rounded-[16px] h-[360px] sm:h-[460px] flex items-center justify-center text-zinc-500 text-[13px] px-4 text-center">
+                        Loading live candles from {selected.symbol}...
+                      </div>
+                    ) : (
+                      <ChartPanel symbol={selected.symbol} tf={tf} onTfChange={setTf} analysis={liveData} />
+                    )}
+
+                    {liveData?.reactionZones?.length > 0 && (
+                      <details className="bg-white border border-[#EDE6D6] rounded-[16px] p-5 mt-4 group shadow-sm" open>
+                        <summary className="flex justify-between items-center cursor-pointer list-none">
+                          <span className="font-bold text-[15px] tracking-tight">Reaction Zones — Live</span>
+                          {liveData?.alertType && liveData.alertType !== 'NO ALERT' && (
+                            <Badge tone={liveData.alertType.includes('BULLISH') || liveData.alertType === 'BUY SIGNAL' ? 'green' : 'amber'}>
+                              {liveData.alertType}
+                            </Badge>
+                          )}
+                        </summary>
+                        {liveData?.alertReason && <p className="text-[12px] text-zinc-500 mt-2 leading-relaxed">{liveData.alertReason}</p>}
+                        <p className="text-[10.5px] text-zinc-400 mt-2">
+                          Zone location is not a trade signal. Wait for directional price-action confirmation and a valid risk/reward setup.
+                        </p>
+                        <div className="mt-3 space-y-2">
+                          {liveData.reactionZones.map(z => (
+                            <div
+                              key={z.id}
+                              className={`flex justify-between gap-3 border rounded-xl p-3.5 text-[12px] ${
+                                liveData.activeZone?.id === z.id ? 'border-[#C9A227]/60 bg-[#FEF9E7]' : 'border-[#EDE6D6] bg-[#FBF9F6]'
+                              }`}
+                            >
+                              <div className="min-w-0">
+                                <p className="font-bold text-[#1A1815] truncate">
+                                  {z.name} <span className="text-zinc-400 font-normal">• {z.timeframe}</span>
+                                </p>
+                                <p className="text-zinc-500 mt-0.5 truncate">{z.whyItMatters}</p>
+                                <p className="text-[11px] text-zinc-400 mt-0.5">
+                                  Touches: {z.touches ?? 0} • {z.freshness || 'Freshness unknown'} • Edge distance: {fmt(selected.symbol, z.distanceToPrice)}
+                                  {z.distanceATR != null ? ` (${z.distanceATR} ATR)` : ''}
+                                </p>
+                              </div>
+                              <div className="text-right shrink-0">
+                                <Badge tone={z.direction === 'Bullish' ? 'green' : z.direction === 'Bearish' ? 'red' : 'gray'}>{z.status}</Badge>
+                                <p className="font-mono tabular mt-1.5 text-[#1A1815]">
+                                  {fmt(selected.symbol, z.low)} — {fmt(selected.symbol, z.high)}
+                                </p>
+                                <p className="text-[11px] text-zinc-400">
+                                  {z.quality || (z.qualityScore != null ? `Zone quality ${z.qualityScore}/12` : 'Quality not scored')} • Mid {fmt(selected.symbol, z.midpoint)}
+                                </p>
+                              </div>
+                            </div>
+                          ))}
                         </div>
-                      ))}</div>
-                    </details>
-                  )}
-                </div>
-                <div className="space-y-4">
-                  <div className="bg-white border border-[#EDE6D6] rounded-[24px] p-5 shadow-sm"><h3 className="font-bold text-[15px] tracking-tight">Multi-Timeframe {isGeminiMTF && <span className="text-[11px] text-violet-600 font-bold">• Gemini Vision</span>}</h3>
-                    <div className="mt-4 space-y-3">{mtfData ? Object.entries(mtfData).map(([tfName, r]) => (
-                      <div key={tfName} className="border border-[#EDE6D6] rounded-2xl p-3.5 bg-[#FBF9F6]"><div className="flex justify-between items-center"><span className="font-bold text-[13px] text-[#1A1815]">{tfName}</span><Badge tone={r.direction === 'Bullish' ? 'green' : r.direction === 'Bearish' ? 'red' : 'gray'}>{r.direction || '—'}</Badge></div><p className="text-[12px] text-zinc-500 mt-1.5">{r.trend || '—'} • {r.structure || '—'}</p>{r.note ? <p className="text-[11px] text-zinc-500 mt-1 leading-relaxed">{r.note}</p> : <p className="text-[11px] text-zinc-400 mt-1 tabular">{isGeminiMTF ? 'Gemini — from chart' : `Engine hint — Score: ${r.score ?? 0}/20`}</p>}</div>
-                    )) : <p className="text-[12px] text-zinc-500 mt-3">Gemini is reading the chart...</p>}</div>
+                      </details>
+                    )}
                   </div>
-                  <div className="bg-white border border-[#EDE6D6] rounded-[24px] p-5 shadow-sm"><h3 className="font-bold text-[15px] tracking-tight">Support / Resistance — Independent Systems</h3>
-                    {isLegit && liveData?.htfSRBlocked && <div className="mt-3 p-3 bg-rose-50 border border-rose-200 rounded-2xl text-[12px] text-rose-700 font-medium">⛔ {liveData.srWarning || 'HTF SR blocks TP - DO NOT TAKE'}</div>}
-                    {isLegit && liveData?.srConfluence?.atSR && <div className="mt-3 p-3 bg-emerald-50 border border-emerald-200 rounded-2xl text-[12px] text-emerald-700 font-medium">★ SR + OB Confluence: {liveData.srConfluence.type} {fmt(selected.symbol, liveData.srConfluence.zone?.price)} ({liveData.srConfluence.touches}x {liveData.srConfluence.strength})</div>}
-                    <div className="mt-4 grid grid-cols-1 xl:grid-cols-2 gap-3">
-                      <section className="rounded-2xl border border-violet-200 bg-violet-50/40 p-3"><div className="flex items-center justify-between mb-2"><h4 className="text-[12px] font-extrabold text-violet-800">SMC Engine S/R</h4><span className="text-[10px] font-bold text-violet-600">ENGINE-CALCULATED</span></div>
-                        {uniqueEngineSR.length ? uniqueEngineSR.map((z,i) => <div key={`e-${z.tf||'sr'}-${z.type}-${z.price}-${i}`} className="flex justify-between gap-2 py-1.5 border-t border-violet-100 text-[12px]"><span className={z.type === 'RESISTANCE' ? 'text-rose-600 font-semibold' : 'text-emerald-700 font-semibold'}>{z.tf || '1H'} {z.type || 'LEVEL'} <span className="text-zinc-400 font-normal">{z.status || 'ACTIVE'}</span></span><span className="font-mono tabular text-zinc-700 text-right">{fmt(selected.symbol, z.price)} • {z.touches || 0}x • {z.strength || '—'}</span></div>) : <p className="text-[11px] text-zinc-500">No Engine S/R levels returned for this symbol/timeframe.</p>}
-                      </section>
-                      <section className="rounded-2xl border border-fuchsia-200 bg-fuchsia-50/40 p-3"><div className="flex items-center justify-between mb-2"><h4 className="text-[12px] font-extrabold text-fuchsia-800">Gemini S/R</h4><span className="text-[10px] font-bold text-fuchsia-600">GEMINI-IDENTIFIED</span></div>
-                        {isGeminiSR ? srData.map((z,i) => <div key={`g-${i}`} className="flex justify-between gap-2 py-1.5 border-t border-fuchsia-100 text-[12px]"><span className={z.type === 'RESISTANCE' ? 'text-rose-600 font-semibold' : 'text-emerald-700 font-semibold'}>{z.tf || ''} {z.type}</span><span className="font-mono tabular text-zinc-700 text-right">{fmt(selected.symbol, z.price)} • {z.touches || 0}x • {z.strength || '—'}</span></div>) : <p className="text-[11px] text-zinc-500">Gemini S/R is unavailable for this analysis.</p>}
-                      </section>
+
+                  <div className="space-y-4">
+                    <div className="bg-white border border-[#EDE6D6] rounded-[16px] p-5 shadow-sm">
+                      <h3 className="font-bold text-[15px] tracking-tight">
+                        Multi-Timeframe {isGeminiMTF && <span className="text-[11px] text-violet-600 font-bold">• Gemini Vision</span>}
+                      </h3>
+                      <div className="mt-4 space-y-2.5">
+                        {mtfData ? (
+                          Object.entries(mtfData).map(([tfName, r]) => (
+                            <div key={tfName} className="border border-[#EDE6D6] rounded-xl p-3.5 bg-[#FBF9F6]">
+                              <div className="flex justify-between items-center">
+                                <span className="font-bold text-[13px] text-[#1A1815]">{tfName}</span>
+                                <Badge tone={r.direction === 'Bullish' ? 'green' : r.direction === 'Bearish' ? 'red' : 'gray'}>
+                                  {r.direction || '—'}
+                                </Badge>
+                              </div>
+                              <p className="text-[12px] text-zinc-500 mt-1.5">
+                                {r.trend || '—'} • {r.structure || '—'}
+                              </p>
+                              {r.note ? (
+                                <p className="text-[11px] text-zinc-500 mt-1 leading-relaxed">{r.note}</p>
+                              ) : (
+                                <p className="text-[11px] text-zinc-400 mt-1 tabular">
+                                  {isGeminiMTF ? 'Gemini — from chart' : `Engine hint — Score: ${r.score ?? 0}/20`}
+                                </p>
+                              )}
+                            </div>
+                          ))
+                        ) : (
+                          <p className="text-[12px] text-zinc-500 mt-3">Gemini is reading the chart...</p>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="bg-white border border-[#EDE6D6] rounded-[16px] p-5 shadow-sm">
+                      <h3 className="font-bold text-[15px] tracking-tight">Support / Resistance — Independent Systems</h3>
+                      {isLegit && liveData?.htfSRBlocked && (
+                        <div className="mt-3 p-3 bg-rose-50 border border-rose-200 rounded-xl text-[12px] text-rose-700 font-medium">
+                          ⛔ {liveData.srWarning || 'HTF SR blocks TP - DO NOT TAKE'}
+                        </div>
+                      )}
+                      {isLegit && liveData?.srConfluence?.atSR && (
+                        <div className="mt-3 p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-[12px] text-emerald-700 font-medium">
+                          ★ SR + OB Confluence: {liveData.srConfluence.type} {fmt(selected.symbol, liveData.srConfluence.zone?.price)} ({liveData.srConfluence.touches}x {liveData.srConfluence.strength})
+                        </div>
+                      )}
+                      <div className="mt-4 space-y-3">
+                        <section className="rounded-xl border border-violet-200 bg-violet-50/40 p-3">
+                          <div className="flex items-center justify-between mb-2">
+                            <h4 className="text-[12px] font-extrabold text-violet-800">SMC Engine S/R</h4>
+                            <span className="text-[10px] font-bold text-violet-600">ENGINE-CALCULATED</span>
+                          </div>
+                          {uniqueEngineSR.length ? (
+                            uniqueEngineSR.map((z, i) => (
+                              <div key={`e-${z.tf || 'sr'}-${z.type}-${z.price}-${i}`} className="flex justify-between gap-2 py-1.5 border-t border-violet-100 text-[12px]">
+                                <span className={z.type === 'RESISTANCE' ? 'text-rose-600 font-semibold' : 'text-emerald-700 font-semibold'}>
+                                  {z.tf || '1H'} {z.type || 'LEVEL'} <span className="text-zinc-400 font-normal">{z.status || 'ACTIVE'}</span>
+                                </span>
+                                <span className="font-mono tabular text-zinc-700 text-right">
+                                  {fmt(selected.symbol, z.price)} • {z.touches || 0}x • {z.strength || '—'}
+                                </span>
+                              </div>
+                            ))
+                          ) : (
+                            <p className="text-[11px] text-zinc-500">No Engine S/R levels returned for this symbol/timeframe.</p>
+                          )}
+                        </section>
+
+                        <section className="rounded-xl border border-fuchsia-200 bg-fuchsia-50/40 p-3">
+                          <div className="flex items-center justify-between mb-2">
+                            <h4 className="text-[12px] font-extrabold text-fuchsia-800">Gemini S/R</h4>
+                            <span className="text-[10px] font-bold text-fuchsia-600">GEMINI-IDENTIFIED</span>
+                          </div>
+                          {isGeminiSR ? (
+                            srData.map((z, i) => (
+                              <div key={`g-${i}`} className="flex justify-between gap-2 py-1.5 border-t border-fuchsia-100 text-[12px]">
+                                <span className={z.type === 'RESISTANCE' ? 'text-rose-600 font-semibold' : 'text-emerald-700 font-semibold'}>
+                                  {z.tf || ''} {z.type}
+                                </span>
+                                <span className="font-mono tabular text-zinc-700 text-right">
+                                  {fmt(selected.symbol, z.price)} • {z.touches || 0}x • {z.strength || '—'}
+                                </span>
+                              </div>
+                            ))
+                          ) : (
+                            <p className="text-[11px] text-zinc-500">Gemini S/R is unavailable for this analysis.</p>
+                          )}
+                        </section>
+                      </div>
                     </div>
                   </div>
                 </div>
-              </div>
-              <div className="grid lg:grid-cols-[1fr_380px] gap-4">
-                <div className="space-y-3 min-w-0">
-                  {liveData && <QualityScore result={liveData} />}
-                  {showTesting && (<div className="bg-[#FEF9E7] border border-[#F3D97A]/60 rounded-[20px] p-4 text-[12px] text-[#8A6D1B] font-medium">Gemini's independent result: {liveData.status}. The SMC engine is evaluated separately in the comparison panels below.</div>)}
-                </div>
-                <div className="grid md:grid-cols-2 gap-4 items-start">
-                  <div className="bg-white border border-violet-200 rounded-[24px] p-5 h-fit shadow-sm"><div className="flex items-center justify-between gap-2"><h3 className="font-bold text-[15px] tracking-tight">SMC Engine's Independent Breakdown — {selected.symbol}</h3><span className="text-[9px] font-extrabold tracking-wider text-violet-700 bg-violet-50 px-2 py-1 rounded-full">DETERMINISTIC</span></div>
-                    {engineSMC ? engineSMCGroups.map(group => (
-                      <div key={group.title} className="mt-5"><p className="text-[11px] uppercase tracking-[0.14em] text-zinc-400 font-bold">{group.title}</p><div className="mt-2.5 space-y-2">{group.items.map(i => <div key={i.label} className="flex items-center gap-2 text-[12px]">{i.ok ? <Check size={14} className="text-emerald-600" /> : <X size={14} className="text-zinc-300" />}<span className={i.ok ? 'text-zinc-700' : 'text-zinc-400'}>{i.label}</span></div>)}</div></div>
-                    )) : <p className="text-[12px] text-zinc-500 mt-3">Engine SMC evidence is not available for this analysis yet.</p>}
-                    <p className="mt-4 text-[10px] text-zinc-400">Calculated from the SMC Engine's own candle, structure, liquidity and zone analysis. No Gemini interpretation is used.</p>
-                  </div>
-                  <div className="bg-white border border-[#EDE6D6] rounded-[24px] p-5 h-fit shadow-sm"><h3 className="font-bold text-[15px] tracking-tight">Gemini's Independent SMC Breakdown — {selected.symbol}</h3>
-                    {isGeminiSMC ? smcData.map(group => (
-                      <div key={group.title} className="mt-5"><p className="text-[11px] uppercase tracking-[0.14em] text-zinc-400 font-bold">{group.title}</p><div className="mt-2.5 space-y-2">{(group.items || []).map(i => <div key={i.label} className="flex items-center gap-2 text-[12px]">{i.ok ? <Check size={14} className="text-emerald-600" /> : <X size={14} className="text-zinc-300" />}<span className={i.ok ? 'text-zinc-700' : 'text-zinc-400'}>{i.label}</span></div>)}</div></div>
-                    )) : <p className="text-[12px] text-zinc-500 mt-3">Gemini has not returned its independent SMC breakdown yet.</p>}
-                  </div>
-                </div>
-                <div className="mt-4 flex gap-2 p-3 bg-sky-50 border border-sky-200 rounded-2xl text-[11px] text-sky-800 leading-relaxed"><AlertTriangle size={14} className="shrink-0 mt-0.5" /> The SMC Engine and Gemini are separate traders. Neither receives the other's proposed direction or trade levels.</div>
-              </div>
-              <details className="bg-white border border-[#EDE6D6] rounded-[24px] p-5 shadow-sm"><summary className="cursor-pointer font-bold text-[15px] tracking-tight list-none flex justify-between">Independent Systems — SMC Engine vs Gemini <span className="text-[12px] font-sans font-medium text-zinc-400">Tap to expand ↓</span></summary><div className="mt-4"><QualityScoreList items={displayRows} selected={selected.symbol} onSelect={(symbol) => { const row = displayRows.find(r => r.symbol === symbol); handleSelect({ symbol, price: row?.price ?? row?.currentPrice ?? 0 }); }} /></div></details>
-            </>
-          )}
-          {page === 'signals' && (
-            <>
-              <div className="flex flex-wrap justify-between gap-2 items-center"><h1 className="font-bold text-[22px] tracking-tight">Independent System Signals</h1><p className="text-[12px] text-zinc-500">SMC Engine and Gemini publish separate signals and outcomes.</p></div>
-              <div className="flex gap-1.5 flex-wrap">{[{ key: 'LIVE', label: `Live • ${signalsLive.length}` }, { key: 'PREVIOUSLY_CONFIRMED', label: `Previously Confirmed • ${signalsPrev.length}` }, { key: 'PREVIOUSLY_INVALIDATED', label: `Previously Invalidated • ${signalsInv.length}` }].map(t => <button key={t.key} onClick={() => setSignalsTab(t.key)} className={`px-3.5 py-2 text-[12px] font-bold rounded-full border whitespace-nowrap transition ${signalsTab === t.key ? 'bg-[#1A1815] text-white border-[#1A1815] shadow' : 'bg-white text-zinc-500 border-[#EDE6D6] hover:text-black'}`}>{t.label}</button>)}</div>
-              <p className="text-[11px] text-zinc-400">{signalsTab === 'PREVIOUSLY_CONFIRMED' ? 'TP1_HIT only — TP1 closed, tracking TP2.' : signalsTab === 'LIVE' ? 'Live CONFIRMED and TESTING results from either independent system.' : 'SL hit / TP2 hit / Expired. History only.'}</p>
-              {!signals.length ? (
-                <div className="bg-white border border-[#EDE6D6] rounded-[24px] p-8 text-center shadow-sm">
-                  <p className="font-bold text-[16px] tracking-tight">{signalsTab === 'PREVIOUSLY_CONFIRMED' ? 'No TP1_HIT yet.' : signalsTab === 'LIVE' ? 'No Live setups right now.' : 'No Previously Invalidated yet.'}</p>
-                  <p className="text-[12px] text-zinc-500 mt-2 leading-relaxed">{liveData?.reason || 'Both systems scan the same raw market candles independently. One system does not approve the other.'}</p>
-                  {liveData?.reasoningFor && <p className="text-[12px] mt-2 leading-relaxed text-[#A68A2E] font-medium">{liveData.reasoningFor}</p>}
-                  {liveData?.reasoningAgainst && <p className="text-[12px] mt-1 leading-relaxed text-rose-700/80">Against: {liveData.reasoningAgainst}</p>}
-                  {liveData?.missingConditions?.length > 0 && (
-                    <div className="max-w-[560px] mx-auto text-left mt-4">
-                      <p className="text-[11px] uppercase tracking-[0.14em] text-zinc-400 font-bold text-center">Missing for Confirmed</p>
-                      <ul className="mt-2 space-y-1.5 text-[12.5px] leading-relaxed text-zinc-700">{liveData.missingConditions.map((m, i) => <li key={i} className="flex gap-2"><span className="text-zinc-400">•</span><span>{m}</span></li>)}</ul>
+
+                <div className="grid lg:grid-cols-[1fr_1.15fr] gap-4 items-start">
+                  <div className="space-y-3 min-w-0">
+                    {liveData && <QualityScore result={liveData} />}
+                    {showTesting && (
+                      <div className="bg-[#FEF9E7] border border-[#F3D97A]/60 rounded-xl p-4 text-[12px] text-[#8A6D1B] font-medium">
+                        Gemini's independent result: {liveData.status}. The SMC engine is evaluated separately in the comparison panels.
+                      </div>
+                    )}
+                    <div className="flex gap-2 p-3.5 bg-sky-50 border border-sky-200 rounded-xl text-[11.5px] text-sky-800 leading-relaxed">
+                      <AlertTriangle size={15} className="shrink-0 mt-0.5" />
+                      <span>The SMC Engine and Gemini are separate traders. Neither receives the other's proposed direction or trade levels.</span>
                     </div>
-                  )}
-                  <p className="text-[11px] text-zinc-400 mt-4 tabular">Status: {liveData?.status} • Score: {scoreLabel(liveData)} • Decision: {liveData?.finalDecision || '—'} • Source: {liveData?.source || '—'}</p>
-                </div>
-              ) : signalsTab === 'LIVE' ? (
-                <div className="space-y-3">{signals.map(s => {
-                  const st = String(s.validatedStatus || s.status || '').toUpperCase();
-                  const isTest = st === 'TESTING';
-                  if (isTest) return (
-                    <div key={`${s.symbol}-${s.entry}-${st}`} className="bg-white border border-[#EDE6D6] rounded-[22px] p-5">
-                      <div className="flex flex-wrap gap-2 items-center"><span className="font-bold">{s.symbol}</span><Badge tone="amber">TESTING — idea only</Badge><Badge tone="gray">{scoreLabel(s)}</Badge></div>
-                      <p className="text-[13px] text-zinc-600 mt-3 leading-relaxed">{s.aiExplanation || s.explanation || 'Watching its own validation conditions.'}</p>
-                      <button onClick={() => handleSelect({ symbol: s.symbol, price: s.price ?? s.currentPrice })} className="mt-3 text-[12px] font-bold text-sky-600 underline underline-offset-4">Open in Live Analysis →</button>
+                  </div>
+
+                  <div className="grid md:grid-cols-2 gap-4 items-start">
+                    <div className="bg-white border border-violet-200 rounded-[16px] p-5 h-fit shadow-sm">
+                      <div className="flex items-center justify-between gap-2">
+                        <h3 className="font-bold text-[15px] tracking-tight">SMC Engine Breakdown</h3>
+                        <span className="text-[9px] font-extrabold tracking-wider text-violet-700 bg-violet-50 px-2 py-1 rounded-full">DETERMINISTIC</span>
+                      </div>
+                      {engineSMC ? (
+                        engineSMCGroups.map(group => (
+                          <div key={group.title} className="mt-5">
+                            <p className="text-[11px] uppercase tracking-[0.14em] text-zinc-400 font-bold">{group.title}</p>
+                            <div className="mt-2.5 space-y-2">
+                              {group.items.map(i => (
+                                <div key={i.label} className="flex items-center gap-2 text-[12px]">
+                                  {i.ok ? <Check size={14} className="text-emerald-600 shrink-0" /> : <X size={14} className="text-zinc-300 shrink-0" />}
+                                  <span className={i.ok ? 'text-zinc-700' : 'text-zinc-400'}>{i.label}</span>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        ))
+                      ) : (
+                        <p className="text-[12px] text-zinc-500 mt-3">Engine SMC evidence is not available for this analysis yet.</p>
+                      )}
+                      <p className="mt-4 text-[10px] text-zinc-400">
+                        Calculated from the SMC Engine's own candle, structure, liquidity and zone analysis. No Gemini interpretation is used.
+                      </p>
                     </div>
-                  );
-                  return <SignalCard key={`${s.symbol}-${s.entry}-${st}`} s={s} onOpen={setOpenSignal} />;
-                })}</div>
-              ) : <div className="space-y-3">{signals.map(s => <SignalCard key={`${s.symbol}-${s.entry}-${s.isPending ? 'pending' : s.validatedStatus || s.status}`} s={s} onOpen={setOpenSignal} />)}</div>}
-            </>
-          )}
-          {page === 'tracker' && <TradeTracker onAskAI={askAboutTrade} />}
-          {page === 'history' && <HistoryPage />}
-          {page === 'settings' && <SettingsPage />}
-          {page === 'analytics' && <Analytics />}
-          {page === 'dual-lab' && <DualSystemDashboard />}
-          {page === 'backtest' && <BacktestPage />}
-          <p className="text-center text-[11px] text-zinc-400 pb-4">SMC V7 • Independent Engine + Gemini • Paper-analysis mode</p>
-        </main>
-      </div></div>
+
+                    <div className="bg-white border border-[#EDE6D6] rounded-[16px] p-5 h-fit shadow-sm">
+                      <div className="flex items-center justify-between gap-2">
+                        <h3 className="font-bold text-[15px] tracking-tight">Gemini SMC Breakdown</h3>
+                        <span className="text-[9px] font-extrabold tracking-wider text-[#8A6D1B] bg-[#FEF9E7] px-2 py-1 rounded-full">VISION AI</span>
+                      </div>
+                      {isGeminiSMC ? (
+                        smcData.map(group => (
+                          <div key={group.title} className="mt-5">
+                            <p className="text-[11px] uppercase tracking-[0.14em] text-zinc-400 font-bold">{group.title}</p>
+                            <div className="mt-2.5 space-y-2">
+                              {(group.items || []).map(i => (
+                                <div key={i.label} className="flex items-center gap-2 text-[12px]">
+                                  {i.ok ? <Check size={14} className="text-emerald-600 shrink-0" /> : <X size={14} className="text-zinc-300 shrink-0" />}
+                                  <span className={i.ok ? 'text-zinc-700' : 'text-zinc-400'}>{i.label}</span>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        ))
+                      ) : (
+                        <p className="text-[12px] text-zinc-500 mt-3">Gemini has not returned its independent SMC breakdown yet.</p>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                <details className="bg-white border border-[#EDE6D6] rounded-[16px] p-5 shadow-sm">
+                  <summary className="cursor-pointer font-bold text-[15px] tracking-tight list-none flex justify-between">
+                    Independent Systems — SMC Engine vs Gemini <span className="text-[12px] font-sans font-medium text-zinc-400">Tap to expand ↓</span>
+                  </summary>
+                  <div className="mt-4">
+                    <QualityScoreList
+                      items={displayRows}
+                      selected={selected.symbol}
+                      onSelect={(symbol) => {
+                        const row = displayRows.find(r => r.symbol === symbol);
+                        handleSelect({ symbol, price: row?.price ?? row?.currentPrice ?? 0 });
+                      }}
+                    />
+                  </div>
+                </details>
+              </>
+            )}
+
+            {page === 'signals' && (
+              <>
+                <div className="flex flex-wrap justify-between gap-2 items-center">
+                  <h1 className="font-bold text-[22px] tracking-tight">Independent System Signals</h1>
+                  <p className="text-[12px] text-zinc-500">SMC Engine and Gemini publish separate signals and outcomes.</p>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex gap-1.5 flex-wrap">
+                    {[
+                      { key: 'LIVE', label: `Live • ${signalsLive.length}` },
+                      { key: 'PREVIOUSLY_CONFIRMED', label: `Previously Confirmed • ${signalsPrev.length}` },
+                      { key: 'PREVIOUSLY_INVALIDATED', label: `Previously Invalidated • ${signalsInv.length}` },
+                    ].map(t => (
+                      <button
+                        key={t.key}
+                        onClick={() => setSignalsTab(t.key)}
+                        className={`px-3.5 py-2 text-[12px] font-bold rounded-lg border whitespace-nowrap transition ${
+                          signalsTab === t.key ? 'bg-[#1A1815] text-white border-[#1A1815] shadow' : 'bg-white text-zinc-500 border-[#EDE6D6] hover:text-black'
+                        }`}
+                      >
+                        {t.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="flex items-center gap-1 bg-white border border-[#EDE6D6] rounded-lg p-1 shadow-sm">
+                    {[
+                      { key: 'ALL', label: 'All Systems' },
+                      { key: 'ENGINE', label: 'SMC Engine' },
+                      { key: 'GEMINI', label: 'Gemini' },
+                    ].map(f => (
+                      <button
+                        key={f.key}
+                        onClick={() => setOriginFilter(f.key)}
+                        className={`px-3 py-1.5 text-[11.5px] font-bold rounded-md transition ${
+                          originFilter === f.key ? 'bg-[#1A1815] text-white' : 'text-zinc-500 hover:text-black'
+                        }`}
+                      >
+                        {f.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <p className="text-[11px] text-zinc-400">
+                  {signalsTab === 'PREVIOUSLY_CONFIRMED'
+                    ? 'TP1_HIT only — TP1 closed, tracking TP2.'
+                    : signalsTab === 'LIVE'
+                    ? 'Live CONFIRMED and TESTING results from either independent system.'
+                    : 'SL hit / TP2 hit / Expired. History only.'}
+                </p>
+
+                {!signals.length ? (
+                  <div className="bg-white border border-[#EDE6D6] rounded-[16px] p-8 text-center shadow-sm">
+                    <p className="font-bold text-[16px] tracking-tight">
+                      {signalsTab === 'PREVIOUSLY_CONFIRMED'
+                        ? 'No TP1_HIT yet.'
+                        : signalsTab === 'LIVE'
+                        ? 'No Live setups matching this filter.'
+                        : 'No Previously Invalidated yet.'}
+                    </p>
+                    <p className="text-[12px] text-zinc-500 mt-2 leading-relaxed">
+                      {liveData?.reason || 'Both systems scan the same raw market candles independently. One system does not approve the other.'}
+                    </p>
+                    {liveData?.reasoningFor && <p className="text-[12px] mt-2 leading-relaxed text-[#A68A2E] font-medium">{liveData.reasoningFor}</p>}
+                    {liveData?.reasoningAgainst && <p className="text-[12px] mt-1 leading-relaxed text-rose-700/80">Against: {liveData.reasoningAgainst}</p>}
+                    {liveData?.missingConditions?.length > 0 && (
+                      <div className="max-w-[560px] mx-auto text-left mt-4">
+                        <p className="text-[11px] uppercase tracking-[0.14em] text-zinc-400 font-bold text-center">Missing for Confirmed</p>
+                        <ul className="mt-2 space-y-1.5 text-[12.5px] leading-relaxed text-zinc-700">
+                          {liveData.missingConditions.map((m, i) => (
+                            <li key={i} className="flex gap-2">
+                              <span className="text-zinc-400">•</span>
+                              <span>{m}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                    <p className="text-[11px] text-zinc-400 mt-4 tabular">
+                      Status: {liveData?.status} • Score: {scoreLabel(liveData)} • Decision: {liveData?.finalDecision || '—'} • Source: {liveData?.source || '—'}
+                    </p>
+                  </div>
+                ) : signalsTab === 'LIVE' ? (
+                  <div className="space-y-3">
+                    {signals.map(s => {
+                      const st = String(s.validatedStatus || s.status || '').toUpperCase();
+                      const isTest = st === 'TESTING';
+                      if (isTest) {
+                        return (
+                          <div key={`${s.signalOrigin}-${s.symbol}-${s.entry}-${st}`} className="bg-white border border-[#EDE6D6] rounded-[14px] p-5">
+                            <div className="flex flex-wrap gap-2 items-center">
+                              <span className="font-bold">{s.symbol}</span>
+                              <Badge tone={s.signalOrigin === 'ENGINE' ? 'violet' : 'gold'}>{s.signalOrigin === 'ENGINE' ? 'SMC ENGINE' : 'GEMINI'}</Badge>
+                              <Badge tone="amber">TESTING — idea only</Badge>
+                              <Badge tone="gray">{scoreLabel(s)}</Badge>
+                            </div>
+                            <p className="text-[13px] text-zinc-600 mt-3 leading-relaxed">{s.aiExplanation || s.explanation || 'Watching its own validation conditions.'}</p>
+                            <button
+                              onClick={() => handleSelect({ symbol: s.symbol, price: s.price ?? s.currentPrice })}
+                              className="mt-3 text-[12px] font-bold text-sky-600 underline underline-offset-4"
+                            >
+                              Open in Live Analysis →
+                            </button>
+                          </div>
+                        );
+                      }
+                      return <SignalCard key={`${s.signalOrigin}-${s.symbol}-${s.entry}-${st}`} s={s} onOpen={setOpenSignal} />;
+                    })}
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    {signals.map(s => (
+                      <SignalCard key={`${s.signalOrigin}-${s.symbol}-${s.entry}-${s.isPending ? 'pending' : s.validatedStatus || s.status}`} s={s} onOpen={setOpenSignal} />
+                    ))}
+                  </div>
+                )}
+              </>
+            )}
+
+            {page === 'tracker' && <TradeTracker onAskAI={askAboutTrade} />}
+            {page === 'history' && <HistoryPage />}
+            {page === 'settings' && <SettingsPage />}
+            {page === 'analytics' && <Analytics />}
+            {page === 'dual-lab' && <DualSystemDashboard />}
+            {page === 'backtest' && <BacktestPage />}
+
+            <p className="text-center text-[11px] text-zinc-400 pb-4">SMC V7 • Independent Engine + Gemini • Paper-analysis mode</p>
+          </main>
+        </div>
+      </div>
+
       <nav className="smc-mobile-nav fixed bottom-0 left-0 right-0 z-40 lg:hidden px-2 py-2 flex justify-around">
-        {[{id:'overview',label:'Home',icon:LayoutDashboard},{id:'scanner',label:'Scan',icon:ScanSearch},{id:'live',label:'Market',icon:CandlestickChart},{id:'signals',label:'Signals',icon:Zap}].map(n => { const Icon = n.icon; const active = page === n.id; return <button key={n.id} onClick={() => go(n.id)} aria-current={active?'page':undefined} className={`flex min-w-0 flex-1 flex-col items-center justify-center gap-1 rounded-xl px-1 py-2 text-[10px] font-bold ${active ? 'text-[#1A1815] bg-[#FEF9E7]' : 'text-zinc-400'}`}><Icon size={19} />{n.label}</button>; })}
-        <button onClick={() => setMenuOpen(true)} className="flex flex-col items-center gap-0.5 px-2 py-1.5 rounded-xl text-[10px] font-bold text-zinc-400"><Menu size={20} />More</button>
+        {[
+          { id: 'overview', label: 'Home', icon: LayoutDashboard },
+          { id: 'scanner', label: 'Scan', icon: ScanSearch },
+          { id: 'live', label: 'Market', icon: CandlestickChart },
+          { id: 'signals', label: 'Signals', icon: Zap },
+        ].map(n => {
+          const Icon = n.icon;
+          const active = page === n.id;
+          return (
+            <button
+              key={n.id}
+              onClick={() => go(n.id)}
+              aria-current={active ? 'page' : undefined}
+              className={`flex min-w-0 flex-1 flex-col items-center justify-center gap-1 rounded-lg px-1 py-2 text-[10px] font-bold ${
+                active ? 'text-[#1A1815] bg-[#FEF9E7]' : 'text-zinc-400'
+              }`}
+            >
+              <Icon size={19} />
+              {n.label}
+            </button>
+          );
+        })}
+        <button onClick={() => setMenuOpen(true)} className="flex flex-col items-center gap-0.5 px-2 py-1.5 rounded-lg text-[10px] font-bold text-zinc-400">
+          <Menu size={20} />
+          More
+        </button>
       </nav>
+
       {openSignal && (
         <>
           <div className="fixed inset-0 bg-black/50 backdrop-blur-sm z-50" onClick={() => setOpenSignal(null)} />
-          <div className="fixed inset-x-3 top-[5vh] bottom-[5vh] sm:left-1/2 sm:-translate-x-1/2 sm:w-[640px] bg-white border border-[#EDE6D6] z-50 rounded-[24px] flex flex-col overflow-hidden shadow-2xl">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={`${openSignal.symbol} Signal Details`}
+            className="fixed inset-x-3 top-[5vh] bottom-[5vh] sm:left-1/2 sm:-translate-x-1/2 sm:w-[640px] bg-white border border-[#EDE6D6] z-50 rounded-[16px] flex flex-col overflow-hidden shadow-2xl"
+          >
             <div className="h-[3px] bg-gradient-to-r from-[#C9A227] via-sky-400 to-violet-400" />
-            <div className="flex justify-between items-center p-4 border-b border-[#F3EEE2]"><div className="flex items-center gap-2 flex-wrap"><span className="font-bold text-[16px] text-[#1A1815]">{openSignal.symbol}</span><Badge tone={signalSide(openSignal) === 'LONG' ? 'green' : signalSide(openSignal) === 'SHORT' ? 'red' : 'gray'}>{signalSide(openSignal) === 'LONG' ? 'LONG' : signalSide(openSignal) === 'SHORT' ? 'SHORT' : '—'}</Badge><Badge tone={isPendingStatus(openSignal) ? 'amber' : 'green'}>{isPendingStatus(openSignal) ? `⏳ ${String(openSignal.validatedStatus || openSignal.status).replace('PENDING_', 'PENDING ')}` : (openSignal.validatedStatus || openSignal.status)}</Badge></div><button onClick={() => setOpenSignal(null)} className="p-2 rounded-full hover:bg-[#FBF9F6] text-zinc-400"><X size={18} /></button></div>
+            <div className="flex justify-between items-center p-4 border-b border-[#F3EEE2]">
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="font-bold text-[16px] text-[#1A1815]">{openSignal.symbol}</span>
+                <Badge tone={signalSide(openSignal) === 'LONG' ? 'green' : signalSide(openSignal) === 'SHORT' ? 'red' : 'gray'}>
+                  {signalSide(openSignal) === 'LONG' ? 'LONG' : signalSide(openSignal) === 'SHORT' ? 'SHORT' : '—'}
+                </Badge>
+                <Badge tone={openSignal.signalOrigin === 'ENGINE' ? 'violet' : 'gold'}>
+                  {openSignal.signalOrigin === 'ENGINE' ? 'SMC ENGINE' : 'GEMINI'}
+                </Badge>
+                <Badge tone={isPendingStatus(openSignal) ? 'amber' : 'green'}>
+                  {isPendingStatus(openSignal)
+                    ? `⏳ ${String(openSignal.validatedStatus || openSignal.status).replace('PENDING_', 'PENDING ')}`
+                    : (openSignal.validatedStatus || openSignal.status)}
+                </Badge>
+              </div>
+              <button onClick={() => setOpenSignal(null)} aria-label="Close modal" className="p-2 rounded-lg hover:bg-[#FBF9F6] text-zinc-400">
+                <X size={18} />
+              </button>
+            </div>
             <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-3 break-words">
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-[12px]">{[['Entry', fmt(openSignal.symbol, openSignal.entry)], ['SL', fmt(openSignal.symbol, openSignal.sl)], ['TP1 / TP2', `${fmt(openSignal.symbol, openSignal.tp1)} / ${fmt(openSignal.symbol, openSignal.tp2)}`], ['R:R • Score', `${openSignal.rr}R • ${scoreLabel(openSignal)}`]].map(([l, v]) => <div key={l} className="bg-[#FBF9F6] border border-[#EDE6D6] rounded-2xl px-3 py-3"><p className="text-zinc-400 text-[11px] uppercase tracking-wider font-bold">{l}</p><p className="font-mono font-bold tabular text-[#1A1815] mt-1">{v}</p></div>)}</div>
-              <p className="text-[13px] leading-relaxed whitespace-pre-wrap break-words text-zinc-700">{openSignal.aiExplanation || openSignal.explanation}</p>
-              {openSignal.reasoningFor && <p className="text-[12px] text-emerald-700"><b>For:</b> <span className="text-zinc-600">{openSignal.reasoningFor}</span></p>}
-              {openSignal.reasoningAgainst && <p className="text-[12px] text-rose-700"><b>Against:</b> <span className="text-zinc-600">{openSignal.reasoningAgainst}</span></p>}
-              {openSignal.invalidation && <p className="text-[12px] text-zinc-500"><b>Invalidation:</b> {openSignal.invalidation}</p>}
-              {openSignal.finalDecision && <p className="text-[12px] font-bold text-[#1A1815]">Final Decision: {openSignal.finalDecision} • Model: {openSignal.entryModel || '—'}</p>}
-              {openSignal.activeZone && <p className="text-[12px] text-zinc-500"><b>Zone:</b> {openSignal.activeZone.name} ({openSignal.activeZone.id}) • {openSignal.signalType || ''}</p>}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-[12px]">
+                {[
+                  ['Entry', fmt(openSignal.symbol, openSignal.entry)],
+                  ['SL', fmt(openSignal.symbol, openSignal.sl)],
+                  ['TP1 / TP2', `${fmt(openSignal.symbol, openSignal.tp1)} / ${fmt(openSignal.symbol, openSignal.tp2)}`],
+                  ['R:R • Score', `${openSignal.rr ?? '—'}R • ${scoreLabel(openSignal)}`],
+                ].map(([l, v]) => (
+                  <div key={l} className="bg-[#FBF9F6] border border-[#EDE6D6] rounded-lg px-3 py-3">
+                    <p className="text-zinc-400 text-[10px] uppercase tracking-wider font-bold">{l}</p>
+                    <p className="font-mono font-bold tabular text-[#1A1815] mt-1">{v}</p>
+                  </div>
+                ))}
+              </div>
+              <p className="text-[13px] leading-relaxed whitespace-pre-wrap break-words text-zinc-700">
+                {openSignal.aiExplanation || openSignal.explanation}
+              </p>
+              {openSignal.reasoningFor && (
+                <p className="text-[12px] text-emerald-700">
+                  <b>For:</b> <span className="text-zinc-600">{openSignal.reasoningFor}</span>
+                </p>
+              )}
+              {openSignal.reasoningAgainst && (
+                <p className="text-[12px] text-rose-700">
+                  <b>Against:</b> <span className="text-zinc-600">{openSignal.reasoningAgainst}</span>
+                </p>
+              )}
+              {openSignal.invalidation && (
+                <p className="text-[12px] text-zinc-500">
+                  <b>Invalidation:</b> {openSignal.invalidation}
+                </p>
+              )}
+              {openSignal.finalDecision && (
+                <p className="text-[12px] font-bold text-[#1A1815]">
+                  Final Decision: {openSignal.finalDecision} • Model: {openSignal.entryModel || '—'}
+                </p>
+              )}
+              {openSignal.activeZone && (
+                <p className="text-[12px] text-zinc-500">
+                  <b>Zone:</b> {openSignal.activeZone.name} ({openSignal.activeZone.id}) • {openSignal.signalType || ''}
+                </p>
+              )}
               <p className="text-[11px] text-zinc-400">Analysis only, not a recommendation.</p>
-              <button onClick={() => askAboutSignal(openSignal)} className="w-full py-3 rounded-md border border-[var(--smc-border)] text-[var(--smc-text)] text-[12.5px] font-bold hover:border-[var(--smc-accent)]">Ask AI about this analysis ↗</button>
-              <button onClick={() => { setSelected({ symbol: openSignal.symbol, price: openSignal.entry }); setOpenSignal(null); setPage('live'); }} className="w-full py-3 rounded-full bg-gradient-to-r from-[#C9A227] to-[#E7C95C] text-white text-[12.5px] font-bold shadow">Open in Live Analysis →</button>
+              <button
+                onClick={() => askAboutSignal(openSignal)}
+                className="w-full py-3 rounded-lg border border-[var(--smc-border)] text-[var(--smc-text)] text-[12.5px] font-bold hover:border-[var(--smc-accent)]"
+              >
+                Ask AI about this analysis ↗
+              </button>
+              <button
+                onClick={() => {
+                  setSelected({ symbol: openSignal.symbol, price: openSignal.entry });
+                  setOpenSignal(null);
+                  setPage('live');
+                }}
+                className="w-full py-3 rounded-lg bg-gradient-to-r from-[#C9A227] to-[#E7C95C] text-white text-[12.5px] font-bold shadow"
+              >
+                Open in Live Analysis →
+              </button>
             </div>
           </div>
         </>
