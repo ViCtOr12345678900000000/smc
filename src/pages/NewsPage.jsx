@@ -1,22 +1,204 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Activity, AlertTriangle, CalendarDays, Clock3, RefreshCw, TrendingDown, TrendingUp, Minus } from 'lucide-react';
+import { AlertTriangle, CalendarDays, Clock3, RefreshCw, TrendingDown, TrendingUp, Minus } from 'lucide-react';
 import { fetchDailyNews } from '../lib/api';
+import { formatLagosDateTime } from '../lib/tradeHelpers';
 
-const fmtTime = value => { if (!value) return 'Time TBC'; return new Intl.DateTimeFormat('en-GB',{timeZone:'Africa/Lagos',hour:'2-digit',minute:'2-digit',day:'2-digit',month:'short'}).format(new Date(value)) + ' WAT'; };
-const tone = bias => bias==='BULLISH'?'border-emerald-200 bg-emerald-50 text-emerald-800':bias==='BEARISH'?'border-rose-200 bg-rose-50 text-rose-800':bias==='MIXED'?'border-amber-200 bg-amber-50 text-amber-800':'border-zinc-200 bg-zinc-50 text-zinc-600';
-function BiasIcon({bias}) { return bias==='BULLISH'?<TrendingUp size={17}/>:bias==='BEARISH'?<TrendingDown size={17}/>:<Minus size={17}/>; }
-export default function NewsPage(){
- const [data,setData]=useState(null),[loading,setLoading]=useState(true),[refreshing,setRefreshing]=useState(false),[error,setError]=useState('');
- const load=useCallback(async(force=false)=>{ if(force)setRefreshing(true);else setLoading(true);setError('');try{setData(await fetchDailyNews(force));}catch(e){setError(e.message||'Could not load high-impact news.');}finally{setLoading(false);setRefreshing(false);}},[]);
- useEffect(()=>{load(false);const id=setInterval(()=>load(false),15*60*1000);return()=>clearInterval(id);},[load]);
- return <div className="smc-page smc-page-news smc-view-news space-y-5">
-  <div className="flex flex-wrap items-start justify-between gap-3"><div><div className="flex items-center gap-2 text-amber-700 text-xs font-bold"><CalendarDays size={15}/> DAILY MACRO BRIEFING</div><h1 className="text-2xl font-bold mt-1">High-impact news</h1><p className="text-xs text-zinc-500 mt-1">Today's scheduled red-folder events and Gemini's instrument-by-instrument impact assessment.</p></div><button onClick={()=>load(true)} disabled={refreshing} className="flex items-center gap-2 rounded-full border bg-white px-4 py-2.5 text-xs font-bold disabled:opacity-50"><RefreshCw size={14} className={refreshing?'animate-spin':''}/> Refresh analysis</button></div>
-  {error&&<div className="rounded-2xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800"><AlertTriangle className="inline mr-2" size={16}/>{error}</div>}
-  {loading&&!data?<div className="rounded-2xl border bg-white p-10 text-center text-sm text-zinc-500">Loading today's high-impact calendar and Gemini assessment…</div>:data&&<>
-   <div className="rounded-2xl border border-[#EDE6D6] bg-white p-4"><div className="flex flex-wrap justify-between gap-2"><div><p className="text-[10px] font-bold tracking-widest text-zinc-400">LAGOS DATE</p><p className="font-bold mt-1">{data.date}</p></div><div className="text-right"><p className="text-[10px] font-bold tracking-widest text-zinc-400">GEMINI MODEL</p><p className="font-semibold text-xs mt-1">{data.analysis?.model||'—'}</p></div></div>{data.stale&&<p className="text-xs text-amber-700 mt-3">Showing last saved analysis; refresh failed: {data.refreshError}</p>}<p className="text-sm text-zinc-700 mt-3">{data.analysis?.summary||'No daily summary returned.'}</p><p className="text-[10px] text-zinc-400 mt-2">Analysis: {data.analysis?.analyzedAt?fmtTime(data.analysis.analyzedAt):'—'} · Calendar generated: {data.calendar?.generatedAt?fmtTime(data.calendar.generatedAt):'—'}</p></div>
-   <section><h2 className="font-bold text-sm mb-3">Instrument impact</h2><div className="grid sm:grid-cols-2 xl:grid-cols-4 gap-3">{(data.analysis?.instrumentBias||[]).map(x=><article key={x.symbol} className="rounded-2xl border border-[#EDE6D6] bg-white p-4"><div className="flex items-center justify-between"><h3 className="font-bold">{x.symbol}</h3><span className={`flex items-center gap-1 rounded-full border px-2 py-1 text-[10px] font-bold ${tone(x.bias)}`}><BiasIcon bias={x.bias}/>{x.bias}</span></div><p className="text-[10px] text-zinc-400 mt-1">Confidence: {x.confidence}</p><p className="text-xs text-zinc-600 leading-relaxed mt-3">{x.reason}</p></article>)}</div></section>
-   <section className="rounded-2xl border border-[#EDE6D6] bg-white overflow-hidden"><div className="p-4 border-b border-[#EDE6D6]"><h2 className="font-bold text-sm">Today's high-impact events</h2><p className="text-[10px] text-zinc-400 mt-1">Scheduled releases and central-bank events · displayed in West Africa Time</p></div>{data.calendar?.events?.length?<div className="divide-y divide-zinc-100">{data.calendar.events.map(e=><div key={e.id||`${e.time}-${e.title}`} className="p-4 flex flex-wrap items-center gap-3"><div className="min-w-[110px]"><p className="text-xs font-bold">{fmtTime(e.time)}</p><p className="text-[10px] text-zinc-400">{e.currency} · HIGH</p></div><div className="flex-1 min-w-[180px]"><p className="text-sm font-semibold">{e.title}</p><p className="text-[10px] text-zinc-400">{e.status}{e.confidence?` · ${e.confidence.replaceAll('_',' ')}`:''}</p></div><div className="text-[10px] text-zinc-500">{e.actual?`Actual ${e.actual}`:'Actual pending'}{e.forecast?` · Forecast ${e.forecast}`:''}{e.previous?` · Previous ${e.previous}`:''}</div></div>)}</div>:<div className="p-7 text-center text-sm text-zinc-500">No high-impact releases are listed for today.</div>}</section>
-   <div className="flex flex-wrap justify-between gap-2 text-[10px] text-zinc-400"><span className="flex items-center gap-1"><Clock3 size={12}/> Refreshes every 15 minutes · manual refresh available</span><a href="https://showmytrades.com/tools/economic-calendar" target="_blank" rel="noreferrer" className="underline">Economic calendar by ShowMyTrades</a></div>
-  </>}
- </div>;
+function toneClass(bias) {
+  if (bias === 'BULLISH') return 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700';
+  if (bias === 'BEARISH') return 'border-rose-500/40 bg-rose-500/10 text-rose-700';
+  if (bias === 'MIXED') return 'border-amber-500/40 bg-amber-500/10 text-amber-700';
+  return 'border-[var(--smc-border)] bg-[var(--smc-surface-raised)] text-[var(--smc-muted)]';
+}
+
+function BiasIcon({ bias }) {
+  if (bias === 'BULLISH') return <TrendingUp size={16} />;
+  if (bias === 'BEARISH') return <TrendingDown size={16} />;
+  return <Minus size={16} />;
+}
+
+export default function NewsPage() {
+  const [data, setData] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [error, setError] = useState('');
+
+  const load = useCallback(async (force = false) => {
+    if (force) setRefreshing(true);
+    else setLoading(true);
+    setError('');
+    try {
+      const payload = await fetchDailyNews(force);
+      setData(payload);
+    } catch (e) {
+      setError(e.message || 'Could not load high-impact news.');
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    load(false);
+    const id = setInterval(() => load(false), 15 * 60 * 1000);
+    return () => clearInterval(id);
+  }, [load]);
+
+  return (
+    <div className="smc-page smc-page-news smc-view-news space-y-5">
+      <div className="flex flex-wrap items-start justify-between gap-3 border border-[var(--smc-border)] bg-[var(--smc-surface)] p-5">
+        <div>
+          <div className="flex items-center gap-2 text-[var(--smc-accent)] text-[10px] font-bold uppercase tracking-[0.22em]">
+            <CalendarDays size={14} /> Daily Macro Briefing
+          </div>
+          <h1 className="text-2xl font-bold tracking-tight mt-1">High-impact news</h1>
+          <p className="text-xs text-[var(--smc-muted)] mt-1">
+            Scheduled red-folder events and instrument-by-instrument macro impact assessment.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => load(true)}
+          disabled={refreshing}
+          className="flex items-center gap-2 border border-[var(--smc-border)] bg-[var(--smc-surface-raised)] hover:border-[var(--smc-accent)] px-4 py-2.5 text-xs font-bold uppercase tracking-wider disabled:opacity-50 transition"
+        >
+          <RefreshCw size={14} className={refreshing ? 'animate-spin' : ''} /> Refresh analysis
+        </button>
+      </div>
+
+      {error && (
+        <div className="border border-rose-500/40 bg-rose-500/10 p-4 text-sm text-rose-700">
+          <AlertTriangle className="inline mr-2" size={16} />
+          {error}
+        </div>
+      )}
+
+      {loading && !data ? (
+        <div className="border border-[var(--smc-border)] bg-[var(--smc-surface)] p-10 text-center text-sm text-[var(--smc-muted)]">
+          Loading today&apos;s high-impact calendar and macro assessment…
+        </div>
+      ) : (
+        data && (
+          <>
+            <div className="border border-[var(--smc-border)] bg-[var(--smc-surface)] p-4 sm:p-5">
+              <div className="flex flex-wrap justify-between gap-2 pb-3 border-b border-[var(--smc-border)]">
+                <div>
+                  <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-[var(--smc-muted)]">
+                    Lagos Date
+                  </p>
+                  <p className="font-bold mt-1">{data.date || '—'}</p>
+                </div>
+                <div className="text-right">
+                  <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-[var(--smc-muted)]">
+                    Analysis Model
+                  </p>
+                  <p className="font-semibold text-xs mt-1">{data.analysis?.model || '—'}</p>
+                </div>
+              </div>
+
+              {data.stale && (
+                <p className="text-xs text-amber-700 font-medium mt-3">
+                  Showing last saved analysis; refresh failed: {data.refreshError || 'Unknown error'}
+                </p>
+              )}
+
+              <p className="text-sm leading-relaxed mt-3">
+                {data.analysis?.summary || 'No daily summary returned.'}
+              </p>
+
+              <p className="text-[10px] text-[var(--smc-muted)] mt-3">
+                Analysis: {data.analysis?.analyzedAt ? formatLagosDateTime(data.analysis.analyzedAt) : '—'} ·
+                Calendar generated:{' '}
+                {data.calendar?.generatedAt ? formatLagosDateTime(data.calendar.generatedAt) : '—'}
+              </p>
+            </div>
+
+            <section>
+              <h2 className="font-bold text-xs uppercase tracking-[0.18em] text-[var(--smc-muted)] mb-3">
+                Instrument impact
+              </h2>
+              <div className="grid sm:grid-cols-2 xl:grid-cols-4 gap-3">
+                {(data.analysis?.instrumentBias || []).map((item) => (
+                  <article
+                    key={item.symbol}
+                    className="border border-[var(--smc-border)] bg-[var(--smc-surface)] p-4"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className="font-bold text-sm">{item.symbol}</h3>
+                      <span
+                        className={`flex items-center gap-1 border px-2 py-0.5 text-[10px] font-bold ${toneClass(
+                          item.bias
+                        )}`}
+                      >
+                        <BiasIcon bias={item.bias} />
+                        {item.bias}
+                      </span>
+                    </div>
+                    <p className="text-[10px] text-[var(--smc-muted)] mt-1">
+                      Confidence: {item.confidence ?? '—'}
+                    </p>
+                    <p className="text-xs text-[var(--smc-muted)] leading-relaxed mt-3">{item.reason}</p>
+                  </article>
+                ))}
+              </div>
+            </section>
+
+            <section className="border border-[var(--smc-border)] bg-[var(--smc-surface)] overflow-hidden">
+              <div className="p-4 border-b border-[var(--smc-border)] bg-[var(--smc-surface-raised)]">
+                <h2 className="font-bold text-sm">Today&apos;s high-impact events</h2>
+                <p className="text-[10px] text-[var(--smc-muted)] mt-1">
+                  Scheduled releases and central-bank events · displayed in West Africa Time
+                </p>
+              </div>
+
+              {data.calendar?.events?.length ? (
+                <div className="divide-y divide-[var(--smc-border)]">
+                  {data.calendar.events.map((ev) => (
+                    <div
+                      key={ev.id || `${ev.time}-${ev.title}`}
+                      className="p-4 flex flex-wrap items-center gap-3 hover:bg-[var(--smc-surface-raised)] transition"
+                    >
+                      <div className="min-w-[120px]">
+                        <p className="text-xs font-bold">{formatLagosDateTime(ev.time)}</p>
+                        <p className="text-[10px] text-[var(--smc-muted)]">{ev.currency} · HIGH</p>
+                      </div>
+                      <div className="flex-1 min-w-[180px]">
+                        <p className="text-sm font-semibold">{ev.title}</p>
+                        <p className="text-[10px] text-[var(--smc-muted)]">
+                          {ev.status}
+                          {ev.confidence ? ` · ${String(ev.confidence).replaceAll('_', ' ')}` : ''}
+                        </p>
+                      </div>
+                      <div className="text-[10px] text-[var(--smc-muted)] font-mono">
+                        {ev.actual ? `Actual ${ev.actual}` : 'Actual pending'}
+                        {ev.forecast ? ` · Forecast ${ev.forecast}` : ''}
+                        {ev.previous ? ` · Previous ${ev.previous}` : ''}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="p-7 text-center text-sm text-[var(--smc-muted)]">
+                  No high-impact releases are listed for today.
+                </div>
+              )}
+            </section>
+
+            <div className="flex flex-wrap justify-between gap-2 text-[10px] text-[var(--smc-muted)]">
+              <span className="flex items-center gap-1">
+                <Clock3 size={12} /> Refreshes every 15 minutes · manual refresh available
+              </span>
+              <a
+                href="https://showmytrades.com/tools/economic-calendar"
+                target="_blank"
+                rel="noreferrer"
+                className="underline hover:text-[var(--smc-accent)]"
+              >
+                Economic calendar by ShowMyTrades
+              </a>
+            </div>
+          </>
+        )
+      )}
+    </div>
+  );
 }
