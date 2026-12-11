@@ -111,10 +111,11 @@ export default function Analytics() {
   const systemStats = useMemo(
     () =>
       Object.fromEntries(
-        ['ENGINE', 'GEMINI'].map((system) => {
+        ['ENGINE', 'GEMINI', 'CONTEXTUAL'].map((system) => {
           const rows = tradeLedger.filter((t) => {
             const origin = String(t.signalOrigin || t.system || t.origin || '').toUpperCase();
             const source = String(t.source || t.provider || '').toUpperCase();
+            if (origin === 'CONTEXTUAL' || source.includes('CONTEXTUAL')) return system === 'CONTEXTUAL';
             if (
               ['ENGINE', 'SMC_ENGINE', 'ENGINE_INDEPENDENT'].includes(origin) ||
               source.includes('ENGINE_INDEPENDENT') ||
@@ -209,14 +210,14 @@ export default function Analytics() {
             Independent live-trading performance
           </h3>
           <p className="text-[11px] text-zinc-500 mt-1">
-            Only manually resolved signal records are used. ENGINE and GEMINI remain separate.
+            Manually resolved and automatically tracked outcomes are separated by source: ENGINE, GEMINI and CONTEXTUAL.
           </p>
         </div>
 
-        <div className="grid md:grid-cols-2 gap-3.5">
-          {['ENGINE', 'GEMINI'].map((system) => {
+        <div className="grid md:grid-cols-3 gap-3.5">
+          {['ENGINE', 'GEMINI', 'CONTEXTUAL'].map((system) => {
             const x = systemStats[system];
-            const engine = system === 'ENGINE';
+            const engine = system !== 'GEMINI';
             return (
               <div
                 key={system}
@@ -227,7 +228,7 @@ export default function Analytics() {
               >
                 <div className="flex items-center justify-between">
                   <p className={`text-xs font-mono font-extrabold tracking-wider ${engine ? 'text-violet-800' : 'text-amber-900'}`}>
-                    {engine ? 'SMC ENGINE' : 'GEMINI'}
+                    {system === 'ENGINE' ? 'SMC ENGINE' : system === 'GEMINI' ? 'GEMINI' : 'CONTEXTUAL SETUPS'}
                   </p>
                   <span className="text-[10px] font-mono tabular-nums text-zinc-500">
                     Net {x.netR >= 0 ? `+${x.netR}R` : `${x.netR}R`}

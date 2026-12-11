@@ -14,6 +14,10 @@ const ALERT_STATUSES = [
   'INVALIDATED',
   'EXPIRED',
   'TP2_HIT',
+  'CONTEXTUAL',
+  'WIN',
+  'LOSS',
+  'BE',
   'PENDING_INVALIDATION',
   'PENDING_TP1',
   'PENDING_TP2',
@@ -61,6 +65,9 @@ export default function AlertBell({ symbol, scannerRows = [], liveData, onOpenSi
       time: a.time || new Date().toISOString(),
       livePrice: a.livePrice ?? a.currentPrice ?? a.price ?? null,
       isPending,
+      timeframe: a.timeframe || a.tf || a.entryTf || null,
+      isContextual: a.isContextual || st === 'CONTEXTUAL' || a.signalOrigin === 'CONTEXTUAL',
+      signalId: a.id || a.signalId || null,
     };
 
     setAlerts((prev) => [alertObj, ...prev].slice(0, 50));
@@ -73,13 +80,23 @@ export default function AlertBell({ symbol, scannerRows = [], liveData, onOpenSi
     (async () => {
       try {
         const base = (import.meta.env.VITE_API_URL || 'http://localhost:3001').replace(/\/$/, '');
-        const r = await fetch(`${base}/api/alerts/history`);
-        if (!r.ok || !active) return;
-        const j = await r.json();
-        const list = Array.isArray(j) ? j : (j?.data || []);
+        const [alertsResponse, historyResponse] = await Promise.all([
+          fetch(`${base}/api/alerts/history`),
+          fetch(`${base}/api/history`),
+        ]);
+        if (!active) return;
+        const alertPayload = alertsResponse.ok ? await alertsResponse.json() : {};
+        const historyPayload = historyResponse.ok ? await historyResponse.json() : {};
+        const alertRows = Array.isArray(alertPayload) ? alertPayload : (alertPayload?.data || []);
+        const historyRows = Array.isArray(historyPayload) ? historyPayload : (historyPayload?.trades || historyPayload?.data || []);
+        const contextualRows = historyRows.filter((t) => String(t.signalOrigin || t.system || '').toUpperCase() === 'CONTEXTUAL');
+        const list = [
+          ...contextualRows.map((t) => ({ ...t, id: t.id, isContextual: true, signalOrigin: 'CONTEXTUAL', status: t.result && t.result !== 'OPEN' ? t.result : 'CONTEXTUAL', validatedStatus: t.result && t.result !== 'OPEN' ? t.result : 'CONTEXTUAL', newStatus: t.result && t.result !== 'OPEN' ? t.result : 'CONTEXTUAL', time: t.createdAt || t.detectedAt, reason: `CONTEXTUAL SETUP — ${t.result || 'OPEN'} · ${t.reason || 'Tracked in trade history.'}` })),
+          ...alertRows,
+        ].sort((a, b) => new Date(b.time || b.createdAt || 0) - new Date(a.time || a.createdAt || 0));
         if (!list.length || !active) return;
 
-        const mapped = list.slice(0, 20).map((a) => {
+        const mapped = list.slice(0, 30).map((a) => {
           const _st = String(a.newStatus || a.validatedStatus || a.status || '').toUpperCase();
           return {
             id: a.id || `${a.symbol}-${a.newStatus || a.validatedStatus}-${a.time}`,
@@ -98,6 +115,9 @@ export default function AlertBell({ symbol, scannerRows = [], liveData, onOpenSi
             time: a.time || new Date().toISOString(),
             livePrice: a.livePrice ?? a.currentPrice ?? null,
             isPending: isPendingStatus(_st) || !!a.isPending,
+            timeframe: a.timeframe || a.tf || a.entryTf || null,
+            isContextual: a.isContextual || _st === 'CONTEXTUAL' || a.signalOrigin === 'CONTEXTUAL',
+            signalId: a.id || a.signalId || null,
           };
         });
 
@@ -121,6 +141,10 @@ export default function AlertBell({ symbol, scannerRows = [], liveData, onOpenSi
       const a = e.detail;
       if (!a?.symbol) return;
       const st = String(a.validatedStatus || a.newStatus || a.status || '').toUpperCase();
+      if (a.isContextual || a.signalOrigin === 'CONTEXTUAL' || st === 'CONTEXTUAL' || a.alertType === 'CONTEXTUAL_RESULT') {
+        pushAlert(a);
+        return;
+      }
       if (isPendingStatus(st) || a.isPending) {
         pushAlert(a);
         return;
@@ -265,6 +289,7 @@ export default function AlertBell({ symbol, scannerRows = [], liveData, onOpenSi
               ) : (
                 filtered.map((a) => {
                   const st = String(a.validatedStatus || a.status || '').toUpperCase();
+                  const isContextual = a.isContextual || st === 'CONTEXTUAL';
                   const isConf = st === 'CONFIRMED';
                   const isTest = st === 'TESTING';
                   const isPending = isPendingStatus(st) || !!a.isPending;
@@ -272,7 +297,9 @@ export default function AlertBell({ symbol, scannerRows = [], liveData, onOpenSi
                   const isOpen = expanded.has(a.id);
                   const isLong = fullMsg.length > 160;
 
-                  const pillClass = isConf
+                  const pillClass = isContextual
+                    ? 'bg-gradient-to-r from-violet-50 to-indigo-50 text-violet-800 border border-violet-200'
+                    : isConf
                     ? 'bg-gradient-to-r from-emerald-50 to-teal-50 text-emerald-800 border border-emerald-200'
                     : isPending
                     ? 'bg-gradient-to-r from-amber-50 to-yellow-50 text-amber-900 border border-amber-300'
@@ -300,7 +327,9 @@ export default function AlertBell({ symbol, scannerRows = [], liveData, onOpenSi
                           {a.symbol}
                         </span>
                         <span className={`px-2 py-0.5 rounded-full text-[10px] font-mono font-bold ${pillClass}`}>
-                          {isConf
+                          {isContextual
+                            ? `◇ CONTEXTUAL${['WIN', 'LOSS', 'BE'].includes(st) ? ` · ${st}` : ''}`
+                            : isConf
                             ? '✅ CONFIRMED'
                             : isPending
                             ? `⏳ ${st.replace('PENDING_', 'PENDING ')}`
@@ -334,7 +363,7 @@ export default function AlertBell({ symbol, scannerRows = [], liveData, onOpenSi
                         </span>
                       )}
                       <p className="text-[11px] font-mono tabular-nums text-zinc-400 mt-2 flex items-center gap-1">
-                        {a.entry != null ? `Entry ${a.entry} • ` : ''}
+                        {a.timeframe ? `${a.timeframe} • ` : ''}{a.entry != null ? `Entry ${a.entry} • ` : ''}
                         {new Date(a.time).toLocaleTimeString()} <ChevronRight size={12} />
                       </p>
                     </button>
