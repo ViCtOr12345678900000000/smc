@@ -366,7 +366,7 @@ export default function TradeTracker({ onAskAI }) {
             >
               <span className="font-bold">{t.symbol}</span>
               <span className="text-[10px] px-2 py-1 border border-[var(--smc-border)] bg-[var(--smc-surface-raised)] font-bold">
-                {origin === 'ENGINE' ? 'SMC ENGINE' : origin === 'GEMINI' ? 'GEMINI' : 'UNKNOWN SOURCE'}
+                {origin === 'ENGINE' ? 'SMC ENGINE' : origin === 'GEMINI' ? 'GEMINI' : origin === 'CONTEXTUAL' ? 'CONTEXTUAL' : 'UNKNOWN SOURCE'}
               </span>
               <span
                 className={`text-[11px] px-2.5 py-1 font-bold border ${

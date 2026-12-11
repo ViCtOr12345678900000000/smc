@@ -388,7 +388,7 @@ export default function HistoryPage() {
                 </span>
               </h2>
               <p className="mt-1 text-[11px] text-[var(--smc-muted)]">
-                Confirmed Engine and Gemini setups stay here until you record an exit or cancel them.
+                Confirmed main signals and contextual setups stay here until their outcome is recorded or automatically resolved.
               </p>
             </div>
             <span className="text-[10px] uppercase tracking-wider text-[var(--smc-muted)]">
