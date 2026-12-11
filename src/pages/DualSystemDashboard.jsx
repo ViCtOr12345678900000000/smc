@@ -198,14 +198,11 @@ export default function DualSystemDashboard() {
   const grouped = useMemo(() => {
     const engine = visibleTrades.filter((t) => resolveOrigin(t) === 'ENGINE');
     const gemini = visibleTrades.filter((t) => resolveOrigin(t) === 'GEMINI');
-    const contextual = visibleTrades.filter((t) => resolveOrigin(t) === 'CONTEXTUAL' || String(t.signalOrigin || t.system || '').toUpperCase() === 'CONTEXTUAL');
-    const unknown = visibleTrades.filter((t) => !['ENGINE','GEMINI','CONTEXTUAL'].includes(resolveOrigin(t)));
+    const unknown = visibleTrades.filter((t) => !['ENGINE','GEMINI'].includes(resolveOrigin(t)));
     return {
       engine,
       gemini,
       unknown,
-      contextual,
-      contextualStats: summarize(contextual),
       engineStats: summarize(engine),
       geminiStats: summarize(gemini),
       unknownStats: summarize(unknown),
@@ -494,12 +491,6 @@ export default function DualSystemDashboard() {
               stats={grouped.geminiStats}
               tone="gemini"
             />
-            <SystemPanel
-              title="Contextual setups"
-              subtitle="Non-primary chart setups tracked to outcome"
-              stats={grouped.contextualStats}
-              tone="engine"
-            />
           </div>
 
           <section className="grid lg:grid-cols-2 gap-4">
@@ -674,7 +665,7 @@ export default function DualSystemDashboard() {
                         <tr key={t.id || i} className="border-t border-[var(--smc-border)]">
                           <td className="px-4 py-3">
                             <span className="px-2 py-1 border border-[var(--smc-border)] bg-[var(--smc-surface-raised)] font-bold">
-                              {origin === 'ENGINE' ? 'SMC ENGINE' : origin === 'GEMINI' ? 'GEMINI' : origin === 'CONTEXTUAL' ? 'CONTEXTUAL' : 'UNKNOWN'}
+                              {origin === 'ENGINE' ? 'SMC ENGINE' : origin === 'GEMINI' ? 'GEMINI' : 'UNKNOWN'}
                             </span>
                           </td>
                           <td className="px-4 py-3 whitespace-nowrap text-[var(--smc-muted)]">

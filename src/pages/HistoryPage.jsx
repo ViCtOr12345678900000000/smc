@@ -666,7 +666,7 @@ export default function HistoryPage() {
             </div>
 
             <div className="mt-4 border border-[var(--smc-border)] bg-[var(--smc-surface)] p-3">
-              <p className="text-[10px] uppercase tracking-wider text-[var(--smc-muted)]">Daily net result</p>
+              <p className="text-[10px] uppercase tracking-wider text-[var(--smc-muted)]">Today's net result</p>
               <p
                 className={`mt-1 text-3xl font-black tabular ${
                   dayTone(selected) === 'green'

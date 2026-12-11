@@ -160,6 +160,7 @@ export default function SettingsPage() {
   const [testing, setTesting] = useState(false);
   const [sendingSample, setSendingSample] = useState(false);
   const [resettingAnalytics, setResettingAnalytics] = useState(false);
+  const [savingContextual, setSavingContextual] = useState(false);
   const [pendingConfirm, setPendingConfirm] = useState(null);
 
   useEffect(() => {
@@ -222,6 +223,27 @@ export default function SettingsPage() {
       } catch {}
       return next;
     });
+  };
+
+  const persistContextualToggle = async (enabled) => {
+    const previous = s.contextualAlertsEnabled !== false;
+    const next = { ...s, contextualAlertsEnabled: !!enabled, alertTelegram: true };
+    update({ contextualAlertsEnabled: !!enabled });
+    setSavingContextual(true);
+    setError('');
+    try {
+      const result = await saveSettings(next);
+      if (!result || result.error) throw new Error(result?.error || 'Server did not confirm the contextual setting.');
+      const merged = { ...next, ...result, alertTelegram: true };
+      setS(merged);
+      try { localStorage.setItem(LS_KEY, JSON.stringify(merged)); } catch {}
+      setStatusNote(enabled ? 'Contextual monitoring enabled.' : 'Contextual monitoring, Telegram alerts, on-site alerts and outcome processing are now OFF.');
+    } catch (e) {
+      update({ contextualAlertsEnabled: previous });
+      setError(`Could not save contextual setting: ${e.message}`);
+    } finally {
+      setSavingContextual(false);
+    }
   };
 
   const toggleSymbol = (sym) => {
@@ -651,13 +673,13 @@ export default function SettingsPage() {
         </div>
       </Field>
 
-      <Field label="Contextual Setups & Alerts" help="Master switch for background monitoring and delivery of chart-generated contextual ideas. Disabling this stops new contextual setup alerts; existing records and outcome tracking remain available.">
+      <Field label="Contextual Setups & Alerts" help="Master switch for contextual monitoring and delivery. OFF stops contextual polling, Telegram alerts, on-site notifications and outcome processing. Contextual alerts are never written to Trading History.">
         <div className="flex items-center justify-between gap-3 py-2">
           <div>
             <p className="font-semibold text-[13px]">Contextual Setups & Alerts</p>
-            <p className="text-[11.5px] text-[var(--smc-muted)]">{s.contextualAlertsEnabled ? 'ON — qualifying contextual ideas can be monitored and alerted.' : 'OFF — no new contextual ideas or alerts will be generated.'}</p>
+            <p className="text-[11.5px] text-[var(--smc-muted)]">{savingContextual ? 'SAVING…' : s.contextualAlertsEnabled ? 'ON — qualifying contextual ideas can be monitored and alerted.' : 'OFF — contextual scanning, alerts and outcome processing are fully stopped.'}</p>
           </div>
-          <Toggle checked={s.contextualAlertsEnabled !== false} label="Contextual Setups and Alerts" onChange={(v) => update({ contextualAlertsEnabled: v })} />
+          <Toggle checked={s.contextualAlertsEnabled !== false} disabled={savingContextual} label="Contextual Setups and Alerts" onChange={persistContextualToggle} />
         </div>
       </Field>
 
