@@ -8,7 +8,7 @@ import { sendTelegram, fmt } from './telegram.js';
 // Quality gate requested: contextual alerts are emitted only from 4H chart ideas.
 const TIMEFRAMES = ['4H'];
 const MIN_CONTEXTUAL_SCORE_4H = 14;
-const MIN_CONTEXTUAL_PROBABILITY = 50;
+const MIN_CONTEXTUAL_PROBABILITY = 54;
 const DATA_DIR = process.env.DATA_DIR || process.cwd();
 const STATE_FILE = path.join(DATA_DIR, 'contextual-alert-state.json');
 const sent = new Set();
