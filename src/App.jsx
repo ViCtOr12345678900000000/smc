@@ -715,6 +715,23 @@ export default function App() {
         #smc-terminal .smc-drawer{width:292px!important;padding:25px 18px 20px!important;background:linear-gradient(165deg,color-mix(in srgb,var(--smc-surface) 96%,var(--smc-accent)),var(--smc-page) 78%)!important;border-right:1px solid var(--smc-border)!important}
         #smc-terminal .smc-drawer nav button{min-height:46px;border-radius:10px!important;font-size:12px;font-weight:700;letter-spacing:.01em}
         #smc-terminal .smc-drawer nav button[class*='bg-gradient']{background:linear-gradient(105deg,var(--smc-accent),var(--smc-violet) 55%,var(--smc-accent-2))!important;box-shadow:0 8px 22px color-mix(in srgb,var(--smc-accent) 25%,transparent)}
+        /* Compact desktop navigation: reduce sidebar density without shrinking workspace content. */
+        #smc-terminal .smc-drawer{width:250px!important;padding:18px 14px 14px!important;gap:12px!important}
+        #smc-terminal .smc-drawer>div:first-child{padding:3px 4px 14px!important}
+        #smc-terminal .smc-drawer>div:first-child>div:first-child{width:36px!important;height:36px!important;border-radius:11px!important;font-size:16px!important}
+        #smc-terminal .smc-drawer>div:first-child p:first-child{font-size:13px!important}
+        #smc-terminal .smc-drawer>div:first-child p:last-child{font-size:10px!important;margin-top:3px!important}
+        #smc-terminal .smc-drawer>div:nth-child(2){margin-top:4px!important}
+        #smc-terminal .smc-drawer>div:nth-child(2)>div+div{margin-top:14px!important}
+        #smc-terminal .smc-drawer nav{row-gap:3px!important}
+        #smc-terminal .smc-drawer nav button{min-height:36px!important;padding:7px 9px!important;gap:9px!important;border-radius:8px!important;font-size:11px!important}
+        #smc-terminal .smc-drawer nav button svg{width:15px!important;height:15px!important;flex-shrink:0}
+        #smc-terminal .smc-drawer nav button span{font-size:10px!important;padding:1px 6px!important}
+        #smc-terminal .smc-drawer nav+*{margin-top:0}
+        #smc-terminal .smc-drawer>div:nth-child(2)>div>p{font-size:9px!important;margin-bottom:5px!important;letter-spacing:.14em!important}
+        #smc-terminal .smc-drawer>div:last-child{padding:10px 3px 2px!important;font-size:10px!important;row-gap:7px!important}
+        #smc-terminal .smc-drawer>div:last-child .w-8{width:26px!important;height:26px!important}
+        #smc-terminal .smc-drawer>div:last-child p{font-size:10px!important}
         #smc-terminal main .smc-page,#smc-terminal main .smc-scanner-module,#smc-terminal main .smc-chart-workbench,#smc-terminal main .smc-quality-module{min-width:0}
         #smc-terminal main .smc-page>div:first-child h1,#smc-terminal main .smc-page>div:first-child h2{font-family:'Outfit',sans-serif}
         #smc-terminal main .smc-scanner-module{border-radius:8px!important;overflow:hidden;box-shadow:0 18px 48px rgba(0,0,0,.12)!important}
