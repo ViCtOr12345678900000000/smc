@@ -48,6 +48,7 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis, on
   const keptKeyRef = useRef('');
 
   const [keptCandles, setKeptCandles] = useState([]);
+  const [currentTime, setCurrentTime] = useState(() => new Date());
   const [polledCandles, setPolledCandles] = useState([]);
   const [liveTick, setLiveTick] = useState(null);
   const [showOverlayControls, setShowOverlayControls] = useState(false);
@@ -64,6 +65,11 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis, on
   const setOverlay = (key, value) => setOverlayVisibility((prev) => ({ ...prev, [key]: value }));
 
   const [localTf, setLocalTf] = useState(null);
+
+  useEffect(() => {
+    const timer = setInterval(() => setCurrentTime(new Date()), 1000);
+    return () => clearInterval(timer);
+  }, []);
   const effectiveTf = normalizeTf(onTfChange ? tf : (localTf || tf || '30m'));
   const setTf = (next) => {
     const n = normalizeTf(next);
@@ -690,14 +696,21 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis, on
           <p className="mt-1 text-[13px] font-bold text-[#1A1815]">{paConfirmation}</p>
           <p className="mt-1 text-[11px] text-zinc-500">
             {paPatterns.length ? paPatterns.join(' • ') : pa.slimHints?.candlePatterns || 'No additional candle pattern detected'}
-            {pa.lastClosedCandleTime
-              ? ` • Last candle ${new Date(
-                  Number(pa.lastClosedCandleTime) > 1e11
-                    ? Number(pa.lastClosedCandleTime)
-                    : Number(pa.lastClosedCandleTime) * 1000
-                ).toLocaleTimeString()}`
-              : ''}
           </p>
+          <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-zinc-500">
+            <span>
+              Candle closed: {pa.lastClosedCandleTime
+                ? new Date(
+                    Number(pa.lastClosedCandleTime) > 1e11
+                      ? Number(pa.lastClosedCandleTime)
+                      : Number(pa.lastClosedCandleTime) * 1000
+                  ).toLocaleTimeString('en-NG', { timeZone: 'Africa/Lagos', hour: 'numeric', minute: '2-digit' })
+                : '—'}
+            </span>
+            <span className="font-semibold text-emerald-700" aria-live="off">
+              Updated: {currentTime.toLocaleTimeString('en-NG', { timeZone: 'Africa/Lagos', hour: 'numeric', minute: '2-digit' })} WAT
+            </span>
+          </div>
         </div>
         <div className="rounded-2xl border border-[#EDE6D6] bg-[#FBF9F6] p-3">
           <p className="text-[10px] font-bold uppercase tracking-[0.14em] text-zinc-400">Reaction zone monitor</p>
