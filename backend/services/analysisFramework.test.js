@@ -20,3 +20,23 @@ test('Confluence is advisory and distinguishes agreement, disagreement and indiv
   assert.equal(conflict.classification,'DIRECTIONAL CONFLICT'); assert.equal(conflict.finalDecision,'WAIT');
   assert.equal(buildConfluence({status:'CONFIRMED',side:'SELL'},{status:'WAITING'}).classification,'ENGINE-ONLY VALIDATED');
 });
+
+test('Gemini READY label is downgraded while execution is WAIT and geometry is missing', () => {
+  const r = buildGeminiFramework({ direction:'Bearish', side:'SELL', validatedStatus:'TESTING', classification:'READY', score20:16,
+    scoreBreakdown:{htfContext:2,srLocation:2,structure:1,liquidity:2,obFvg:1,displacement:1,candleConfirmation:2,ltfConfirmation:1,targetSpace:2,rrQuality:2},
+    entry:null,sl:null,tp1:null,rr:null,finalDecision:'SELL' }, {symbol:'ETHUSD',tf:'4H'});
+  assert.equal(r.marketBias,'Bearish');
+  assert.equal(r.candidateDirection,'SELL');
+  assert.equal(r.classification,'DEVELOPING');
+  assert.equal(r.decision,'WAIT');
+  assert.equal(r.score.total,14);
+  assert.equal(r.score.breakdown.rrQuality,0);
+  assert.equal(r.entry,null);
+});
+
+test('Gemini READY requires confirmed lifecycle and complete executable geometry', () => {
+  const r = buildGeminiFramework({ side:'SELL', validatedStatus:'CONFIRMED', classification:'READY', score20:16, entry:100, sl:102, tp1:96, rr:2 }, {symbol:'ETHUSD',tf:'4H'});
+  assert.equal(r.classification,'READY');
+  assert.equal(r.decision,'SELL');
+  assert.equal(r.entry,100);
+});

@@ -35,24 +35,33 @@ export function buildEngineFramework(engine = {}, { symbol, tf, livePrice, statu
 }
 
 export function buildGeminiFramework(gemini = {}, { symbol, tf, livePrice } = {}) {
-  const score = Number(gemini.score20 ?? 0);
-  const side = sideOf(gemini.side || gemini.direction);
+  const status = statusOf(gemini);
+  const side = sideOf(gemini.side || gemini.direction || gemini.finalDecision);
+  const hasGeometry = [gemini.entry, gemini.sl, gemini.tp1].every(v => v !== null && v !== undefined && Number.isFinite(Number(v)) && Number(v) > 0);
+  const rawBreakdown = { ...(gemini.scoreBreakdown || {}) };
+  const hasBreakdown = ['htfContext','srLocation','structure','liquidity','obFvg','displacement','candleConfirmation','ltfConfirmation','targetSpace','rrQuality'].some(k => rawBreakdown[k] !== undefined);
+  // RR quality cannot be credited until executable entry, stop and first target exist.
+  if (!hasGeometry && hasBreakdown) rawBreakdown.rrQuality = 0;
+  const scoreKeys = ['htfContext','srLocation','structure','liquidity','obFvg','displacement','candleConfirmation','ltfConfirmation','targetSpace','rrQuality'];
+  const breakdown = Object.fromEntries(scoreKeys.map(k => [k, Math.max(0, Math.min(2, Math.round(Number(rawBreakdown[k]) || 0)))]));
+  const score = hasBreakdown ? Object.values(breakdown).reduce((a, b) => a + b, 0) : Number(gemini.score20 ?? 0);
   const zones = [ ...(gemini.reactionZones || []), ...(gemini.geminiSR || []), ...(gemini.orderBlocks || []), ...(gemini.fvgs || []) ].slice(0, 12).map(z => ({
     type: z.type || z.category || 'ZONE', low: z.low ?? z.price ?? null, high: z.high ?? z.price ?? null,
     timeframe: z.timeframe || z.tf || tf || null, status: z.status || 'MAPPED', source: z.source || z.id || null,
   }));
-  const classification = normalizeClassification(gemini.classification, statusOf(gemini)==='CONFIRMED'?'READY':statusOf(gemini)==='TESTING'?'DEVELOPING':score>=10?'DEVELOPING':'NOT READY');
+  const requestedClass = normalizeClassification(gemini.classification, score>=10?'DEVELOPING':'NOT READY');
+  const classification = status === 'INVALIDATED' ? 'INVALIDATED' : status === 'CONFIRMED' && hasGeometry ? 'READY' : (status === 'TESTING' || requestedClass === 'READY' || score >= 10 ? 'DEVELOPING' : 'NOT READY');
   return {
     version: '12-SECTION-V1', analyst: 'GEMINI', symbol: symbol || gemini.symbol, timeframe: tf || gemini.tf || gemini.entryTf,
-    marketBias: gemini.marketBias || gemini.direction || 'NEUTRAL', keyZones: zones,
+    marketBias: gemini.marketBias || gemini.direction || 'NEUTRAL', candidateDirection: side, keyZones: zones,
     setup: gemini.setup || gemini.setupCategory || gemini.entryModel || 'No qualified setup identified',
     confirmation: { confirmed: clean(gemini.confirmation?.confirmed || gemini.independentEvidence || gemini.smcEvidence || gemini.priceActionEvidence), missing: clean(gemini.confirmation?.missing || gemini.missingConditions), timeframe: gemini.confirmTf || null },
-    score: { total: score, max: 20, breakdown: gemini.scoreBreakdown || {} },
-    classification, decision: statusOf(gemini) === 'CONFIRMED' ? (side || 'WAIT') : 'WAIT',
-    entry: statusOf(gemini) === 'CONFIRMED' ? (gemini.entry ?? null) : null, sl: statusOf(gemini) === 'CONFIRMED' ? (gemini.sl ?? null) : null, tp1: statusOf(gemini) === 'CONFIRMED' ? (gemini.tp1 ?? null) : null, tp2: statusOf(gemini) === 'CONFIRMED' ? (gemini.tp2 ?? null) : null, tp3: statusOf(gemini) === 'CONFIRMED' ? (gemini.tp3 ?? null) : null,
-    riskToReward: statusOf(gemini) === 'CONFIRMED' ? (gemini.rr ?? null) : null, invalidation: gemini.invalidation ?? null,
+    score: { total: score, max: 20, breakdown },
+    classification, decision: status === 'CONFIRMED' && hasGeometry ? (side || 'WAIT') : 'WAIT',
+    entry: status === 'CONFIRMED' && hasGeometry ? gemini.entry : null, sl: status === 'CONFIRMED' && hasGeometry ? gemini.sl : null, tp1: status === 'CONFIRMED' && hasGeometry ? gemini.tp1 : null, tp2: status === 'CONFIRMED' && hasGeometry ? (gemini.tp2 ?? null) : null, tp3: status === 'CONFIRMED' && hasGeometry ? (gemini.tp3 ?? null) : null,
+    riskToReward: status === 'CONFIRMED' && hasGeometry ? (gemini.rr ?? null) : null, invalidation: gemini.invalidation ?? null,
     rationale: gemini.aiExplanation || gemini.reasoningFor || '', currentPrice: livePrice ?? gemini.livePrice ?? null,
-    status: statusOf(gemini), side,
+    status, side,
   };
 }
 

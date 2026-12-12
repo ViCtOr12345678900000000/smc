@@ -1344,10 +1344,13 @@ Rules:
     if (parsed.scoreBreakdown && typeof parsed.scoreBreakdown === 'object') {
       const scoreKeys = ['htfContext','srLocation','structure','liquidity','obFvg','displacement','candleConfirmation','ltfConfirmation','targetSpace','rrQuality'];
       for (const key of scoreKeys) parsed.scoreBreakdown[key] = Math.max(0, Math.min(2, Math.round(Number(parsed.scoreBreakdown[key]) || 0)));
+      // Do not award RR-quality points until entry, SL and TP1 define executable geometry.
+      const hasExecutableGeometry = [parsed.entry, parsed.sl, parsed.tp1].every(v => v !== null && v !== undefined && Number.isFinite(Number(v)) && Number(v) > 0);
+      if (!hasExecutableGeometry) parsed.scoreBreakdown.rrQuality = 0;
       const sum = scoreKeys.reduce((a, key) => a + parsed.scoreBreakdown[key], 0);
       if (sum !== Number(parsed.score20)) console.log(`[Gemini] Score normalized to evidence breakdown: ${parsed.score20} -> ${sum} for ${marketData.symbol}`);
       parsed.score20 = sum;
-      if (parsed.validatedStatus === 'CONFIRMED' && parsed.score20 < minScore20) parsed.validatedStatus = 'TESTING';
+      if (parsed.validatedStatus === 'CONFIRMED' && (parsed.score20 < minScore20 || !hasExecutableGeometry)) parsed.validatedStatus = 'TESTING';
     }
     const parsedForGate = { ...parsed, reactionZones: enrichedZones, activeZone: enrichedActiveZone, priceAction: parsed.priceAction || null };
     const gate = enforceStructuralGate(parsedForGate, {
@@ -1372,6 +1375,14 @@ Rules:
     }
     if (gate.orderType) parsed.orderType = gate.orderType;
     const finalGrade = (parsed.score20 ?? 0) >= 18 ? 'A+' : (parsed.score20 ?? 0) >= 15 ? 'A' : (parsed.score20 ?? 0) >= 12 ? 'B' : 'C';
+    parsed.candidateDirection = parsed.side || null;
+    if (parsed.validatedStatus !== 'CONFIRMED') {
+      parsed.classification = parsed.validatedStatus === 'INVALIDATED' ? 'INVALIDATED' : (parsed.score20 >= 10 ? 'DEVELOPING' : 'NOT READY');
+      parsed.finalDecision = parsed.validatedStatus === 'INVALIDATED' ? 'NO TRADE' : 'WAIT FOR CONFIRMATION';
+    } else {
+      parsed.classification = 'READY';
+      parsed.finalDecision = parsed.side || 'WAIT';
+    }
     return {
       ...parsed, setupCandidates: Array.isArray(parsed.setupCandidates) ? parsed.setupCandidates.slice(0, 8) : [], side: parsed.side || null, score20: parsed.score20 ?? 0, grade: finalGrade,
       entry: parsed.entry, sl: parsed.sl, tp1: parsed.tp1, tp2: parsed.tp2, tp3: parsed.tp3 ?? parsed.analyticalReport?.tp3 ?? null, rr: parsed.rr ?? parsed.riskToReward ?? null,
