@@ -357,7 +357,7 @@ async function _generateSignal(symbol, tf = '1H', opts = {}) {
     orderType: ai.orderType || getOrderType(side, ai.entry, currentPrice),
     reason: ai.aiExplanation || ai.reasoningFor || 'Gemini decided.', aiExplanation: ai.aiExplanation || '',
     reasoningFor: ai.reasoningFor || null, reasoningAgainst: ai.reasoningAgainst || null,
-    smcEvidence: ai.smcEvidence || [], priceActionEvidence: ai.priceActionEvidence || [], missingConditions: missingConditions,
+    smcEvidence: ai.smcEvidence || [], priceActionEvidence: ai.priceActionEvidence || [], multiTimeframePriceAction: ai.multiTimeframePriceAction || null, missingConditions: missingConditions,
     entryModel: ai.entryModel || null, finalDecision: ai.finalDecision || null, invalidation: ai.invalidation || ai.sl || null,
     reactionZones: ai.reactionZones || [],
     activeZone: ai.activeZone || null,

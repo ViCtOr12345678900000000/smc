@@ -37,6 +37,33 @@ export function confirmationTfFor(entryTf) {
   const map = { '1W': '1D', '1D': '4H', '4H': '1H', '1H': '30M', '30M': '15M' };
   return map[t] || '30M';
 }
+
+// Timeframes analysed together for price-action confluence. The first is the
+// mandatory trigger timeframe; later entries are corroborating context only.
+export function priceActionTimeframesFor(entryTf) {
+  const t = String(entryTf || '1H').toUpperCase().trim();
+  const map = {
+    '1W': [{ timeframe: '1D', role: 'PRIMARY_CONFIRMATION' }, { timeframe: '4H', role: 'SECONDARY_CONFIRMATION' }],
+    '1D': [{ timeframe: '4H', role: 'PRIMARY_CONFIRMATION' }, { timeframe: '1H', role: 'SECONDARY_CONFIRMATION' }],
+    '4H': [{ timeframe: '1H', role: 'PRIMARY_CONFIRMATION' }, { timeframe: '30M', role: 'SECONDARY_CONFIRMATION' }],
+    '1H': [{ timeframe: '30M', role: 'PRIMARY_CONFIRMATION' }],
+  };
+  return map[t] || [{ timeframe: confirmationTfFor(t), role: 'PRIMARY_CONFIRMATION' }];
+}
+
+export function validateMultiTimeframePriceAction(value, requiredTimeframes = []) {
+  if (!value || typeof value !== 'object' || !Array.isArray(value.timeframes)) return { valid: false, reason: 'Gemini must return multiTimeframePriceAction.timeframes.' };
+  const rows = value.timeframes;
+  for (const required of requiredTimeframes) {
+    const row = rows.find(item => String(item?.timeframe || '').toUpperCase() === required.timeframe);
+    if (!row) return { valid: false, reason: `Missing ${required.timeframe} price-action assessment.` };
+    if (row.candleClosed !== true) return { valid: false, reason: `${required.timeframe} price-action must reference a completed candle.` };
+    if (!row.candleTime) return { valid: false, reason: `${required.timeframe} price-action is missing its candle timestamp.` };
+    if (!Array.isArray(row.evidence) || !row.evidence.length) return { valid: false, reason: `${required.timeframe} price-action must include candle-derived evidence.` };
+    if (!['BULLISH', 'BEARISH', 'NEUTRAL', 'MIXED', 'NO_TRIGGER'].includes(String(row.direction || '').toUpperCase())) return { valid: false, reason: `${required.timeframe} price-action direction is invalid.` };
+  }
+  return { valid: true, reason: null };
+}
 export function isValidSetupTf(entryTf) {
   const t = String(entryTf || '').toUpperCase().trim();
   return ['1W', '1D', '4H', '1H'].includes(t);
@@ -1010,7 +1037,7 @@ The risk engine determines WHETHER the trade is worth taking.
 // Gemini receives market data only. No SMC-engine direction, levels, zones, score or proposal is passed here.
 function compressCandles(candles, n = 120) {
   if (!candles?.length) return [];
-  return candles.filter(c => c?.complete !== false).slice(-n).map(c => [c.time, +Number(c.open).toFixed(5), +Number(c.high).toFixed(5), +Number(c.low).toFixed(5), +Number(c.close).toFixed(5)]);
+  return candles.filter(c => c?.complete === true && [c.time, c.open, c.high, c.low, c.close].every(v => v != null && Number.isFinite(Number(v)))).slice(-n).map(c => [c.time, +Number(c.open).toFixed(5), +Number(c.high).toFixed(5), +Number(c.low).toFixed(5), +Number(c.close).toFixed(5)]);
 }
 
 function normalizeEntryZone(raw, activeZone, entry) {
@@ -1059,6 +1086,8 @@ export async function interpretWithGemini(marketData, opts = {}) {
   const geminiKey = opts.geminiKey || keyFor(purpose);
   const entryTf = String(marketData.entryTf || marketData.tf || '1H').toUpperCase();
   const confirmTf = confirmationTfFor(entryTf);
+  const paTimeframes = priceActionTimeframesFor(entryTf);
+  const paTimeframeLabels = paTimeframes.map(item => `${item.timeframe} (${item.role === 'PRIMARY_CONFIRMATION' ? 'mandatory trigger' : 'supporting confluence'})`).join(', ');
   try {
     let chartB64 = null;
     if (purpose !== 'scanner') {
@@ -1094,9 +1123,10 @@ MANDATORY TWO-SIDED OPPORTUNITY SCAN (NO BULLISH ANCHORING): Before selecting a 
 
 V2 OPPORTUNITY DISCOVERY: Evaluate each setup family independently before selecting the strongest defensible candidate: (1) liquidity sweep + reversal, (2) unmitigated order-block mitigation/rejection, (3) fair-value-gap retracement, (4) breaker retest, (5) support/resistance rejection, (6) genuine breakout + retest, (7) trend-pullback continuation, and (8) failed-breakout reversal. Do not require every model to be present. Do not invent a zone or trigger to fill a model. Return the best current candidate and list other credible candidates as WATCHING/TESTING in setupCandidates. A candidate is not a trade signal until its own completed-candle trigger, invalidation and target geometry are valid. Distinguish market bias from setup lifecycle: bias may be BULLISH/BEARISH/NEUTRAL while status is WATCHING/TESTING/CONFIRMED/INVALIDATED/NO_TRADE. Explain the exact missing condition for each WATCHING/TESTING candidate. Opportunity discovery should broaden the search, not weaken confirmation or risk gates.
 USER SETTINGS: minRR = ${minRR} | minScore20 = ${minScore20} | Entry TF = ${entryTf}, Confirmation TF = ${confirmTf}, Setup TF = ${marketData.setupTf}, SetupLabel = "${marketData.setupLabel || ''}" | LIVE PRICE = ${opts.livePrice ?? marketData.price} — ALL entry/SL/TP/zones MUST be within 2% of this (5% for BTC/ETH).
-TF RULE (HARD): Entry TF = ${entryTf}, Confirmation TF = ${confirmTf}. Confirmation must use completed candles on that TF. 5M is never a confirmation TF. 15M may confirm only a 30M entry; it must not confirm 1H or higher entries.
+TF RULE (HARD): Entry TF = ${entryTf}, primary Confirmation TF = ${confirmTf}. The mandatory trigger must use completed candles on ${confirmTf}. In parallel, assess these available price-action timeframes: ${paTimeframeLabels}. Secondary timeframes corroborate or conflict; they do not replace the primary trigger and need not print the same candle pattern. 5M is never a confirmation TF. 15M may confirm only a 30M entry; it must not confirm 1H or higher entries. Never treat a forming or timestamp-ambiguous candle as completed.
 ${prior ? `PRIOR_CONFIRMED (LOCKED): ${JSON.stringify({ symbol: prior.symbol, side: prior.side || prior.direction, direction: prior.direction, entry: prior.entry, sl: prior.sl, tp1: prior.tp1, tp2: prior.tp2, rr: prior.rr, score20: prior.score20, entryModel: prior.entryModel, activeZone: prior.activeZone, invalidation: prior.invalidation, confirmedAt: prior.confirmedAt })} — Current price is ${opts.livePrice ?? marketData.price}. Judge THIS trade first: STILL VALID / INVALIDATED / EXPIRED.` : `PRIOR_CONFIRMED: none — fresh analysis.`}
 INDEPENDENT MARKET CONTEXT: ${JSON.stringify({symbol:marketData.symbol, entryTf:marketData.entryTf||marketData.tf, setupTf:marketData.setupTf, setupLabel:marketData.setupLabel, livePrice:opts.livePrice ?? marketData.price})}. No calculated indicators, zones, structure, directional bias or other-system output is supplied; derive your own from the raw candles.
+MULTI-TIMEFRAME PRICE ACTION (MANDATORY): Assess each timeframe in parallel, not sequentially and not by copying one timeframe result into another. For ${entryTf} entries, the required assessments are ${paTimeframes.map(x => x.timeframe).join()}. The ${confirmTf} row is the mandatory completed-candle trigger. Other rows are supporting confluence/conflict only. For every row return timeframe, role, candleTime (exact timestamp of the last completed candle actually assessed), candleClosed:true only when the feed explicitly marks it complete, direction (BULLISH/BEARISH/NEUTRAL/MIXED/NO_TRIGGER), patterns[], evidence[] with observed OHLC-based facts, and state (CONFIRMED/WEAK/NO_TRIGGER/CONFLICT). Do not invent a pattern or candle time. Return alignment with bullishCount, bearishCount, neutralCount, conflicts[], and summary.
 CANDLES [time, open, high, low, close] — CLOSED CANDLES ONLY, last candle is last CLOSED, not forming:
 30m: ${JSON.stringify(compressCandles(candles['30m'] || candles[marketData.entryTf] || [], 120))}
 15m: ${JSON.stringify(compressCandles(candles['15m'] || [], 120))}
@@ -1132,6 +1162,7 @@ Return STRICT JSON ONLY:
   "reasoningFor": "strongest evidence FOR", "reasoningAgainst": "strongest evidence AGAINST", "missingConditions": ["..."],
   "priceActionEvidence": ["..."], "smcEvidence": ["..."],
   "priceAction": {"structure":{"type":"BOS | CHOCH | RANGE | UNKNOWN","direction":"Bullish | Bearish | Neutral","trend":"..."},"displacement":{"isDisplacement":true,"confirmed":true,"reason":"..."},"engulfing":{"type":"Bullish Engulfing | Bearish Engulfing | null"},"rejection":{"type":"Bullish Rejection | Bearish Rejection | null"},"sweepReversal":{"isReversal":true,"reason":"..."},"liquidity":{"isSweep":true,"swept":"Buy-side | Sell-side | null"},"breakout":{"genuine":true},"followThrough":{"confirmed":true}},
+  "multiTimeframePriceAction": {"timeframes":[{"timeframe":"1H","role":"PRIMARY_CONFIRMATION | SECONDARY_CONFIRMATION","candleTime":"exact supplied candle timestamp","candleClosed":true,"direction":"BULLISH | BEARISH | NEUTRAL | MIXED | NO_TRIGGER","patterns":["..."],"evidence":["specific OHLC-derived observation"],"state":"CONFIRMED | WEAK | NO_TRIGGER | CONFLICT"}],"alignment":{"bullishCount":0,"bearishCount":0,"neutralCount":0,"conflicts":[],"summary":"..."}},
   "geminiMTF": {"30m":{"direction":"...","trend":"...","structure":"...","note":"..."},"1H":{"direction":"...","trend":"...","structure":"...","note":"..."},"4H":{"direction":"...","trend":"...","structure":"...","note":"..."}},
   "geminiSMC": [{"title":"Market Structure","items":[{"label":"...","ok":true|false}]},{"title":"Liquidity","items":[{"label":"...","ok":true|false}]},{"title":"Institutional Zones","items":[{"label":"...","ok":true|false}]},{"title":"Support / Resistance","items":[{"label":"...","ok":true|false}]},{"title":"Confirmation","items":[{"label":"...","ok":true|false}]},{"title":"Price Action","items":[{"label":"...","ok":true|false}]}],
   "geminiSR": [{"price":number,"low":number,"high":number,"type":"SUPPORT | RESISTANCE","touches":number,"strength":"Very Strong | Strong | Medium | Weak","tf":"Weekly | Daily | 1H","status":"ACTIVE | INVALIDATED","source":"RAW-CANDLE DERIVED — LINES ONLY"}],
@@ -1240,6 +1271,12 @@ Rules:
       parsed.priceAction = null;
       parsed.missingConditions = [...(parsed.missingConditions || []), 'Gemini must return its own candle-derived priceAction validation object'];
       if (parsed.validatedStatus === 'CONFIRMED') parsed.validatedStatus = 'TESTING';
+    }
+    const mtfPaValidation = validateMultiTimeframePriceAction(parsed.multiTimeframePriceAction, paTimeframes);
+    if (!mtfPaValidation.valid) {
+      parsed.missingConditions = [...(parsed.missingConditions || []), mtfPaValidation.reason];
+      if (parsed.validatedStatus === 'CONFIRMED') parsed.validatedStatus = 'TESTING';
+      parsed.multiTimeframePriceAction = parsed.multiTimeframePriceAction && typeof parsed.multiTimeframePriceAction === 'object' ? parsed.multiTimeframePriceAction : null;
     }
     parsed.side = toSide(parsed.side || parsed.direction || parsed.finalDecision);
     if (parsed.side === 'BUY') parsed.direction = 'Bullish'; else if (parsed.side === 'SELL') parsed.direction = 'Bearish'; else if (!parsed.direction) parsed.direction = 'Neutral';
