@@ -150,16 +150,16 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis, on
     if (!containerRef.current) return;
     const chart = createChart(containerRef.current, {
       layout: {
-        background: { type: ColorType.Solid, color: '#0B0B0D' },
-        textColor: '#A1A1AA',
+        background: { type: ColorType.Solid, color: '#FFFFFF' },
+        textColor: '#52525B',
         fontFamily: 'Inter, system-ui',
       },
-      grid: { vertLines: { color: '#1A1A1D' }, horzLines: { color: '#1A1A1D' } },
+      grid: { vertLines: { color: '#E5E7EB' }, horzLines: { color: '#E5E7EB' } },
       width: containerRef.current.clientWidth || 800,
       height: 460,
-      rightPriceScale: { borderColor: '#26262A', entireText: true, scaleMargins: { top: 0.1, bottom: 0.1 } },
+      rightPriceScale: { borderColor: '#D4D4D8', entireText: true, scaleMargins: { top: 0.1, bottom: 0.1 } },
       timeScale: {
-        borderColor: '#26262A',
+        borderColor: '#D4D4D8',
         timeVisible: true,
         secondsVisible: false,
         rightOffset: 12,
@@ -338,7 +338,15 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis, on
       priceLinesRef.current.push(line);
     };
 
-    const drawZones = (zones, label, color, max = 5) => {
+    const reactionZoneColor = (zone) => {
+      const descriptor = [zone?.direction, zone?.currentType, zone?.type, zone?.name, zone?.label]
+        .filter(Boolean).join(' ').toLowerCase();
+      if (/bear|supply|resistance|sell/.test(descriptor)) return '#DC2626';
+      if (/bull|demand|support|buy/.test(descriptor)) return '#2563EB';
+      return '#64748B';
+    };
+
+    const drawZones = (zones, label, color, max = 5, directional = false) => {
       const seen = new Set();
       zones.slice(0, max).forEach((z) => {
         const low = Number(z?.low ?? z?.bottom ?? z?.price);
@@ -352,14 +360,15 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis, on
         const state = String(z?.lifecycle || z?.status || 'ACTIVE').toUpperCase();
         if (['BROKEN', 'INVALIDATED', 'EXPIRED'].includes(state)) return;
         const title = `${label} ${z?.currentType || z?.type || z?.direction || ''} ${state}`.trim().slice(0, 34);
-        add(hi, `${title} HIGH`, color, 2, 1);
-        if (hi !== lo) add((hi + lo) / 2, title, color, 0, 2);
-        if (hi !== lo) add(lo, `${title} LOW`, color, 2, 1);
+        const zoneColor = directional ? reactionZoneColor(z) : color;
+        add(hi, `${title} HIGH`, zoneColor, 2, 1);
+        if (hi !== lo) add((hi + lo) / 2, title, zoneColor, 0, 2);
+        if (hi !== lo) add(lo, `${title} LOW`, zoneColor, 2, 1);
       });
     };
 
     if (chartSource === 'GEMINI') {
-      if (overlayVisibility.REACTION) drawZones(geminiZones, 'GEMINI REACTION', '#0F9D8A', 5);
+      if (overlayVisibility.REACTION) drawZones(geminiZones, 'GEMINI REACTION', '#64748B', 5, true);
       if (overlayVisibility.SUPPORT_RESISTANCE)
         geminiSR.slice(0, 6).forEach((z) =>
           add(
@@ -377,7 +386,7 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis, on
         engineSR.slice(0, 8).forEach((z) =>
           add(z.price, `ENGINE ${z.tf || ''} ${z.type || 'S/R'}`, '#F59E0B', 2, 1)
         );
-      if (overlayVisibility.REACTION) drawZones(engineReaction, 'ENGINE REACTION', '#0D9488', 5);
+      if (overlayVisibility.REACTION) drawZones(engineReaction, 'ENGINE REACTION', '#64748B', 5, true);
       if (overlayVisibility.ORDER_BLOCK) drawZones(engineOBs, 'ENGINE OB', '#8B5CF6', 4);
       if (overlayVisibility.FVG) drawZones(engineFVGs, 'ENGINE FVG', '#64748B', 4);
     }
@@ -647,12 +656,12 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis, on
         </div>
       )}
 
-      <div className="relative w-full h-[460px] bg-[#0B0B0D]">
+      <div className="relative w-full h-[460px] bg-white">
         <div ref={containerRef} className="w-full h-[460px]" />
         {isLoading && (
-          <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-[#0B0B0D]/80 pointer-events-none">
-            <div className="w-6 h-6 border-2 border-zinc-700 border-t-[#C9A227] rounded-full animate-spin" />
-            <span className="text-[12px] font-mono text-zinc-400">
+          <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-white/90 pointer-events-none">
+            <div className="w-6 h-6 border-2 border-zinc-200 border-t-[#C9A227] rounded-full animate-spin" />
+            <span className="text-[12px] font-mono text-zinc-600">
               Loading {symbol} {effectiveTf} chart...
             </span>
           </div>
@@ -749,7 +758,7 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis, on
           <i className="text-rose-500 not-italic font-bold">■</i> SL / Invalidation
         </span>
         <span>
-          <i className="text-emerald-500 not-italic font-bold">■</i> ▭ Zone — 1x WEAK faded | 3x STRONG bright | 5x+ VERY STRONG ⭐ thickest
+          <i className="text-blue-600 not-italic font-bold">■</i> Bullish reaction zone
         </span>
         <span>
           <i className="text-sky-500 not-italic font-bold">■</i> — Gemini Support
@@ -757,7 +766,7 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis, on
         <span>
           <i className="text-violet-400 not-italic font-bold">■</i> — Gemini Resistance
         </span>
-        <span>White = Active Zone</span>
+        <span><i className="text-red-600 not-italic font-bold">■</i> Bearish reaction zone</span>
         <span className="ml-auto text-zinc-400">Chart TF is view-only — AI decides on 30m+</span>
       </div>
     </div>
