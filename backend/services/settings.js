@@ -42,7 +42,7 @@ export const DEFAULT_SETTINGS = {
   telegramChatId: '',
   telegramBotToken: '',
   telegramChannelId: '',
-  alertOnTesting: true,
+  alertOnTesting: false,
   alertOnConfirmed: true,
   alertOnInvalidated: true,
   alertOnPending: true,
@@ -86,6 +86,7 @@ function cleanSettings(s) {
   if (out.minScore == null && out.minScore20 != null) out.minScore = out.minScore20;
   // Only Telegram is forced ON. Alert toggles are NEVER forced here.
   out.alertTelegram = true;
+  out.alertOnTesting = false;
   for (const k of ['alertsEnabled', 'contextualAlertsEnabled', 'alertOnTesting', 'alertOnConfirmed', 'alertOnInvalidated', 'alertOnPending']) {
     if (typeof out[k] !== 'boolean') out[k] = DEFAULT_SETTINGS[k];
   }
@@ -157,7 +158,7 @@ export async function saveSettings(patch) {
   // Only force Telegram ON. Testing / Confirmed / Invalidated / Pending pass through untouched.
   // geminiEnabled is NEVER forced here — if the user deliberately turned it OFF in Settings,
   // a random save must not silently turn it back ON. Use POST /api/settings/gemini-on for the explicit fix.
-  const safePatch = { ...patch, alertTelegram: true };
+  const safePatch = { ...patch, alertTelegram: true, alertOnTesting: false };
   // Keep minScore / minScore20 in sync on patch too.
   if (safePatch.minScore != null && safePatch.minScore20 == null) safePatch.minScore20 = safePatch.minScore;
   if (safePatch.minScore20 != null && safePatch.minScore == null) safePatch.minScore = safePatch.minScore20;

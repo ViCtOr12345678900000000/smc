@@ -1,6 +1,9 @@
 import axios from 'axios';
 import { getSettings } from './settings.js';
 
+// Telegram delivery remains enabled. Status-specific settings control which alerts are sent.
+export const TELEGRAM_TRADE_ALERTS_ENABLED = true;
+
 // UPGRADED v4.4: was sync getSettings() on an async function — saved Telegram token in settings.json was ignored,
 // only .env token ever worked. Now async, settings.json wins, .env is fallback.
 async function getCreds(overrideToken, overrideChatId, overrideChannelId) {
@@ -363,7 +366,6 @@ export function formatSignalAlert(signal, symbol) {
 
 const _sentInvalidated = makeTtlSet();
 export async function sendInvalidatedAlert(signal) {
-  if (isPendingStatus(signal)) return false;
   const sym = normalizeSymbol(signal.symbol);
   const key = `${sym}-INVALIDATED-${signal.entry || ''}`;
   if (_sentInvalidated.has(key)) return false;
@@ -380,14 +382,29 @@ export async function sendInvalidatedAlert(signal) {
 
 const _sentTrade = makeTtlSet();
 export async function sendTradeAlert(signal) {
+  if (!TELEGRAM_TRADE_ALERTS_ENABLED) {
+    console.log(`[Telegram] Trade-alert delivery disabled; ${signal?.symbol || 'unknown'} ${signal?.validatedStatus || signal?.status || 'UNKNOWN'} remains available in the system`);
+    return false;
+  }
   const sym = normalizeSymbol(signal.symbol);
   const status = String(signal.validatedStatus || signal.status || '').toUpperCase();
-  if (isPendingStatus(signal)) return false;
   if (status === 'CONFIRMED') {
     const key = `CONFIRMED:${signal.signalOrigin || 'GEMINI'}:${sym}:${signal.entry}`;
     if (_sentTrade.has(key)) return false;
     const msg = buildTelegramMessage(signal, 'signal');
     if (!msg) return false;
+    const ok = await sendTelegram(msg);
+    if (ok) _sentTrade.add(key);
+    return ok;
+  }
+  if (status.startsWith('PENDING_') || signal.isPending) {
+    const key = `PENDING:${signal.signalOrigin || signal.system || 'SYSTEM'}:${sym}:${signal.entry ?? ''}:${signal.sl ?? ''}`;
+    if (_sentTrade.has(key)) return false;
+    const { lines, prob } = sharedLines({ ...signal, symbol: sym });
+    const msg = `<b>⏳ ${sym} — SETUP PENDING — ${prob}% Probability</b>\n\n` +
+      `<b>Status:</b> PENDING\n` + lines.join('\n') + `\n` +
+      `<b>Reason:</b> ${escapeHtml(pickReason(signal))}\n\n` +
+      `<i>SMC Intelligence • ${new Date().toLocaleString()}</i>`;
     const ok = await sendTelegram(msg);
     if (ok) _sentTrade.add(key);
     return ok;
