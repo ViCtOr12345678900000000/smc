@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { evaluateHTFLocationGate } from './htfLocationGate.js';
 
 test('HTF gate allows an active higher-timeframe location', () => {
-  const result = evaluateHTFLocationGate({ htfMarketMap: { activeZone: { type: 'SUPPORT', status: 'TESTING' } }, score: 12 });
+  const result = evaluateHTFLocationGate({ htfMarketMap: { activeZone: { type: 'SUPPORT', direction: 'Bullish', status: 'TESTING' } }, side: 'BUY', score: 12 });
   assert.equal(result.allowed, true);
   assert.equal(result.hasHTFLocation, true);
 });
@@ -21,6 +21,51 @@ test('only a high-score sweep reversal with displacement bypasses the HTF locati
 });
 
 test('broken higher-timeframe zones do not qualify', () => {
-  const result = evaluateHTFLocationGate({ htfMarketMap: { activeZone: { type: 'SUPPORT', status: 'BROKEN' } }, score: 15 });
+  const result = evaluateHTFLocationGate({ htfMarketMap: { activeZone: { type: 'SUPPORT', direction: 'Bullish', status: 'BROKEN' } }, side: 'BUY', score: 15 });
   assert.equal(result.allowed, false);
+});
+
+test('SELL requires a bearish-aligned HTF location even when bullish support is nearer', () => {
+  const result = evaluateHTFLocationGate({
+    side: 'SELL', score: 15,
+    htfMarketMap: {
+      activeZone: { id: 'support', type: 'SUPPORT', direction: 'Bullish', status: 'TESTING', distanceToPrice: 0.1 },
+      zones: [
+        { id: 'support', type: 'SUPPORT', direction: 'Bullish', status: 'TESTING', distanceToPrice: 0.1 },
+        { id: 'supply', type: 'BEARISH_REACTION', direction: 'Bearish', status: 'APPROACHING', distanceToPrice: 0.8 },
+      ],
+    },
+  });
+  assert.equal(result.allowed, true);
+  assert.equal(result.zone.id, 'supply');
+});
+
+test('SELL is blocked when only a bullish demand/support location is active', () => {
+  const result = evaluateHTFLocationGate({
+    side: 'SELL', score: 15,
+    htfMarketMap: { activeZone: { type: 'SUPPORT', direction: 'Bullish', status: 'TESTING' }, zones: [] },
+  });
+  assert.equal(result.allowed, false);
+  assert.match(result.reason, /SELL-aligned/);
+});
+
+test('BUY is blocked when only bearish supply/resistance is active', () => {
+  const result = evaluateHTFLocationGate({
+    side: 'BUY', score: 15,
+    htfMarketMap: { activeZone: { type: 'RESISTANCE', direction: 'Bearish', status: 'REJECTED' }, zones: [] },
+  });
+  assert.equal(result.allowed, false);
+  assert.match(result.reason, /BUY-aligned/);
+});
+
+test('direction-aligned rejection takes priority over a closer opposite-side zone', () => {
+  const result = evaluateHTFLocationGate({
+    side: 'SELL', score: 15,
+    htfMarketMap: { zones: [
+      { id: 'near-support', type: 'SUPPORT', direction: 'Bullish', status: 'REJECTED', distanceToPrice: 0.01 },
+      { id: 'supply', type: 'RESISTANCE', direction: 'Bearish', status: 'TESTING', distanceToPrice: 0.5 },
+    ] },
+  });
+  assert.equal(result.allowed, true);
+  assert.equal(result.zone.id, 'supply');
 });

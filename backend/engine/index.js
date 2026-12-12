@@ -272,6 +272,7 @@ export function runSMCEngine(candles = [], symbol = 'XAUUSD', htfBias = 'Neutral
   // Only an exceptional liquidity-sweep reversal (17+ with displacement) may bypass it.
   const htfLocationGate = evaluateHTFLocationGate({
     htfMarketMap,
+    side: direction,
     score,
     sweepReversal: !!sweepSide,
     displacement: !!isDisplacement,
