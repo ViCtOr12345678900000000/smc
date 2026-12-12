@@ -2,6 +2,8 @@ import { getCandles, lastClosedCandle } from './marketData.js';
 import { decimalsFor } from './telegram.js';
 import { interpretWithGemini, confirmationTfFor } from './gemini.js';
 import { getSettings } from './settings.js';
+import { calcProbability } from './alerts.js';
+import { verifySetupWithCandles } from './candleVerification.js';
 import { updateLifecycle } from './signalLifecycle.js';
 import { buildStaticSR } from '../engine/srLevels.js';
 import { analyzePriceAction } from '../engine/priceAction.js';
@@ -144,26 +146,70 @@ function validateGeminiNumbers(ai, currentPrice, sym, minRR) {
   return failures;
 }
 
+function buildIndependentEngineResult({ symbol, tf, engine, htfBias, livePrice, brokerPrice, candles, settings }) {
+  const side = toSide(engine?.direction);
+  const entry = Number(engine?.entry), sl = Number(engine?.sl), tp1 = Number(engine?.tp1);
+  const rr = Number(engine?.rr || 0);
+  const score20 = Number(engine?.score?.total ?? engine?.score20 ?? 0);
+  const riskRewardValid = Number.isFinite(entry) && Number.isFinite(sl) && Number.isFinite(tp1)
+    && Math.abs(entry - sl) > 0 && Math.abs(tp1 - entry) / Math.abs(entry - sl) >= 2;
+  const htfGateValid = engine?.htfLocationGate?.allowed !== false;
+  const setupEvidenceValid = engine?.reactionConfirmed === true || (!!engine?.triggerConfirmed && !!engine?.setupCategory);
+  const orderType = getOrderType(side, entry, livePrice);
+  const distancePct = livePrice > 0 && Number.isFinite(entry) ? Math.abs(entry-livePrice)/livePrice*100 : Infinity;
+  const maxDistancePct = ['BTCUSD','ETHUSD'].includes(String(symbol).toUpperCase()) ? 1.5 : 0.8;
+  const verification = verifySetupWithCandles({ analysis:{ side, entry, sl, tp1 }, candles, livePrice, symbol });
+  const htfAligned = !htfBias || htfBias === 'Neutral'
+    || (side === 'BUY' && htfBias === 'Bullish') || (side === 'SELL' && htfBias === 'Bearish');
+  const probability = calcProbability({ symbol, score20, livePrice, brokerPrice, side, entry, sl, tp1, rr, activeZone:engine?.activeZone, displacement:engine?.displacement, htfAligned, priceActionEvidence:verification.evidence, validatedStatus:'CONFIRMED', closedCandleConfirmed:true });
+  const minScore = Number(settings?.minScore20 ?? settings?.minScore ?? 12);
+  const minProbability = 60;
+  const failures = [];
+  if (!side) failures.push('Engine has no independent BUY/SELL direction.');
+  if (score20 < minScore) failures.push(`Engine score ${score20}/20 is below ${minScore}/20.`);
+  if (!riskRewardValid) failures.push('Engine has not produced valid Entry, SL and at least 2R TP1.');
+  if (!htfGateValid) failures.push('Engine higher-timeframe location gate did not pass.');
+  if (!setupEvidenceValid) failures.push('Engine has no completed-candle location reaction or independent trigger.');
+  if (distancePct > maxDistancePct) failures.push(`Engine entry is ${distancePct.toFixed(2)}% from live price; maximum is ${maxDistancePct}%.`);
+  if (!verification.passed) failures.push(...verification.reasons);
+  if (probability < minProbability) failures.push(`Engine probability estimate ${probability}% is below ${minProbability}%.`);
+  const confirmed = failures.length === 0;
+  return {
+    system:'ENGINE', signalOrigin:'ENGINE', symbol, tf, side, direction:engine?.direction || 'Neutral',
+    status:confirmed ? 'CONFIRMED' : 'TESTING', validatedStatus:confirmed ? 'CONFIRMED' : 'TESTING',
+    score20, score:engine?.score || {total:score20}, entry:confirmed ? entry : null, sl:confirmed ? sl : null,
+    tp1:confirmed ? tp1 : null, tp2:confirmed ? (engine?.tp2 ?? null) : null, rr:confirmed ? rr : null,
+    probability, minProbability, orderType, grade:engine?.grade || gradeFromScore20(score20), activeZone:engine?.activeZone || null,
+    entryModel:engine?.entryModel || engine?.setupCategory || null, setupCategory:engine?.setupCategory || null,
+    triggerEvidence:engine?.triggerEvidence || null, candidateModels:engine?.candidateModels || [],
+    candleVerification:verification, priceActionEvidence:verification.evidence, missingConditions:failures, reason:confirmed ? engine.reason : `Independent SMC Engine candidate; not released: ${failures.join(' ')}`,
+    source:'smc-engine-independent', lifecycle:'LIVE', alertType:confirmed ? `ENGINE ${side} SIGNAL` : 'NO ALERT',
+    confirmedAt:confirmed ? new Date().toISOString() : null,
+  };
+}
+
 function geminiDownSignal(sym, currentPrice, dec, reason, eng = null, extras = {}) {
   const marketLocations = extras.marketLocations || eng?.marketLocations || null;
+  const engineSignal = extras.engineSignal || null;
+  const engineConfirmed = engineSignal?.validatedStatus === 'CONFIRMED';
   return {
-    symbol: sym, side: null, direction: 'Neutral', bias: 'Neutral',
-    confidence: 0, status: 'WAITING', validatedStatus: 'WAITING', lifecycle: 'LIVE',
-    grade: 'C', score20: 0, score: { total: 0, grade: 'C', label: 'Waiting for location reaction' },
+    symbol: sym, side: engineConfirmed ? engineSignal.side : null, direction: engineConfirmed ? engineSignal.direction : 'Neutral', bias: engineConfirmed ? engineSignal.direction : 'Neutral',
+    confidence: engineConfirmed ? Math.round((Number(engineSignal.score20 || 0) / 20) * 100) : 0, status: engineConfirmed ? 'CONFIRMED' : 'WAITING', validatedStatus: engineConfirmed ? 'CONFIRMED' : 'WAITING', lifecycle: 'LIVE',
+    grade: engineConfirmed ? (engineSignal.grade || 'B') : 'C', score20: engineConfirmed ? engineSignal.score20 : 0, score: engineConfirmed ? engineSignal.score : { total: 0, grade: 'C', label: 'Waiting for location reaction' },
     geminiScore20: null, engineScore20: Number(eng?.score?.total ?? eng?.score20 ?? 0),
     engineScoreBreakdown: eng?.score?.breakdown || {},
-    entry: null, sl: null, stopLoss: null, tp1: null, takeProfit: null, tp2: null, rr: 0,
+    entry: engineConfirmed ? engineSignal.entry : null, sl: engineConfirmed ? engineSignal.sl : null, stopLoss: engineConfirmed ? engineSignal.sl : null, tp1: engineConfirmed ? engineSignal.tp1 : null, takeProfit: engineConfirmed ? engineSignal.tp1 : null, tp2: engineConfirmed ? engineSignal.tp2 : null, rr: engineConfirmed ? engineSignal.rr : 0,
     orderType: 'MARKET', reason, aiExplanation: reason, reasoningFor: null, reasoningAgainst: null,
     missingConditions: [reason], smcEvidence: [], priceActionEvidence: [], entryModel: null,
-    finalDecision: 'WAIT FOR LOCATION REACTION', invalidation: null,
+    finalDecision: engineConfirmed ? engineSignal.side : 'WAIT FOR LOCATION REACTION', invalidation: engineConfirmed ? engineSignal.sl : null, entryModel: engineConfirmed ? engineSignal.entryModel : null, priceActionEvidence: engineConfirmed ? engineSignal.priceActionEvidence : [],
     reactionZones: marketLocations?.reactionZones || [], activeZone: marketLocations?.activeZone || null,
     structure: null, structure1H: '—', liquidity: null, liquidityLabel: '—',
     zoneSource: 'MARKET-LOCATIONS', signalType: null, alertType: 'NO ALERT',
-    alertReason: 'Gemini unavailable — no trade is generated without its location-reaction assessment.',
+    alertReason: engineConfirmed ? 'Independent SMC Engine confirmation. Gemini is unavailable and did not participate in this decision.' : 'Gemini unavailable. The SMC Engine remains independent, but its candidate has not passed all release checks.',
     geminiMTF: null, geminiSMC: null, geminiSR: null, mtf: null,
     currentPrice: +currentPrice.toFixed(dec), price: +currentPrice.toFixed(dec),
-    timestamp: new Date().toISOString(), source: 'gemini-unavailable-waiting', geminiError: reason, live: true,
-    isGeminiPending: false, engineProposal: null,
+    timestamp: new Date().toISOString(), geminiError: reason, live: true,
+    isGeminiPending: false, engineProposal: engineSignal, engineSignal, systems: { engine: engineSignal || { system:'ENGINE', status:'TESTING', validatedStatus:'TESTING', score20:Number(eng?.score?.total ?? eng?.score20 ?? 0), direction:eng?.direction || 'Neutral', entry:null, sl:null, tp1:null, reason:eng?.reason || 'No independent Engine result.' }, gemini:{ system:'GEMINI', status:'UNAVAILABLE', validatedStatus:'UNAVAILABLE', reason } }, systemResults: { ENGINE: engineSignal || { system:'ENGINE', status:'TESTING', validatedStatus:'TESTING', score20:Number(eng?.score?.total ?? eng?.score20 ?? 0), direction:eng?.direction || 'Neutral', entry:null, sl:null, tp1:null, reason:eng?.reason || 'No independent Engine result.' }, GEMINI:{ system:'GEMINI', status:'UNAVAILABLE', validatedStatus:'UNAVAILABLE', reason } }, signalOrigin: engineConfirmed ? 'ENGINE' : null, source: engineConfirmed ? 'smc-engine-independent' : 'gemini-unavailable-waiting', alertType: engineConfirmed ? `ENGINE ${engineSignal.side} SIGNAL` : 'NO ALERT',
     staticSR: extras.staticSR || null, priceAction: extras.priceAction || null,
     reactionZone: extras.reactionZone || null, marketLocations, regime: extras.regime || null, breakout: extras.breakout || null,
   };
@@ -267,8 +313,9 @@ async function _generateSignal(symbol, tf = '1H', opts = {}) {
     breakout = runBreakoutEngine({ candles: entryCandles, srZonesHTF: [...(staticSR?.weekly || []), ...(staticSR?.daily || [])] });
   } catch {}
 
+  const engineSignal = buildIndependentEngineResult({ symbol:sym, tf:entryTf, engine:eng, htfBias:engHTF?.direction || 'Neutral', livePrice:currentPrice, candles:confirmCandles, settings });
   if (!settings.geminiEnabled) {
-    return geminiDownSignal(sym, currentPrice, dec, 'Gemini OFF — mapping market locations only; no setup without confirmed location reaction.', eng, { staticSR, priceAction, reactionZone, marketLocations, regime, breakout });
+    return geminiDownSignal(sym, currentPrice, dec, 'Gemini OFF — mapping market locations only; no setup without confirmed location reaction.', eng, { staticSR, priceAction, reactionZone, marketLocations, regime, breakout, engineSignal });
   }
   const dataFeed = {
     symbol: sym, tf: entryTf, entryTf, setupTf,
@@ -299,11 +346,11 @@ async function _generateSignal(symbol, tf = '1H', opts = {}) {
     });
   } catch (e) {
     console.log(`Gemini call failed for ${sym} [${purpose}]: ${e.message}`);
-    return geminiDownSignal(sym, currentPrice, dec, `Gemini failed: ${e.message}. Waiting for a Gemini location-reaction assessment.`, eng, { staticSR, priceAction, reactionZone, marketLocations, regime, breakout });
+    return geminiDownSignal(sym, currentPrice, dec, `Gemini failed: ${e.message}. Waiting for a Gemini location-reaction assessment.`, eng, { staticSR, priceAction, reactionZone, marketLocations, regime, breakout, engineSignal });
   }
   if (!ai || ai.source === 'gemini-failed-hold' || (ai.geminiError && isQuotaError(ai.geminiError))) {
     console.log(`Gemini unavailable for ${sym} [${purpose}] - no trade generated`);
-    return geminiDownSignal(sym, currentPrice, dec, `Gemini quota / overloaded (503/429): ${ai?.geminiError || '429/404/503'}. No trade generated; waiting for Gemini.`, eng, { staticSR, priceAction, reactionZone, marketLocations, regime, breakout });
+    return geminiDownSignal(sym, currentPrice, dec, `Gemini quota / overloaded (503/429): ${ai?.geminiError || '429/404/503'}. No trade generated; waiting for Gemini.`, eng, { staticSR, priceAction, reactionZone, marketLocations, regime, breakout, engineSignal });
   }
   // v4.7 INTEGRATED: was ?? 2.0 / ?? 15 — old frozen standard. Now ?? 1.5 / ?? 12, matching settings.js frozenRules.
   // If settings loads late / null, this fallback must NOT snap back to 15 / 2.0 and kill 12 / 1.5 setups.
