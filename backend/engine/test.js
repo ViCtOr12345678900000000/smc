@@ -2,7 +2,9 @@
 import { runSMCEngine } from './index.js';
 import { findOrderBlocks, findFVG } from './zones.js';
 import { detectBOS_CHOCH, detectBreakoutRetest } from './structure.js';
-import { buildScore, gradeFromScore } from './scoring.js';
+import { buildScore, gradeFromScore, scoreSetup } from './scoring.js';
+import { getSessionContext } from './utils.js';
+import { getATR } from './liquidity.js';
 import { analyzePriceAction } from './priceAction.js';
 import { findLiquidity } from './liquidity.js';
 import { updateLifecycle, splitScannerSignals, deriveLifecycleState } from './signalLifecycle.js';
@@ -97,6 +99,19 @@ check('Grade 15 = A', gradeFromScore(15) === 'A');
 check('Grade 13 = B', gradeFromScore(13) === 'B');
 check('Grade 9 = C', gradeFromScore(9) === 'C');
 check('Grade 5 = D', gradeFromScore(5) === 'D');
+
+const constrainedScore = scoreSetup({ htfContext: 2, srLocation: 2, structure: 2, liquidity: 2, obFvg: 2, displacement: 2, candleConfirmation: 2, ltfConfirmation: 2, targetSpace: 2, rrQuality: 2, injectedBonus: 2 });
+check('Scoring ignores unrecognised keys and remains capped at 20', constrainedScore.total === 20 && Object.keys(constrainedScore.breakdown).length === 10);
+const opposingStructureScore = buildScore({ structure: { bos: true, direction: 'Bullish', trend: 'UPTREND' }, direction: 'SELL' });
+check('Opposing BOS does not earn directional structure points', opposingStructureScore.breakdown.structure === 0);
+const winterSession = getSessionContext(Date.parse('2026-01-15T12:30:00Z'));
+const summerSession = getSessionContext(Date.parse('2026-07-15T12:30:00Z'));
+check('Session classification uses supplied historical timestamp', winterSession.name === 'LONDON' && summerSession.name === 'LONDON_NY_OVERLAP');
+const atrCandles = [
+  { high: 11, low: 9, close: 10 }, { high: 12, low: 10, close: 11 },
+  { high: 20, low: 10, close: 19 }, { high: 20, low: 19, close: 19.5 },
+];
+check('ATR honours requested lookback period', Math.abs(getATR(atrCandles, 1) - 1) < 1e-8 && Math.abs(getATR(atrCandles, 2) - 5.5) < 1e-8);
 const weakScore = buildScore({ inZone: true, displacement: true, htfAligned: true, roomToTarget: true });
 check('Boolean displacement is partial evidence', weakScore.breakdown.displacement === 1);
 const strongScore = buildScore({ inZone: true, displacement: { isDisplacement: true, confirmed: true }, htfAligned: true, roomToTarget: true, rr: 2.5 });

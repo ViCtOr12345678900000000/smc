@@ -21,10 +21,11 @@ export function gradeFromScore20(total) {
 export function scoreSetup(scores) {
   // scores = { htfContext, srLocation, structure, liquidity, obFvg, displacement, candleConfirmation, ltfConfirmation, targetSpace, rrQuality }
   // Each 0-2. Clamp so a caller can't pass 5 and inflate to 25.
-  const clean = {};
-  for (const [k, v] of Object.entries(scores || {})) {
-    clean[k] = Math.max(0, Math.min(2, Number(v) || 0));
-  }
+  const allowedKeys = ['htfContext', 'srLocation', 'structure', 'liquidity', 'obFvg', 'displacement', 'candleConfirmation', 'ltfConfirmation', 'targetSpace', 'rrQuality'];
+  const clean = Object.fromEntries(allowedKeys.map(k => {
+    const value = Number(scores?.[k]);
+    return [k, Number.isFinite(value) ? Math.max(0, Math.min(2, value)) : 0];
+  }));
   const total = Object.values(clean).reduce((a, b) => a + b, 0);
   const grade = gradeFromScore(total);
   const label = total >= 18 ? 'Exceptional' : total >= 15 ? 'Strong' : total >= 12 ? 'Moderate — needs more evidence' : total >= 8 ? 'Developing / Wait' : 'Weak / Avoid';
@@ -55,6 +56,7 @@ export function buildScore({
   // NEW: RR + target space — old file had no RR, so a 1.1R trade could score A+
   rr,
   tpBlocked,
+  direction,
 }) {
   const pa = priceAction || {};
   const paStruct = structure || pa.structure || null;
@@ -74,8 +76,14 @@ export function buildScore({
 
   // 3) Structure — NEW: 2 = real BOS/CHoCH in direction, 1 = trending but no break, 0 = RANGE / fights side
   let structureScore = 0;
-  if (paStruct?.bos || paStruct?.choch) structureScore = 2;
-  else if (paStruct?.trend && paStruct.trend !== 'RANGE' && paStruct.trend !== 'UNKNOWN') structureScore = 1;
+  const requestedDirection = String(direction || '').toLowerCase();
+  const structureDirection = String(paStruct?.direction || '').toLowerCase();
+  const directionMatches = !requestedDirection || !structureDirection ||
+    ((requestedDirection.includes('bull') || requestedDirection.includes('buy') || requestedDirection.includes('long')) && structureDirection.includes('bull')) ||
+    ((requestedDirection.includes('bear') || requestedDirection.includes('sell') || requestedDirection.includes('short')) && structureDirection.includes('bear'));
+  if (directionMatches && (paStruct?.bos || paStruct?.choch)) structureScore = 2;
+  else if (directionMatches && paStruct?.trend && paStruct.trend !== 'RANGE' && paStruct.trend !== 'UNKNOWN' &&
+    (!structureDirection || structureDirection === requestedDirection)) structureScore = 1;
 
   // 4) Liquidity — 2 = sweep + reversal, 1 = sweep alone, 0 = no sweep
   let liquidity = 0;

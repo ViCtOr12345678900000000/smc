@@ -1,17 +1,21 @@
 // backend/engine/liquidity.js
 // UPGRADED: ATR tolerance, every recent swing = pool (equal = stronger), sweep = wick + close back + confirmation.
 
-function getATR(candles, period = 14) {
-  if (!candles || candles.length < 2) return 0;
-  let sum = 0;
-  for (let i = 1; i < candles.length; i++) {
-    const h = candles[i].high, l = candles[i].low, pc = candles[i - 1].close;
-    sum += Math.max(h - l, Math.abs(h - pc), Math.abs(l - pc));
+export function getATR(candles, period = 14) {
+  const closed = (candles || []).filter(c => c && c.complete !== false);
+  if (closed.length < 2 || !Number.isFinite(Number(period)) || period < 1) return 0;
+  const trs = [];
+  for (let i = 1; i < closed.length; i++) {
+    const h = Number(closed[i].high), l = Number(closed[i].low), pc = Number(closed[i - 1].close);
+    if (![h, l, pc].every(Number.isFinite) || h < l) continue;
+    trs.push(Math.max(h - l, Math.abs(h - pc), Math.abs(l - pc)));
   }
-  return sum / Math.max(1, candles.length - 1);
+  const sample = trs.slice(-Math.floor(period));
+  return sample.length ? sample.reduce((sum, value) => sum + value, 0) / sample.length : 0;
 }
 
 export function findLiquidity(candles, swings, tolerancePct = 0.05, atr = null) {
+  candles = (candles || []).filter(c => c && c.complete !== false);
   let list = [];
   if (Array.isArray(swings)) list = swings;
   else if (swings && Array.isArray(swings.highs)) {
