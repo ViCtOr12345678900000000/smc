@@ -45,7 +45,7 @@ export async function fetchScanner(force = false) {
 }
 
 export async function fetchAnalysis(symbol, tf = '1H') {
-  const safeTf = ['30m','1H','4H'].includes(tf) ? tf : '4H';
+  const safeTf = ['15m','30m','1H','2H','4H'].includes(tf) ? tf : '4H';
   const r = await fetchWithTimeout(`${BASE}/analysis/${symbol}?tf=${safeTf}`, {}, 90000);
   if (!r.ok) throw new Error(`Analysis ${r.status}`);
   return r.json();
