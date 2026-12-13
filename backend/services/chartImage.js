@@ -41,6 +41,11 @@ function hexToRgb(hex) {
   return c;
 }
 
+export function getPrimaryZoneChartCandles(candles = {}) {
+  // Never substitute a lower timeframe for the primary 4H reaction-zone map.
+  return Array.isArray(candles?.['4H']) ? candles['4H'].slice(-100) : [];
+}
+
 export function renderChartImage({ candles, zones = [], srZones = [], symbol = '', tf = '', livePrice = null, entryLines = null }) {
   const W = 1200, H = 600, PAD_L = 70, PAD_R = 20, PAD_T = 40, PAD_B = 30;
   const rgb = new Uint8Array(W * H * 3);
@@ -78,6 +83,8 @@ export function renderChartImage({ candles, zones = [], srZones = [], symbol = '
   const isConfirmed = String(entryLines?.status || '').toUpperCase() === 'CONFIRMED';
   const tradeLines = isConfirmed ? entryLines : null;
 
+  // A fixed rolling window provides balanced structural context: enough 4H candles
+  // to show the preceding impulse and latest swing without compressing the chart.
   const data = (candles || []).slice(-100);
   if (!data.length) return encodePNG(W, H, rgb);
 
