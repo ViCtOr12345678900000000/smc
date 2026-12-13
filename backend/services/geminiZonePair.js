@@ -2,9 +2,9 @@ import { persistGet, persistSet } from './persist.js';
 
 const keyFor = (symbol) => `gemini:active-zone-pair:v1:${String(symbol || '').toUpperCase()}`;
 const n = (v) => Number.isFinite(Number(v)) ? Number(v) : null;
-const tfOf = (z) => String(z?.tf || z?.timeframe || '').toUpperCase().replace(/^1H$/, '1H').replace(/^4H$/, '4H');
+const tfOf = (z) => String(z?.tf || z?.timeframe || z?.timeFrame || '').trim().toUpperCase().replace(/^H4$/, '4H').replace(/^H1$/, '1H');
 const sideOf = (z) => {
-  const s = `${z?.direction || ''} ${z?.type || ''} ${z?.name || ''}`.toLowerCase();
+  const s = `${z?.side || ''} ${z?.direction || ''} ${z?.type || ''} ${z?.currentType || ''} ${z?.name || ''} ${z?.label || ''}`.toLowerCase();
   if (/bull|demand|support/.test(s)) return 'BULLISH';
   if (/bear|supply|resistance/.test(s)) return 'BEARISH';
   return null;
@@ -39,14 +39,19 @@ function selectPair(candidates, price) {
   // The 4H structure is the primary zone map. Lower-timeframe zones must
   // never replace or silently mix into the locked primary pair.
   const valid = candidates.map(normalize).filter(z => z && z.tf === '4H');
-  const bull = valid
-    .filter(z => z.side === 'BULLISH' && z.high <= price)
-    .sort((a, b) => b.qualityScore - a.qualityScore || (price - a.high) - (price - b.high))[0];
-  const bear = valid
-    .filter(z => z.side === 'BEARISH' && z.low >= price)
-    .sort((a, b) => b.qualityScore - a.qualityScore || (a.low - price) - (b.low - price))[0];
-  if (!bull || !bear || bull.high >= bear.low) return null;
-  return { bullish: bull, bearish: bear };
+  const bulls = valid.filter(z => z.side === 'BULLISH');
+  const bears = valid.filter(z => z.side === 'BEARISH');
+  if (!bulls.length || !bears.length) return null;
+  // Prefer a pair bracketing live price. If price is already outside both zones,
+  // retain the closest structurally ordered bullish-below-bearish pair rather
+  // than hiding a valid 4H side merely because price has moved beyond it.
+  const pairs = bulls.flatMap(bull => bears.filter(bear => bull.high < bear.low).map(bear => {
+    const brackets = bull.high <= price && bear.low >= price;
+    const distance = Math.abs(price - bull.high) + Math.abs(bear.low - price);
+    return { bullish: bull, bearish: bear, brackets, distance, quality: bull.qualityScore + bear.qualityScore };
+  }));
+  pairs.sort((a, b) => Number(b.brackets) - Number(a.brackets) || b.quality - a.quality || a.distance - b.distance);
+  return pairs.length ? { bullish: pairs[0].bullish, bearish: pairs[0].bearish } : null;
 }
 
 export async function updateGeminiZonePair(symbol, { price, zones = [], candles = [] } = {}) {
@@ -75,7 +80,7 @@ export async function updateGeminiZonePair(symbol, { price, zones = [], candles 
   }
   if (!pair) pair = selectPair(zones, live);
   const position = pair ? live < pair.bullish.low ? 'BELOW_BULLISH_ZONE' : live <= pair.bullish.high ? 'IN_BULLISH_ZONE' : live < pair.bearish.low ? 'BETWEEN_ACTIVE_ZONES' : live <= pair.bearish.high ? 'IN_BEARISH_ZONE' : 'ABOVE_BEARISH_ZONE' : 'PAIR_UNAVAILABLE';
-  const locked = !!pair && position === 'BETWEEN_ACTIVE_ZONES' && !event;
+  const locked = !!pair && !event && !['IN_BULLISH_ZONE','IN_BEARISH_ZONE'].includes(position) && live >= pair.bullish.high && live <= pair.bearish.low;
   const state = { symbol: String(symbol).toUpperCase(), pair, locked, status: locked ? 'ACTIVE ZONES LOCKED — NO INTERACTION YET' : pair ? position : 'NO_VALID_4H_ZONE_PAIR', position, currentPrice: live, lastEvent: event || prior?.lastEvent || null, updatedAt: now,
     history: [...(prior?.history || []), ...(event ? [event] : [])].slice(-50) };
   await persistSet(key, state);

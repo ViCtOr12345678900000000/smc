@@ -46,3 +46,22 @@ test('1H zones cannot substitute for a missing primary 4H bullish or bearish zon
   assert.equal(result.pair, null);
   assert.equal(result.status, 'NO_VALID_4H_ZONE_PAIR');
 });
+
+test('pair selection keeps both valid 4H sides even when live price is outside the bracket', async () => {
+  const result = await updateGeminiZonePair('PAIRTEST5', { price: 110, zones: [
+    { id: 'bull-below', timeframe: '4h', direction: 'Bullish', low: 90, high: 92, source: '4H demand impulse origin' },
+    { id: 'bear-above', timeframe: '4h', direction: 'Bearish', low: 98, high: 100, source: '4H supply displacement origin' },
+  ] });
+  assert.ok(result.pair);
+  assert.equal(result.pair.bullish.id, 'bull-below');
+  assert.equal(result.pair.bearish.id, 'bear-above');
+  assert.equal(result.position, 'ABOVE_BEARISH_ZONE');
+});
+
+test('pair selection does not invent a missing bearish or bullish 4H zone', async () => {
+  const result = await updateGeminiZonePair('PAIRTEST6', { price: 100, zones: [
+    { id: 'bull-only', timeframe: '4H', type: 'BULLISH_REACTION', low: 90, high: 95 },
+  ] });
+  assert.equal(result.pair, null);
+  assert.equal(result.status, 'NO_VALID_4H_ZONE_PAIR');
+});
