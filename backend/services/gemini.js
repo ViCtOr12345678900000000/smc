@@ -13,9 +13,10 @@ import { evaluateHTFLocationGate } from '../engine/htfLocationGate.js';
 
 const GEMINI_MODELS = ['gemini-3.5-flash', 'gemini-3.5-flash-lite'];
 export function keyFor(purpose) {
-  if (purpose === 'scanner') return process.env.GEMINI_API_KEY_SCANNER || process.env.GEMINI_API_KEY_SIGNALS || process.env.GEMINI_API_KEY;
-  if (purpose === 'signals') return process.env.GEMINI_API_KEY_SIGNALS || process.env.GEMINI_API_KEY;
-  return process.env.GEMINI_API_KEY_SIGNALS || process.env.GEMINI_API_KEY_SCANNER || process.env.GEMINI_API_KEY;
+  // Keep automated scanner traffic isolated from every interactive/non-scanner Gemini operation.
+  // Legacy fallbacks preserve existing deployments until both dedicated keys are configured.
+  if (purpose === 'scanner') return process.env.GEMINI_API_KEY_SCANNER || process.env.GEMINI_API_KEY;
+  return process.env.GEMINI_API_KEY_ANALYSIS || process.env.GEMINI_API_KEY_SIGNALS || process.env.GEMINI_API_KEY;
 }
 const DEAD_MODELS = new Map();
 const DEAD_TTL_MS = 10 * 60 * 1000;
@@ -479,7 +480,7 @@ export function enforceStructuralGate(parsed, opts = {}) {
 
 async function callGemini(systemPrompt, userPrompt, chartB64 = null, model = GEMINI_MODELS[0], apiKey = null, purpose = 'signals') {
   const key = apiKey || keyFor(purpose);
-  if (!key) throw new Error('GEMINI_API_KEY missing in env — add GEMINI_API_KEY_SIGNALS / GEMINI_API_KEY_SCANNER in Render > Environment');
+  if (!key) throw new Error('GEMINI_API_KEY missing in env — add GEMINI_API_KEY_ANALYSIS and GEMINI_API_KEY_SCANNER in Render > Environment');
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
   const parts = [];
   if (chartB64) parts.push({ inlineData: { mimeType: 'image/png', data: chartB64 } });

@@ -51,9 +51,10 @@ function directionFromSide(side) {
 }
 
 export function keyFor(purpose) {
-  if (purpose === 'scanner') return process.env.GEMINI_API_KEY_SCANNER || process.env.GEMINI_API_KEY_SIGNALS || process.env.GEMINI_API_KEY;
-  if (purpose === 'signals') return process.env.GEMINI_API_KEY_SIGNALS || process.env.GEMINI_API_KEY;
-  return process.env.GEMINI_API_KEY_SIGNALS || process.env.GEMINI_API_KEY_SCANNER || process.env.GEMINI_API_KEY;
+  // Keep automated scanner traffic isolated from every interactive/non-scanner Gemini operation.
+  // Legacy fallbacks preserve existing deployments until both dedicated keys are configured.
+  if (purpose === 'scanner') return process.env.GEMINI_API_KEY_SCANNER || process.env.GEMINI_API_KEY;
+  return process.env.GEMINI_API_KEY_ANALYSIS || process.env.GEMINI_API_KEY_SIGNALS || process.env.GEMINI_API_KEY;
 }
 function isQuotaError(e) {
   const msg = (e?.message || String(e)).toLowerCase();
@@ -294,13 +295,13 @@ async function _generateSignal(symbol, tf = '1H', opts = {}) {
   const prevDay = lastClosedCandle(d1);
   const prevWeek = lastClosedCandle(w1);
   let eng = null, engHTF = null, staticSR = null, priceAction = null, reactionZone = null, marketLocations = null, regime = null, breakout = null;
-  try { staticSR = buildStaticSR({ weekly: w1, daily: d1, h1: entryCandles, currentPrice }); } catch {}
+  try { staticSR = buildStaticSR({ weekly: w1, daily: d1, h4, h1: entryCandles, currentPrice }); } catch {}
   try {
     if (typeof runSMCEngine === 'function') {
       // INTEGRATED PATCH — ONLY CHANGE IN THIS FILE (from previous fix, kept):
       // Was: eng = runSMCEngine(entryCandles, sym, 'Neutral', entryTf) — HTF bias always Neutral, HTF +3 never fired.
       // Now: compute HTF first, pass its real direction. Gemini still decides.
-      const engineMtfContext={candles1H:entryTf==='1H'?entryCandles:[],candles4H:setupTf==='4H'?setupCandles:[],candles1D:d1,candles1W:w1,candlesSetup:setupCandles,setupTf,srZonesHTF:[...(staticSR?.weekly||[]),...(staticSR?.daily||[])]};
+      const engineMtfContext={candles1H:entryTf==='1H'?entryCandles:[],candles4H:h4,candles1D:d1,candles1W:w1,candlesSetup:setupCandles,setupTf,srZonesHTF:[...(staticSR?.weekly||[]),...(staticSR?.daily||[]),...(staticSR?.h4||[])]};
       engHTF = runSMCEngine(setupCandles, sym, 'Neutral', setupTf, engineMtfContext);
       eng = runSMCEngine(entryCandles, sym, engHTF?.direction || 'Neutral', entryTf, engineMtfContext);
     }
@@ -308,9 +309,9 @@ async function _generateSignal(symbol, tf = '1H', opts = {}) {
   try { priceAction = analyzePriceAction(entryCandles, { symbol: sym }); } catch {}
   try {
     marketLocations = buildMarketLocations(entryCandles, { price: currentPrice, tf: entryTf, atr });
-    reactionZone = runReactionZoneEngine({ price: currentPrice, zones: [...(staticSR?.daily || []), ...(staticSR?.weekly || []), ...(staticSR?.h1 || [])], atr });
+    reactionZone = runReactionZoneEngine({ price: currentPrice, zones: [...(staticSR?.daily || []), ...(staticSR?.weekly || []), ...(staticSR?.h4 || []), ...(staticSR?.h1 || [])], atr });
     regime = runRegimeEngine({ candles1H: entryCandles, candles4H: setupCandles, candles1D: d1 });
-    breakout = runBreakoutEngine({ candles: entryCandles, srZonesHTF: [...(staticSR?.weekly || []), ...(staticSR?.daily || [])] });
+    breakout = runBreakoutEngine({ candles: entryCandles, srZonesHTF: [...(staticSR?.weekly || []), ...(staticSR?.daily || []), ...(staticSR?.h4 || [])] });
   } catch {}
 
   const engineSignal = buildIndependentEngineResult({ symbol:sym, tf:entryTf, engine:eng, htfBias:engHTF?.direction || 'Neutral', livePrice:currentPrice, candles:confirmCandles, settings });

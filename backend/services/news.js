@@ -44,7 +44,7 @@ async function fetchCalendar() {
 }
 
 async function analyzeWithGemini(calendar) {
-  const key = process.env.GEMINI_API_KEY_NEWS || process.env.GEMINI_API_KEY_SIGNALS || process.env.GEMINI_API_KEY_SCANNER || process.env.GEMINI_API_KEY;
+  const key = process.env.GEMINI_API_KEY_NEWS || process.env.GEMINI_API_KEY_ANALYSIS || process.env.GEMINI_API_KEY_SIGNALS || process.env.GEMINI_API_KEY;
   if (!key) throw new Error('Gemini news key missing. Set GEMINI_API_KEY_NEWS or reuse an existing Gemini key in Render.');
   const today = dateInLagos();
   const prompt = `You are the macro-news analyst for an SMC trading terminal. Analyze ONLY the supplied verified high-impact economic calendar events for Lagos date ${today}. Do not invent headlines, results, forecasts, central-bank comments or market pricing. Return JSON only. For each instrument, state bias as BULLISH, BEARISH, MIXED or NEUTRAL, confidence LOW/MEDIUM/HIGH, and concise reasoning linked to specific events. A scheduled event with no actual is a risk/event watch, NOT a known bullish/bearish surprise. If actual and forecast exist, compare them cautiously and explain why the surprise may matter. Distinguish scheduled catalysts from released data. Mention competing drivers and uncertainty. Include event IDs in relatedEventIds. Instruments and exposure guides: ${INSTRUMENTS.map(s=>`${s}: ${instrumentExposure(s)}`).join('\n')}
