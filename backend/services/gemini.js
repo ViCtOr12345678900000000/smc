@@ -1139,6 +1139,7 @@ CANDLES [time, open, high, low, close] — CLOSED CANDLES ONLY, last candle is l
 30m: ${JSON.stringify(compressCandles(candles['30m'] || candles[marketData.entryTf] || [], 120))}
 15m: ${JSON.stringify(compressCandles(candles['15m'] || [], 120))}
 1H: ${JSON.stringify(compressCandles(candles['1H'] || [], 120))}
+2H: ${JSON.stringify(compressCandles(candles['2H'] || [], 100))}
 4H: ${JSON.stringify(compressCandles(candles['4H'] || [], 120))}
 1D: ${JSON.stringify(compressCandles(candles['1D'] || [], 80))}
 1W: ${JSON.stringify(compressCandles(candles['1W'] || [], 60))}

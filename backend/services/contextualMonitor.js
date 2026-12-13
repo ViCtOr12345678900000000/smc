@@ -6,7 +6,12 @@ import { getSettings } from './settings.js';
 import { sendTelegram, fmt } from './telegram.js';
 
 // Quality gate requested: contextual alerts are emitted only from 4H chart ideas.
-const TIMEFRAMES = ['4H'];
+const ZONE_MAP_TF = '4H';
+const ZONE_CONFIRM_TF = '30m';
+const APPROACH_PCT = Math.max(0.05, Number(process.env.GEMINI_ZONE_APPROACH_PCT || 0.35));
+const CONFIRMATION_COOLDOWN_MS = Math.max(60000, Number(process.env.GEMINI_ZONE_CONFIRMATION_COOLDOWN_MS || 240000));
+const confirmationLastRun = new Map();
+const confirmationSent = new Set();
 const MIN_CONTEXTUAL_SCORE_4H = 14;
 const MIN_CONTEXTUAL_PROBABILITY = 54;
 const DATA_DIR = process.env.DATA_DIR || process.cwd();
@@ -63,67 +68,72 @@ function rememberSent(setup, key) {
 function message(s) {
   return `◇ <b>CONTEXTUAL SETUP — NOT A CONFIRMED TRADE</b>\n\n<b>Instrument:</b> ${s.symbol}\n<b>Timeframe:</b> ${s.tf}\n<b>Direction:</b> ${s.side}\n<b>Entry:</b> ${fmt(s.symbol, s.entry)}\n<b>Stop Loss:</b> ${fmt(s.symbol, s.sl)}\n<b>TP1:</b> ${fmt(s.symbol, s.tp1)}\n<b>TP2:</b> ${finite(s.tp2) ? fmt(s.symbol, s.tp2) : '—'}\n<b>R:R:</b> ${Number(s.rr || 0).toFixed(2)}R\n<b>Score:</b> ${s.score20 ?? '—'}/20\n<b>Model estimate:</b> ${s.probability ?? '—'}% (not a backtested win rate)\n\n<i>These are the existing GEMINI IDEA levels from the website analysis response. No levels or strategy rules were recalculated.</i>`;
 }
-async function getAnalysis(base, symbol, tf) {
-  const url = `${base}/api/analysis/${encodeURIComponent(symbol)}?tf=${encodeURIComponent(tf)}&contextualMonitor=1`;
+async function getAnalysis(base, symbol, tf, zoneConfirmationOnly = false) {
+  const mode = zoneConfirmationOnly ? '&zoneConfirmationOnly=1' : '';
+  const url = `${base}/api/analysis/${encodeURIComponent(symbol)}?tf=${encodeURIComponent(tf)}&contextualMonitor=1${mode}`;
   const response = await fetch(url, { headers: { 'x-contextual-monitor': '1' }, signal: AbortSignal.timeout(90000) });
   if (!response.ok) throw new Error(`analysis HTTP ${response.status}`);
   return response.json();
+}
+function zoneDistancePct(price, zone) {
+  const p = Number(price), low = Number(zone?.low), high = Number(zone?.high);
+  if (![p, low, high].every(Number.isFinite) || p <= 0) return Infinity;
+  if (p >= low && p <= high) return 0;
+  return (p < low ? low - p : p - high) / p * 100;
+}
+function nearestZone(pair, price) {
+  if (!pair?.pair || !finite(price)) return null;
+  return [pair.pair.bullish, pair.pair.bearish]
+    .filter(Boolean)
+    .map(zone => ({ zone, distancePct: zoneDistancePct(price, zone) }))
+    .sort((a, b) => a.distancePct - b.distancePct)[0] || null;
+}
+function confirmationMessage(s) {
+  return `◇ <b>4H REACTION ZONE — SETUP CONFIRMED</b>\n\n<b>Instrument:</b> ${s.symbol}\n<b>Primary zone:</b> ${s.zoneSide} ${fmt(s.symbol, s.zone.low)} – ${fmt(s.symbol, s.zone.high)} (4H)\n<b>Confirmation timeframe:</b> 15M\n<b>Direction:</b> ${s.side}\n<b>Entry:</b> ${fmt(s.symbol, s.entry)}\n<b>Stop Loss:</b> ${fmt(s.symbol, s.sl)}\n<b>TP1:</b> ${fmt(s.symbol, s.tp1)}\n<b>TP2:</b> ${finite(s.tp2) ? fmt(s.symbol, s.tp2) : '—'}\n<b>R:R:</b> ${Number(s.rr || 0).toFixed(2)}R\n<b>Score:</b> ${s.score20 ?? '—'}/20\n\n<i>Zone-triggered Gemini confirmation only. No order was placed and this was not added to the Trade Journal.</i>`;
+}
+async function confirmAtZone(base, symbol, pairState) {
+  const price = pairState?.currentPrice;
+  const nearest = nearestZone(pairState, price);
+  if (!nearest || nearest.distancePct > APPROACH_PCT) return;
+  const last = confirmationLastRun.get(symbol) || 0;
+  if (Date.now() - last < CONFIRMATION_COOLDOWN_MS) return;
+  confirmationLastRun.set(symbol, Date.now());
+  const data = await getAnalysis(base, symbol, ZONE_CONFIRM_TF, true);
+  const gem = data?.systems?.gemini || (data?.signalOrigin === 'GEMINI' ? data : null);
+  if (!gem) return;
+  const status = String(gem.validatedStatus || gem.status || data.validatedStatus || data.status || '').toUpperCase();
+  if (status !== 'CONFIRMED' || gem.triggerConfirmed === false || data.triggerConfirmed === false) return;
+  const entry = Number(gem.entry ?? data.entry), sl = Number(gem.sl ?? data.sl ?? data.invalidation);
+  const tp1 = Number(gem.tp1 ?? data.tp1), tp2 = Number(gem.tp2 ?? data.tp2);
+  if (![entry, sl, tp1].every(finite)) return;
+  const raw = String(gem.side || gem.direction || data.side || data.direction || '').toUpperCase();
+  const side = raw.includes('BUY') || raw.includes('BULL') ? 'BUY' : raw.includes('SELL') || raw.includes('BEAR') ? 'SELL' : null;
+  if (!side || (side === 'BUY' && !(sl < entry && tp1 > entry)) || (side === 'SELL' && !(sl > entry && tp1 < entry))) return;
+  const candle = (gem.geminiMTF?.['15m']?.candleTime || gem.confirmation?.candleTime || data.candles?.at?.(-1)?.time || data.candles?.at?.(-1)?.timestamp || 'latest');
+  const key = `${symbol}|${nearest.zone.side}|${side}|${candle}|${entry}|${sl}|${tp1}`;
+  if (confirmationSent.has(key)) return;
+  const score20 = metricNumber(gem.score20 ?? gem.score?.total ?? data.score20 ?? data.score?.total);
+  const setup = { symbol, zoneSide: nearest.zone.side, zone: nearest.zone, side, entry, sl, tp1, tp2: finite(tp2) ? tp2 : null, rr: Number(gem.rr ?? data.rr) || Math.abs(tp1-entry)/Math.abs(entry-sl), score20 };
+  const settings = await getSettings();
+  if (settings.contextualAlertsEnabled !== true || settings.alertsEnabled === false) return;
+  if (await sendTelegram(confirmationMessage(setup))) {
+    confirmationSent.add(key);
+    if (confirmationSent.size > 1000) confirmationSent.delete(confirmationSent.values().next().value);
+    console.info(`[Contextual] zone confirmation delivered ${symbol} ${side} on 15M`);
+  }
 }
 async function capture(base, symbol, tf) {
   const currentSettings = await getSettings();
   if (currentSettings.contextualAlertsEnabled !== true || currentSettings.alertsEnabled === false) return;
   const data = await getAnalysis(base, symbol, tf);
-  const gem = data?.systems?.gemini || (data?.signalOrigin === 'GEMINI' ? data : null);
-  if (!gem) return;
-  // Match ChartPanel's exact source selection and value fallback for GEMINI IDEA overlays.
-  const chartStatus = String(gem.validatedStatus || gem.status || data.validatedStatus || data.status || '').toUpperCase();
-  if (chartStatus === 'CONFIRMED') return; // confirmed chart entries belong to the main signal flow, not contextual alerts.
-  const entry = Number(gem.entry ?? data.entry);
-  const sl = Number(gem.sl ?? data.sl ?? data.invalidation);
-  const tp1 = Number(gem.tp1 ?? data.tp1);
-  const tp2 = Number(gem.tp2 ?? data.tp2);
-  if (![entry, sl, tp1].every(finite)) return;
-  const sideRaw = String(gem.side || gem.direction || data.side || data.direction || '').toUpperCase();
-  const side = sideRaw.includes('BUY') || sideRaw.includes('BULL') ? 'BUY' : sideRaw.includes('SELL') || sideRaw.includes('BEAR') ? 'SELL' : null;
-  if (!side) return;
-  if ((side === 'BUY' && !(sl < entry && tp1 > entry)) || (side === 'SELL' && !(sl > entry && tp1 < entry))) return;
-  const score20 = metricNumber(gem.score20 ?? gem.score?.total ?? data.score20 ?? data.score?.total);
-  const probability = metricNumber(gem.probability ?? data.probability);
-  // Missing metrics are not treated as passing: only explicitly qualified 4H ideas alert.
-  if (score20 === null || score20 < MIN_CONTEXTUAL_SCORE_4H) {
-    console.info(`[Contextual] filtered ${symbol} ${tf}: score ${score20 ?? 'unavailable'}/${20}; minimum ${MIN_CONTEXTUAL_SCORE_4H}/20`);
-    return;
+  const pairState = data?.geminiZonePair;
+  if (tf === ZONE_MAP_TF && pairState?.pair) {
+    await confirmAtZone(base, symbol, pairState);
+    return; // No generic pre-zone IDEA alert: wait for price to approach a locked 4H zone.
   }
-  if (probability === null || probability < MIN_CONTEXTUAL_PROBABILITY) {
-    console.info(`[Contextual] filtered ${symbol} ${tf}: probability ${probability ?? 'unavailable'}%; minimum ${MIN_CONTEXTUAL_PROBABILITY}%`);
-    return;
-  }
-  const setup = {
-    symbol: String(symbol).toUpperCase(), tf, timeframe: tf, entryTf: tf, side, direction: side,
-    entry, sl, initialSl: sl, tp1, tp2: finite(tp2) ? tp2 : null,
-    rr: Number(gem.rr ?? data.rr) || Math.abs(tp1-entry)/Math.abs(entry-sl),
-    score20,
-    probability,
-    status: 'CONTEXTUAL', validatedStatus: 'CONTEXTUAL', result: 'OPEN',
-    signalOrigin: 'CONTEXTUAL', system: 'CONTEXTUAL', isContextual: true,
-    source: 'existing-gemini-chart-idea-levels', detectedAt: new Date().toISOString(),
-    livePrice: data.livePrice ?? data.price ?? null,
-    reason: 'Captured directly from the existing GEMINI IDEA chart levels; not a confirmed main signal.',
-  };
-  const key = stableKey(setup);
-  if (sent.has(key) || sentSetups.some(previous => similarSetup(previous, setup))) {
-    console.info(`[Contextual] suppressed repeat/near-duplicate: ${symbol} ${tf} ${side}`);
-    return;
-  }
-  const id = `CONTEXTUAL-${Buffer.from(key).toString('hex').slice(0, 36)}`;
-  const latestSettings = await getSettings();
-  if (latestSettings.contextualAlertsEnabled !== true || latestSettings.alertsEnabled === false) return;
-  const ok = await sendTelegram(message(setup));
-  if (!ok) return;
-  // Persist the dedupe marker immediately after successful delivery, so a later
-  // database hiccup cannot cause the same Telegram alert to be sent again.
-  rememberSent(setup, key);
-  try { globalThis.__broadcastAlert?.({ ...setup, id, type: 'alert', newStatus: 'CONTEXTUAL', alertType: 'CONTEXTUAL', time: setup.detectedAt, reason: setup.reason }); } catch {}
+  // A missing valid 4H pair means there is no authorised zone context yet.
+  // Do not emit generic contextual ideas while the instrument is between zones.
+  return;
 }
 export async function runContextualMonitorOnce() {
   if (running) return;
@@ -135,7 +145,7 @@ export async function runContextualMonitorOnce() {
     const symbols = [...new Set((settings.symbols || []).map(s => String(s).toUpperCase().trim()).filter(Boolean))];
     const port = process.env.PORT || 3001;
     const base = process.env.CONTEXTUAL_MONITOR_BASE_URL || `http://127.0.0.1:${port}`;
-    for (const symbol of symbols) for (const tf of TIMEFRAMES) {
+    for (const symbol of symbols) for (const tf of [ZONE_MAP_TF]) {
       try { await capture(base, symbol, tf); }
       catch (e) { console.warn(`[Contextual] ${symbol} ${tf}:`, e.message); }
     }
@@ -146,7 +156,7 @@ export function startContextualMonitor() {
   if (timer) return;
   loadState();
   const ms = Math.max(120000, Number(process.env.CONTEXTUAL_SCAN_INTERVAL_MS || 120000));
-  console.info(`[Contextual] monitoring scanner instruments on ${TIMEFRAMES.join(', ')} every ${Math.round(ms/1000)}s`);
+  console.info(`[Contextual] monitoring scanner instruments on ${ZONE_MAP_TF} every ${Math.round(ms/1000)}s`);
   setTimeout(() => runContextualMonitorOnce(), 15000).unref?.();
   timer = setInterval(runContextualMonitorOnce, ms);
   timer.unref?.();
