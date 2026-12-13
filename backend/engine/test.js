@@ -34,6 +34,8 @@ check('Range market is marked noTrade', rangeResult.noTrade === true);
 check('Range market has no executable entry', rangeResult.entry == null && rangeResult.sl == null);
 check('Range score stays below proposal threshold', (rangeResult.score?.total ?? 99) < 12);
 check('Score breakdown sums to the reported score', Math.abs(Object.values(rangeResult.score?.breakdown || {}).reduce((a,b)=>a+Number(b||0),0) - Number(rangeResult.score?.total||0)) < 0.02);
+check('Directional score excludes duplicate local support/resistance category', !Object.hasOwn(rangeResult.score?.breakdown || {}, 'supportResistance'));
+check('Directional score is explicitly distinguished from execution readiness', String(rangeResult.analysis?.score?.meaning || '').includes('not an executable-trade') && !!rangeResult.analysis?.executionReadiness);
 const withLiveCandle = [...sideways(100, 40), { ...candle(40, 100, 999, 1, 900), complete: false }];
 const closedOnlyResult = runSMCEngine(withLiveCandle, 'TEST', 'Neutral');
 check('Incomplete candle is excluded from Engine decision', closedOnlyResult.price === sideways(100, 40).at(-1).close);

@@ -3,7 +3,7 @@ import { runRegimeEngine } from './regime.js';
 import { runBreakoutEngine } from './breakout.js';
 import { evaluateHTFLocationGate } from './htfLocationGate.js';
 // V7 deterministic SMC trader. Its own signal qualification is evaluated independently from Gemini.
-// Engine now SCORES (0-20) + proposes entry/SL/TP + entryModel. It can NEVER send CONFIRMED.
+// The 0-20 score measures directional confluence; execution readiness is evaluated separately.
 function lastCandle(candles) {
   return candles?.length ? candles[candles.length - 1] : null;
 }
@@ -31,15 +31,6 @@ function calcATR(candles, period = 14) {
     tr += Math.max(h - l, Math.abs(h - pc), Math.abs(l - pc)); n++;
   }
   return n ? tr / n : 0;
-}
-function fitBreakdownTo20(breakdown) {
-  const total = Object.values(breakdown).reduce((a, b) => a + Number(b || 0), 0);
-  if (total <= 20) return breakdown;
-  const keys = Object.keys(breakdown);
-  const scaled = Object.fromEntries(keys.map(k => [k, Math.round((Number(breakdown[k]) * 20 / total) * 100) / 100]));
-  const sum = Object.values(scaled).reduce((a, b) => a + b, 0);
-  scaled[keys[0]] = Math.round((scaled[keys[0]] + (20 - sum)) * 100) / 100;
-  return scaled;
 }
 
 function zoneDirection(zone) {
@@ -254,17 +245,17 @@ export function runSMCEngine(candles = [], symbol = 'XAUUSD', htfBias = 'Neutral
 
   const breakdown = {
     reactionLocation: interaction.confirmed ? 4 : 0,
-    structure: ['BOS_UP','BOS_DOWN'].includes(structureType) ? 3 : 0,
+    structure: ['BOS_UP','BOS_DOWN'].includes(structureType) ? 2 : 0,
     liquidity: liquiditySwept ? 2 : 0,
     displacement: isDisplacement ? 3 : (bodyRatio > 1.2 ? 1 : 0),
-    regimeAlignment: (regime.regime === 'TRENDING_BULLISH' && direction === 'Bullish') || (regime.regime === 'TRENDING_BEARISH' && direction === 'Bearish') ? 2 : 0,
+    regimeAlignment: (regime.regime === 'TRENDING_BULLISH' && direction === 'Bullish') || (regime.regime === 'TRENDING_BEARISH' && direction === 'Bearish') ? 1 : 0,
     breakoutAcceptance: breakoutEvent?.status === 'RETEST_HELD' ? 2 : 0,
     failedBreakout: failedBreakoutEvent ? 2 : 0,
-    orderBlock: hasOBConfluence ? 2 : 0,
-    fvg: hasFVG ? 2 : 0,
-    htf: htfAligned ? 2 : 0,
-    supportResistance: activeZone ? 2 : 0,
-    htfLocation: htfMarketMap?.activeZone ? 2 : 0,
+    orderBlock: hasOBConfluence ? 1 : 0,
+    fvg: hasFVG ? 1 : 0,
+    htf: htfAligned ? 1 : 0,
+    // A distinct 4H directional location contribution; local S/R is not counted again.
+    htfLocation: htfMarketMap?.activeZone && ((direction === 'Bullish' && String(htfMarketMap.activeZone.direction || htfMarketMap.activeZone.type || '').toUpperCase().includes('BULL')) || (direction === 'Bearish' && String(htfMarketMap.activeZone.direction || htfMarketMap.activeZone.type || '').toUpperCase().includes('BEAR'))) ? 1 : 0,
   };
   let score = Object.values(breakdown).reduce((a,b)=>a+b,0);
   score = Math.max(0, Math.min(20, score));
@@ -338,10 +329,9 @@ export function runSMCEngine(candles = [], symbol = 'XAUUSD', htfBias = 'Neutral
     }
   }
 
-  breakdown.htfLocation = htfMarketMap?.activeZone && ((direction === 'Bullish' && String(htfMarketMap.activeZone.direction || htfMarketMap.activeZone.type || '').toUpperCase().includes('BULL')) || (direction === 'Bearish' && String(htfMarketMap.activeZone.direction || htfMarketMap.activeZone.type || '').toUpperCase().includes('BEAR'))) ? 2 : 0;
-  const fittedBreakdown = fitBreakdownTo20(breakdown);
-  Object.assign(breakdown, fittedBreakdown);
-  score = Object.values(breakdown).reduce((a, b) => a + b, 0);
+  breakdown.htfLocation = htfMarketMap?.activeZone && ((direction === 'Bullish' && String(htfMarketMap.activeZone.direction || htfMarketMap.activeZone.type || '').toUpperCase().includes('BULL')) || (direction === 'Bearish' && String(htfMarketMap.activeZone.direction || htfMarketMap.activeZone.type || '').toUpperCase().includes('BEAR'))) ? 1 : 0;
+  // Weights now total exactly 20; do not proportionally inflate/deflate evidence.
+  score = Math.max(0, Math.min(20, Object.values(breakdown).reduce((a, b) => a + b, 0)));
   grade = gradeFrom20(score);
 
   // Mandatory HTF location gate: for 1H entries the 4H map is authoritative.
@@ -402,7 +392,12 @@ export function runSMCEngine(candles = [], symbol = 'XAUUSD', htfBias = 'Neutral
       missing: [!interaction.confirmed && 'No confirmed reaction at mapped location', !liquiditySwept && 'No current-candle liquidity sweep', !isDisplacement && 'No qualifying displacement', !htfMarketMap && 'Higher-timeframe map unavailable', !htfAligned && 'Higher-timeframe directional alignment not established'].filter(Boolean),
       htfLocation: htfLocationGate.reason,
     },
-    score: { total: score, max: 20, grade, breakdown },
+    score: { total: score, max: 20, grade, meaning: 'Directional confluence only; not an executable-trade or confirmation score.', breakdown },
+    executionReadiness: {
+      ready: !!(entry != null && sl != null && tp1 != null && rr >= 2 && htfLocationGate.allowed && (interaction.confirmed || triggerEvidence)),
+      status: entry != null && sl != null && tp1 != null && rr >= 2 && htfLocationGate.allowed ? 'ENGINE_CANDIDATE_AWAITING_RELEASE_VALIDATION' : 'WAITING',
+      missing: [!activeZone && !setupCategory ? 'No qualifying entry location or independent setup trigger' : null, !interaction.confirmed && !triggerEvidence ? 'No completed-candle reaction/trigger' : null, !htfLocationGate.allowed ? htfLocationGate.reason : null, !(entry != null && sl != null && tp1 != null) ? 'Entry/SL/TP geometry not established' : null, rr > 0 && rr < 2 ? 'Risk/reward below 2R' : null].filter(Boolean),
+    },
     classification, decision,
     entry: entry ?? null, sl: sl ?? null, tp1: tp1 ?? null, tp2: tp2 ?? null,
     riskReward: rr || null,
