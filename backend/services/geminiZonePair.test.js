@@ -1,0 +1,38 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { updateGeminiZonePair } from './geminiZonePair.js';
+
+test('Gemini 4H/1H zone pair locks while price remains between boundaries', async () => {
+  const zones = [
+    { id: 'bull-4h', tf: '4H', type: 'BULLISH_REACTION', direction: 'Bullish', low: 95, high: 97, touches: 0, source: 'impulse origin' },
+    { id: 'bear-4h', tf: '4H', type: 'BEARISH_REACTION', direction: 'Bearish', low: 103, high: 105, touches: 0, source: 'displacement origin' },
+  ];
+  const first = await updateGeminiZonePair('PAIRTEST1', { price: 100, zones });
+  assert.equal(first.locked, true);
+  assert.equal(first.status, 'ACTIVE ZONES LOCKED — NO INTERACTION YET');
+  const next = await updateGeminiZonePair('PAIRTEST1', { price: 101, zones: [] });
+  assert.equal(next.locked, true);
+  assert.deepEqual([next.pair.bullish.low, next.pair.bullish.high], [95, 97]);
+  assert.deepEqual([next.pair.bearish.low, next.pair.bearish.high], [103, 105]);
+});
+
+test('zone interaction unlocks the pair and records the event', async () => {
+  const zones = [
+    { id: 'bull-4h', tf: '4H', type: 'BULLISH_REACTION', low: 95, high: 97 },
+    { id: 'bear-4h', tf: '4H', type: 'BEARISH_REACTION', low: 103, high: 105 },
+  ];
+  await updateGeminiZonePair('PAIRTEST2', { price: 100, zones });
+  const touched = await updateGeminiZonePair('PAIRTEST2', { price: 96, zones });
+  assert.equal(touched.locked, false);
+  assert.equal(touched.lastEvent.type, 'ZONE_INTERACTION');
+  assert.equal(touched.lastEvent.zone, 'BULLISH');
+});
+
+test('zones without explicit 1H/4H timeframe or exact boundaries are not promoted', async () => {
+  const result = await updateGeminiZonePair('PAIRTEST3', { price: 100, zones: [
+    { type: 'BULLISH_REACTION', low: 95, high: 97 },
+    { type: 'BEARISH_REACTION', tf: '1D', low: 103, high: 105 },
+  ] });
+  assert.equal(result.pair, null);
+  assert.equal(result.status, 'NO_VALID_4H_1H_ZONE_PAIR');
+});
