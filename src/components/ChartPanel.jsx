@@ -381,9 +381,21 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '4H', analysis, onT
     if (chartSource === 'GEMINI') {
       const lockedPair = analysis?.geminiZonePair?.pair;
       if (lockedPair) {
-        drawZones([lockedPair.bullish, lockedPair.bearish].filter(Boolean), 'LOCKED 4H GEMINI', '#D4A72C', 2, true);
+        const drawLockedSide = (zone, side) => {
+          if (!zone) return;
+          const low = Number(zone.low);
+          const high = Number(zone.high);
+          if (!Number.isFinite(low) || !Number.isFinite(high) || high <= low) return;
+          const color = side === 'BULLISH' ? '#2563EB' : '#DC2626';
+          add(high, `4H ${side} REACTION HIGH`, color, 2, 2);
+          add(low, `4H ${side} REACTION LOW`, color, 2, 2);
+        };
+        drawLockedSide(lockedPair.bullish, 'BULLISH');
+        drawLockedSide(lockedPair.bearish, 'BEARISH');
+      } else if (overlayVisibility.REACTION) {
+        // Show raw candidates only while the backend has not yet established a valid pair.
+        drawZones(geminiZones.filter(z => String(z?.timeframe || z?.tf || '').toUpperCase() === '4H'), '4H GEMINI CANDIDATE', '#64748B', 2, true);
       }
-      if (overlayVisibility.REACTION) drawZones(geminiZones, 'GEMINI REACTION', '#64748B', 5, true);
       if (overlayVisibility.SUPPORT_RESISTANCE)
         geminiSR.slice(0, 6).forEach((z) =>
           add(
@@ -441,7 +453,10 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '4H', analysis, onT
   const htfBlocked = analysis?.htfSRBlocked;
   const pa = analysis?.priceAction || {};
   const paPatterns = pa.candlePatterns?.patterns || [];
-  const reactionZones = (analysis?.reactionZones || []).slice(0, 5);
+  const lockedReactionPair = analysis?.geminiZonePair?.pair;
+  const reactionZones = lockedReactionPair
+    ? [lockedReactionPair.bullish, lockedReactionPair.bearish].filter(Boolean)
+    : (analysis?.reactionZones || []).filter(z => String(z?.timeframe || z?.tf || '').toUpperCase() === '4H').slice(0, 2);
   const regimeLabel = analysis?.regime?.regime || analysis?.regime?.summary || 'Unknown';
   const zoneStatusLabel = analysis?.reactionZone?.activeZone?.status || analysis?.activeZone?.status || 'No active zone';
   const paConfirmation =
