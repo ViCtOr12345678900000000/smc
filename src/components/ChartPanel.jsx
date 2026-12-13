@@ -293,6 +293,7 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '4H', analysis, onT
     const engineSR = [
       ...asLevels(engineStaticSR.weekly),
       ...asLevels(engineStaticSR.daily),
+      ...asLevels(engineStaticSR.h4),
       ...asLevels(engineStaticSR.h1),
       ...asLevels(eng?.srZones),
     ].filter((z) => Number.isFinite(Number(z?.price ?? z?.level)) || (Number.isFinite(Number(z?.low ?? z?.bottom)) && Number.isFinite(Number(z?.high ?? z?.top))));
@@ -343,8 +344,8 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '4H', analysis, onT
         color,
         lineWidth,
         lineStyle,
-        axisLabelVisible: true,
-        title,
+        axisLabelVisible: !!String(title || '').trim(),
+        title: title || '',
       });
       priceLinesRef.current.push(line);
     };
@@ -373,17 +374,24 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '4H', analysis, onT
           ? (isSupport ? '#38BDF8' : isResistance ? '#A78BFA' : '#94A3B8')
           : (isSupport ? '#0D9488' : isResistance ? '#D97706' : '#64748B');
         const grade = major ? 'MAJOR' : 'MINOR';
-        const touches = Number(z?.reactionTouches ?? z?.touches ?? z?.pivotTouches);
-        const departure = Number(z?.departureATR);
+        const pivotTouches = Number(z?.pivotTouches ?? z?.evidence?.pivotTouches);
+        const reactionTouches = Number(z?.reactionTouches ?? z?.evidence?.distinctReactionTouches);
+        const totalTouches = Number(z?.touches ?? z?.evidence?.totalTouches);
+        const departure = Number(z?.departureATR ?? z?.evidence?.departureATR);
+        const timeframe = String(z?.tf || z?.timeframe || '');
         const evidence = [
-          Number.isFinite(touches) ? `${touches} reactions` : '',
-          Number.isFinite(departure) ? `${departure.toFixed(2)} ATR departure` : '',
-        ].filter(Boolean).join(', ');
+          timeframe,
+          Number.isFinite(pivotTouches) ? `${pivotTouches} pivots` : '',
+          Number.isFinite(reactionTouches) ? `${reactionTouches} reactions` : (Number.isFinite(totalTouches) ? `${totalTouches} touches` : ''),
+          Number.isFinite(departure) ? `${departure.toFixed(2)} ATR` : '',
+        ].filter(Boolean).join(' · ');
         const title = `${sourceLabel} ${grade} ${type || 'S/R'}${evidence ? ` · ${evidence}` : ''}`;
         if (hasBand) {
-          add(high, `${title} HIGH`, color, major ? 2 : 3, major ? 2 : 1);
+          // Keep one labelled midpoint. Upper/lower are quiet band boundaries,
+          // not three independently-labelled S/R levels.
+          add(high, '', color, 2, major ? 2 : 1);
           add((low + high) / 2, title, color, major ? 0 : 3, major ? 2 : 1);
-          add(low, `${title} LOW`, color, major ? 2 : 3, major ? 2 : 1);
+          add(low, '', color, 2, major ? 2 : 1);
         } else {
           add(price, title, color, major ? 0 : 3, major ? 2 : 1);
         }
