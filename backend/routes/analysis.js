@@ -457,7 +457,7 @@ router.get('/:symbol', async (req,res)=>{
     try {
       // Gemini's own 4H/1H zones are paired and locked independently of the SMC Engine.
       // No new Gemini request is made; this is a deterministic lifecycle update on the existing response.
-      finalResult.geminiZonePair = await updateGeminiZonePair(symbol, { price: livePrice, zones: ai.reactionZones || [], candles });
+      finalResult.geminiZonePair = await updateGeminiZonePair(symbol, { price: livePrice, zones: ai.reactionZones || [], candles: h4Candles });
     } catch (e) { console.warn(`[Gemini zone pair] ${symbol}: ${e.message}`); }
     finalResult.entryZone=buildEntryZone({...finalResult,entryZone:ai.entryZone||null});
     stripFakeLevels(finalResult);
