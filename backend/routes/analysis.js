@@ -22,6 +22,7 @@ import { recordSystemEvaluation } from '../services/evaluations.js';
 import { buildEngineFramework, buildGeminiFramework, buildConfluence } from '../services/analysisFramework.js';
 import { verifySetupWithCandles } from '../services/candleVerification.js';
 import { saveStaticSR, saveZoneSnapshot, saveZoneRegistry, loadZoneRegistry, saveScanner, loadStaticSR, loadZoneSnapshot, loadScanner } from '../services/persist.js';
+import { updateGeminiZonePair } from '../services/geminiZonePair.js';
 // V7: SMC ENGINE and GEMINI are independent traders. Each owns its own signal, lifecycle and ledger.
 // TELEGRAM: confirmed system signals are tagged with their origin before publication.
 
@@ -452,6 +453,11 @@ router.get('/:symbol', async (req,res)=>{
       finalResult.zoneRegistry=registry;
       finalResult.persistentZones=Object.values(registry).flat();
     } catch (e) { console.warn(`[Zone registry] ${symbol}: ${e.message}`); }
+    try {
+      // Gemini's own 4H/1H zones are paired and locked independently of the SMC Engine.
+      // No new Gemini request is made; this is a deterministic lifecycle update on the existing response.
+      finalResult.geminiZonePair = await updateGeminiZonePair(symbol, { price: livePrice, zones: ai.reactionZones || [], candles });
+    } catch (e) { console.warn(`[Gemini zone pair] ${symbol}: ${e.message}`); }
     finalResult.entryZone=buildEntryZone({...finalResult,entryZone:ai.entryZone||null});
     stripFakeLevels(finalResult);
     finalResult.analyticalReport = buildGeminiFramework({ ...ai, ...finalResult, status: finalStatus, validatedStatus: finalStatus }, { symbol, tf: entryTf, livePrice });
@@ -481,7 +487,7 @@ router.get('/:symbol', async (req,res)=>{
       aiExplanation: finalResult.aiExplanation, finalDecision: finalResult.finalDecision,
       side, direction: side, source: finalResult.source, status: finalResult.status, validatedStatus: finalResult.status,
       entry: finalResult.entry, sl: finalResult.sl, tp1: finalResult.tp1, tp2: finalResult.tp2, rr: finalResult.rr,
-      reactionZones: finalResult.reactionZones, zoneRegistry:finalResult.zoneRegistry||null, persistentZones:finalResult.persistentZones||[], orderBlocks:finalResult.orderBlocks||[], fvgs:finalResult.fvgs||[], activeZone: finalResult.activeZone, entryZone: finalResult.entryZone,
+      reactionZones: finalResult.reactionZones, geminiZonePair: finalResult.geminiZonePair || null, zoneRegistry:finalResult.zoneRegistry||null, persistentZones:finalResult.persistentZones||[], orderBlocks:finalResult.orderBlocks||[], fvgs:finalResult.fvgs||[], activeZone: finalResult.activeZone, entryZone: finalResult.entryZone,
       probability: finalResult.probability, priceGap: finalResult.priceGap, distanceFromEntryPct: finalResult.distanceFromEntryPct,
       brokerPrice: finalResult.brokerPrice, signalType: finalResult.signalType, alertType: finalResult.alertType, alertReason: finalResult.alertReason,
       score20: finalResult.score20, scoreBreakdown: finalResult.scoreBreakdown, lifecycle: finalResult.lifecycle,
@@ -503,6 +509,7 @@ let weekendScannerCache = null;
 let weekendScannerCacheAt = 0;
 let weekendScannerInFlight = null;
 const SCANNER_CACHE_TTL = 300000;
+let backgroundScannerInFlight = null;
 
 async function buildIndependentScannerResults({ cryptoOnly = false } = {}) {
   const settings=await getSettings(); const configured=(settings.symbols||SYMBOLS).map(normalizeSymbol); const symbols=cryptoOnly ? ['BTCUSD','ETHUSD'] : configured;
@@ -632,6 +639,43 @@ async function buildIndependentScannerResults({ cryptoOnly = false } = {}) {
   list.sort((a,b)=>{ const rank={CONFIRMED:0,TESTING:1,WAITING:2,INVALIDATED:3,NO_TRADE:4}; if(rank[a.status]!==rank[b.status]) return rank[a.status]-rank[b.status]; if((b.score20??0)!==(a.score20??0)) return (b.score20??0)-(a.score20??0); return (b.rr||0)-(a.rr||0); });
   const output=list.slice(0,20);
   return output.map(row=>({...row,scannerDiagnostics:diagnostics}));
+}
+
+// Backend-owned scan entry point. It shares the same in-flight locks and caches
+// as the HTTP scanner route, so a scheduled tick and a user refresh cannot run
+// overlapping Gemini scans in this Node process.
+export async function runBackgroundScannerTick({ getLockdownState } = {}) {
+  if (backgroundScannerInFlight) return backgroundScannerInFlight;
+  let state = { locked: true };
+  try { state = typeof getLockdownState === 'function' ? await getLockdownState() : { locked: false }; }
+  catch (error) { console.error('[Background scanner] Lockdown check failed; restricting tick to BTC/ETH:', error.message); }
+  const cryptoOnly = !!state.locked;
+  const existing = cryptoOnly ? weekendScannerInFlight : scannerInFlight;
+  if (existing) return existing;
+  const job = (async () => {
+    console.info(`[Background scanner] Starting ${cryptoOnly ? 'BTCUSD, ETHUSD only (lockdown)' : 'configured markets'} scan`);
+    const result = await buildIndependentScannerResults({ cryptoOnly });
+    const stampedAt = Date.now();
+    if (cryptoOnly) {
+      weekendScannerCache = result;
+      weekendScannerCacheAt = stampedAt;
+    } else {
+      scannerCache = result;
+      scannerCacheAt = stampedAt;
+      try { await saveScanner({ data: result, timestamp: stampedAt }); }
+      catch (error) { console.error('[Background scanner] Cache persistence failed:', error.message); }
+    }
+    console.info(`[Background scanner] Completed ${result.length} market rows`);
+    return result;
+  })();
+  backgroundScannerInFlight = job;
+  if (cryptoOnly) weekendScannerInFlight = job; else scannerInFlight = job;
+  try { return await job; }
+  finally {
+    if (backgroundScannerInFlight === job) backgroundScannerInFlight = null;
+    if (cryptoOnly && weekendScannerInFlight === job) weekendScannerInFlight = null;
+    if (!cryptoOnly && scannerInFlight === job) scannerInFlight = null;
+  }
 }
 
 router.get('/', async (req,res)=>{
