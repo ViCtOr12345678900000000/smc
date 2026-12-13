@@ -319,6 +319,7 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis, on
       gemOBs.length,
       gemFVGs.length,
       analysis?.zoneRegistry?.updatedAt || '',
+      analysis?.geminiZonePair?.updatedAt || '',
     ].join('|');
     if (levelsKey === lastLevelsKey.current) return;
     lastLevelsKey.current = levelsKey;
@@ -374,6 +375,10 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis, on
     };
 
     if (chartSource === 'GEMINI') {
+      const lockedPair = analysis?.geminiZonePair?.pair;
+      if (lockedPair) {
+        drawZones([lockedPair.bullish, lockedPair.bearish].filter(Boolean), 'LOCKED GEMINI ZONE', '#D4A72C', 2, true);
+      }
       if (overlayVisibility.REACTION) drawZones(geminiZones, 'GEMINI REACTION', '#64748B', 5, true);
       if (overlayVisibility.SUPPORT_RESISTANCE)
         geminiSR.slice(0, 6).forEach((z) =>
@@ -719,6 +724,23 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis, on
             {analysis?.reactionZone?.summary || 'Monitoring identified zones; a zone touch alone is not a trade signal.'}
           </p>
         </div>
+        {analysis?.geminiZonePair && (
+          <div className="mt-2 rounded-2xl border border-[#E8DDBD] bg-[#FFFCF2] p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-[10px] font-bold uppercase tracking-[0.14em] text-[#80651B]">Gemini active zone pair</p>
+              <span className={`text-[9px] font-bold ${analysis.geminiZonePair.locked ? 'text-emerald-700' : 'text-amber-700'}`}>{analysis.geminiZonePair.locked ? 'LOCKED' : analysis.geminiZonePair.position}</span>
+            </div>
+            <p className="mt-1 text-[11px] font-semibold text-[#1A1815]">{analysis.geminiZonePair.status}</p>
+            {analysis.geminiZonePair.pair && <div className="mt-2 grid grid-cols-1 sm:grid-cols-2 gap-2 text-[10px]">
+              {[['Bullish', analysis.geminiZonePair.pair.bullish], ['Bearish', analysis.geminiZonePair.pair.bearish]].map(([label, z]) => z && <div key={label} className="rounded-lg border border-[#EDE6D6] bg-white p-2">
+                <div className="flex justify-between gap-2"><b>{label} · {z.tf}</b><span>{z.qualityScore}/100</span></div>
+                <p className="mt-1 font-mono">{fmt(symbol, z.low)} – {fmt(symbol, z.high)}</p>
+                <p className="mt-1 text-zinc-500">{z.freshness} · {Number(z.touches || 0)} recorded touches</p>
+              </div>)}
+            </div>}
+            <p className="mt-1 text-[10px] text-zinc-500">Price: {fmt(symbol, analysis.geminiZonePair.currentPrice)} · {analysis.geminiZonePair.position}</p>
+          </div>
+        )}
       </div>
 
       {reactionZones.length > 0 && (
