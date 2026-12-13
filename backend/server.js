@@ -5,7 +5,7 @@ import { WebSocketServer } from 'ws';
 import http from 'http';
 import fs from 'fs';
 import path from 'path';
-import analysisRouter from './routes/analysis.js';
+import analysisRouter, { runBackgroundScannerTick } from './routes/analysis.js';
 import backtestRouter from './routes/backtest.js';
 import historyRouter from './routes/history.js';
 import settingsRouter from './routes/settings.js';
@@ -283,15 +283,15 @@ app.get('/health', (req, res) => res.json({ status: 'ok', model: 'v7-independent
 app.get('/api/health', (req, res) => res.json({ status: 'ok', model: 'v7-independent-dual-system', time: new Date().toISOString(), priceFeed: getPriceFeedHealth() }));
 app.get('/api/lockdown', async (req, res) => { try { res.set('Cache-Control', 'no-store'); res.json(await getLockdownState()); } catch (e) { res.status(503).json({ locked: true, canAnalyze: false, reasons: ['LOCKDOWN_CHECK_FAILED'], error: e.message }); } });
 
-// Chart candle endpoint: serve the exact requested timeframe (30m / 1H / 4H).
+// Chart candle endpoint: serve the exact requested chart timeframe (15m / 30m / 1H / 2H / 4H).
 // The previous frontend called this path, but no route was registered, so ChartPanel
 // silently fell back to analysis.candles (normally 30m) for every selection.
 app.get('/api/candles/:symbol', async (req, res) => {
   const symbol = normalizeSymbol(req.params.symbol);
-  const requestedTf = String(req.query.tf || '30m').trim().toLowerCase();
-  const tfMap = { '30m': '30m', '1h': '1h', '4h': '4h' };
+  const requestedTf = String(req.query.tf || '4h').trim().toLowerCase();
+  const tfMap = { '15m': '15m', '30m': '30m', '1h': '1h', '2h': '2h', '4h': '4h' };
   const tf = tfMap[requestedTf];
-  if (!symbol || !tf) return res.status(400).json({ error: 'Unsupported symbol or timeframe', allowedTimeframes: ['30m', '1H', '4H'] });
+  if (!symbol || !tf) return res.status(400).json({ error: 'Unsupported symbol or timeframe', allowedTimeframes: ['15m', '30m', '1H', '2H', '4H'] });
   const rawLimit = Number(req.query.limit ?? req.query.count ?? 1000);
   const limit = Number.isFinite(rawLimit) ? Math.max(50, Math.min(Math.floor(rawLimit), 1000)) : 1000;
   try {
@@ -414,6 +414,29 @@ onPriceTick(({ symbol, price, source }) => {
 
 
 const PORT = process.env.PORT || 3001;
+const BACKGROUND_SCANNER_INTERVAL_MS = Math.max(60000, Number(process.env.BACKGROUND_SCANNER_INTERVAL_MS) || 300000);
+let backgroundScannerTimer = null;
+let backgroundScannerTickRunning = false;
+function startBackgroundScanner() {
+  if (String(process.env.BACKGROUND_SCANNER_ENABLED || 'true').toLowerCase() === 'false') {
+    console.log('[Background scanner] Disabled by BACKGROUND_SCANNER_ENABLED=false');
+    return;
+  }
+  if (backgroundScannerTimer) return;
+  const tick = async () => {
+    if (backgroundScannerTickRunning) return;
+    backgroundScannerTickRunning = true;
+    try { await runBackgroundScannerTick({ getLockdownState }); }
+    catch (error) { console.error('[Background scanner] Tick failed:', error.message); }
+    finally { backgroundScannerTickRunning = false; }
+  };
+  // Delay the first scan briefly so market-data/WebSocket services can initialise.
+  const startupTimer = setTimeout(tick, 15000);
+  startupTimer.unref?.();
+  backgroundScannerTimer = setInterval(tick, BACKGROUND_SCANNER_INTERVAL_MS);
+  backgroundScannerTimer.unref?.();
+  console.log(`[Background scanner] Started; interval=${BACKGROUND_SCANNER_INTERVAL_MS}ms; independent of browser sessions`);
+}
 async function bootstrapPersistentState() {
   if (!isSupabaseConfigured) return;
   try {
@@ -435,5 +458,5 @@ async function bootstrapPersistentState() {
   }
 }
 bootstrapPersistentState().finally(() => {
-  server.listen(PORT, () => { console.log(`✅ SMC Backend on http://localhost:${PORT} | V7 independent SMC Engine + Gemini | Manual Exness outcome tracking`); startPriceWS(); startContextualMonitor(); });
+  server.listen(PORT, () => { console.log(`✅ SMC Backend on http://localhost:${PORT} | V7 independent SMC Engine + Gemini | Manual Exness outcome tracking`); startPriceWS(); startContextualMonitor(); startBackgroundScanner(); });
 });
