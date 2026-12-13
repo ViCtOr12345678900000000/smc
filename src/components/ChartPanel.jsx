@@ -392,10 +392,7 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '4H', analysis, onT
         };
         drawLockedSide(lockedPair.bullish, 'BULLISH');
         drawLockedSide(lockedPair.bearish, 'BEARISH');
-      } else if (overlayVisibility.REACTION) {
-        // Show raw candidates only while the backend has not yet established a valid pair.
-        drawZones(geminiZones.filter(z => String(z?.timeframe || z?.tf || '').toUpperCase() === '4H'), '4H GEMINI CANDIDATE', '#64748B', 2, true);
-      }
+      } // Never display unvalidated one-sided candidates as if they were the locked primary 4H map.
       if (overlayVisibility.SUPPORT_RESISTANCE)
         geminiSR.slice(0, 6).forEach((z) =>
           add(
@@ -456,7 +453,7 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '4H', analysis, onT
   const lockedReactionPair = analysis?.geminiZonePair?.pair;
   const reactionZones = lockedReactionPair
     ? [lockedReactionPair.bullish, lockedReactionPair.bearish].filter(Boolean)
-    : (analysis?.reactionZones || []).filter(z => String(z?.timeframe || z?.tf || '').toUpperCase() === '4H').slice(0, 2);
+    : [];
   const regimeLabel = analysis?.regime?.regime || analysis?.regime?.summary || 'Unknown';
   const zoneStatusLabel = analysis?.reactionZone?.activeZone?.status || analysis?.activeZone?.status || 'No active zone';
   const paConfirmation =
