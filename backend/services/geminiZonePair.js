@@ -1,4 +1,5 @@
 import { persistGet, persistSet } from './persist.js';
+import { validateReactionZoneEvidence } from './reactionZoneEvidence.js';
 
 const keyFor = (symbol) => `gemini:active-zone-pair:v1:${String(symbol || '').toUpperCase()}`;
 const n = (v) => Number.isFinite(Number(v)) ? Number(v) : null;
@@ -11,6 +12,7 @@ const sideOf = (z) => {
 };
 
 function quality(z, side, tf) {
+  if (Number.isFinite(Number(z?.structuralQuality))) return Math.max(0, Math.min(100, Number(z.structuralQuality) * 10));
   const freshness = String(z?.freshness || z?.mitigation || '').toLowerCase();
   const strength = String(z?.strength || z?.quality || '').toLowerCase();
   const origin = String(z?.source || z?.origin || z?.name || '').toLowerCase();
@@ -62,6 +64,13 @@ export async function updateGeminiZonePair(symbol, { price, zones = [], candles 
   const now = new Date().toISOString();
   let pair = prior?.pair || null;
   let event = null;
+  // Re-check persisted zones against the current 4H OHLC history. This prevents
+  // stale/previously weak candidates from remaining locked after an upgrade.
+  if (pair && Array.isArray(candles) && candles.length >= 12) {
+    const revalidated = validateReactionZoneEvidence([pair.bullish, pair.bearish], candles);
+    if (revalidated.zones.length !== 2 || new Set(revalidated.zones.map(z => z.side)).size !== 2) pair = null;
+    else pair = { bullish: revalidated.zones.find(z => z.side === 'BULLISH'), bearish: revalidated.zones.find(z => z.side === 'BEARISH') };
+  }
   if (pair) {
     const b = pair.bullish, s = pair.bearish;
     const recent = Array.isArray(candles) ? candles.slice(-2) : [];
