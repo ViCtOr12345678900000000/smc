@@ -36,9 +36,15 @@ function normalize(z) {
 }
 
 function selectPair(candidates, price) {
-  const valid = candidates.map(normalize).filter(Boolean);
-  const bull = valid.filter(z => z.side === 'BULLISH' && z.high <= price).sort((a,b) => (b.tf === '4H') - (a.tf === '4H') || b.qualityScore-a.qualityScore || (price-b.high)-(price-a.high))[0];
-  const bear = valid.filter(z => z.side === 'BEARISH' && z.low >= price).sort((a,b) => (b.tf === '4H') - (a.tf === '4H') || b.qualityScore-a.qualityScore || (a.low-price)-(b.low-price))[0];
+  // The 4H structure is the primary zone map. Lower-timeframe zones must
+  // never replace or silently mix into the locked primary pair.
+  const valid = candidates.map(normalize).filter(z => z && z.tf === '4H');
+  const bull = valid
+    .filter(z => z.side === 'BULLISH' && z.high <= price)
+    .sort((a, b) => b.qualityScore - a.qualityScore || (price - a.high) - (price - b.high))[0];
+  const bear = valid
+    .filter(z => z.side === 'BEARISH' && z.low >= price)
+    .sort((a, b) => b.qualityScore - a.qualityScore || (a.low - price) - (b.low - price))[0];
   if (!bull || !bear || bull.high >= bear.low) return null;
   return { bullish: bull, bearish: bear };
 }
@@ -70,7 +76,7 @@ export async function updateGeminiZonePair(symbol, { price, zones = [], candles 
   if (!pair) pair = selectPair(zones, live);
   const position = pair ? live < pair.bullish.low ? 'BELOW_BULLISH_ZONE' : live <= pair.bullish.high ? 'IN_BULLISH_ZONE' : live < pair.bearish.low ? 'BETWEEN_ACTIVE_ZONES' : live <= pair.bearish.high ? 'IN_BEARISH_ZONE' : 'ABOVE_BEARISH_ZONE' : 'PAIR_UNAVAILABLE';
   const locked = !!pair && position === 'BETWEEN_ACTIVE_ZONES' && !event;
-  const state = { symbol: String(symbol).toUpperCase(), pair, locked, status: locked ? 'ACTIVE ZONES LOCKED — NO INTERACTION YET' : pair ? position : 'NO_VALID_4H_1H_ZONE_PAIR', position, currentPrice: live, lastEvent: event || prior?.lastEvent || null, updatedAt: now,
+  const state = { symbol: String(symbol).toUpperCase(), pair, locked, status: locked ? 'ACTIVE ZONES LOCKED — NO INTERACTION YET' : pair ? position : 'NO_VALID_4H_ZONE_PAIR', position, currentPrice: live, lastEvent: event || prior?.lastEvent || null, updatedAt: now,
     history: [...(prior?.history || []), ...(event ? [event] : [])].slice(-50) };
   await persistSet(key, state);
   return state;
