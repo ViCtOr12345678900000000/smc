@@ -29,3 +29,14 @@ test('Gemini receives a clean independent feed rather than Engine proposal/conte
  assert.match(route,/const geminiIndependentFeed = \{ symbol, tf:entryTf, entryTf, setupTf, setupLabel:dataFeed\.setupLabel, price:livePrice, livePrice, system:'GEMINI', signalOrigin:'GEMINI' \}/);
  assert.doesNotMatch(route,/interpretWithGemini\(\{[^}]*engineContext/s);
 });
+
+test('Gemini S/R validates band geometry and applies evidence-based major classification',()=>{
+ const p=normalizeLocationTaxonomy({geminiSR:[
+  {id:'major-valid',type:'RESISTANCE',price:100,low:99,high:101,pivotTouches:2,reactionTouches:0,touches:2,departureATR:1.2,classification:'MINOR'},
+  {id:'major-weak',type:'SUPPORT',price:90,low:89,high:91,pivotTouches:1,reactionTouches:0,touches:1,departureATR:1.4,classification:'MAJOR'},
+  {id:'bad-geometry',type:'RESISTANCE',price:110,low:111,high:112}
+ ]});
+ assert.equal(p.geminiSR.length,2);
+ assert.equal(p.geminiSR.find(z=>z.id==='major-valid').classification,'MAJOR');
+ assert.equal(p.geminiSR.find(z=>z.id==='major-weak').classification,'MINOR');
+});
