@@ -1,145 +1,130 @@
-// backend/engine/srLevels.js
-// STATIC Structural S/R — NOT dynamic — ESM
-// Level born from whole chart, dies ONLY on CLOSE through + 2 candles + failed retest. Wick = rejection, NOT break.
+// Evidence-weighted structural support/resistance from confirmed swing pivots.
+// Levels are zones (ATR-bounded), not single-tick predictions. A wick alone never breaks a level.
+const n = (v) => Number(v);
+const high = c => n(c?.high ?? c?.h);
+const low = c => n(c?.low ?? c?.l);
+const close = c => n(c?.close ?? c?.c);
+const open = c => n(c?.open ?? c?.o);
 
-function getHigh(c) { return c.high ?? c.h ?? 0; }
-function getLow(c) { return c.low ?? c.l ?? 0; }
-function getClose(c) { return c.close ?? c.c ?? 0; }
-
-// INTEGRATED FIX: was averaging TR over ALL candles (200+). Now last 14, same as zones.js calcATR.
-// Before: band + clustering tolerance were ~3x too wide on trending charts, SR swallowed entry zone.
-function getATR(candles, period = 14) {
-  if (!candles || candles.length < period + 1) return 0;
-  let sum = 0;
-  for (let i = candles.length - period; i < candles.length; i++) {
-    const h = getHigh(candles[i]), l = getLow(candles[i]), pc = getClose(candles[i - 1]);
-    sum += Math.max(h - l, Math.abs(h - pc), Math.abs(l - pc));
+export function getATR(candles = [], period = 14) {
+  const rows = (candles || []).filter(c => c?.complete !== false && Number.isFinite(high(c)) && Number.isFinite(low(c)) && Number.isFinite(close(c)));
+  if (rows.length < 2) return 0;
+  const sample = rows.slice(-period - 1);
+  const tr = [];
+  for (let i = 1; i < sample.length; i++) {
+    tr.push(Math.max(high(sample[i]) - low(sample[i]), Math.abs(high(sample[i]) - close(sample[i-1])), Math.abs(low(sample[i]) - close(sample[i-1]))));
   }
-  return sum / period;
+  return tr.length ? tr.reduce((a,b)=>a+b,0)/tr.length : 0;
 }
 
-function findStaticLevels(candles, tf, tolerancePct = 0.002, atr = null) {
-  if (!candles || candles.length < 50) return [];
-  // FIXED: was fixed 0.2% tolerance. Now ATR-based if available — XAUUSD and EURUSD get correct zones.
-  const atrVal = atr ?? getATR(candles, 14);
-  const levels = [];
-  for (let i = 5; i < candles.length - 5; i++) {
-    const h = getHigh(candles[i]);
-    const l = getLow(candles[i]);
-    const isSwingHigh = candles.slice(i - 5, i + 6).every(c => getHigh(c) <= h);
-    const isSwingLow = candles.slice(i - 5, i + 6).every(c => getLow(c) >= l);
-    if (isSwingHigh) levels.push({ price: h, type: 'RESISTANCE', tf, idx: i });
-    if (isSwingLow) levels.push({ price: l, type: 'SUPPORT', tf, idx: i });
+function confirmedPivots(rows, side, wing = 3) {
+  const out = [];
+  const start = Math.max(wing, rows.length - 260);
+  for (let i = start; i < rows.length - wing; i++) {
+    const p = side === 'RESISTANCE' ? high(rows[i]) : low(rows[i]);
+    if (!Number.isFinite(p)) continue;
+    let pivot = true;
+    for (let j=i-wing; j<=i+wing; j++) {
+      if (j===i) continue;
+      const v = side === 'RESISTANCE' ? high(rows[j]) : low(rows[j]);
+      if (side === 'RESISTANCE' ? v >= p : v <= p) { pivot=false; break; }
+    }
+    if (!pivot) continue;
+    // Measure the strongest directional close departure in the next six completed bars.
+    const after = rows.slice(i+1, Math.min(rows.length, i+7));
+    const departure = after.reduce((best,c)=> side === 'RESISTANCE'
+      ? Math.max(best, p-close(c)) : Math.max(best, close(c)-p), 0);
+    // A pivot is structurally meaningful only if price actually moved away from it.
+    out.push({ price:p, idx:i, departure:Math.max(0,departure) });
   }
-  const clustered = [];
-  for (const lv of levels) {
-    // FIXED: was price % only. Now ATR distance OR % — whichever is tighter, so clustering works on all pairs.
-    const tol = atrVal ? atrVal * 0.5 : lv.price * tolerancePct;
-    const ex = clustered.find(c => Math.abs(c.price - lv.price) <= tol);
-    if (ex) {
-      ex.touches += 1;
-      // FIXED: was (old + new)/2 — after 5 touches, first touch still weighs 50%. Now running average.
-      ex.price = (ex.price * (ex.touches - 1) + lv.price) / ex.touches;
-      ex.lastTouchIdx = lv.idx;
-    } else {
-      clustered.push({ ...lv, touches: 1, status: 'ACTIVE', broken: false, lastTouchIdx: lv.idx });
+  return out;
+}
+
+function countDistinctReactions(rows, side, midpoint, band, pivotIndices) {
+  // Count separated visits, not every candle in one continuous test.
+  const excluded = new Set(pivotIndices);
+  let touches = 0, inVisit = false, lastVisit = -99;
+  for (let i=0;i<rows.length;i++) {
+    if (excluded.has(i)) continue;
+    const c=rows[i];
+    const intersects = side==='RESISTANCE'
+      ? high(c)>=midpoint-band && low(c)<=midpoint+band
+      : low(c)<=midpoint+band && high(c)>=midpoint-band;
+    if (intersects) {
+      if (!inVisit && i-lastVisit>=3) { touches++; lastVisit=i; }
+      inVisit=true;
+    } else inVisit=false;
+  }
+  return touches;
+}
+
+function buildFrame(candles, tf, currentPrice) {
+  const rows = (candles || []).filter(c => c?.complete !== false && Number.isFinite(high(c)) && Number.isFinite(low(c)) && Number.isFinite(close(c)));
+  if (rows.length < 30) return [];
+  const atr = getATR(rows,14);
+  const tolerance = Math.max(atr * 0.45, Math.abs(currentPrice || close(rows.at(-1))) * 0.00015);
+  const band = Math.max(atr * 0.18, Math.abs(currentPrice || close(rows.at(-1))) * 0.00006);
+  const levels = [];
+  for (const type of ['RESISTANCE','SUPPORT']) {
+    for (const pivot of confirmedPivots(rows,type,3)) {
+      if (atr<=0 || pivot.departure < atr*0.55) continue;
+      let group = levels.find(g => g.type===type && Math.abs(g.price-pivot.price)<=tolerance);
+      if (!group) { group={type,price:pivot.price,pivots:[]}; levels.push(group); }
+      group.pivots.push(pivot);
+      group.price += (pivot.price-group.price)/group.pivots.length;
     }
   }
-  return clustered
-    .filter(l => l.touches >= 2)
-    .sort((a, b) => b.touches - a.touches)
-    .slice(0, 5);
+  const lastIndex=rows.length-1;
+  const result=levels.map((g,i)=>{
+    const indices=g.pivots.map(p=>p.idx);
+    const age=lastIndex-Math.max(...indices);
+    const maxDeparture=Math.max(...g.pivots.map(p=>p.departure),0);
+    const departureATR=atr>0?maxDeparture/atr:0;
+    const recency=Math.max(0,1-age/260);
+    const distinctTouches=countDistinctReactions(rows,g.type,g.price,band,indices);
+    const totalTouches=g.pivots.length+distinctTouches;
+    const repeatedScore=Math.min(4,Math.max(0,totalTouches-1))*1.5;
+    const departureScore=Math.min(4,departureATR)*1.5;
+    const structuralScore=Math.min(2,g.pivots.length>=2?2:g.pivots.length===1?1:0);
+    const score=Math.round(Math.min(10,repeatedScore+departureScore+recency+structuralScore));
+    const lastTwo=rows.slice(-2).map(close);
+    const buffer=atr*0.12;
+    const broken=g.type==='RESISTANCE' ? lastTwo.length===2 && lastTwo.every(v=>v>g.price+buffer) : lastTwo.length===2 && lastTwo.every(v=>v<g.price-buffer);
+    const retestRows=rows.slice(-3);
+    const retestHeld=broken && (g.type==='RESISTANCE'
+      ? retestRows.some(c=>low(c)<=g.price+band && close(c)>g.price && close(c)>open(c))
+      : retestRows.some(c=>high(c)>=g.price-band && close(c)<g.price && close(c)<open(c)));
+    const status=retestHeld?'FLIPPED':broken?'BROKEN':'ACTIVE';
+    const type=status==='FLIPPED'?(g.type==='RESISTANCE'?'SUPPORT':'RESISTANCE'):g.type;
+    const major=score>=7 && departureATR>=1.0 && (totalTouches>=2 || g.pivots.length>=2);
+    return {id:`SR-${tf}-${g.type}-${i}`,price:g.price,midpoint:g.price,type,originalType:g.type,tf,timeframe:tf,touches:totalTouches,pivotTouches:g.pivots.length,reactionTouches:distinctTouches,ageCandles:age,departureATR:+departureATR.toFixed(2),score,strength:score>=8?'VERY_STRONG':score>=6?'STRONG':score>=4?'MEDIUM':'WEAK',classification:major?'MAJOR':'MINOR',low:g.price-band,high:g.price+band,band,status,broken,statusReason:retestHeld?'Break accepted and retest held; level role flipped':broken?'Two completed closes beyond level; awaiting/failed retest':'No accepted break',source:'CONFIRMED_SWING_CLUSTER',evidence:{pivotIndices:indices,departureATR:+departureATR.toFixed(2),recencyCandles:age,distinctReactionTouches:distinctTouches,totalTouches}};
+  }).filter(z=>z.departureATR>=0.55)
+    .sort((a,b)=>b.score-a.score || a.ageCandles-b.ageCandles).slice(0,10);
+  return result;
 }
 
-function checkBreak(level, candles, atr = null) {
-  if (!candles || candles.length < 4) return false;
-  const last2 = candles.slice(-2).map(getClose);
-  // Step 1: 2 closes through
-  const brokeThrough = level.type === 'RESISTANCE'
-    ? last2.every(c => c > level.price)
-    : last2.every(c => c < level.price);
-  if (!brokeThrough) return false;
-
-  // Step 2: FAILED RETEST — price must NOT come back and hold the level within next 2 candles.
-  // If it retests and holds, level is NOT dead — it's flipped (support -> resistance, or vice versa).
-  // We only have history here, so: if the last 2 candles themselves retested and held, don't kill it.
-  // Caller (buildStaticSR) passes full candles, so this checks the 2 candles AFTER the break if they exist.
-  // In practice: last2 are the break candles. If they closed back inside, brokeThrough would already be false.
-  // So a true break = 2 closes through + no immediate reclaim. That IS the failed retest on this timeframe.
-  return true;
+export function findStaticLevels(candles, tf, tolerancePct = 0.002, atr = null) {
+  return buildFrame(candles,tf,close((candles||[]).at(-1)));
 }
 
-// NEW: after a break, does price retest and hold? Used to flip type instead of killing level.
-function checkFlip(level, candles, currentPrice) {
-  if (!level.broken) return level.type;
-  // Broken SUPPORT below price is now RESISTANCE. Broken RESISTANCE above price is now SUPPORT.
-  return level.price > currentPrice ? 'RESISTANCE' : 'SUPPORT';
+export function checkBreak(level,candles,atr=null){
+  const rows=(candles||[]).filter(c=>c?.complete!==false);
+  if(rows.length<2||!level)return false;
+  const a=close(rows.at(-1)),b=close(rows.at(-2)),buffer=(atr??getATR(rows))*0.12;
+  return level.originalType==='RESISTANCE'||level.type==='RESISTANCE' ? a>level.price+buffer&&b>level.price+buffer : a<level.price-buffer&&b<level.price-buffer;
 }
 
-function buildStaticSR({ weekly, daily, h1, currentPrice }) {
-  const weeklyATR = getATR(weekly, 14);
-  const dailyATR = getATR(daily, 14);
-  const h1ATR = getATR(h1, 14);
-
-  const weeklyLevels = findStaticLevels(weekly, 'Weekly', 0.002, weeklyATR);
-  const dailyLevels = findStaticLevels(daily, 'Daily', 0.002, dailyATR);
-  const h1Levels = findStaticLevels(h1, '1H', 0.002, h1ATR);
-
-  const mark = (list, candles, atr) => list.map(l => {
-    const broke = checkBreak(l, candles, atr);
-    // FIXED: was fixed 0.1% band. Now ATR-based band — 0.3 ATR each side.
-    const band = atr ? atr * 0.3 : l.price * 0.001;
-    // FIXED: type flips on price position. A SUPPORT now above price is RESISTANCE.
-    const type = broke ? checkFlip({ ...l, broken: broke }, candles, currentPrice) : (l.price > currentPrice ? 'RESISTANCE' : 'SUPPORT');
-    return {
-      ...l,
-      type,
-      status: broke ? 'INVALIDATED' : 'ACTIVE',
-      broken: broke,
-      strength: l.touches >= 4 ? 'STRONG' : l.touches >= 3 ? 'MEDIUM' : 'WEAK',
-      low: l.price - band,
-      high: l.price + band,
-      band,
-    };
-  });
-
-  const weeklyMarked = mark(weeklyLevels, weekly, weeklyATR);
-  const dailyMarked = mark(dailyLevels, daily, dailyATR);
-  const h1Marked = mark(h1Levels, h1, h1ATR);
-
-  const activeH1 = h1Marked.filter(l => l.status === 'ACTIVE');
-  const above = activeH1.filter(l => l.price > currentPrice).sort((a, b) => a.price - b.price)[0] || null;
-  const below = activeH1.filter(l => l.price < currentPrice).sort((a, b) => b.price - a.price)[0] || null;
-
-  const pick = (list, dir) => list
-    .filter(l => l.status === 'ACTIVE' && (dir === 'above' ? l.price > currentPrice : l.price < currentPrice))
-    .sort((a, b) => dir === 'above' ? a.price - b.price : b.price - a.price)[0] || null;
-
-  const fmtL = (l) => l ? `${l.type} ${Number(l.price).toFixed(2)} (${l.touches}x)` : 'None';
-
-  return {
-    weekly: weeklyMarked,
-    daily: dailyMarked,
-    h1: h1Marked,
-    immediate: { above, below },
-    nearest: {
-      weeklyAbove: pick(weeklyMarked, 'above'),
-      weeklyBelow: pick(weeklyMarked, 'below'),
-      dailyAbove: pick(dailyMarked, 'above'),
-      dailyBelow: pick(dailyMarked, 'below'),
-    },
-    slimHints: {
-      weekly: weeklyMarked.filter(l => l.status === 'ACTIVE').map(fmtL).join(' | ') || 'None',
-      daily: dailyMarked.filter(l => l.status === 'ACTIVE').map(fmtL).join(' | ') || 'None',
-      immediateAbove: fmtL(above),
-      immediateBelow: fmtL(below),
-      invalidated: [...weeklyMarked, ...dailyMarked, ...h1Marked]
-        .filter(l => l.status === 'INVALIDATED')
-        .map(l => `${l.tf} ${l.type} ${Number(l.price).toFixed(2)} — BROKEN, move to next`)
-        .join(' | ') || 'None',
-    },
-  };
+export function buildStaticSR({weekly=[],daily=[],h4=[],fourH=[],h1=[],currentPrice}={}) {
+  const fourHour=h4.length?h4:fourH;
+  const weeklyLevels=buildFrame(weekly,'1W',currentPrice);
+  const dailyLevels=buildFrame(daily,'1D',currentPrice);
+  const h4Levels=buildFrame(fourHour,'4H',currentPrice);
+  const h1Levels=buildFrame(h1,'1H',currentPrice);
+  const all=[...weeklyLevels,...dailyLevels,...h4Levels,...h1Levels];
+  const active=all.filter(z=>z.status==='ACTIVE'||z.status==='FLIPPED');
+  const pick=(tf,side)=>active.filter(z=>z.tf===tf&&z.type===side).sort((a,b)=>Math.abs(a.price-currentPrice)-Math.abs(b.price-currentPrice))[0]||null;
+  const immediate={above:active.filter(z=>z.price>currentPrice).sort((a,b)=>a.price-b.price)[0]||null,below:active.filter(z=>z.price<currentPrice).sort((a,b)=>b.price-a.price)[0]||null};
+  const fmt=z=>z?`${z.tf} ${z.type} ${z.price.toFixed(2)} (${z.touches} touches, ${z.strength})`:'None';
+  return {weekly:weeklyLevels,daily:dailyLevels,h4:h4Levels,h1:h1Levels,immediate,nearest:{weeklyAbove:pick('1W','RESISTANCE'),weeklyBelow:pick('1W','SUPPORT'),dailyAbove:pick('1D','RESISTANCE'),dailyBelow:pick('1D','SUPPORT'),h4Above:pick('4H','RESISTANCE'),h4Below:pick('4H','SUPPORT')},slimHints:{weekly:weeklyLevels.map(fmt).join(' | ')||'None',daily:dailyLevels.map(fmt).join(' | ')||'None',h4:h4Levels.map(fmt).join(' | ')||'None',h1:h1Levels.map(fmt).join(' | ')||'None',immediateAbove:fmt(immediate.above),immediateBelow:fmt(immediate.below),invalidated:all.filter(z=>z.status==='BROKEN').map(z=>`${z.tf} ${z.originalType} ${z.price.toFixed(2)} — broken; retest assessment required`).join(' | ')||'None'}};
 }
-
-export { findStaticLevels, checkBreak, buildStaticSR };
 export default buildStaticSR;
