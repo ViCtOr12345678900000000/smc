@@ -5,8 +5,9 @@ const cache = new Map();
 const CACHE_TTL = 60 * 1000;
 const CHART_ANALYSIS_INTERVAL = 5 * 60 * 1000;
 
-export function useLiveAnalysis(symbol, tf = '30m') {
-  const safeTf = ['30m', '1H', '4H'].includes(tf) ? tf : '30m';
+export function useLiveAnalysis(symbol, tf = '4H') {
+  // Chart timeframe is view-only: keep Gemini analysis and the locked primary zone map on 4H across every chart selection.
+  const safeTf = '4H';
   const key = `${symbol}-${safeTf}`;
   const [data, setData] = useState(() => {
     const hit = cache.get(key);
