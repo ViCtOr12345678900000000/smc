@@ -19,7 +19,7 @@ router.get('/status', async (req, res) => {
       geminiEnabled: !!s.geminiEnabled,
       symbols: s.symbols || [],
       symbolCount: (s.symbols || []).length,
-      hasGeminiKey: !!(process.env.GEMINI_API_KEY || process.env.GEMINI_API_KEY_SCANNER || process.env.GEMINI_API_KEY_SIGNALS),
+      hasGeminiKey: !!(process.env.GEMINI_API_KEY_ANALYSIS || process.env.GEMINI_API_KEY_SIGNALS || process.env.GEMINI_API_KEY_SCANNER || process.env.GEMINI_API_KEY),
       hasTelegram: !!((s.telegramBotToken || process.env.TELEGRAM_BOT_TOKEN) && ((s.telegramChatId || process.env.TELEGRAM_CHAT_ID) || (s.telegramChannelId || process.env.TELEGRAM_CHANNEL_ID))),
       hasTelegramToken: !!(s.telegramBotToken || process.env.TELEGRAM_BOT_TOKEN),
       telegramSource: s.telegramBotToken ? 'settings' : (process.env.TELEGRAM_BOT_TOKEN ? 'env' : 'none'),

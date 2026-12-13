@@ -4,12 +4,12 @@ import { getCandles, normalizeSymbol } from '../services/marketData.js';
 const router = express.Router();
 
 // ✅ INTEGRATED: Was hardcoded to dead single GEMINI_API_KEY + thinkingConfig MINIMAL (400 on 3.5/3.6).
-// Now uses SIGNALS key via shared keyFor + NO thinkingConfig for ANY model.
+// Now uses the non-scanner ANALYSIS key via shared keyFor + NO thinkingConfig for ANY model.
 const TRADE_REVIEW_MODELS = ['gemini-3.5-flash', 'gemini-3.5-flash-lite'];
 
 async function callTradeReviewGemini(systemPrompt, userPrompt, imageBase64) {
-  const key = keyFor('signals');
-  if (!key) throw new Error('GEMINI_API_KEY_SIGNALS missing in env');
+  const key = keyFor('analysis');
+  if (!key) throw new Error('GEMINI_API_KEY_ANALYSIS (or legacy GEMINI_API_KEY_SIGNALS) missing in env');
   // Strip "data:image/png;base64," prefix if frontend sent a data URL
   // ✅ FIX: Was a broken /.../ regex literal that crashed Render with "Invalid regular expression".
   // Now uses RegExp constructor — same strip, no regex-literal crash.
