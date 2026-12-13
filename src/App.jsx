@@ -1076,6 +1076,12 @@ export default function App() {
                         <p className="text-[10.5px] text-zinc-400 mt-2">
                           Zone location is not a trade signal. Wait for directional price-action confirmation and a valid risk/reward setup.
                         </p>
+                        <div className="mt-3 rounded-lg border border-[#EDE6D6] bg-[#FBF9F6] px-3 py-2.5">
+                          <p className="text-[10px] font-bold tracking-wider text-zinc-500">ZONE CONFIRMATION SEQUENCE</p>
+                          <p className="text-[11px] text-zinc-700 mt-1 leading-relaxed">
+                            30M is the primary rejection check. If no valid completed rejection candle forms, Gemini escalates to 1H, then 2H. 15M is excluded to reduce false rejection triggers. A zone touch alone never confirms a trade.
+                          </p>
+                        </div>
                         <div className="mt-3 space-y-2">
                           {liveData.reactionZones.map(z => (
                             <div
