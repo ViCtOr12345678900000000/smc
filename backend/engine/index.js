@@ -41,6 +41,77 @@ function fitBreakdownTo20(breakdown) {
   scaled[keys[0]] = Math.round((scaled[keys[0]] + (20 - sum)) * 100) / 100;
   return scaled;
 }
+
+function zoneDirection(zone) {
+  const value = String(zone?.direction || zone?.type || '').toUpperCase();
+  if (value.includes('BULL') || ['SUPPORT', 'DEMAND'].includes(value)) return 'Bullish';
+  if (value.includes('BEAR') || ['RESISTANCE', 'SUPPLY'].includes(value)) return 'Bearish';
+  return null;
+}
+
+// Build the Engine's own 4H structural map. It is deliberately calculated from
+// 4H candles and never imports or consumes Gemini's persisted zone pair.
+export function buildEngine4HZoneMap(candles4H, entryCandles, price, fallbackAtr) {
+  const source = (candles4H || []).filter(c => c && c.complete !== false);
+  if (source.length < 20) return null;
+  const raw = buildMarketLocations(source, { price, tf: '4H', atr: calcATR(source, 14) || fallbackAtr });
+  const candidates = [...(raw.reactionZones || []), ...(raw.supportResistance || [])]
+    .filter(z => zoneDirection(z) && Number.isFinite(Number(z.low)) && Number.isFinite(Number(z.high)) && Number(z.high) > Number(z.low) && String(z.status || '').toUpperCase() !== 'BROKEN');
+  const rank = z => (String(z.source || '').includes('ORIGIN') ? 100 : 0) + (z.strength === 'STRONG' ? 20 : z.strength === 'MEDIUM' ? 10 : 0) + Math.max(0, 10 - Number(z.distanceATR || 10));
+  const pair = ['Bullish', 'Bearish'].map(direction => candidates
+    .filter(z => zoneDirection(z) === direction)
+    .sort((a,b) => rank(b)-rank(a) || Number(a.distanceToPrice ?? Infinity)-Number(b.distanceToPrice ?? Infinity))[0] || null);
+  const mapped = pair.filter(Boolean).map(zone => {
+    const low = Number(zone.low), high = Number(zone.high);
+    const rows = (entryCandles || []).filter(c => c && c.complete !== false);
+    const last = rows.at(-1);
+    const priceNow = Number(price);
+    const intersects = last && Number(last.low) <= high && Number(last.high) >= low;
+    const broken = last && (zoneDirection(zone) === 'Bullish' ? Number(last.close) < low : Number(last.close) > high);
+    const prev = rows.at(-2), twoBack = rows.at(-3);
+    const o = Number(last?.open), h = Number(last?.high), l = Number(last?.low), close = Number(last?.close);
+    const po = Number(prev?.open), ph = Number(prev?.high), pl = Number(prev?.low), pc = Number(prev?.close);
+    const tpc = Number(twoBack?.close);
+    const range = Math.max(h-l, 1e-12), body = Math.abs(close-o);
+    const lowerWick = Math.min(o,close)-l, upperWick = h-Math.max(o,close);
+    const closePos = (close-l)/range;
+    const bullishPin = close > o && lowerWick/range >= 0.38 && closePos >= 0.65 && lowerWick >= Math.max(body, 1e-12)*1.5;
+    const bearishPin = close < o && upperWick/range >= 0.38 && closePos <= 0.35 && upperWick >= Math.max(body, 1e-12)*1.5;
+    const bullishEngulf = prev && pc < po && close > o && o <= pc && close >= po && body > Math.abs(pc-po);
+    const bearishEngulf = prev && pc > po && close < o && o >= pc && close <= po && body > Math.abs(pc-po);
+    const bullishPiercing = prev && pc < po && close > o && o < pl && close > (po+pc)/2 && close < po;
+    const bearishDarkCloud = prev && pc > po && close < o && o > ph && close < (po+pc)/2 && close > po;
+    const morningStar = twoBack && tpc < Number(twoBack.open) && Math.abs(po-pc) <= Math.abs(Number(twoBack.close)-Number(twoBack.open))*0.55 && close > o && close > (Number(twoBack.open)+tpc)/2;
+    const eveningStar = twoBack && tpc > Number(twoBack.open) && Math.abs(po-pc) <= Math.abs(Number(twoBack.close)-Number(twoBack.open))*0.55 && close < o && close < (Number(twoBack.open)+tpc)/2;
+    const bullishTweezer = prev && Math.abs(l-pl) <= Math.max((fallbackAtr || 0)*0.12, Math.abs(l)*0.00015) && close > o && pc < po;
+    const bearishTweezer = prev && Math.abs(h-ph) <= Math.max((fallbackAtr || 0)*0.12, Math.abs(h)*0.00015) && close < o && pc > po;
+    const bullishPatterns = [bullishPin && 'Hammer / bullish pin bar', bullishEngulf && 'Bullish engulfing', bullishPiercing && 'Piercing line', morningStar && 'Morning star', bullishTweezer && 'Tweezer bottom'].filter(Boolean);
+    const bearishPatterns = [bearishPin && 'Shooting star / bearish pin bar', bearishEngulf && 'Bearish engulfing', bearishDarkCloud && 'Dark cloud cover', eveningStar && 'Evening star', bearishTweezer && 'Tweezer top'].filter(Boolean);
+    const bullishReject = zoneDirection(zone) === 'Bullish' && intersects && bullishPatterns.length > 0 && close > pc;
+    const bearishReject = zoneDirection(zone) === 'Bearish' && intersects && bearishPatterns.length > 0 && close < pc;
+    const rejectionPatterns = bullishReject ? bullishPatterns : bearishReject ? bearishPatterns : [];
+    const distance = priceNow < low ? low-priceNow : priceNow > high ? priceNow-high : 0;
+    const atr = calcATR(source, 14) || fallbackAtr || 0;
+    let status = 'FAR';
+    if (broken) status = 'BROKEN';
+    else if (bullishReject || bearishReject) status = 'REJECTED';
+    else if (intersects) status = 'TESTING';
+    else if (atr && distance <= atr * 2) status = 'APPROACHING';
+    return { ...zone, low, high, direction: zoneDirection(zone), timeframe: '4H', tf: '4H', status, lifecycle: status, rejectionPatterns, rejectionEvidence: rejectionPatterns.length ? rejectionPatterns.join(', ') : null, distanceToPrice: +distance.toFixed(8), distanceATR: atr ? +(distance/atr).toFixed(2) : null, sourceTimeframe: '4H', isEngineOwned: true };
+  });
+  const activeZone = mapped.filter(z => ['REJECTED','TESTING','APPROACHING','BREAKOUT_RETEST_CONFIRMED'].includes(z.status))
+    .sort((a,b) => Number(a.distanceToPrice)-Number(b.distanceToPrice))[0] || null;
+  const zones = mapped;
+  const interaction = activeZone?.status === 'REJECTED'
+    ? { status:'REACTION_CONFIRMED', direction:activeZone.direction, confirmed:true, zoneId:activeZone.id, reason:'Engine independently detected a closed-candle rejection at its 4H zone.' }
+    : activeZone?.status === 'TESTING'
+      ? { status:'ZONE_TESTED_WAITING', direction:'Neutral', confirmed:false, zoneId:activeZone.id, reason:'4H zone tested on entry timeframe; waiting for a qualifying confirmation.' }
+      : activeZone?.status === 'APPROACHING'
+        ? { status:'APPROACHING', direction:'Neutral', confirmed:false, zoneId:activeZone.id, reason:'Price approaching the Engine-owned 4H zone.' }
+        : { status:'WAITING', direction:'Neutral', confirmed:false, reason:'Waiting for price to approach an Engine-owned 4H zone.' };
+  return { ...raw, tf:'4H', timeframe:'4H', zones, reactionZones:zones.filter(z => String(z.type).includes('REACTION')), activeZone, interaction, bullishZone:zones.find(z=>z.direction==='Bullish') || null, bearishZone:zones.find(z=>z.direction==='Bearish') || null, owner:'SMC_ENGINE', independentOfGemini:true, summary: activeZone ? `${activeZone.status} Engine 4H ${activeZone.direction} zone ${activeZone.low}-${activeZone.high}` : 'Engine 4H bullish/bearish zones mapped; waiting for interaction' };
+}
+
 function gradeFrom20(s) {
   if (s >= 18) return 'A+';
   if (s >= 15) return 'A';
@@ -144,10 +215,15 @@ export function runSMCEngine(candles = [], symbol = 'XAUUSD', htfBias = 'Neutral
   const regime = runRegimeEngine({ candles1H: context.candles1H || (tf === '1H' ? candles : []), candles4H: context.candles4H || (tf === '4H' ? candles : []), candles1D: context.candles1D || (tf === '1D' ? candles : []) });
   const htfCandles = context.candlesSetup || context.candles4H || (tf === '4H' ? (context.candles1D || candles) : []);
   const htfTf = context.setupTf || (tf === '1H' ? '4H' : tf === '4H' ? '1D' : '1W');
-  const htfMarketMap = htfCandles.length >= 20 ? buildMarketLocations(htfCandles, { price, tf: htfTf, atr: calcATR(htfCandles, 14) || atr }) : null;
+  const setupMarketMap = htfCandles.length >= 20 ? buildMarketLocations(htfCandles, { price, tf: htfTf, atr: calcATR(htfCandles, 14) || atr }) : null;
+  // The Engine's mandatory location reference is always its own 4H map.
+  // Lower-timeframe candles are used only to evaluate interaction with those fixed 4H boundaries.
+  const htfMarketMap = buildEngine4HZoneMap(context.candles4H || (tf === '4H' ? candles : []), candles, price, atr);
   const breakout = runBreakoutEngine({ candles, srZonesHTF: [...(marketLocations.supportResistance || []).filter(z => z.timeframe === '4H' || z.tf === '4H'), ...(context.srZonesHTF || [])] });
-  const activeZone = marketLocations.activeZone;
-  const interaction = marketLocations.interaction || { confirmed:false, direction:'Neutral', status:'WAITING' };
+  // Engine trade qualification is anchored to its independently calculated 4H zones.
+  // If 4H candles are unavailable, do not silently fall back to an entry-timeframe zone.
+  const activeZone = htfMarketMap?.activeZone || null;
+  const interaction = htfMarketMap?.interaction || { confirmed:false, direction:'Neutral', status:'WAITING', reason:'Engine 4H zone map unavailable; waiting for 4H candles.' };
   let direction = interaction.confirmed ? interaction.direction : 'Neutral';
   const breakoutEvent = breakout.events?.find(e => e.status === 'RETEST_HELD') || null;
   const failedBreakoutEvent = breakout.events?.find(e => e.type === 'FAILED_BREAKOUT' || e.type === 'FAILED_BREAKDOWN') || null;
@@ -298,7 +374,7 @@ export function runSMCEngine(candles = [], symbol = 'XAUUSD', htfBias = 'Neutral
   const candidateCount = candidateModels.filter(c => c.state !== 'NOT_PRESENT').length;
   const rejectionDiagnostics = {
     candlesAvailable: candles.length, activeLocation: !!activeZone, locationInteraction: !!interaction.confirmed,
-    regime: regime.regime, volatility: regime.volatility, breakoutEvents: breakout.events?.length || 0, htfMapAvailable: !!htfMarketMap, htfActiveLocation: htfMarketMap?.activeZone?.type || null, htfLocationAllowed: htfLocationGate.allowed,
+    regime: regime.regime, volatility: regime.volatility, breakoutEvents: breakout.events?.length || 0, htfMapAvailable: !!htfMarketMap, htfMapTimeframe: htfMarketMap?.timeframe || htfMarketMap?.tf || null, htfBullishZoneAvailable: !!htfMarketMap?.bullishZone, htfBearishZoneAvailable: !!htfMarketMap?.bearishZone, htfActiveLocation: htfMarketMap?.activeZone?.type || null, htfLocationAllowed: htfLocationGate.allowed,
     liquiditySweep: !!liquiditySwept, displacement: !!isDisplacement, alignedOB: !!nearestOB,
     directionalFVG: !!hasFVG, htfAligned: !!htfAligned, candidateModels: candidateCount,
     entryGeometryValid: !!(entry != null && sl != null && tp1 != null && rr >= 2),
@@ -359,7 +435,7 @@ export function runSMCEngine(candles = [], symbol = 'XAUUSD', htfBias = 'Neutral
     entry, sl, tp1, tp2, rr, invalidation: sl,
     score: { total: score, grade, label: `SMC engine score ${score}/20`, breakdown }, grade,
     score20: score, scoreBreakdown: breakdown,
-    candidateModels, rejectionDiagnostics, regime, breakout, htfMarketMap, htfLocationGate, primaryHTFZone: htfMarketMap?.activeZone || null, classification, decision, lifecycleState: entry != null && score >= 12 ? 'CONFIRMED_CANDIDATE' : interaction.confirmed ? 'WAITING_CONFIRMATION' : activeZone || candidateCount ? 'TESTING' : 'SCANNING',
+    candidateModels, rejectionDiagnostics, regime, breakout, htfMarketMap, engine4HZoneMap: htfMarketMap?.owner === 'SMC_ENGINE' ? htfMarketMap : null, setupMarketMap, htfLocationGate, primaryHTFZone: htfMarketMap?.activeZone || null, classification, decision, lifecycleState: entry != null && score >= 12 ? 'CONFIRMED_CANDIDATE' : interaction.confirmed ? 'WAITING_CONFIRMATION' : activeZone || candidateCount ? 'TESTING' : 'SCANNING',
     reason, explanation: reason,
     entryModel, setupCategory, triggerConfirmed: !!triggerEvidence || !!interaction.confirmed || breakoutEvent?.status === 'RETEST_HELD' || !!failedBreakoutEvent, triggerEvidence: triggerEvidence || (breakoutEvent ? { category: 'BREAKOUT_RETEST', event: breakoutEvent, candleTime: last.time ?? null } : failedBreakoutEvent ? { category: 'FAILED_BREAKOUT_REVERSAL', event: failedBreakoutEvent, candleTime: last.time ?? null } : null),
     activeZone,
