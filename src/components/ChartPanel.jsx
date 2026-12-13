@@ -6,8 +6,10 @@ import { connectLivePrices } from '../lib/api';
 const API = import.meta.env.VITE_API_URL || '';
 const DECIMALS = { XAUUSD: 2, XAGUSD: 2, BTCUSD: 0, ETHUSD: 2, EURUSD: 5, GBPUSD: 5, AUDUSD: 5, USDJPY: 3 };
 const TF_OPTIONS = [
+  { label: '15m', value: '15m' },
   { label: '30m', value: '30m' },
   { label: '1H', value: '1H' },
+  { label: '2H', value: '2H' },
   { label: '4H', value: '4H' },
 ];
 const CANDLES_LIMIT = 1000;
@@ -19,11 +21,13 @@ const CHART_THEME_VARS = {
 };
 
 function normalizeTf(tf) {
-  const t = String(tf || '30m').toLowerCase();
+  const t = String(tf || '4H').toLowerCase();
+  if (t === '15m') return '15m';
   if (t === '30m') return '30m';
   if (t === '1h') return '1H';
+  if (t === '2h') return '2H';
   if (t === '4h') return '4H';
-  return '30m';
+  return '4H';
 }
 
 function fmt(symbol, price) {
@@ -37,7 +41,7 @@ function toSeconds(t) {
   return n > 1e11 ? Math.floor(n / 1000) : Math.floor(n);
 }
 
-export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis, onTfChange }) {
+export default function ChartPanel({ symbol = 'XAUUSD', tf = '4H', analysis, onTfChange }) {
   const containerRef = useRef(null);
   const chartRef = useRef(null);
   const seriesRef = useRef(null);
@@ -70,7 +74,7 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis, on
     const timer = setInterval(() => setCurrentTime(new Date()), 1000);
     return () => clearInterval(timer);
   }, []);
-  const effectiveTf = normalizeTf(onTfChange ? tf : (localTf || tf || '30m'));
+  const effectiveTf = normalizeTf(onTfChange ? tf : (localTf || tf || '4H'));
   const setTf = (next) => {
     const n = normalizeTf(next);
     if (onTfChange) onTfChange(n);
@@ -260,7 +264,7 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis, on
         fittedRef.current = true;
         try {
           chartRef.current?.timeScale().setVisibleLogicalRange({
-            from: Math.max(0, formatted.length - 150),
+            from: Math.max(0, formatted.length - 120),
             to: formatted.length + 12,
           });
         } catch {
@@ -802,7 +806,7 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis, on
           <i className="text-violet-400 not-italic font-bold">■</i> — Gemini Resistance
         </span>
         <span><i className="text-red-600 not-italic font-bold">■</i> Bearish reaction zone</span>
-        <span className="ml-auto text-zinc-400">Chart TF is view-only — AI decides on 30m+</span>
+        <span className="ml-auto text-zinc-400">4H zones stay locked across 15m, 30m, 1H, 2H and 4H views</span>
       </div>
     </div>
   );
