@@ -23,6 +23,7 @@ import { buildEngineFramework, buildGeminiFramework, buildConfluence } from '../
 import { verifySetupWithCandles } from '../services/candleVerification.js';
 import { saveStaticSR, saveZoneSnapshot, saveZoneRegistry, loadZoneRegistry, saveScanner, loadStaticSR, loadZoneSnapshot, loadScanner } from '../services/persist.js';
 import { updateGeminiZonePair } from '../services/geminiZonePair.js';
+import { validateReactionZoneEvidence } from '../services/reactionZoneEvidence.js';
 // V7: SMC ENGINE and GEMINI are independent traders. Each owns its own signal, lifecycle and ledger.
 // TELEGRAM: confirmed system signals are tagged with their origin before publication.
 
@@ -359,6 +360,11 @@ router.get('/:symbol', async (req,res)=>{
       setCached(cacheKey,entryTf,out); return res.json(out);
     }
 
+    // A Gemini-labelled reaction zone is not promoted to the primary map until its
+    // exact boundaries overlap a real 4H swing-origin candle followed by displacement.
+    const zoneEvidence = validateReactionZoneEvidence(ai.reactionZones || [], h4Candles);
+    ai.reactionZones = zoneEvidence.zones;
+    ai.reactionZoneValidation = { rejected: zoneEvidence.rejected, accepted: zoneEvidence.zones.length };
     let finalStatus=ai.validatedStatus||'TESTING';
     const side=toSide(ai.side||ai.direction);
     const geminiProbability = calcProbability({ symbol, score20: ai.score20, livePrice, brokerPrice: brokerPrice || null, side, entry: ai.entry, sl: ai.sl, tp1: ai.tp1, rr: ai.rr, activeZone: ai.activeZone, entryZone: ai.entryZone, displacement: ai.displacement, htfAligned: ai.htfAligned });
@@ -458,6 +464,7 @@ router.get('/:symbol', async (req,res)=>{
       // Gemini's own 4H/1H zones are paired and locked independently of the SMC Engine.
       // No new Gemini request is made; this is a deterministic lifecycle update on the existing response.
       finalResult.geminiZonePair = await updateGeminiZonePair(symbol, { price: livePrice, zones: ai.reactionZones || [], candles: h4Candles });
+      finalResult.reactionZoneValidation = ai.reactionZoneValidation;
     } catch (e) { console.warn(`[Gemini zone pair] ${symbol}: ${e.message}`); }
     finalResult.entryZone=buildEntryZone({...finalResult,entryZone:ai.entryZone||null});
     stripFakeLevels(finalResult);
