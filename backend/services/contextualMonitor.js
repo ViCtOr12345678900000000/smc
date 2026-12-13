@@ -4,10 +4,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { getSettings } from './settings.js';
 import { sendTelegram, fmt } from './telegram.js';
+import { hasDirectionalRejection, timeframeRow } from './zoneConfirmation.js';
 
 // Quality gate requested: contextual alerts are emitted only from 4H chart ideas.
 const ZONE_MAP_TF = '4H';
-const ZONE_CONFIRM_TF = '30m';
+const ZONE_CONFIRM_TFS = ['30M', '1H', '2H'];
 const APPROACH_PCT = Math.max(0.05, Number(process.env.GEMINI_ZONE_APPROACH_PCT || 0.35));
 const CONFIRMATION_COOLDOWN_MS = Math.max(60000, Number(process.env.GEMINI_ZONE_CONFIRMATION_COOLDOWN_MS || 240000));
 const confirmationLastRun = new Map();
@@ -68,8 +69,8 @@ function rememberSent(setup, key) {
 function message(s) {
   return `◇ <b>CONTEXTUAL SETUP — NOT A CONFIRMED TRADE</b>\n\n<b>Instrument:</b> ${s.symbol}\n<b>Timeframe:</b> ${s.tf}\n<b>Direction:</b> ${s.side}\n<b>Entry:</b> ${fmt(s.symbol, s.entry)}\n<b>Stop Loss:</b> ${fmt(s.symbol, s.sl)}\n<b>TP1:</b> ${fmt(s.symbol, s.tp1)}\n<b>TP2:</b> ${finite(s.tp2) ? fmt(s.symbol, s.tp2) : '—'}\n<b>R:R:</b> ${Number(s.rr || 0).toFixed(2)}R\n<b>Score:</b> ${s.score20 ?? '—'}/20\n<b>Model estimate:</b> ${s.probability ?? '—'}% (not a backtested win rate)\n\n<i>These are the existing GEMINI IDEA levels from the website analysis response. No levels or strategy rules were recalculated.</i>`;
 }
-async function getAnalysis(base, symbol, tf, zoneConfirmationOnly = false) {
-  const mode = zoneConfirmationOnly ? '&zoneConfirmationOnly=1' : '';
+async function getAnalysis(base, symbol, tf, zoneConfirmationOnly = false, zoneConfirmationTf = '30M') {
+  const mode = zoneConfirmationOnly ? `&zoneConfirmationOnly=1&zoneConfirmationTf=${encodeURIComponent(zoneConfirmationTf)}&refresh=1` : '';
   const url = `${base}/api/analysis/${encodeURIComponent(symbol)}?tf=${encodeURIComponent(tf)}&contextualMonitor=1${mode}`;
   const response = await fetch(url, { headers: { 'x-contextual-monitor': '1' }, signal: AbortSignal.timeout(90000) });
   if (!response.ok) throw new Error(`analysis HTTP ${response.status}`);
@@ -89,8 +90,9 @@ function nearestZone(pair, price) {
     .sort((a, b) => a.distancePct - b.distancePct)[0] || null;
 }
 function confirmationMessage(s) {
-  return `◇ <b>4H REACTION ZONE — SETUP CONFIRMED</b>\n\n<b>Instrument:</b> ${s.symbol}\n<b>Primary zone:</b> ${s.zoneSide} ${fmt(s.symbol, s.zone.low)} – ${fmt(s.symbol, s.zone.high)} (4H)\n<b>Confirmation timeframe:</b> 15M\n<b>Direction:</b> ${s.side}\n<b>Entry:</b> ${fmt(s.symbol, s.entry)}\n<b>Stop Loss:</b> ${fmt(s.symbol, s.sl)}\n<b>TP1:</b> ${fmt(s.symbol, s.tp1)}\n<b>TP2:</b> ${finite(s.tp2) ? fmt(s.symbol, s.tp2) : '—'}\n<b>R:R:</b> ${Number(s.rr || 0).toFixed(2)}R\n<b>Score:</b> ${s.score20 ?? '—'}/20\n\n<i>Zone-triggered Gemini confirmation only. No order was placed and this was not added to the Trade Journal.</i>`;
+  return `◇ <b>4H REACTION ZONE — SETUP CONFIRMED</b>\n\n<b>Instrument:</b> ${s.symbol}\n<b>Primary zone:</b> ${s.zoneSide} ${fmt(s.symbol, s.zone.low)} – ${fmt(s.symbol, s.zone.high)} (4H)\n<b>Confirmation timeframe:</b> ${s.confirmationTf}\n<b>Direction:</b> ${s.side}\n<b>Entry:</b> ${fmt(s.symbol, s.entry)}\n<b>Stop Loss:</b> ${fmt(s.symbol, s.sl)}\n<b>TP1:</b> ${fmt(s.symbol, s.tp1)}\n<b>TP2:</b> ${finite(s.tp2) ? fmt(s.symbol, s.tp2) : '—'}\n<b>R:R:</b> ${Number(s.rr || 0).toFixed(2)}R\n<b>Score:</b> ${s.score20 ?? '—'}/20\n\n<i>Zone-triggered Gemini confirmation only. No order was placed and this was not added to the Trade Journal.</i>`;
 }
+
 async function confirmAtZone(base, symbol, pairState) {
   const price = pairState?.currentPrice;
   const nearest = nearestZone(pairState, price);
@@ -98,7 +100,29 @@ async function confirmAtZone(base, symbol, pairState) {
   const last = confirmationLastRun.get(symbol) || 0;
   if (Date.now() - last < CONFIRMATION_COOLDOWN_MS) return;
   confirmationLastRun.set(symbol, Date.now());
-  const data = await getAnalysis(base, symbol, ZONE_CONFIRM_TF, true);
+
+  // Sequential escalation: 30M is the baseline. Only escalate when that TF has
+  // no completed, directional rejection; then try 1H, and finally 2H.
+  let data = null;
+  let selectedTf = null;
+  for (const tf of ZONE_CONFIRM_TFS) {
+    const candidate = await getAnalysis(base, symbol, '1H', true, tf);
+    if (hasDirectionalRejection(candidate, tf, nearest.zone.side)) {
+      data = candidate;
+      selectedTf = tf;
+      break;
+    }
+    // A completed rejection candle is not the same as a fully confirmed trade.
+    // If the TF has a valid rejection but other trade gates remain TESTING, stop
+    // escalation and wait for the missing setup conditions on this timeframe.
+    const row = timeframeRow(candidate, tf);
+    if (row?.candleClosed === true && row?.candleTime && String(row.direction || '').toUpperCase() === (String(nearest.zone.side).toUpperCase().includes('BULL') ? 'BULLISH' : 'BEARISH') && String(row.state || '').toUpperCase() === 'CONFIRMED' && (row.patterns || []).length) {
+      data = candidate;
+      selectedTf = tf;
+      break;
+    }
+  }
+  if (!data || !selectedTf) return;
   const gem = data?.systems?.gemini || (data?.signalOrigin === 'GEMINI' ? data : null);
   if (!gem) return;
   const status = String(gem.validatedStatus || gem.status || data.validatedStatus || data.status || '').toUpperCase();
@@ -109,17 +133,17 @@ async function confirmAtZone(base, symbol, pairState) {
   const raw = String(gem.side || gem.direction || data.side || data.direction || '').toUpperCase();
   const side = raw.includes('BUY') || raw.includes('BULL') ? 'BUY' : raw.includes('SELL') || raw.includes('BEAR') ? 'SELL' : null;
   if (!side || (side === 'BUY' && !(sl < entry && tp1 > entry)) || (side === 'SELL' && !(sl > entry && tp1 < entry))) return;
-  const candle = (gem.geminiMTF?.['15m']?.candleTime || gem.confirmation?.candleTime || data.candles?.at?.(-1)?.time || data.candles?.at?.(-1)?.timestamp || 'latest');
-  const key = `${symbol}|${nearest.zone.side}|${side}|${candle}|${entry}|${sl}|${tp1}`;
+  const candle = (gem.multiTimeframePriceAction?.timeframes?.find(x => String(x.timeframe).toUpperCase() === selectedTf.toUpperCase())?.candleTime || data.multiTimeframePriceAction?.timeframes?.find(x => String(x.timeframe).toUpperCase() === selectedTf.toUpperCase())?.candleTime || gem.confirmation?.candleTime || data.candles?.at?.(-1)?.time || data.candles?.at?.(-1)?.timestamp || 'latest');
+  const key = `${symbol}|${nearest.zone.side}|${side}|${selectedTf}|${candle}|${entry}|${sl}|${tp1}`;
   if (confirmationSent.has(key)) return;
   const score20 = metricNumber(gem.score20 ?? gem.score?.total ?? data.score20 ?? data.score?.total);
-  const setup = { symbol, zoneSide: nearest.zone.side, zone: nearest.zone, side, entry, sl, tp1, tp2: finite(tp2) ? tp2 : null, rr: Number(gem.rr ?? data.rr) || Math.abs(tp1-entry)/Math.abs(entry-sl), score20 };
+  const setup = { symbol, zoneSide: nearest.zone.side, zone: nearest.zone, side, entry, sl, tp1, tp2: finite(tp2) ? tp2 : null, rr: Number(gem.rr ?? data.rr) || Math.abs(tp1-entry)/Math.abs(entry-sl), score20, confirmationTf: selectedTf };
   const settings = await getSettings();
   if (settings.contextualAlertsEnabled !== true || settings.alertsEnabled === false) return;
   if (await sendTelegram(confirmationMessage(setup))) {
     confirmationSent.add(key);
     if (confirmationSent.size > 1000) confirmationSent.delete(confirmationSent.values().next().value);
-    console.info(`[Contextual] zone confirmation delivered ${symbol} ${side} on 15M`);
+    console.info(`[Contextual] zone confirmation delivered ${symbol} ${side} on ${selectedTf}`);
   }
 }
 async function capture(base, symbol, tf) {
