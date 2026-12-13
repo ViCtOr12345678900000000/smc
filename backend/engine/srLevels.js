@@ -66,12 +66,22 @@ function buildFrame(candles, tf, currentPrice) {
   const band = Math.max(atr * 0.18, Math.abs(currentPrice || close(rows.at(-1))) * 0.00006);
   const levels = [];
   for (const type of ['RESISTANCE','SUPPORT']) {
-    for (const pivot of confirmedPivots(rows,type,3)) {
-      if (atr<=0 || pivot.departure < atr*0.55) continue;
-      let group = levels.find(g => g.type===type && Math.abs(g.price-pivot.price)<=tolerance);
-      if (!group) { group={type,price:pivot.price,pivots:[]}; levels.push(group); }
+    // Cluster after collecting all qualified pivots. Anchor each cluster to its
+    // first (lowest-price) pivot so a chain of nearby pivots cannot drift into
+    // one oversized band merely because each neighbour is within tolerance.
+    const pivots = confirmedPivots(rows,type,3)
+      .filter(pivot => atr > 0 && pivot.departure >= atr * 0.55)
+      .sort((a,b) => a.price - b.price || a.idx - b.idx);
+    let group = null;
+    for (const pivot of pivots) {
+      if (!group || pivot.price - group.anchorPrice > tolerance) {
+        group = { type, anchorPrice: pivot.price, pivots: [] };
+        levels.push(group);
+      }
       group.pivots.push(pivot);
-      group.price += (pivot.price-group.price)/group.pivots.length;
+    }
+    for (const cluster of levels.filter(item => item.type === type)) {
+      cluster.price = cluster.pivots.reduce((sum,pivot)=>sum+pivot.price,0) / cluster.pivots.length;
     }
   }
   const lastIndex=rows.length-1;
@@ -97,7 +107,7 @@ function buildFrame(candles, tf, currentPrice) {
     const status=retestHeld?'FLIPPED':broken?'BROKEN':'ACTIVE';
     const type=status==='FLIPPED'?(g.type==='RESISTANCE'?'SUPPORT':'RESISTANCE'):g.type;
     const major=score>=7 && departureATR>=1.0 && (totalTouches>=2 || g.pivots.length>=2);
-    return {id:`SR-${tf}-${g.type}-${i}`,price:g.price,midpoint:g.price,type,originalType:g.type,tf,timeframe:tf,touches:totalTouches,pivotTouches:g.pivots.length,reactionTouches:distinctTouches,ageCandles:age,departureATR:+departureATR.toFixed(2),score,strength:score>=8?'VERY_STRONG':score>=6?'STRONG':score>=4?'MEDIUM':'WEAK',classification:major?'MAJOR':'MINOR',low:g.price-band,high:g.price+band,band,status,broken,statusReason:retestHeld?'Break accepted and retest held; level role flipped':broken?'Two completed closes beyond level; awaiting/failed retest':'No accepted break',source:'CONFIRMED_SWING_CLUSTER',evidence:{pivotIndices:indices,departureATR:+departureATR.toFixed(2),recencyCandles:age,distinctReactionTouches:distinctTouches,totalTouches}};
+    return {id:`SR-${tf}-${g.type}-${i}`,price:g.price,midpoint:g.price,type,originalType:g.type,tf,timeframe:tf,touches:totalTouches,pivotTouches:g.pivots.length,reactionTouches:distinctTouches,ageCandles:age,departureATR:+departureATR.toFixed(2),score,strength:score>=8?'VERY_STRONG':score>=6?'STRONG':score>=4?'MEDIUM':'WEAK',classification:major?'MAJOR':'MINOR',low:g.price-band,high:g.price+band,band,status,broken,statusReason:retestHeld?'Break accepted and retest held; level role flipped':broken?'Two completed closes beyond level; awaiting/failed retest':'No accepted break',source:'CONFIRMED_SWING_CLUSTER',evidence:{pivotIndices:indices,pivotTouches:g.pivots.length,departureATR:+departureATR.toFixed(2),recencyCandles:age,distinctReactionTouches:distinctTouches,totalTouches,clusterAnchor:g.anchorPrice}};
   }).filter(z=>z.departureATR>=0.55)
     .sort((a,b)=>b.score-a.score || a.ageCandles-b.ageCandles).slice(0,10);
   return result;
