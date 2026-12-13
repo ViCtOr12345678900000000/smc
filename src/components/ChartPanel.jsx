@@ -54,13 +54,13 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis, on
   const [showOverlayControls, setShowOverlayControls] = useState(false);
   const [chartSource, setChartSource] = useState('GEMINI');
   const [overlayVisibility, setOverlayVisibility] = useState({
-    SUPPORT_RESISTANCE: true,
+    SUPPORT_RESISTANCE: false,
     REACTION: true,
-    ORDER_BLOCK: true,
-    FVG: true,
-    ENTRY: true,
-    STOP: true,
-    TARGETS: true,
+    ORDER_BLOCK: false,
+    FVG: false,
+    ENTRY: false,
+    STOP: false,
+    TARGETS: false,
   });
   const setOverlay = (key, value) => setOverlayVisibility((prev) => ({ ...prev, [key]: value }));
 
@@ -377,7 +377,7 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis, on
     if (chartSource === 'GEMINI') {
       const lockedPair = analysis?.geminiZonePair?.pair;
       if (lockedPair) {
-        drawZones([lockedPair.bullish, lockedPair.bearish].filter(Boolean), 'LOCKED GEMINI ZONE', '#D4A72C', 2, true);
+        drawZones([lockedPair.bullish, lockedPair.bearish].filter(Boolean), 'LOCKED 4H GEMINI', '#D4A72C', 2, true);
       }
       if (overlayVisibility.REACTION) drawZones(geminiZones, 'GEMINI REACTION', '#64748B', 5, true);
       if (overlayVisibility.SUPPORT_RESISTANCE)
@@ -727,7 +727,7 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis, on
         {analysis?.geminiZonePair && (
           <div className="mt-2 rounded-2xl border border-[#E8DDBD] bg-[#FFFCF2] p-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <p className="text-[10px] font-bold uppercase tracking-[0.14em] text-[#80651B]">Gemini active zone pair</p>
+              <p className="text-[10px] font-bold uppercase tracking-[0.14em] text-[#80651B]">Gemini active 4H zone pair · shown on every chart timeframe</p>
               <span className={`text-[9px] font-bold ${analysis.geminiZonePair.locked ? 'text-emerald-700' : 'text-amber-700'}`}>{analysis.geminiZonePair.locked ? 'LOCKED' : analysis.geminiZonePair.position}</span>
             </div>
             <p className="mt-1 text-[11px] font-semibold text-[#1A1815]">{analysis.geminiZonePair.status}</p>
