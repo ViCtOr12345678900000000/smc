@@ -213,59 +213,78 @@ export function validatePrimary4HReactionZones(zones = [], candles = []) {
     [c.open,c.high,c.low,c.close].every(v => Number.isFinite(Number(v)))
   ).slice(-120);
   const rejected = [];
-  if (bars.length < 12) return { valid: [], rejected: (zones || []).map(z => ({ zone:z, reason:'Insufficient completed 4H candle history to verify the claimed origin.' })) };
+  if (bars.length < 12) return { valid: [], rejected: (zones || []).map(z => ({ zone:z, reason:'Insufficient completed 4H candle history to verify the claimed origin/base cluster.' })) };
+  const n = bars.length;
   const tr = bars.map((c,i) => {
-    const prev = bars[i-1];
-    return Math.max(Number(c.high)-Number(c.low), prev ? Math.abs(Number(c.high)-Number(prev.close)) : 0, prev ? Math.abs(Number(c.low)-Number(prev.close)) : 0);
+    const prev=bars[i-1], h=Number(c.high), l=Number(c.low);
+    return Math.max(h-l, prev ? Math.abs(h-Number(prev.close)) : 0, prev ? Math.abs(l-Number(prev.close)) : 0);
   });
-  const atrAt = i => {
-    const slice = tr.slice(Math.max(0,i-13),i+1);
-    return slice.reduce((a,b)=>a+b,0) / Math.max(1,slice.length);
-  };
-  const valid = [];
-  for (const zone of (Array.isArray(zones) ? zones : [])) {
-    const tf = String(zone?.timeframe || zone?.tf || '').toUpperCase();
-    const dir = String(zone?.direction || zone?.type || '').toUpperCase();
-    const bullish = dir.includes('BULL');
-    const bearish = dir.includes('BEAR');
-    const low = Number(zone?.low), high = Number(zone?.high);
-    if (tf !== '4H' || (!bullish && !bearish) || !Number.isFinite(low) || !Number.isFinite(high) || high <= low) {
-      rejected.push({ zone, reason:'Primary reaction zones must have valid boundaries, a clear direction and an explicit 4H timeframe.' });
-      continue;
+  const atrAt = i => { const a=tr.slice(Math.max(0,i-13),i+1); return a.reduce((x,y)=>x+y,0)/Math.max(1,a.length); };
+  const valid=[];
+  for (const zone of (Array.isArray(zones)?zones:[])) {
+    const tf=String(zone?.timeframe||zone?.tf||'').toUpperCase();
+    const dir=String(zone?.direction||zone?.type||'').toUpperCase();
+    const bullish=dir.includes('BULL'), bearish=dir.includes('BEAR');
+    const zLow=Number(zone?.low), zHigh=Number(zone?.high);
+    if (tf!=='4H'||(!bullish&&!bearish)||!Number.isFinite(zLow)||!Number.isFinite(zHigh)||zHigh<=zLow) {
+      rejected.push({zone,reason:'Primary reaction zones require valid boundaries, a clear direction and an explicit 4H timeframe.'}); continue;
     }
-    let best = null;
-    for (let i=2; i<bars.length-2; i++) {
-      const c=bars[i], o=Number(c.open), h=Number(c.high), l=Number(c.low), cl=Number(c.close);
-      const overlaps = high >= l && low <= h;
-      if (!overlaps) continue;
-      const localPivot = bullish
-        ? l <= Math.min(...bars.slice(i-2,i).map(x=>Number(x.low))) && l <= Math.min(...bars.slice(i+1,i+3).map(x=>Number(x.low)))
-        : h >= Math.max(...bars.slice(i-2,i).map(x=>Number(x.high))) && h >= Math.max(...bars.slice(i+1,i+3).map(x=>Number(x.high)));
-      if (!localPivot) continue;
-      const atr = atrAt(i);
-      if (!(atr > 0)) continue;
-      const future = bars.slice(i+1, Math.min(bars.length,i+7));
-      if (!future.length) continue;
-      const excursion = bullish
-        ? Math.max(...future.map(x=>Number(x.high))) - cl
-        : cl - Math.min(...future.map(x=>Number(x.low)));
-      const displacement = excursion >= 0.8 * atr;
-      // The zone must use observed OHLC prices; this rejects invented round-number bands.
-      const observed = bars.slice(Math.max(0,i-2),Math.min(bars.length,i+3)).flatMap(x=>[x.open,x.high,x.low,x.close]).map(Number);
-      const tolerance = Math.max(atr*0.08, Math.abs(high-low)*0.05);
-      const exactBounds = observed.some(v=>Math.abs(v-low)<=tolerance) && observed.some(v=>Math.abs(v-high)<=tolerance);
-      if (localPivot && displacement && exactBounds) {
-        const candidate={ index:i, atr, excursion, originTime:c.time ?? c.timestamp ?? null };
-        if (!best || candidate.excursion/candidate.atr > best.excursion/best.atr) best=candidate;
+    let best=null;
+    // Search 1–3 candle BASE CLUSTERS, then validate the impulse departing that base.
+    // The zone is derived from the cluster itself: wick extreme to opposite-side body edge.
+    for(let end=3;end<n-2;end++) {
+      for(let count=1;count<=3;count++) {
+        const begin=end-count+1;
+        if(begin<2||end+6>=n) continue;
+        const cluster=bars.slice(begin,end+1), prev=bars.slice(Math.max(0,begin-3),begin);
+        const next=bars.slice(end+1,Math.min(n,end+7));
+        if(next.length<3||prev.length<2) continue;
+        const atr=atrAt(begin); if(!(atr>0)) continue;
+        const highs=cluster.map(c=>Number(c.high)), lows=cluster.map(c=>Number(c.low));
+        const bodiesTop=cluster.map(c=>Math.max(Number(c.open),Number(c.close)));
+        const bodiesBottom=cluster.map(c=>Math.min(Number(c.open),Number(c.close)));
+        const clusterHigh=Math.max(...highs), clusterLow=Math.min(...lows);
+        const clusterRange=clusterHigh-clusterLow;
+        const avgRange=cluster.reduce((a,c)=>a+(Number(c.high)-Number(c.low)),0)/count;
+        // A base should be compact relative to prevailing 4H volatility.
+        if(clusterRange>atr*1.25||avgRange>atr*1.25) continue;
+        const pivot=bullish
+          ? clusterLow<=Math.min(...prev.map(c=>Number(c.low)))
+          : clusterHigh>=Math.max(...prev.map(c=>Number(c.high)));
+        if(!pivot) continue;
+        const baseLow=bullish?clusterLow:Math.min(...bodiesBottom);
+        const baseHigh=bullish?Math.max(...bodiesTop):clusterHigh;
+        if(baseHigh<=baseLow) continue;
+        // Proposed Gemini zone must describe this base, not an unrelated nearby pivot.
+        const tolerance=Math.max(atr*0.12,(baseHigh-baseLow)*0.18);
+        const boundaryMatch=Math.abs(zLow-baseLow)<=tolerance&&Math.abs(zHigh-baseHigh)<=tolerance;
+        const overlaps=zHigh>=baseLow-tolerance&&zLow<=baseHigh+tolerance;
+        if(!boundaryMatch||!overlaps) continue;
+        const departure=bullish
+          ? Math.max(...next.map(c=>Number(c.close)))-Number(cluster.at(-1).close)
+          : Number(cluster.at(-1).close)-Math.min(...next.map(c=>Number(c.close)));
+        const displacementATR=departure/atr;
+        if(displacementATR<1.0) continue;
+        // Reject a base that is immediately reclaimed through its far edge.
+        const invalidated=bullish
+          ? next.some(c=>Number(c.close)<baseLow)
+          : next.some(c=>Number(c.close)>baseHigh);
+        if(invalidated) continue;
+        const prominence=bullish
+          ? (Math.min(...prev.map(c=>Number(c.low)))-clusterLow)/atr
+          : (clusterHigh-Math.max(...prev.map(c=>Number(c.high))))/atr;
+        const rank=displacementATR+Math.max(0,prominence)*0.35+(count===2?0.08:0);
+        if(!best||rank>best.rank) best={begin,end,count,atr,baseLow,baseHigh,clusterLow,clusterHigh,displacementATR,rank};
       }
     }
-    if (!best) {
-      rejected.push({ zone, reason:`No verifiable 4H ${bullish?'demand':'supply'} origin with a local swing, observed OHLC boundaries and at least 0.8x ATR directional displacement within six completed candles.` });
+    if(!best) {
+      rejected.push({zone,reason:`No verifiable 4H ${bullish?'demand':'supply'} origin: no defensible BASE CLUSTER found. The proposed boundaries must match a compact 1–3 candle origin cluster at a meaningful swing, followed within six completed candles by at least 1.0x ATR directional CLOSE displacement, without closing through the base. A nearby swing or consolidation without a proven impulse origin is rejected.`});
       continue;
     }
-    valid.push({ ...zone, timeframe:'4H', originIndex:best.index, originTime:best.originTime, verified4HOrigin:true, verifiedDisplacementATR:+(best.excursion/best.atr).toFixed(2) });
+    const baseBars=bars.slice(best.begin,best.end+1);
+    valid.push({...zone,low:+best.baseLow.toFixed(8),high:+best.baseHigh.toFixed(8),timeframe:'4H',originIndex:best.begin,originEndIndex:best.end,originTime:baseBars[0].time??baseBars[0].timestamp??null,originEndTime:baseBars.at(-1).time??baseBars.at(-1).timestamp??null,originCandleCount:best.count,verified4HOrigin:true,verifiedBaseCluster:true,verifiedDisplacementATR:+best.displacementATR.toFixed(2)});
   }
-  return { valid, rejected };
+  return {valid,rejected};
 }
 
 export function normalizeLocationTaxonomy(parsed) {
@@ -1194,7 +1213,7 @@ You are solely responsible for your own signal decision. Apply the objective str
 STRUCTURE IS NOT A GATE: Never require BOS or CHOCH before sending a WATCHING/TESTING setup. A setup may be discovered and evaluated from location + price action + liquidity/OB/FVG evidence before a structural break occurs. BOS/CHOCH is one optional confluence item; it must not be a hard prerequisite for CONFIRMED either when the setup's own completed-candle trigger, invalidation, target geometry and risk gates are satisfied. If a break forms and is later reclaimed, explicitly mark that structural break FAILED/RECLAIMED and do not keep counting it as valid directional evidence.
 MANDATORY TWO-SIDED OPPORTUNITY SCAN (NO BULLISH ANCHORING): Before selecting a primary setup, conduct two separate passes over the same raw candles: (A) BUY-side opportunities and (B) SELL-side opportunities. For the BUY pass, actively test demand/support, sell-side liquidity sweeps, bullish OB/FVG/breaker retests, bullish rejection, bullish displacement, bullish accepted breakout-retests and bullish trend pullbacks. For the SELL pass, actively test supply/resistance, buy-side liquidity sweeps, bearish OB/FVG/breaker retests, bearish rejection, bearish displacement, bearish accepted breakdown-retests and bearish trend pullbacks. When the 4H structure/bias is BEARISH, the default with-trend SELL search must specifically look for price retracing UP into 4H resistance, supply, bearish order blocks/FVGs or bearish reaction zones, then assess the reaction and lower-timeframe bearish confirmation. Do not wait for price to fall into bullish demand/support and then prefer a countertrend BUY merely because that zone is nearby. When the 4H structure/bias is BULLISH, apply the mirror sequence: retracement DOWN into 4H support, demand, bullish OB/FVGs or bullish reaction zones, followed by bullish lower-timeframe confirmation. Apply the SAME evidence standard, scoring rubric, confirmation timeframe, structural invalidation, entry-distance and RR rules to both sides. Do not treat a bullish higher-timeframe bias as a reason to skip the SELL pass: valid counter-trend SELL reversals remain eligible under the existing 17+/displacement-or-sweep rule. Do not treat a bearish bias as a reason to skip BUY opportunities. If no SELL setup is valid, explicitly say why in sellAssessment.missingConditions; do not fabricate one. If valid BUY and SELL candidates both exist, return both in setupCandidates and choose the strongest defensible primary candidate without hiding the opposite-side candidate. Include a required directionalAudit object with buyAssessment and sellAssessment, each containing state (WATCHING/TESTING/CONFIRMED/NO_TRADE), score20, evidence[], missingConditions[], and setupModel.
 
-4H PRIMARY REACTION-ZONE MAP (HARD RULE — INDEPENDENT OF ENTRY TF): The 4H timeframe is the sole base timeframe for primary bullish demand and bearish supply reaction zones. Identify both sides independently from the supplied 4H candles before assessing lower-timeframe entries. The chart image supplied with this request is a balanced 4H view of the latest 100 candles. Your proposed origins will be independently checked against raw completed 4H OHLC data; unsupported candidates will be discarded by the application. Do not select the nearest convenient candle cluster. For DEMAND, locate the actual base/origin at a meaningful local swing low, then verify a subsequent bullish departure of at least approximately 0.8x local 4H ATR within the next six candles. For SUPPLY, apply the mirror test at a meaningful local swing high followed by bearish departure. Prefer the origin of the strongest structurally significant impulse, not a later minor consolidation near current price. A zone must overlap its origin candle/base and its boundaries must be exact observed OHLC prices. If no origin and follow-through are evidenced, omit that side and explain why. Do not ask for, assume, or fabricate a different zoom level. Do not let a 1H/30M/15M/5M zone replace, shift, narrow or widen the primary 4H zone. Lower timeframes are for approach monitoring and reaction/entry confirmation only.
+4H PRIMARY REACTION-ZONE MAP (HARD RULE — INDEPENDENT OF ENTRY TF): The 4H timeframe is the sole base timeframe for primary bullish demand and bearish supply reaction zones. Identify both sides independently from the supplied 4H candles before assessing lower-timeframe entries. The chart image supplied with this request is a balanced 4H view of the latest 100 candles. Your proposed origins will be independently checked against raw completed 4H OHLC data; unsupported candidates will be discarded by the application. Do not select the nearest convenient candle cluster. For DEMAND, locate the actual compact 1–3 completed-candle BASE CLUSTER at a meaningful local swing low, then verify a subsequent bullish departure of at least approximately 1.0x local 4H ATR within the next six candles. For SUPPLY, apply the mirror test at a meaningful local swing high followed by bearish departure. Derive demand boundaries from the cluster low wick to the highest bullish-side candle body edge; derive supply boundaries from the lowest bearish-side body edge to the cluster high wick. Prefer the origin of the strongest structurally significant impulse, not a later minor consolidation near current price. A zone must match the actual base cluster boundaries using exact observed OHLC prices; do not substitute the whole swing leg or a nearby pivot. If no origin and follow-through are evidenced, omit that side and explain why. Do not ask for, assume, or fabricate a different zoom level. Do not let a 1H/30M/15M/5M zone replace, shift, narrow or widen the primary 4H zone. Lower timeframes are for approach monitoring and reaction/entry confirmation only.
 
 4H ZONE IDENTIFICATION METHOD: (1) Map the latest meaningful 4H swing highs and lows, including the preceding impulse leg. (2) For bearish supply, locate the actual rally peak / lower-high ceiling or rally-base-drop origin where sellers initiated a meaningful downward displacement; use the candle-base / wick cluster that genuinely launched the move, not an arbitrary nearby resistance number. For bullish demand, use the mirror: the actual selloff low / higher-low base or drop-base-rally origin that launched meaningful upward displacement. (3) Confirm the origin with subsequent displacement and, where observable, a structure break, failed auction/rejection or liquidity sweep. (4) Give exact numeric low/high boundaries from the originating candle/base cluster. Boundaries must enclose the observed origin; do not output a single vague price or invent round-number bands. (5) Rank major swing-origin zones above minor internal fluctuations; ignore noise and zones with no clear impulse origin. (6) Record whether price has revisited the zone during the visible/current swing, observed touch count only, freshness/mitigation, and whether a meaningful reaction followed. A touch is not proof of a successful reaction. (7) Prefer the nearest valid opposing 4H zone above and below live price for the active pair, but do not force a pair if either side lacks evidence. Explicitly explain why a candidate origin qualifies.
 
