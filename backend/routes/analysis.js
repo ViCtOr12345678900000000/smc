@@ -29,8 +29,8 @@ import { updateGeminiZonePair } from '../services/geminiZonePair.js';
 const router = Router();
 // INTEGRATED FIX: was missing USDJPY. Frontend Quick Pick + FALLBACK_SYMBOLS already had it, backend scanner didn't.
 const SYMBOLS = ['XAUUSD','XAGUSD','BTCUSD','ETHUSD','GBPUSD','EURUSD','AUDUSD','USDJPY'];
-const ALLOWED_ENTRY_TFS = ['30m', '1H', '4H'];
-const SETUP_MAP = { '30m': '1H', '1H': '4H', '4H': '1D' };
+const ALLOWED_ENTRY_TFS = ['15m', '30m', '1H', '2H', '4H'];
+const SETUP_MAP = { '15m': '30m', '30m': '1H', '1H': '4H', '2H': '4H', '4H': '1D' };
 
 // INTEGRATED FIX: PRIOR_CONFIRMED store — in-memory, per symbol:tf. Survives across polls until invalidated/expired.
 // This is what gemini.js draws on the chart image. Without this, prior was always null in gemini.js.
@@ -223,10 +223,11 @@ function summarizeMTF(mtf){
 
 router.get('/:symbol', async (req,res)=>{
   const symbol=normalizeSymbol(req.params.symbol);
-  let entryTf=req.query.tf||'1H';
-  if(!ALLOWED_ENTRY_TFS.includes(entryTf)) entryTf='30m';
+  let entryTf=req.query.tf||'4H';
+  if(!ALLOWED_ENTRY_TFS.includes(entryTf)) entryTf='4H';
+  const zoneConfirmationOnly = String(req.query.zoneConfirmationOnly || '') === '1';
   const setupTf=SETUP_MAP[entryTf]||'4H';
-  const cacheKey=`${symbol}:${entryTf}:setup-${setupTf}:v7-independent-dual`; 
+  const cacheKey=`${symbol}:${entryTf}:setup-${setupTf}:v7-independent-dual${zoneConfirmationOnly ? ':zone-confirmation' : ''}`; 
   // Chart clients pass refresh=1 on their five-minute timer. This deliberately
   // bypasses the normal response cache so Gemini receives a fresh chart-analysis
   // request instead of returning the previous timeframe snapshot. Scanner caching
@@ -246,13 +247,13 @@ router.get('/:symbol', async (req,res)=>{
     }
     const dec=decimalsFor(symbol);
     const brokerPrice=req.query.brokerPrice?Number(req.query.brokerPrice):null;
-    const [setupCandles,candles,h1Candles,h4Candles,dailyCandles,weeklyCandles,m15Candles]=await Promise.all([
-      getCandles(symbol,setupTf), getCandles(symbol,entryTf), getCandles(symbol,'1h'), getCandles(symbol,'4h'), getCandles(symbol,'1D'), getCandles(symbol,'1W'), getCandles(symbol,'15m'),
+    const [setupCandles,candles,h1Candles,h2Candles,h4Candles,dailyCandles,weeklyCandles,m15Candles]=await Promise.all([
+      getCandles(symbol,setupTf), getCandles(symbol,entryTf), getCandles(symbol,'1h'), getCandles(symbol,'2h'), getCandles(symbol,'4h'), getCandles(symbol,'1D'), getCandles(symbol,'1W'), getCandles(symbol,'15m'),
     ]);
     const confirmationTf = entryTf === '4H' ? '1H' : entryTf === '1H' ? '30m' : '15m';
     const m30Candles = entryTf === '1H' ? await getCandles(symbol,'30m') : [];
     const confirmationCandles = confirmationTf === '1H' ? h1Candles : confirmationTf === '30m' ? m30Candles : m15Candles;
-    const mtf={'15m':m15Candles,'30m':entryTf==='1H'?m30Candles:await getCandles(symbol,'30m').catch(()=>[]),'1H':h1Candles,'4H':h4Candles,'1h':h1Candles,'4h':h4Candles};
+    const mtf={'15m':m15Candles,'30m':entryTf==='1H'?m30Candles:await getCandles(symbol,'30m').catch(()=>[]),'1H':h1Candles,'2H':h2Candles,'4H':h4Candles,'1h':h1Candles,'2h':h2Candles,'4h':h4Candles};
     const prevDay=dailyCandles.length>=2?dailyCandles[dailyCandles.length-2]:null;
     const prevWeek=weeklyCandles.length>=2?weeklyCandles[weeklyCandles.length-2]:null;
     const prev={pdh:prevDay?.high??null,pdl:prevDay?.low??null,pwh:prevWeek?.high??null,pwl:prevWeek?.low??null,prevDayTime:prevDay?.time??null,prevWeekTime:prevWeek?.time??null,prevDay,prevWeek};
@@ -285,7 +286,7 @@ router.get('/:symbol', async (req,res)=>{
     const htfBias=htfResult?.direction||'Neutral';
     // Independent engine decision: no Gemini response or confidence is used.
     const engineSignal = engineCandidate(engineContext, symbol, entryTf, livePrice, brokerPrice, staticSR, htfBias, confirmationCandles);
-    if (engineSignal) { engineSignal.analyticalReport = buildEngineFramework(engineContext, { symbol, tf: entryTf, livePrice, status: engineSignal ? 'CONFIRMED' : 'WAITING' }); await publishEngineSignal(engineSignal); }
+    if (engineSignal && !zoneConfirmationOnly) { engineSignal.analyticalReport = buildEngineFramework(engineContext, { symbol, tf: entryTf, livePrice, status: engineSignal ? 'CONFIRMED' : 'WAITING' }); await publishEngineSignal(engineSignal); }
 
     let reactionZone=null, regime=null, breakout=null;
     try{
@@ -344,7 +345,7 @@ router.get('/:symbol', async (req,res)=>{
     const priorConfirmed = PRIOR_CONFIRMED.get(priorKey(symbol, entryTf)) || null;
     const geminiOpts = {
       settings,
-      candles: { '15m': m15Candles, '30m': mtf['30m'], '1H': h1Candles, '4H': h4Candles, '1D': dailyCandles, '1W': weeklyCandles },
+      candles: { '15m': m15Candles, '30m': mtf['30m'], '1H': h1Candles, '2H': h2Candles, '4H': h4Candles, '1D': dailyCandles, '1W': weeklyCandles },
       livePrice,
       geminiKeyPurpose: 'signals',
       priorConfirmed,
@@ -464,25 +465,27 @@ router.get('/:symbol', async (req,res)=>{
     await recordSystemEvaluation('GEMINI', { ...finalResult, symbol, tf:entryTf, livePrice });
     // INTEGRATED FIX: keep PRIOR_CONFIRMED in sync — CONFIRMED locks, INVALIDATED/EXPIRED clears.
     const {staticSR:_staticSR,priceAction:_priceAction,reactionZone:_reactionZone,regime:_regime,breakout:_breakout,srDaily:_srDaily,srWeekly:_srWeekly,srPrevious:_srPrevious,fvg:_fvg,orderBlockPA:_orderBlockPA,paStructure:_paStructure,paDisplacement:_paDisplacement,paSweepReversal:_paSweepReversal,...geminiOnly}=finalResult;
-    if(finalResult.status==='CONFIRMED') setPriorConfirmed(symbol, entryTf, finalResult);
-    else if(finalResult.status==='INVALIDATED'||finalResult.status==='EXPIRED') clearPriorConfirmed(symbol, entryTf);
-    if(finalResult.status==='CONFIRMED') {
+    if (!zoneConfirmationOnly) {
+      if(finalResult.status==='CONFIRMED') setPriorConfirmed(symbol, entryTf, finalResult);
+      else if(finalResult.status==='INVALIDATED'||finalResult.status==='EXPIRED') clearPriorConfirmed(symbol, entryTf);
+    }
+    if(finalResult.status==='CONFIRMED' && !zoneConfirmationOnly) {
       await addTrade({...geminiOnly,id:`GEMINI-${symbol}-${finalResult.entry}-${Date.now()}`,signalOrigin:'GEMINI',rulesSnapshot:settings.rulesFrozen?settings.frozenRules:{minRR:settings.minRR,minScore:settings.minScore},mode:settings.mode});
     }
     // Publish lifecycle alerts from chart Gemini as well as confirmed trades.
-    if(['CONFIRMED','TESTING','INVALIDATED'].includes(String(finalResult.status||'').toUpperCase())) {
+    if(!zoneConfirmationOnly && ['CONFIRMED','TESTING','INVALIDATED'].includes(String(finalResult.status||'').toUpperCase())) {
       const telegramToggle = finalResult.status === 'CONFIRMED' ? 'alertOnConfirmed' : finalResult.status === 'TESTING' ? 'alertOnTesting' : 'alertOnInvalidated';
       if (settings.alertsEnabled !== false && settings[telegramToggle] !== false) {
         try { await sendTradeAlert({...geminiOnly, status:finalResult.status, validatedStatus:finalResult.status, signalOrigin:'GEMINI', system:'GEMINI', livePrice}); }
         catch(e) { console.warn('[GEMINI TELEGRAM]',e.message); }
       }
     }
-    broadcastAlert(finalResult,symbol);
+    if (!zoneConfirmationOnly) broadcastAlert(finalResult,symbol);
 
     const geminiSystem={...geminiOnly,system:'GEMINI',signalOrigin:'GEMINI'};
     const confluence = buildConfluence(engineSystem, geminiSystem);
     const out={
-      ...finalResult, engineSignal, confluence, systemResults:{ENGINE:engineSystem,GEMINI:geminiSystem}, systems:{engine:engineSystem,gemini:geminiSystem},
+      ...finalResult, zoneConfirmationOnly, engineSignal: zoneConfirmationOnly ? null : engineSignal, confluence, systemResults:{ENGINE:engineSystem,GEMINI:geminiSystem}, systems:{engine:engineSystem,gemini:geminiSystem},
       geminiMTF: finalResult.geminiMTF, geminiSMC: finalResult.geminiSMC, geminiSR: finalResult.geminiSR,
       aiExplanation: finalResult.aiExplanation, finalDecision: finalResult.finalDecision,
       side, direction: side, source: finalResult.source, status: finalResult.status, validatedStatus: finalResult.status,
