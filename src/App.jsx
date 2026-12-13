@@ -296,7 +296,7 @@ export default function App() {
   const [page, setPage] = useState('overview');
   const [menuOpen, setMenuOpen] = useState(false);
   const [selected, setSelected] = useState({ symbol: 'XAUUSD', price: 0 });
-  const [tf, setTf] = useState('30m');
+  const [tf, setTf] = useState('4H');
   const [openSignal, setOpenSignal] = useState(null);
   const [chatContext, setChatContext] = useState(null);
   const [signalsTab, setSignalsTab] = useState('LIVE');
@@ -544,6 +544,7 @@ export default function App() {
   const handleSelect = (m) => {
     const price = Number(m?.price) > 0 ? Number(m.price) : (selected.symbol === m.symbol ? selected.price : 0);
     setSelected({ symbol: m.symbol, price });
+    setTf('4H');
     setPage('live');
   };
 
@@ -1023,6 +1024,7 @@ export default function App() {
                           onClick={() => {
                             const row = displayRows.find(r => r.symbol === sym);
                             setSelected({ symbol: sym, price: Number(row?.price ?? row?.currentPrice ?? 0) });
+                            setTf('4H');
                           }}
                           className={`px-2.5 py-1 text-[11px] font-bold rounded-md border transition ${
                             selected.symbol === sym
@@ -1036,7 +1038,7 @@ export default function App() {
                     </div>
                   </div>
                   <div className="flex gap-1 bg-white border border-[#EDE6D6] rounded-lg p-1 shadow-sm">
-                    {['30m', '1H', '4H'].map(t => (
+                    {['15m', '30m', '1H', '2H', '4H'].map(t => (
                       <button
                         key={t}
                         onClick={() => setTf(t)}
