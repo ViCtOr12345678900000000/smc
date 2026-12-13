@@ -295,7 +295,7 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '4H', analysis, onT
       ...asLevels(engineStaticSR.daily),
       ...asLevels(engineStaticSR.h1),
       ...asLevels(eng?.srZones),
-    ].filter((z) => Number.isFinite(Number(z?.price)));
+    ].filter((z) => Number.isFinite(Number(z?.price ?? z?.level)) || (Number.isFinite(Number(z?.low ?? z?.bottom)) && Number.isFinite(Number(z?.high ?? z?.top))));
     const engineReaction = eng?.marketLocations?.reactionZones || eng?.reactionZones || [];
     const engineOBs = asLevels(eng?.orderBlocks || eng?.smc?.orderBlocks || analysis?.orderBlocks);
     const engineFVGs = asLevels(eng?.fvgs || eng?.smc?.fvgs || analysis?.fvgs);
@@ -317,8 +317,8 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '4H', analysis, onT
       tp1Value,
       tp2Value,
       geminiZones.length,
-      geminiSR.length,
-      engineSR.length,
+      JSON.stringify(geminiSR),
+      JSON.stringify(engineSR),
       engineReaction.length,
       gemOBs.length,
       gemFVGs.length,
@@ -347,6 +347,47 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '4H', analysis, onT
         title,
       });
       priceLinesRef.current.push(line);
+    };
+
+    const drawSRLevels = (levels, sourceLabel) => {
+      const seen = new Set();
+      levels.forEach((z) => {
+        const type = String(z?.type || z?.side || '').toUpperCase();
+        const isSupport = /SUPPORT|DEMAND|BULL/.test(type);
+        const isResistance = /RESISTANCE|SUPPLY|BEAR/.test(type);
+        const classification = String(z?.classification || z?.importance || z?.grade || '').toUpperCase();
+        const major = classification.includes('MAJOR');
+        const price = Number(z?.price ?? z?.level);
+        const rawLow = Number(z?.low ?? z?.bottom ?? z?.lower);
+        const rawHigh = Number(z?.high ?? z?.top ?? z?.upper);
+        const hasBand = Number.isFinite(rawLow) && Number.isFinite(rawHigh) && rawHigh > rawLow;
+        const low = hasBand ? Math.min(rawLow, rawHigh) : price;
+        const high = hasBand ? Math.max(rawLow, rawHigh) : price;
+        if (!Number.isFinite(low) || !Number.isFinite(high) || low <= 0 || high <= 0) return;
+        const state = String(z?.lifecycle || z?.status || 'ACTIVE').toUpperCase();
+        if (['BROKEN', 'INVALIDATED', 'EXPIRED'].includes(state)) return;
+        const key = `${type}:${low.toFixed(6)}:${high.toFixed(6)}`;
+        if (seen.has(key)) return;
+        seen.add(key);
+        const color = sourceLabel === 'GEMINI'
+          ? (isSupport ? '#38BDF8' : isResistance ? '#A78BFA' : '#94A3B8')
+          : (isSupport ? '#0D9488' : isResistance ? '#D97706' : '#64748B');
+        const grade = major ? 'MAJOR' : 'MINOR';
+        const touches = Number(z?.reactionTouches ?? z?.touches ?? z?.pivotTouches);
+        const departure = Number(z?.departureATR);
+        const evidence = [
+          Number.isFinite(touches) ? `${touches} reactions` : '',
+          Number.isFinite(departure) ? `${departure.toFixed(2)} ATR departure` : '',
+        ].filter(Boolean).join(', ');
+        const title = `${sourceLabel} ${grade} ${type || 'S/R'}${evidence ? ` · ${evidence}` : ''}`;
+        if (hasBand) {
+          add(high, `${title} HIGH`, color, major ? 2 : 3, major ? 2 : 1);
+          add((low + high) / 2, title, color, major ? 0 : 3, major ? 2 : 1);
+          add(low, `${title} LOW`, color, major ? 2 : 3, major ? 2 : 1);
+        } else {
+          add(price, title, color, major ? 0 : 3, major ? 2 : 1);
+        }
+      });
     };
 
     const reactionZoneColor = (zone) => {
@@ -393,23 +434,11 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '4H', analysis, onT
         drawLockedSide(lockedPair.bullish, 'BULLISH');
         drawLockedSide(lockedPair.bearish, 'BEARISH');
       } // Never display unvalidated one-sided candidates as if they were the locked primary 4H map.
-      if (overlayVisibility.SUPPORT_RESISTANCE)
-        geminiSR.slice(0, 6).forEach((z) =>
-          add(
-            z.price,
-            `GEMINI ${z.tf || ''} ${String(z.type || '').toUpperCase()}`,
-            z.type === 'SUPPORT' ? '#38BDF8' : '#A78BFA',
-            2,
-            1
-          )
-        );
+      if (overlayVisibility.SUPPORT_RESISTANCE) drawSRLevels(geminiSR, 'GEMINI');
       if (overlayVisibility.ORDER_BLOCK) drawZones(gemOBs, 'GEMINI OB', '#A78BFA', 4);
       if (overlayVisibility.FVG) drawZones(gemFVGs, 'GEMINI FVG', '#94A3B8', 4);
     } else {
-      if (overlayVisibility.SUPPORT_RESISTANCE)
-        engineSR.slice(0, 8).forEach((z) =>
-          add(z.price, `ENGINE ${z.tf || ''} ${z.type || 'S/R'}`, '#F59E0B', 2, 1)
-        );
+      if (overlayVisibility.SUPPORT_RESISTANCE) drawSRLevels(engineSR, 'ENGINE');
       if (overlayVisibility.REACTION) drawZones(engineReaction, 'ENGINE REACTION', '#64748B', 5, true);
       if (overlayVisibility.ORDER_BLOCK) drawZones(engineOBs, 'ENGINE OB', '#8B5CF6', 4);
       if (overlayVisibility.FVG) drawZones(engineFVGs, 'ENGINE FVG', '#64748B', 4);
@@ -600,7 +629,7 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '4H', analysis, onT
           </div>
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2">
             {[
-              ['SUPPORT_RESISTANCE', 'S/R lines'],
+              ['SUPPORT_RESISTANCE', 'S/R levels'],
               ['REACTION', 'Reaction zones'],
               ['ORDER_BLOCK', 'Order blocks'],
               ['FVG', 'Fair value gaps'],
