@@ -545,17 +545,21 @@ async function buildIndependentScannerResults({ cryptoOnly = false } = {}) {
       if (hasSRLevels(staticSR)) await persistAnalysisLocations(s, staticSR, 'scanner');
       const isForexList = !['BTCUSD','ETHUSD'].includes(s);
       let priceAction=null; try{ priceAction=analyzePriceAction(m30,{isForex: isForexList, timeframe:'30m'}); }catch{}
-      let eng=null, engReaction=null, regime=null, breakout=null;
-      try{
-        if(typeof runSMCEngine==='function') eng=runSMCEngine(h1,s,'Neutral','1H',{candles1H:h1,candles4H:h4,candles1D:d1,candles1W:w1,srZonesHTF:[...(staticSR?.weekly||[]),...(staticSR?.daily||[])]});
+      let eng=null, engHtf=null, engReaction=null, regime=null, breakout=null;
+      const engineContext={candles1H:h1,candles4H:h4,candles1D:d1,candles1W:w1,srZonesHTF:[...(staticSR?.weekly||[]),...(staticSR?.daily||[])]};
+      try {
+        // Match the independent-analysis evaluation order: derive the Engine's 4H
+        // direction first, then pass that direction into its 1H scanner evaluation.
+        if(typeof runSMCEngine==='function') {
+          engHtf=runSMCEngine(h4,s,'Neutral','4H',engineContext);
+          eng=runSMCEngine(h1,s,engHtf?.direction||'Neutral','1H',engineContext);
+        }
         if(eng) engReaction=runReactionZoneEngine({price:livePrice,zones:[...(staticSR?.daily||[]),...(staticSR?.weekly||[]),...(staticSR?.h1||[])],atr});
         regime=runRegimeEngine({candles1H:h1,candles4H:h4,candles1D:d1});
         breakout=runBreakoutEngine({candles:h1,srZonesHTF:[...(staticSR?.weekly||[]),...(staticSR?.daily||[]),...(staticSR?.h1||[])]});
-      }catch{}
+      } catch {}
       const engScore20 = Number(eng?.score?.total ?? 0);
       if (eng?.direction === 'Bullish') diagnostics.bullishCandidates++; else if (eng?.direction === 'Bearish') diagnostics.bearishCandidates++;
-      let engHtf = null;
-      try { engHtf = runSMCEngine(h4, s, 'Neutral', '4H',{candles1H:h1,candles4H:h4,candles1D:d1,candles1W:w1,srZonesHTF:[...(staticSR?.weekly||[]),...(staticSR?.daily||[])]}); } catch {}
       // Scanner independently evaluates and publishes the engine's own trade candidate.
       try {
         const engSignal = engineCandidate(eng, s, '1H', livePrice, null, staticSR, engHtf?.direction || 'Neutral', m30);
