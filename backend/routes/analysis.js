@@ -227,8 +227,11 @@ router.get('/:symbol', async (req,res)=>{
   let entryTf=req.query.tf||'4H';
   if(!ALLOWED_ENTRY_TFS.includes(entryTf)) entryTf='4H';
   const zoneConfirmationOnly = String(req.query.zoneConfirmationOnly || '') === '1';
+  const requestedZoneConfirmTf = String(req.query.zoneConfirmationTf || '30M').toUpperCase();
+  const zoneConfirmationTf = ['30M','1H','2H'].includes(requestedZoneConfirmTf) ? requestedZoneConfirmTf : '30M';
+  if (zoneConfirmationOnly) entryTf = '1H'; // keep the 4H map as context; the explicit confirmation TF is supplied separately.
   const setupTf=SETUP_MAP[entryTf]||'4H';
-  const cacheKey=`${symbol}:${entryTf}:setup-${setupTf}:v7-independent-dual${zoneConfirmationOnly ? ':zone-confirmation' : ''}`; 
+  const cacheKey=`${symbol}:${entryTf}:setup-${setupTf}:v7-independent-dual${zoneConfirmationOnly ? `:zone-confirmation-${zoneConfirmationTf}` : ''}`; 
   // Chart clients pass refresh=1 on their five-minute timer. This deliberately
   // bypasses the normal response cache so Gemini receives a fresh chart-analysis
   // request instead of returning the previous timeframe snapshot. Scanner caching
@@ -251,9 +254,9 @@ router.get('/:symbol', async (req,res)=>{
     const [setupCandles,candles,h1Candles,h2Candles,h4Candles,dailyCandles,weeklyCandles,m15Candles]=await Promise.all([
       getCandles(symbol,setupTf), getCandles(symbol,entryTf), getCandles(symbol,'1h'), getCandles(symbol,'2h'), getCandles(symbol,'4h'), getCandles(symbol,'1D'), getCandles(symbol,'1W'), getCandles(symbol,'15m'),
     ]);
-    const confirmationTf = entryTf === '4H' ? '1H' : entryTf === '1H' ? '30m' : '15m';
-    const m30Candles = entryTf === '1H' ? await getCandles(symbol,'30m') : [];
-    const confirmationCandles = confirmationTf === '1H' ? h1Candles : confirmationTf === '30m' ? m30Candles : m15Candles;
+    const confirmationTf = zoneConfirmationOnly ? zoneConfirmationTf : entryTf === '4H' ? '1H' : entryTf === '1H' ? '30m' : '15m';
+    const m30Candles = await getCandles(symbol,'30m').catch(() => []);
+    const confirmationCandles = confirmationTf === '2H' ? h2Candles : confirmationTf === '1H' ? h1Candles : confirmationTf === '30M' ? m30Candles : m15Candles;
     const mtf={'15m':m15Candles,'30m':entryTf==='1H'?m30Candles:await getCandles(symbol,'30m').catch(()=>[]),'1H':h1Candles,'2H':h2Candles,'4H':h4Candles,'1h':h1Candles,'2h':h2Candles,'4h':h4Candles};
     const prevDay=dailyCandles.length>=2?dailyCandles[dailyCandles.length-2]:null;
     const prevWeek=weeklyCandles.length>=2?weeklyCandles[weeklyCandles.length-2]:null;
@@ -350,6 +353,8 @@ router.get('/:symbol', async (req,res)=>{
       livePrice,
       geminiKeyPurpose: 'signals',
       priorConfirmed,
+      zoneConfirmationMode: zoneConfirmationOnly,
+      zoneConfirmationTf,
     };
     const geminiIndependentFeed = { symbol, tf:entryTf, entryTf, setupTf, setupLabel:dataFeed.setupLabel, price:livePrice, livePrice, system:'GEMINI', signalOrigin:'GEMINI' };
     const ai = await interpretWithGemini(geminiIndependentFeed, geminiOpts);
@@ -492,7 +497,7 @@ router.get('/:symbol', async (req,res)=>{
     const geminiSystem={...geminiOnly,system:'GEMINI',signalOrigin:'GEMINI'};
     const confluence = buildConfluence(engineSystem, geminiSystem);
     const out={
-      ...finalResult, zoneConfirmationOnly, engineSignal: zoneConfirmationOnly ? null : engineSignal, confluence, systemResults:{ENGINE:engineSystem,GEMINI:geminiSystem}, systems:{engine:engineSystem,gemini:geminiSystem},
+      ...finalResult, zoneConfirmationOnly, confirmationTf: zoneConfirmationOnly ? zoneConfirmationTf : confirmationTf, engineSignal: zoneConfirmationOnly ? null : engineSignal, confluence, systemResults:{ENGINE:engineSystem,GEMINI:geminiSystem}, systems:{engine:engineSystem,gemini:geminiSystem},
       geminiMTF: finalResult.geminiMTF, geminiSMC: finalResult.geminiSMC, geminiSR: finalResult.geminiSR,
       aiExplanation: finalResult.aiExplanation, finalDecision: finalResult.finalDecision,
       side, direction: side, source: finalResult.source, status: finalResult.status, validatedStatus: finalResult.status,
