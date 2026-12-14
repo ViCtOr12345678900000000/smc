@@ -10,8 +10,9 @@
 import { renderChartImage, getPrimaryZoneChartCandles } from './chartImage.js';
 import { buildMarketLocations } from '../engine/marketLocations.js';
 import { evaluateHTFLocationGate } from '../engine/htfLocationGate.js';
+import { geminiRoutingConfig, isQuotaExhaustion } from './geminiModelManager.js';
 
-const GEMINI_MODELS = ['gemini-3.5-flash', 'gemini-3.5-flash-lite'];
+const GEMINI_MODELS = ['gemini-3.8-flash', 'gemini-3.5-flash-lite'];
 export function keyFor(purpose) {
   // Keep automated scanner traffic isolated from every interactive/non-scanner Gemini operation.
   // Legacy fallbacks preserve existing deployments until both dedicated keys are configured.
@@ -706,7 +707,10 @@ Identify and evaluate:
 * Evening star.
 * Inside bars.
 * Outside bars.
-* Doji.
+* Doji variants: Dragonfly Doji, Gravestone Doji and Long-Legged Doji. Treat ordinary/long-legged doji as indecision, never standalone rejection. Dragonfly/Gravestone are potential rejection only and require a subsequent completed directional follow-through candle before confirmation.
+* One-candle patterns: Hammer, Hanging Man, Inverted Hammer, Shooting Star, bullish/bearish pin bars, Marubozu, Dragonfly Doji and Gravestone Doji.
+* Two-candle patterns: Bullish/Bearish Engulfing, Harami, Piercing Line, Dark Cloud Cover, Tweezer Top/Bottom, Inside Bar and Outside Bar.
+* Three-candle patterns: Morning Star, Evening Star, Three White Soldiers, Three Black Crows, Three Inside Up and Three Inside Down.
 * Strong bullish and bearish rejection candles.
 
 Do not generate a signal merely because a recognised candlestick pattern appears.
@@ -1198,9 +1202,9 @@ export async function interpretWithGemini(marketData, opts = {}) {
   const candles = opts.candles || {};
   const prior = opts.priorConfirmed || null;
   const purpose = opts.geminiKeyPurpose || opts.geminiPurpose || 'signals';
-  const geminiKey = opts.geminiKey || keyFor(purpose);
-  const quotaWait = quotaCooldownRemaining(geminiKey, purpose);
-  if (quotaWait > 0) throw new Error(`Gemini quota cooldown active for ${Math.ceil(quotaWait / 1000)}s; request skipped to prevent additional quota-consuming retries.`);
+  const routing = geminiRoutingConfig(purpose, opts);
+  const geminiKey = routing.keys[0] || keyFor(purpose);
+  if (!routing.keys.length) throw new Error('Gemini API key missing. Configure GEMINI_API_KEY_ANALYSIS and GEMINI_API_KEY_SCANNER in Render.');
   const entryTf = String(marketData.entryTf || marketData.tf || '1H').toUpperCase();
   const zoneConfirmationMode = opts.zoneConfirmationMode === true;
   const zoneConfirmTf = String(opts.zoneConfirmationTf || '30M').toUpperCase();
@@ -1355,38 +1359,35 @@ CONTEXTUAL PLAN RULES (MANDATORY): Return a forward-looking contextualPlan indep
 - If candles insufficient -> NO_TRADE / WAITING, never force a trade.
 - CRITICAL JSON: Return STRICT JSON ONLY. No markdown, no trailing commas. If cut off, shorten reactionZones to 2 zones.
 `;
-    const norm = (s) => String(s || '').trim().toLowerCase();
-    const envPreferred = opts.model || process.env.GEMINI_MODEL || '';
-    const envList = (process.env.GEMINI_MODELS || '').split(',').map(norm).filter(Boolean);
-    const rawOrder = [norm(envPreferred), ...envList, ...GEMINI_MODELS.map(norm)].filter(Boolean);
-    const seen = new Set();
-    let tryOrder = rawOrder.filter(m => { if (seen.has(m)) return false; seen.add(m); return !isDeadModel(m); });
-    if (!tryOrder.length) tryOrder.push(...GEMINI_MODELS);
+    const tryOrder = routing.models.filter(model => !isDeadModel(model));
+    const keyOrder = routing.keys;
     const isScanner = purpose === 'scanner';
-    if (isScanner) tryOrder = tryOrder.slice(0, 3);
-    const maxAttempts = isScanner ? 1 : 2;
-    let rawText = null; let usedModel = null; let lastError = null; const allErrors = [];
+    let rawText = null; let usedModel = null; let usedKey = null; let lastError = null; const allErrors = [];
     for (const model of tryOrder) {
-      let gotIt = false;
-      for (let attempt = 0; attempt < maxAttempts; attempt++) {
-        try { rawText = await callGemini(SYSTEM_PROMPT, prompt, chartB64, model, geminiKey, purpose); usedModel = model; gotIt = true; break; }
-        catch (e) {
+      let modelSucceeded = false;
+      let deadResponses = 0;
+      for (const apiKey of keyOrder) {
+        const remaining = quotaCooldownRemaining(apiKey, purpose);
+        if (remaining > 0) { allErrors.push(`${model}: key cooldown ${Math.ceil(remaining / 1000)}s`); continue; }
+        try {
+          rawText = await callGemini(SYSTEM_PROMPT, prompt, chartB64, model, apiKey, purpose);
+          usedModel = model; usedKey = apiKey; modelSucceeded = true; break;
+        } catch (e) {
           lastError = e; allErrors.push(`${model}: ${e.message.slice(0, 200)}`);
-          if (isDeadError(e.message)) { markDeadModel(model); break; }
-          if (!isQuotaError(e.message)) break;
-          // A 429/quota-exhausted response is project/key-wide. Trying the
-          // fallback model only creates more requests against the same quota.
-          if (/\b429\b|quota|resource exhausted|rate.?limit|exceeded/i.test(e.message)) {
-            const waitMs = markQuotaCooldown(geminiKey, purpose);
-            lastError = new Error(`${e.message} (further Gemini requests paused for ${Math.ceil(waitMs / 1000)}s)`);
-            break;
+          if (isDeadError(e.message)) { deadResponses++; continue; }
+          if (isQuotaExhaustion(e.message)) {
+            const waitMs = markQuotaCooldown(apiKey, purpose);
+            allErrors.push(`${model}: key cooled down for ${Math.ceil(waitMs / 1000)}s`);
+            continue; // A different configured key may belong to a different Google project.
           }
-          if (attempt < maxAttempts - 1) await new Promise(r => setTimeout(r, 2000));
+          // Retry transient failures on another model, not repeatedly against the same model/key.
+          break;
         }
       }
-      if (gotIt) break;
-      if (quotaCooldownRemaining(geminiKey, purpose) > 0) break;
-      await new Promise(r => setTimeout(r, 500));
+      if (modelSucceeded) break;
+      if (deadResponses === keyOrder.length) markDeadModel(model);
+      if (keyOrder.every(key => quotaCooldownRemaining(key, purpose) > 0)) break;
+      if (isScanner && lastError && !isQuotaExhaustion(lastError.message) && !isDeadError(lastError.message)) break;
     }
     if (!rawText) throw lastError ? new Error(`All Gemini models failed [${tryOrder.join(', ')}] — ${allErrors.join(' | ')}`) : new Error('All Gemini models failed');
     let parsed;
@@ -1394,7 +1395,7 @@ CONTEXTUAL PLAN RULES (MANDATORY): Return a forward-looking contextualPlan indep
     catch (parseErr) {
       const repairIdx = Math.min(tryOrder.indexOf(usedModel) + 1, tryOrder.length - 1);
       const repairModel = tryOrder[repairIdx] || usedModel;
-      const repairText = await callGemini(SYSTEM_PROMPT, prompt + `\n\nIMPORTANT: Your last reply was INVALID JSON (${parseErr.message.slice(0, 150)}). Return STRICT JSON ONLY, no markdown, no trailing commas. Keep reactionZones to max 2 zones.`, chartB64, repairModel, geminiKey, purpose);
+      const repairText = await callGemini(SYSTEM_PROMPT, prompt + `\n\nIMPORTANT: Your last reply was INVALID JSON (${parseErr.message.slice(0, 150)}). Return STRICT JSON ONLY, no markdown, no trailing commas. Keep reactionZones to max 2 zones.`, chartB64, repairModel, usedKey || geminiKey, purpose);
       rawText = repairText;
       usedModel = repairModel;
       try { parsed = safeParseGeminiJSON(rawText); } catch (e2) { throw new Error(`Gemini returned broken JSON [${usedModel}]: ${e2.message}`); }

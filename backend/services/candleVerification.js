@@ -1,3 +1,4 @@
+import { detectCandlestickPatterns } from './candlestickPatterns.js';
 const n = (c, a, b) => Number(c?.[a] ?? c?.[b]);
 const candle = c => ({ open: n(c,'open','o'), high: n(c,'high','h'), low: n(c,'low','l'), close: n(c,'close','c') });
 const valid = c => [c.open,c.high,c.low,c.close].every(Number.isFinite) && c.high >= c.low && c.high >= Math.max(c.open,c.close) && c.low <= Math.min(c.open,c.close);
@@ -48,6 +49,18 @@ export function verifySetupWithCandles({ analysis = {}, candles = [], livePrice,
         if (c.high > high && c.close < high) evidence.push('bearish_liquidity_sweep_reclaim');
         if (c.close < Math.min(...history.map(x=>x.low))) evidence.push('bearish_close_breakout');
       }
+    }
+  }
+  if (rows.length >= 3 && normalizedSide) {
+    const patterns = detectCandlestickPatterns(rows);
+    const directionalPatterns = normalizedSide === 'BUY' ? patterns.bullish : patterns.bearish;
+    for (const pattern of directionalPatterns) {
+      // Doji variants are potential rejection only; a separate directional follow-through is mandatory.
+      if (/doji/i.test(pattern)) {
+        const last = rows[rows.length - 1], prev = rows[rows.length - 2];
+        const follow = normalizedSide === 'BUY' ? last.close > last.open && last.close > prev.high : last.close < last.open && last.close < prev.low;
+        if (follow) evidence.push(`${pattern.toLowerCase().replaceAll(' ','_')}_with_follow_through`);
+      } else evidence.push(`pattern:${pattern.toLowerCase().replaceAll(' ','_')}`);
     }
   }
   const uniqueEvidence = [...new Set(evidence)];
