@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildMarketLocations } from './marketLocations.js';
+import { buildMarketLocations, buildFallbackReactionZones } from './marketLocations.js';
 
 function baseCandles() {
   const rows=[]; let p=100;
@@ -41,4 +41,22 @@ test('bullish setup event is born only after closed-candle rejection at bullish 
   assert.equal(map.interaction.direction,'Bullish');
   assert.equal(map.interaction.confirmed,true);
   assert.equal(map.activeZone.status,'REJECTED');
+});
+
+
+test('fallback reaction origins are mapped and labelled unvalidated when strict displacement filter finds none', () => {
+  const candles = [];
+  let price = 100;
+  for (let i = 0; i < 40; i++) {
+    const open = price;
+    const close = price + (i % 2 === 0 ? 0.12 : -0.10);
+    candles.push({ time: i + 1, open, high: Math.max(open, close) + 0.2, low: Math.min(open, close) - 0.2, close });
+    price = close;
+  }
+  // Insert clear local swing extremes without the required post-origin displacement.
+  candles[20] = { ...candles[20], low: candles[20].open - 0.8, high: candles[20].open + 0.15 };
+  candles[28] = { ...candles[28], high: candles[28].open + 0.8, low: candles[28].open - 0.15 };
+  const fallback = buildFallbackReactionZones(candles, 1, '4H');
+  assert.ok(fallback.length > 0);
+  assert.ok(fallback.every(z => z.source === 'SWING_ORIGIN_FALLBACK' && z.validated === false && z.validationStatus === 'UNVALIDATED'));
 });

@@ -92,6 +92,38 @@ function buildReactionOriginZones(rows, atr, tf) {
   return out.slice(0,12);
 }
 
+
+export function buildFallbackReactionZones(rows, atr, tf) {
+  // Always map the latest confirmed swing high and swing low as provisional
+  // reaction-origin locations when stricter wick/displacement detection finds none.
+  const start = Math.max(3, rows.length - 220);
+  const candidates = [];
+  for (let i = rows.length - 4; i >= start; i--) {
+    if (!candidates.some(z => z.direction === 'Bullish') && pivotAt(rows, i, 'low', 3)) {
+      const o = candle(rows[i], 'open'), c = candle(rows[i], 'close'), low = candle(rows[i], 'low');
+      const high = Math.min(o, c);
+      if (Number.isFinite(low) && Number.isFinite(high) && high > low) candidates.push({
+        id: `${tf}-BULL-RZ-FALLBACK-${i}`, type: 'BULLISH_REACTION', direction: 'Bullish',
+        name: 'Bullish swing reaction zone', low, high, midpoint: (low + high) / 2,
+        tf, source: 'SWING_ORIGIN_FALLBACK', originIndex: i, touches: 0,
+        strength: 'PROVISIONAL', validated: false, validationStatus: 'UNVALIDATED',
+      });
+    }
+    if (!candidates.some(z => z.direction === 'Bearish') && pivotAt(rows, i, 'high', 3)) {
+      const o = candle(rows[i], 'open'), c = candle(rows[i], 'close'), high = candle(rows[i], 'high');
+      const low = Math.max(o, c);
+      if (Number.isFinite(low) && Number.isFinite(high) && high > low) candidates.push({
+        id: `${tf}-BEAR-RZ-FALLBACK-${i}`, type: 'BEARISH_REACTION', direction: 'Bearish',
+        name: 'Bearish swing reaction zone', low, high, midpoint: (low + high) / 2,
+        tf, source: 'SWING_ORIGIN_FALLBACK', originIndex: i, touches: 0,
+        strength: 'PROVISIONAL', validated: false, validationStatus: 'UNVALIDATED',
+      });
+    }
+    if (candidates.length === 2) break;
+  }
+  return candidates;
+}
+
 function evaluateZone(zone, rows, price, atr) {
   const last = rows.at(-1), prev = rows.at(-2);
   const d = price < zone.low ? zone.low-price : price > zone.high ? price-zone.high : 0;
@@ -123,7 +155,9 @@ export function buildMarketLocations(candles = [], { price, tf = '1H', atr: supp
     .sort((a,b)=>a.distanceToPrice-b.distanceToPrice);
   // Reaction zones are independent price-action locations derived from repeated swing
   // reactions. They are NOT populated from order blocks, breakers or FVGs.
-  const reactionZones = buildReactionOriginZones(rows, atr, tf).map(z => evaluateZone(z, rows, current, atr));
+  const detectedReactionZones = buildReactionOriginZones(rows, atr, tf);
+  const reactionOrigins = detectedReactionZones.length ? detectedReactionZones : buildFallbackReactionZones(rows, atr, tf);
+  const reactionZones = reactionOrigins.map(z => evaluateZone(z, rows, current, atr));
   const candidates = [...reactionZones, ...sr].sort((a,b)=>a.distanceToPrice-b.distanceToPrice);
   const activeZone = candidates.find(z => z.status==='REJECTED' || z.status==='BREAKOUT_RETEST_CONFIRMED' || z.status==='TESTING') || candidates.find(z=>z.status==='APPROACHING') || null;
   const interaction = activeZone?.status === 'REJECTED'
