@@ -81,6 +81,13 @@ function updateOne(zone, side, candles, price, now) {
   return { zone, event: null };
 }
 
+
+export async function getGeminiZonePair(symbol) {
+  if (!symbol) return null;
+  const normalized = String(symbol).toUpperCase();
+  return (await persistGet(keyFor(normalized))) || await persistGet(`gemini:active-zone-pair:v1:${normalized}`) || null;
+}
+
 /** Maintain bullish and bearish 4H zones independently. Touching one side never
  * clears the pair; a confirmed break retires only that side and allows only that
  * side to be replaced by a newly validated 4H candidate. */

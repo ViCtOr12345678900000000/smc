@@ -100,7 +100,8 @@ test('breaking bearish zone retires only bearish side and preserves original bul
   assert.equal(broken.history.some(e => e.type === 'ZONE_BROKEN' && e.zone === 'BEARISH'), true);
   const next = await updateGeminiZonePair('PAIRTEST8', { price: 109, zones: original });
   assert.equal(next.pair.bullish.id, 'bull-survives-break');
-  assert.equal(next.pair.bearish, null);
+  assert.equal(next.pair.bearish.id, 'new-bear-after-break');
+  assert.equal(next.pair.bearish.id === 'bear-breaks', false);
 });
 
 test('a live-price wick beyond a zone is not enough to break it', async () => {

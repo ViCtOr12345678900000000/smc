@@ -29,3 +29,10 @@ test('Gemini prompt explicitly requires a separate bearish SELL opportunity scan
   assert.match(source, /Do not treat a bullish higher-timeframe bias as a reason to skip the SELL pass/);
   assert.match(source, /sellAssessment/);
 });
+
+test('background SMC Engine scanner runs every ten minutes without invoking Gemini', async () => {
+  const server = await read('../server.js');
+  const route = await read('../routes/analysis.js');
+  assert.match(server, /BACKGROUND_SCANNER_INTERVAL_MS\s*=\s*10\s*\*\s*60\s*\*\s*1000/);
+  assert.match(route, /buildIndependentScannerResults\(\{\s*cryptoOnly,\s*includeGemini:\s*false\s*\}\)/);
+});

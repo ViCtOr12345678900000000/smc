@@ -5,13 +5,37 @@ import path from 'node:path';
 import { getSettings } from './settings.js';
 import { sendTelegram, fmt } from './telegram.js';
 import { hasDirectionalRejection, timeframeRow } from './zoneConfirmation.js';
+import { onPriceTick, getLatestPrice } from './priceWS.js';
+import { getCandles } from './marketData.js';
+import { analyzePriceAction } from '../engine/priceAction.js';
+import { getGeminiZonePair } from './geminiZonePair.js';
+import { zoneIdentity, insideZone, classifyZoneTransition } from './zoneTransition.js';
+import { reserveGeminiPublication, releaseGeminiPublication } from './geminiPublicationGuard.js';
+import { executeGeminiEvent as dispatchGeminiEvent } from './geminiEventDispatcher.js';
+import { isSetupInvalidationReviewEvent } from './setupInvalidationMonitor.js';
 
 // Quality gate requested: contextual alerts are emitted only from 4H chart ideas.
 const ZONE_MAP_TF = '4H';
 const ZONE_CONFIRM_TFS = ['30M', '1H', '2H'];
 const APPROACH_PCT = Math.max(0.05, Number(process.env.GEMINI_ZONE_APPROACH_PCT || 0.35));
-const CONFIRMATION_COOLDOWN_MS = Math.max(60000, Number(process.env.GEMINI_ZONE_CONFIRMATION_COOLDOWN_MS || 240000));
-const confirmationLastRun = new Map();
+const geminiZoneSnapshots = new Map();
+const activeGeminiSetups = new Map();
+const lastPrices = new Map();
+const lastZoneStates = new Map();
+const lastCandleEvents = new Map();
+const lastCandlePollAt = new Map();
+const lastFallbackCheckAt = new Map();
+const lastGeminiRequestAt = new Map();
+const CANDLE_EVENT_POLL_MS = Math.max(10000, Number(process.env.GEMINI_CANDLE_EVENT_POLL_MS || 30000));
+const eventInFlight = new Map();
+const lastEventByKey = new Map();
+const EVENT_DEDUPE_MS = Math.max(30000, Number(process.env.GEMINI_EVENT_DEDUPE_MS || 90000));
+const INSTRUMENT_COOLDOWN_MS = Math.max(60000, Number(process.env.GEMINI_INSTRUMENT_COOLDOWN_MS || 600000));
+const FALLBACK_RECHECK_MS = Math.max(60000, Number(process.env.GEMINI_FALLBACK_RECHECK_MS || 600000));
+const EVENT_PRIORITY = { ZONE_APPROACH: 1, PERIODIC_RECHECK: 2, ZONE_ENTRY: 3, LIQUIDITY_SWEEP: 4, REJECTION: 4, DISPLACEMENT: 5, STRUCTURE: 5, SETUP_INVALIDATION_REVIEW: 6 };
+const pendingEvents = [];
+let drainingEvents = false;
+let unsubscribePriceTicks = null;
 const confirmationSent = new Set();
 const MIN_CONTEXTUAL_SCORE_4H = 14;
 const MIN_CONTEXTUAL_PROBABILITY = 54;
@@ -37,12 +61,13 @@ function loadState() {
     const j = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8'));
     (j.sent || []).forEach(k => sent.add(k));
     (j.sentSetups || []).filter(x => x && x.symbol && x.tf && x.side).forEach(x => sentSetups.push(x));
+    (j.confirmationSent || []).forEach(k => confirmationSent.add(k));
   } catch {}
 }
 function saveState() {
   try {
     fs.mkdirSync(path.dirname(STATE_FILE), { recursive: true });
-    fs.writeFileSync(STATE_FILE, JSON.stringify({ sent: [...sent].slice(-MAX_SENT_SETUPS), sentSetups: sentSetups.slice(-MAX_SENT_SETUPS), savedAt: new Date().toISOString() }));
+    fs.writeFileSync(STATE_FILE, JSON.stringify({ sent: [...sent].slice(-MAX_SENT_SETUPS), sentSetups: sentSetups.slice(-MAX_SENT_SETUPS), confirmationSent: [...confirmationSent].slice(-1000), savedAt: new Date().toISOString() }));
   } catch (e) { console.warn('[Contextual] state save failed:', e.message); }
 }
 function stableKey(s) { return [s.symbol, s.tf, s.side, s.entry, s.sl, s.tp1, s.tp2 ?? ''].join('|'); }
@@ -69,8 +94,8 @@ function rememberSent(setup, key) {
 function message(s) {
   return `◇ <b>CONTEXTUAL SETUP — NOT A CONFIRMED TRADE</b>\n\n<b>Instrument:</b> ${s.symbol}\n<b>Timeframe:</b> ${s.tf}\n<b>Direction:</b> ${s.side}\n<b>Entry:</b> ${fmt(s.symbol, s.entry)}\n<b>Stop Loss:</b> ${fmt(s.symbol, s.sl)}\n<b>TP1:</b> ${fmt(s.symbol, s.tp1)}\n<b>TP2:</b> ${finite(s.tp2) ? fmt(s.symbol, s.tp2) : '—'}\n<b>R:R:</b> ${Number(s.rr || 0).toFixed(2)}R\n<b>Score:</b> ${s.score20 ?? '—'}/20\n<b>Model estimate:</b> ${s.probability ?? '—'}% (not a backtested win rate)\n\n<i>These are the existing GEMINI IDEA levels from the website analysis response. No levels or strategy rules were recalculated.</i>`;
 }
-async function getAnalysis(base, symbol, tf, zoneConfirmationOnly = false, zoneConfirmationTf = '30M') {
-  const mode = zoneConfirmationOnly ? `&zoneConfirmationOnly=1&zoneConfirmationTf=${encodeURIComponent(zoneConfirmationTf)}&refresh=1` : '';
+async function getAnalysis(base, symbol, tf, zoneConfirmationOnly = false, zoneConfirmationTf = '30M', forceRefresh = false) {
+  const mode = zoneConfirmationOnly ? `&zoneConfirmationOnly=1&zoneConfirmationTf=${encodeURIComponent(zoneConfirmationTf)}&refresh=1` : (forceRefresh ? '&refresh=1' : '');
   const url = `${base}/api/analysis/${encodeURIComponent(symbol)}?tf=${encodeURIComponent(tf)}&contextualMonitor=1${mode}`;
   const response = await fetch(url, { headers: { 'x-contextual-monitor': '1' }, signal: AbortSignal.timeout(90000) });
   if (!response.ok) throw new Error(`analysis HTTP ${response.status}`);
@@ -97,9 +122,6 @@ async function confirmAtZone(base, symbol, pairState) {
   const price = pairState?.currentPrice;
   const nearest = nearestZone(pairState, price);
   if (!nearest || nearest.distancePct > APPROACH_PCT) return;
-  const last = confirmationLastRun.get(symbol) || 0;
-  if (Date.now() - last < CONFIRMATION_COOLDOWN_MS) return;
-  confirmationLastRun.set(symbol, Date.now());
 
   // Sequential escalation: 30M is the baseline. Only escalate when that TF has
   // no completed, directional rejection; then try 1H, and finally 2H.
@@ -140,48 +162,181 @@ async function confirmAtZone(base, symbol, pairState) {
   const setup = { symbol, zoneSide: nearest.zone.side, zone: nearest.zone, side, entry, sl, tp1, tp2: finite(tp2) ? tp2 : null, rr: Number(gem.rr ?? data.rr) || Math.abs(tp1-entry)/Math.abs(entry-sl), score20, confirmationTf: selectedTf };
   const settings = await getSettings();
   if (settings.contextualAlertsEnabled !== true || settings.alertsEnabled === false) return;
+  const publication = { status: 'CONFIRMED', side, entry, sl, tp1, tp2, multiTimeframePriceAction: gem.multiTimeframePriceAction || data.multiTimeframePriceAction };
+  if (!reserveGeminiPublication(symbol, selectedTf, publication, 'zone-confirmation-telegram')) return;
   if (await sendTelegram(confirmationMessage(setup))) {
     confirmationSent.add(key);
     if (confirmationSent.size > 1000) confirmationSent.delete(confirmationSent.values().next().value);
+    saveState();
     console.info(`[Contextual] zone confirmation delivered ${symbol} ${side} on ${selectedTf}`);
-  }
+  } else releaseGeminiPublication(symbol, selectedTf, publication, 'zone-confirmation-telegram');
 }
-async function capture(base, symbol, tf) {
-  const currentSettings = await getSettings();
-  if (currentSettings.contextualAlertsEnabled !== true || currentSettings.alertsEnabled === false) return;
-  const data = await getAnalysis(base, symbol, tf);
-  const pairState = data?.geminiZonePair;
-  if (tf === ZONE_MAP_TF && pairState?.pair) {
-    await confirmAtZone(base, symbol, pairState);
-    return; // No generic pre-zone IDEA alert: wait for price to approach a locked 4H zone.
-  }
-  // A missing valid 4H pair means there is no authorised zone context yet.
-  // Do not emit generic contextual ideas while the instrument is between zones.
-  return;
+function eventBaseUrl() {
+  const port = process.env.PORT || 3001;
+  return process.env.CONTEXTUAL_MONITOR_BASE_URL || `http://127.0.0.1:${port}`;
 }
+
+export function registerGeminiZoneSnapshot(symbol, pairState, analysisSnapshot = null) {
+  const key = String(symbol || '').toUpperCase();
+  if (!key || !pairState?.pair) return false;
+  const prior = geminiZoneSnapshots.get(key);
+  geminiZoneSnapshots.set(key, { ...pairState, capturedAt: Date.now(), currentPrice: Number(pairState.currentPrice ?? prior?.currentPrice) || null });
+  if (analysisSnapshot) {
+    const gem = analysisSnapshot?.systems?.gemini || analysisSnapshot;
+    const status = String(gem?.validatedStatus || gem?.status || analysisSnapshot?.status || '').toUpperCase();
+    if (['CONFIRMED', 'TESTING', 'ACTIVE'].includes(status)) activeGeminiSetups.set(key, { ...gem, status, validatedStatus: status, side: gem.side || gem.direction || analysisSnapshot.side || analysisSnapshot.direction, sl: gem.sl ?? gem.invalidation ?? analysisSnapshot.sl ?? analysisSnapshot.invalidation, entry: gem.entry ?? analysisSnapshot.entry, tp1: gem.tp1 ?? analysisSnapshot.tp1, tf: analysisSnapshot.tf || '4H' });
+    else if (['INVALIDATED', 'EXPIRED', 'CANCELLED'].includes(status)) activeGeminiSetups.delete(key);
+  }
+  return true;
+}
+
+
+async function enqueueGeminiEvent(event) {
+  const now = Date.now();
+  if (now - (lastEventByKey.get(event.key) || 0) < EVENT_DEDUPE_MS) return false;
+  lastEventByKey.set(event.key, now);
+  if (lastEventByKey.size > 5000) for (const [key, at] of lastEventByKey) if (now - at > EVENT_DEDUPE_MS * 4) lastEventByKey.delete(key);
+  // The cooldown controls repeats, never a genuinely new confirmation event.
+  // The per-instrument cooldown applies only to the low-priority fallback.
+  // A new zone-entry or candle-confirmation event always bypasses it.
+  if (event.type === 'PERIODIC_RECHECK' && now - (lastGeminiRequestAt.get(event.symbol) || 0) < INSTRUMENT_COOLDOWN_MS) return false;
+  const existing = pendingEvents.find(item => item.symbol === event.symbol
+    && zoneIdentity(item.zone) === zoneIdentity(event.zone)
+    && String(item.candleTime || 'entry') === String(event.candleTime || 'entry'));
+  if (existing) {
+    existing.types = [...new Set([...(existing.types || [existing.type]), event.type])];
+    if ((EVENT_PRIORITY[event.type] || 0) > (EVENT_PRIORITY[existing.type] || 0)) existing.type = event.type;
+    existing.key = `${existing.key}|${event.key}`;
+  } else pendingEvents.push({ ...event, types: [event.type] });
+  pendingEvents.sort((a, b) => (EVENT_PRIORITY[b.type] || 0) - (EVENT_PRIORITY[a.type] || 0) || a.createdAt - b.createdAt);
+  drainGeminiEvents().catch(error => console.warn('[Contextual] event queue failed:', error.message));
+  return true;
+}
+
+export async function executeGeminiEvent(event, snapshot) {
+  return dispatchGeminiEvent(event, snapshot, { baseUrl: eventBaseUrl(), getAnalysis, confirmAtZone });
+}
+
+async function drainGeminiEvents() {
+  if (drainingEvents) return;
+  drainingEvents = true;
+  try {
+    // Brief debounce batches simultaneous sweep/displacement/structure flags so
+    // one completed candle produces one prioritized Gemini request.
+    await new Promise(resolve => setTimeout(resolve, 180));
+    while (pendingEvents.length) {
+      pendingEvents.sort((a, b) => (EVENT_PRIORITY[b.type] || 0) - (EVENT_PRIORITY[a.type] || 0) || a.createdAt - b.createdAt);
+      const batch = pendingEvents.splice(0);
+      const scheduledSymbols = new Set();
+      const jobs = [];
+      for (const event of batch) {
+        if (eventInFlight.has(event.symbol) || scheduledSymbols.has(event.symbol)) {
+          pendingEvents.push(event);
+          continue;
+        }
+        scheduledSymbols.add(event.symbol);
+        const job = (async () => {
+          const settings = await getSettings();
+          if (settings.contextualAlertsEnabled !== true || settings.alertsEnabled === false || settings.geminiEnabled === false) return;
+          const snapshot = geminiZoneSnapshots.get(event.symbol);
+          if (!snapshot?.pair) return;
+          // Event monitor only schedules requests; Gemini's route owns all decisions.
+          await executeGeminiEvent(event, snapshot);
+        })();
+        lastGeminiRequestAt.set(event.symbol, Date.now());
+        eventInFlight.set(event.symbol, job);
+        jobs.push(job.catch(error => console.warn(`[Contextual] ${event.symbol} ${event.type}:`, error.message))
+          .finally(() => { if (eventInFlight.get(event.symbol) === job) eventInFlight.delete(event.symbol); }));
+      }
+      if (jobs.length) await Promise.all(jobs);
+      else if (pendingEvents.length) await new Promise(resolve => setTimeout(resolve, 50));
+    }
+  } finally { drainingEvents = false; }
+}
+
+async function inspectExistingCandleEvents(symbol, price, nearest) {
+  const now = Date.now();
+  if (now - (lastCandlePollAt.get(symbol) || 0) < CANDLE_EVENT_POLL_MS) return;
+  lastCandlePollAt.set(symbol, now);
+  const candles = await getCandles(symbol, '30m').catch(() => []);
+  if (!Array.isArray(candles) || candles.length < 3) return;
+  const last = candles[candles.length - 1];
+  const candleTime = last?.time ?? last?.timestamp ?? last?.t ?? 'latest';
+  const candleKey = `${symbol}:${zoneIdentity(nearest.zone)}:${candleTime}`;
+  if (lastCandleEvents.get(symbol) === candleKey) return;
+  lastCandleEvents.set(symbol, candleKey);
+  let pa;
+  try { pa = analyzePriceAction(candles, { isForex: !['BTCUSD', 'ETHUSD'].includes(symbol), timeframe: '30m' }); }
+  catch { return; }
+  // Existing SMC engine flags request Gemini review only; they do not validate trades.
+  const candidates = [
+    ['LIQUIDITY_SWEEP', pa?.liquidity?.isSweep || pa?.sweepReversal?.isReversal],
+    ['DISPLACEMENT', pa?.displacement?.isDisplacement],
+    ['STRUCTURE', !!(pa?.structure?.breakOfStructure || pa?.structure?.changeOfCharacter || pa?.structure?.bos || pa?.structure?.choch)],
+    ['REJECTION', !!(pa?.rejection?.type || pa?.rejection?.confirmed || pa?.rejection?.isRejection || pa?.candlePatterns?.patterns?.some(x => /rejection/i.test(String(x))))],
+  ];
+  for (const [type, detected] of candidates) if (detected) await enqueueGeminiEvent({ symbol, price, type, zone: nearest.zone, candleTime, key: `${symbol}:${zoneIdentity(nearest.zone)}:${type}:${candleTime}`, createdAt: Date.now() });
+}
+
+export async function processGeminiPriceUpdate(symbol, price) {
+  const key = String(symbol || '').toUpperCase(), value = Number(price);
+  if (!key || !Number.isFinite(value) || value <= 0) return;
+  const snapshot = geminiZoneSnapshots.get(key);
+  const activeSetup = activeGeminiSetups.get(key);
+  if (activeSetup && isSetupInvalidationReviewEvent(activeSetup, value)) {
+    const setupKey = `${key}:${activeSetup.tf}:${activeSetup.side}:${activeSetup.entry}:${activeSetup.sl}:SETUP_INVALIDATION_REVIEW`;
+    await enqueueGeminiEvent({ symbol: key, price: value, type: 'SETUP_INVALIDATION_REVIEW', zone: snapshot?.pair?.bullish || snapshot?.pair?.bearish || { id: setupKey }, key: setupKey, createdAt: Date.now() });
+  }
+  if (!snapshot?.pair) { lastPrices.set(key, value); return; }
+  const nearest = nearestZone(snapshot, value), previous = lastPrices.get(key);
+  lastPrices.set(key, value);
+  if (!nearest || nearest.distancePct > APPROACH_PCT) {
+    lastZoneStates.set(key, { zone: null, inside: false, approaching: false });
+    return;
+  }
+  const transition = classifyZoneTransition(value, nearest.zone, lastZoneStates.get(key), APPROACH_PCT);
+  const { zone: id, inside, approaching, entered } = transition;
+  lastZoneStates.set(key, { zone: id, inside, approaching, price: value, at: Date.now() });
+  // Approach is preparation only. Entry and existing candle-event flags trigger Gemini.
+  if (entered) await enqueueGeminiEvent({ symbol: key, price: value, type: 'ZONE_ENTRY', zone: nearest.zone, key: `${key}:${id}:ZONE_ENTRY:${Date.now()}`, createdAt: Date.now() });
+  else if (inside && Date.now() - (lastFallbackCheckAt.get(key) || 0) >= FALLBACK_RECHECK_MS) {
+    lastFallbackCheckAt.set(key, Date.now());
+    await enqueueGeminiEvent({ symbol: key, price: value, type: 'PERIODIC_RECHECK', zone: nearest.zone, key: `${key}:${id}:PERIODIC_RECHECK:${Math.floor(Date.now() / FALLBACK_RECHECK_MS)}`, createdAt: Date.now() });
+  }
+  if ((inside || approaching) && previous !== value) await inspectExistingCandleEvents(key, value, nearest);
+}
+
 export async function runContextualMonitorOnce() {
   if (running) return;
   running = true;
   try {
     const settings = await getSettings();
-    // OFF is a hard stop: no analysis polling, Telegram alerts, broadcasts, history writes or outcome processing.
-    if (settings.contextualAlertsEnabled !== true || settings.alertsEnabled === false) return;
+    if (settings.contextualAlertsEnabled !== true || settings.alertsEnabled === false || settings.geminiEnabled === false) return;
     const symbols = [...new Set((settings.symbols || []).map(s => String(s).toUpperCase().trim()).filter(Boolean))];
-    const port = process.env.PORT || 3001;
-    const base = process.env.CONTEXTUAL_MONITOR_BASE_URL || `http://127.0.0.1:${port}`;
-    for (const symbol of symbols) for (const tf of [ZONE_MAP_TF]) {
-      try { await capture(base, symbol, tf); }
-      catch (e) { console.warn(`[Contextual] ${symbol} ${tf}:`, e.message); }
+    for (const symbol of symbols) {
+      let snapshot = geminiZoneSnapshots.get(symbol);
+      if (!snapshot?.pair) {
+        const persistedPair = await getGeminiZonePair(symbol).catch(() => null);
+        if (persistedPair?.pair) { registerGeminiZoneSnapshot(symbol, persistedPair); snapshot = geminiZoneSnapshots.get(symbol); }
+      }
+      const live = getLatestPrice(symbol);
+      const price = live?.price ?? snapshot?.currentPrice;
+      if (Number.isFinite(Number(price))) await processGeminiPriceUpdate(symbol, Number(price));
     }
-  } catch (e) { console.error('[Contextual] monitor cycle failed:', e.message); }
+  } catch (error) { console.error('[Contextual] lightweight fallback failed:', error.message); }
   finally { running = false; }
 }
+
 export function startContextualMonitor() {
   if (timer) return;
   loadState();
-  const ms = Math.max(120000, Number(process.env.CONTEXTUAL_SCAN_INTERVAL_MS || 120000));
-  console.info(`[Contextual] monitoring scanner instruments on ${ZONE_MAP_TF} every ${Math.round(ms/1000)}s`);
-  setTimeout(() => runContextualMonitorOnce(), 15000).unref?.();
+  if (!unsubscribePriceTicks) unsubscribePriceTicks = onPriceTick(({ symbol, price }) => {
+    processGeminiPriceUpdate(symbol, price).catch(error => console.warn(`[Contextual] tick ${symbol}:`, error.message));
+  });
+  const ms = Math.max(15000, Number(process.env.CONTEXTUAL_SCAN_INTERVAL_MS || 30000));
+  console.info(`[Contextual] independent price-event monitor active; fallback=${Math.round(ms / 1000)}s; zones=${geminiZoneSnapshots.size}`);
+  const startupTimer = setTimeout(() => runContextualMonitorOnce(), 5000);
+  startupTimer.unref?.();
   timer = setInterval(runContextualMonitorOnce, ms);
   timer.unref?.();
 }
