@@ -297,15 +297,19 @@ export default function AlertBell({ symbol, scannerRows = [], liveData, onOpenSi
                   const isOpen = expanded.has(a.id);
                   const isLong = fullMsg.length > 160;
 
+                  const isWaiting = !isContextual && !isConf && !isPending && !isTest && ['WAITING', ''].includes(st);
+                  // Opaque emerald status pills remain readable on every card/theme background.
                   const pillClass = isContextual
-                    ? 'bg-gradient-to-r from-violet-50 to-indigo-50 text-violet-800 border border-violet-200'
+                    ? 'bg-violet-800 text-white border border-violet-950'
                     : isConf
-                    ? 'bg-gradient-to-r from-emerald-50 to-teal-50 text-emerald-800 border border-emerald-200'
+                    ? 'bg-emerald-900 text-white border border-emerald-950'
                     : isPending
-                    ? 'bg-gradient-to-r from-amber-50 to-yellow-50 text-amber-900 border border-amber-300'
+                    ? 'bg-amber-900 text-white border border-amber-950'
                     : isTest
-                    ? 'bg-gradient-to-r from-[#FEF9E7] to-amber-50/70 text-[#8A6D1B] border border-[#E8CE72]'
-                    : 'bg-gradient-to-r from-rose-50 to-red-50 text-rose-800 border border-rose-200';
+                    ? 'bg-emerald-700 text-white border border-emerald-900'
+                    : isWaiting
+                    ? 'bg-emerald-600 text-white border border-emerald-900'
+                    : 'bg-rose-800 text-white border border-rose-950';
 
                   return (
                     <button
@@ -323,10 +327,10 @@ export default function AlertBell({ symbol, scannerRows = [], liveData, onOpenSi
                       }`}
                     >
                       <div className="flex justify-between items-center gap-2">
-                        <span className="font-mono font-bold text-[13px] tracking-tight text-[#12161F]">
+                        <span className="font-mono font-bold text-[13px] tracking-tight text-[#12161F]" style={{ color: '#12161F' }}>
                           {a.symbol}
                         </span>
-                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-mono font-bold ${pillClass}`}>
+                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-mono font-bold ${pillClass}`} style={{ color: '#FFFFFF' }}>
                           {isContextual
                             ? `◇ CONTEXTUAL${['WIN', 'LOSS', 'BE'].includes(st) ? ` · ${st}` : ''}`
                             : isConf
@@ -335,10 +339,12 @@ export default function AlertBell({ symbol, scannerRows = [], liveData, onOpenSi
                             ? `⏳ ${st.replace('PENDING_', 'PENDING ')}`
                             : isTest
                             ? '👀 TESTING'
+                            : isWaiting
+                            ? '◷ WAITING'
                             : '⛔ INVALIDATED'}
                         </span>
                       </div>
-                      <p className="text-[12px] text-zinc-600 mt-1.5 leading-relaxed whitespace-pre-wrap break-words">
+                      <p className="text-[12px] text-[#17251E] mt-1.5 leading-relaxed whitespace-pre-wrap break-words" style={{ color: '#17251E' }}>
                         {fullMsg}
                       </p>
                       {isLong && (
@@ -362,7 +368,7 @@ export default function AlertBell({ symbol, scannerRows = [], liveData, onOpenSi
                           {isOpen ? 'Show less ↑' : 'Read full message ↓'}
                         </span>
                       )}
-                      <p className="text-[11px] font-mono tabular-nums text-zinc-400 mt-2 flex items-center gap-1">
+                      <p className="text-[11px] font-mono tabular-nums text-[#475569] mt-2 flex items-center gap-1" style={{ color: '#475569' }}>
                         {a.timeframe ? `${a.timeframe} • ` : ''}{a.entry != null ? `Entry ${a.entry} • ` : ''}
                         {new Date(a.time).toLocaleTimeString()} <ChevronRight size={12} />
                       </p>

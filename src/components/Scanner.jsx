@@ -65,14 +65,17 @@ function SystemCard({ name, data, symbol }) {
   const displaySL = report ? report.sl : data?.sl;
   const displayTP1 = report ? report.tp1 : data?.tp1;
   const lowScore = status === 'CONFIRMED' && Number(score ?? 0) < 15;
+  // Opaque emerald status chips remain legible on light, dark and gradient surfaces.
   const statusTone =
     status === 'CONFIRMED'
-      ? 'text-emerald-700 bg-emerald-50 border border-emerald-200'
+      ? 'text-white bg-emerald-800 border border-emerald-950'
       : status === 'TESTING'
-      ? 'text-amber-800 bg-amber-50 border border-amber-200'
+      ? 'text-white bg-emerald-700 border border-emerald-900'
+      : status === 'WAITING'
+      ? 'text-emerald-950 bg-emerald-100 border border-emerald-600'
       : ['UNAVAILABLE', 'OFF'].includes(status)
-      ? 'text-rose-700 bg-rose-50 border border-rose-200'
-      : 'text-zinc-600 bg-zinc-100 border border-zinc-200';
+      ? 'text-white bg-rose-700 border border-rose-900'
+      : 'text-emerald-950 bg-emerald-50 border border-emerald-500';
 
   return (
     <div
@@ -281,17 +284,33 @@ export default function Scanner({ onSelect, selected }) {
     [rows, query]
   );
 
-  const grouped = useMemo(() => {
+  const groupByInstrumentStatus = (sourceRows) => {
     const result = { CONFIRMED: [], TESTING: [], WAITING: [] };
-    filtered.forEach((row) => {
-      const systems = getSystems(row);
-      const statuses = ['engine', 'gemini'].map((k) => statusOf(systems[k]));
+    const seen = new Set();
+    sourceRows.forEach((row) => {
+      const symbol = String(row?.symbol || '').toUpperCase();
+      if (!symbol || seen.has(symbol)) return;
+      seen.add(symbol);
+      const systems = getSystems(row) || {};
+      const statuses = ['engine', 'gemini']
+        .map((k) => systems[k] ? statusOf(systems[k]) : null)
+        .filter(Boolean);
+      // Include an explicit instrument-level status when a scanner snapshot has
+      // not yet supplied the per-system detail. Never let an empty systems object
+      // hide a confirmed/testing instrument from the headline totals.
+      const topLevelStatus = row?.validatedStatus || row?.status;
+      if (topLevelStatus) statuses.push(String(topLevelStatus).toUpperCase());
+      // Count each instrument once. CONFIRMED takes precedence over TESTING,
+      // which takes precedence over WAITING when the two independent systems differ.
       const bucket = statuses.includes('CONFIRMED') ? 'CONFIRMED' : statuses.includes('TESTING') ? 'TESTING' : 'WAITING';
       result[bucket].push(row);
     });
     return result;
-  }, [filtered]);
+  };
 
+  // Headline totals represent the full scanner universe; search only filters the list below.
+  const totals = useMemo(() => groupByInstrumentStatus(rows), [rows]);
+  const grouped = useMemo(() => groupByInstrumentStatus(filtered), [filtered]);
   const active = grouped[activeTab] || [];
 
   return (
@@ -410,6 +429,18 @@ export default function Scanner({ onSelect, selected }) {
       )}
 
       <div className="p-3 sm:p-5">
+        <div className="mb-3 grid grid-cols-3 gap-2" aria-label="Instrument status totals">
+          {[
+            { id: 'CONFIRMED', label: 'Confirmed instruments' },
+            { id: 'TESTING', label: 'Testing instruments' },
+            { id: 'WAITING', label: 'Waiting instruments' },
+          ].map((item) => (
+            <div key={item.id} className="min-w-0 rounded-xl border border-emerald-800 bg-emerald-700 px-2 py-2.5 text-center text-white shadow-sm">
+              <p className="text-[8px] font-extrabold uppercase leading-tight tracking-wide text-emerald-50 sm:text-[10px]">{item.label}</p>
+              <p className="mt-1 text-xl font-black font-mono tabular-nums leading-none sm:text-2xl">{totals[item.id].length}</p>
+            </div>
+          ))}
+        </div>
         <div className="grid grid-cols-3 gap-2">
           {tabs.map((tab) => {
             const Icon = tab.icon;
@@ -422,17 +453,17 @@ export default function Scanner({ onSelect, selected }) {
                 onClick={() => setActiveTab(tab.id)}
                 aria-pressed={isActive}
                 style={isActive ? { backgroundImage: 'var(--smc-grad-hero)' } : undefined}
-                className={`flex min-w-0 items-center justify-center gap-2 rounded-2xl border px-2 py-3.5 text-xs font-extrabold transition ${
+                className={`flex min-w-0 items-center justify-center gap-2 rounded-2xl border px-2 py-3.5 text-xs font-extrabold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-2 ${
                   isActive
-                    ? 'border-[#152238] text-white shadow-md'
-                    : 'border-[#E6DEC8] bg-white text-zinc-600 hover:border-zinc-300'
+                    ? 'border-emerald-900 bg-emerald-800 text-white shadow-md'
+                    : 'border-emerald-700 bg-emerald-50 text-emerald-950 hover:bg-emerald-100'
                 }`}
               >
                 <Icon size={15} />
                 <span>{tab.label}</span>
                 <span
-                  className={`rounded-full px-2 py-0.5 font-mono tabular-nums text-[10px] ${
-                    isActive ? 'bg-white/15' : 'bg-[#F1EFEA]'
+                  className={`rounded-full px-2 py-0.5 font-mono tabular-nums text-[10px] font-black ${
+                    isActive ? 'bg-white text-emerald-900' : 'bg-emerald-700 text-white'
                   }`}
                 >
                   {count}
@@ -468,7 +499,13 @@ export default function Scanner({ onSelect, selected }) {
                   className="flex w-full items-center justify-between gap-3 border-b border-[#F0ECE5] bg-white px-4 py-3 text-left transition hover:bg-[#FBFAF7]"
                 >
                   <div>
-                    <span className="font-mono text-sm font-black tracking-wide text-zinc-900">{row.symbol}</span>
+                    <span className={`font-mono text-sm font-black tracking-wide ${
+                  (totals.CONFIRMED.some((item) => item.symbol === row.symbol))
+                    ? 'text-emerald-900'
+                    : totals.TESTING.some((item) => item.symbol === row.symbol)
+                    ? 'text-emerald-700'
+                    : 'text-emerald-600'
+                }`}>{row.symbol}</span>
                     <span className="ml-2 rounded-md bg-[#F2F0EA] px-2 py-1 font-mono text-[9px] font-bold text-zinc-600">
                       OPEN LIVE CHART ↗
                     </span>
