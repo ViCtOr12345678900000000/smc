@@ -102,6 +102,33 @@ const ENGINE_MIN_SCORE = Math.max(0, Math.min(20, Number(process.env.ENGINE_MIN_
 // Hard release threshold shared by Engine, Gemini and Telegram. This is the app's
 // model-estimated setup probability, not a statistically calibrated win probability.
 const MIN_SIGNAL_PROBABILITY = 60;
+function buildEngineConfirmationDiagnostics(engine, htfBias, livePrice, verificationCandles = [], brokerPrice = null) {
+  const side = engine?.direction === 'Bullish' ? 'BUY' : engine?.direction === 'Bearish' ? 'SELL' : null;
+  const entry = Number(engine?.entry), sl = Number(engine?.sl), tp1 = Number(engine?.tp1);
+  const risk = Math.abs(entry - sl), reward = Math.abs(tp1 - entry);
+  const rr = risk > 0 && reward > 0 ? reward / risk : null;
+  const aligned = htfBias === 'Neutral' || (side === 'BUY' && htfBias === 'Bullish') || (side === 'SELL' && htfBias === 'Bearish');
+  const counterTrendQualified = !aligned && Number(engine?.score?.total || 0) >= 17 && (!!engine?.displacement?.isDisplacement || !!engine?.liquidity?.sweepReversal?.isReversal);
+  const locationReactionOK = engine?.reactionConfirmed === true && ['REACTION_CONFIRMED','BREAKOUT_RETEST_CONFIRMED'].includes(engine?.reactionEvent?.status) && !!engine?.activeZone;
+  const independentTriggerOK = !!engine?.triggerConfirmed && ['OB_REACTION','FVG_RETRACEMENT','LIQUIDITY_SWEEP_REVERSAL','BREAKOUT_RETEST','FAILED_BREAKOUT_REVERSAL'].includes(String(engine?.setupCategory || '').toUpperCase());
+  const candleVerification = verifySetupWithCandles({ analysis: { side, entry, sl, tp1, activeZone: engine?.activeZone }, candles: verificationCandles, livePrice, symbol: engine?.symbol });
+  const probability = calcProbability({ symbol: engine?.symbol, brokerPrice, score20: Number(engine?.score?.total || 0), livePrice, side, entry, sl, tp1, rr: rr || 0, activeZone: engine?.activeZone, displacement: engine?.displacement, htfAligned: aligned });
+  const checks = [
+    ['Directional setup', !!side, side ? `${side} candidate` : 'Direction is neutral'],
+    ['Reaction location', locationReactionOK || independentTriggerOK, locationReactionOK ? 'Reaction zone confirmed' : independentTriggerOK ? 'Independent setup trigger confirmed' : 'No confirmed reaction/entry location'],
+    ['Completed-candle verification', !!candleVerification?.passed, (candleVerification?.reasons || []).join(' ') || 'Candle verification did not pass'],
+    ['Entry model', !!engine?.entryModel, engine?.entryModel || 'No entry model'],
+    ['Risk/reward', rr !== null && Number.isFinite(rr) && rr >= 2, rr === null ? 'Entry/SL/TP1 geometry unavailable' : `${rr.toFixed(2)}R (minimum 2R)`],
+    ['Score threshold', Number(engine?.score?.total || 0) >= ENGINE_MIN_SCORE, `${Number(engine?.score?.total || 0)}/20 (minimum ${ENGINE_MIN_SCORE})`],
+    ['HTF alignment', aligned || counterTrendQualified, aligned ? 'Aligned or neutral HTF' : counterTrendQualified ? 'Countertrend exception qualified' : 'Countertrend exception requires 17+ and displacement or sweep reversal'],
+    ['Signal probability', probability >= MIN_SIGNAL_PROBABILITY, `${Math.round(probability)}% (minimum ${MIN_SIGNAL_PROBABILITY}%)`],
+  ].map(([name, passed, detail]) => ({ name, passed, detail }));
+  const maxDist = ['BTCUSD','ETHUSD'].includes(String(engine?.symbol || '').toUpperCase()) ? 1.5 : 0.8;
+  const distancePct = livePrice && Number.isFinite(entry) ? Math.abs(livePrice-entry)/livePrice*100 : null;
+  checks.push({ name: 'Entry distance', passed: distancePct !== null && distancePct <= maxDist, detail: distancePct === null ? 'Live price or entry unavailable' : `${distancePct.toFixed(2)}% (maximum ${maxDist}%)` });
+  return { status: checks.every(x => x.passed) ? 'CONFIRMED' : 'TESTING', checks, missingConditions: checks.filter(x => !x.passed).map(x => `${x.name}: ${x.detail}`), scoreBreakdown: engine?.score?.breakdown || engine?.scoreBreakdown || {}, rr: rr === null ? null : +rr.toFixed(2), evidence: [engine?.triggerEvidence?.category, engine?.reactionEvent?.status].filter(Boolean) };
+}
+
 function engineCandidate(engine, symbol, tf, livePrice, brokerPrice, staticSR, htfBias, verificationCandles = []) {
   const side = engine?.direction === 'Bullish' ? 'BUY' : engine?.direction === 'Bearish' ? 'SELL' : null;
   const entry = Number(engine?.entry), sl = Number(engine?.sl), tp1 = Number(engine?.tp1);
@@ -292,6 +319,7 @@ router.get('/:symbol', async (req,res)=>{
     const htfDirection=setupResult?.direction||htfResult?.direction||'Neutral';
     const htfBias=htfResult?.direction||'Neutral';
     // Independent engine decision: no Gemini response or confidence is used.
+    const engineConfirmationDiagnostics = buildEngineConfirmationDiagnostics(engineContext, htfBias, livePrice, confirmationCandles, brokerPrice);
     const engineSignal = engineCandidate(engineContext, symbol, entryTf, livePrice, brokerPrice, staticSR, htfBias, confirmationCandles);
     if (engineSignal && !zoneConfirmationOnly) { engineSignal.analyticalReport = buildEngineFramework(engineContext, { symbol, tf: entryTf, livePrice, status: engineSignal ? 'CONFIRMED' : 'WAITING' }); await publishEngineSignal(engineSignal); }
 
@@ -337,7 +365,10 @@ router.get('/:symbol', async (req,res)=>{
         breakout: engineContext.breakout || breakout, htfBias,
       } : null,
     };
-    if (engineSignal && engineContext) engineSignal.smcEvidence = engineSystem.smcEvidence;
+    engineSystem.confirmationDiagnostics = engineConfirmationDiagnostics;
+    engineSystem.scoreBreakdown = engineContext?.score?.breakdown || engineContext?.scoreBreakdown || engineSystem.scoreBreakdown || {};
+    engineSystem.missingConditions = engineConfirmationDiagnostics.missingConditions;
+    if (engineSignal && engineContext) { engineSignal.smcEvidence = engineSystem.smcEvidence; engineSignal.confirmationDiagnostics = engineConfirmationDiagnostics; engineSignal.missingConditions = []; engineSignal.scoreBreakdown = engineSystem.scoreBreakdown; }
     engineSystem.system='ENGINE'; engineSystem.signalOrigin='ENGINE';
     engineSystem.analyticalReport = buildEngineFramework(engineContext || engineSystem, { symbol, tf: entryTf, livePrice, status: engineSystem.validatedStatus || engineSystem.status });
     await recordSystemEvaluation('ENGINE', { ...engineSystem, symbol, tf:entryTf, livePrice });
@@ -663,7 +694,7 @@ async function buildIndependentScannerResults({ cryptoOnly = false, includeGemin
             signalType:ai.signalType||null,alertType:ai.alertType||'NO ALERT',alertReason:ai.alertReason||'',
             finalDecision:ai.finalDecision||null,aiExplanation:ai.aiExplanation||'',source:ai.source||'gemini-independent-v7',
             geminiMTF:ai.geminiMTF||null,geminiSMC:ai.geminiSMC||null,geminiSR:ai.geminiSR||null,mtf:ai.geminiMTF||null,
-            staticSR,priceAction,system:'GEMINI',signalOrigin:'GEMINI',systems:{engine:scannerEngineSignal,gemini:{system:'GEMINI',signalOrigin:'GEMINI',status:aiStatus,validatedStatus:aiStatus,side,entry:ai.entry??null,sl:ai.sl??null,tp1:ai.tp1??null,tp2:ai.tp2??null,rr:ai.rr??null,score20:ai.score20??0,reason:ai.aiExplanation||'',directionalAudit:ai.directionalAudit||null,setupCandidates,contextualPlan:ai.contextualPlan||null,analyticalReport:geminiReport}},systemResults:{ENGINE:scannerEngineSignal,GEMINI:{system:'GEMINI',signalOrigin:'GEMINI',status:aiStatus,validatedStatus:aiStatus,side,entry:ai.entry??null,sl:ai.sl??null,tp1:ai.tp1??null,tp2:ai.tp2??null,rr:ai.rr??null,score20:ai.score20??0,reason:ai.aiExplanation||'',directionalAudit:ai.directionalAudit||null,setupCandidates,contextualPlan:ai.contextualPlan||null,analyticalReport:geminiReport}},engineSignal:scannerEngineSignal,confluence,analyticalReport:geminiReport,
+            staticSR,priceAction,system:'GEMINI',signalOrigin:'GEMINI',systems:{engine:scannerEngineSignal,gemini:{system:'GEMINI',signalOrigin:'GEMINI',status:aiStatus,validatedStatus:aiStatus,side,entry:ai.entry??null,sl:ai.sl??null,tp1:ai.tp1??null,tp2:ai.tp2??null,rr:ai.rr??null,score20:ai.score20??0,reason:ai.aiExplanation||'',directionalAudit:ai.directionalAudit||null,setupCandidates,contextualPlan:ai.contextualPlan||null,scoreBreakdown:ai.scoreBreakdown||{},missingConditions:ai.missingConditions||[],independentEvidence:ai.independentEvidence||[],priceActionEvidence:ai.priceActionEvidence||[],structuralFailures:ai.structuralFailures||[],analyticalReport:geminiReport}},systemResults:{ENGINE:scannerEngineSignal,GEMINI:{system:'GEMINI',signalOrigin:'GEMINI',status:aiStatus,validatedStatus:aiStatus,side,entry:ai.entry??null,sl:ai.sl??null,tp1:ai.tp1??null,tp2:ai.tp2??null,rr:ai.rr??null,score20:ai.score20??0,reason:ai.aiExplanation||'',directionalAudit:ai.directionalAudit||null,setupCandidates,contextualPlan:ai.contextualPlan||null,scoreBreakdown:ai.scoreBreakdown||{},missingConditions:ai.missingConditions||[],independentEvidence:ai.independentEvidence||[],priceActionEvidence:ai.priceActionEvidence||[],structuralFailures:ai.structuralFailures||[],analyticalReport:geminiReport}},engineSignal:scannerEngineSignal,confluence,analyticalReport:geminiReport,
             orderType: farList.orderType, geminiEntryFar: farList.far, geminiEntryDistPct: farList.distPct,
           });
           if (aiStatus === 'CONFIRMED') {
