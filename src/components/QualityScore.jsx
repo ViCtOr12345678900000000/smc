@@ -1,4 +1,4 @@
-import { Cpu, Bot } from 'lucide-react';
+import { Cpu, Bot, RefreshCw } from 'lucide-react';
 
 const fmt = (v) => (v == null || !Number.isFinite(Number(v)) ? '—' : Number(v).toFixed(2));
 
@@ -8,7 +8,7 @@ const QUALITY_THEME_VARS = {
   '--smc-grad-active': 'linear-gradient(135deg, rgba(201,162,39,0.12) 0%, rgba(255,255,255,0.98) 100%)',
 };
 
-function Panel({ title, data, engine }) {
+function Panel({ title, data, engine, refreshing = false }) {
   const status = String(data?.validatedStatus || data?.status || 'WAITING').toUpperCase();
   const side = String(data?.side || data?.direction || 'NEUTRAL').toUpperCase();
   const score = data?.score20 ?? data?.score?.total;
@@ -51,7 +51,7 @@ function Panel({ title, data, engine }) {
         </div>
       </div>
       <p className="mt-3 text-[11px] leading-relaxed text-zinc-600">
-        {data?.reason || data?.aiExplanation || 'No qualifying setup at this time.'}
+        {!engine && refreshing ? 'Please wait — refreshing Gemini analysis…' : (data?.reason || data?.aiExplanation || 'No qualifying setup at this time.')}
       </p>
       <div className="mt-2.5 border-t border-black/10 pt-2 text-[10px] text-zinc-500">
         <b>Active location:</b> {data?.activeZone?.name || data?.activeZone?.type || 'None'} ·{' '}
@@ -62,7 +62,7 @@ function Panel({ title, data, engine }) {
   );
 }
 
-export default function QualityScore({ result }) {
+export default function QualityScore({ result, onRefresh, refreshing = false, refreshError = '' }) {
   const systems = result?.systems || {
     engine: result?.engineSignal,
     gemini: result?.signalOrigin === 'GEMINI' ? result : null,
@@ -72,12 +72,17 @@ export default function QualityScore({ result }) {
       style={QUALITY_THEME_VARS}
       className="smc-quality-module smc-quality-score smc-component-quality space-y-3 font-sans antialiased"
     >
-      <h3 className="font-serif font-semibold tracking-tight text-[16px] text-[#12161F]">
-        Independent analysis results
-      </h3>
+      <div className="flex items-center justify-between gap-3">
+        <h3 className="font-serif font-semibold tracking-tight text-[16px] text-[#12161F]">Independent analysis results</h3>
+        <button type="button" onClick={onRefresh} disabled={!onRefresh || refreshing} aria-live="polite" className="inline-flex shrink-0 items-center gap-2 rounded-lg border border-amber-300 bg-white px-3 py-2 text-[11px] font-bold text-amber-800 shadow-sm disabled:cursor-not-allowed disabled:opacity-60">
+          <RefreshCw size={13} className={refreshing ? 'animate-spin' : ''} />
+          {refreshing ? 'Please wait…' : 'Refresh analysis'}
+        </button>
+      </div>
+      {refreshError && !refreshing && <p role="status" className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-[11px] leading-relaxed text-rose-700">{refreshError}</p>}
       <div className="grid md:grid-cols-2 gap-3.5">
         <Panel title="SMC ENGINE" data={systems.engine} engine />
-        <Panel title="GEMINI" data={systems.gemini} />
+        <Panel title="GEMINI" data={systems.gemini} refreshing={refreshing} />
       </div>
     </section>
   );
