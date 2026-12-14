@@ -8,7 +8,9 @@ import { hasDirectionalRejection, timeframeRow } from './zoneConfirmation.js';
 import { onPriceTick, getLatestPrice } from './priceWS.js';
 import { getCandles } from './marketData.js';
 import { analyzePriceAction } from '../engine/priceAction.js';
+import { calcATR } from '../engine/zones.js';
 import { getGeminiZonePair } from './geminiZonePair.js';
+import { loadDailyGeminiMarketMap, detectDailyMapBreak, getUtcMarketDay } from './dailyGeminiMarketMap.js';
 import { zoneIdentity, insideZone, classifyZoneTransition } from './zoneTransition.js';
 import { reserveGeminiPublication, releaseGeminiPublication } from './geminiPublicationGuard.js';
 import { executeGeminiEvent as dispatchGeminiEvent } from './geminiEventDispatcher.js';
@@ -32,7 +34,7 @@ const lastEventByKey = new Map();
 const EVENT_DEDUPE_MS = Math.max(30000, Number(process.env.GEMINI_EVENT_DEDUPE_MS || 90000));
 const INSTRUMENT_COOLDOWN_MS = Math.max(60000, Number(process.env.GEMINI_INSTRUMENT_COOLDOWN_MS || 600000));
 const FALLBACK_RECHECK_MS = Math.max(60000, Number(process.env.GEMINI_FALLBACK_RECHECK_MS || 600000));
-const EVENT_PRIORITY = { ZONE_APPROACH: 1, PERIODIC_RECHECK: 2, ZONE_ENTRY: 3, LIQUIDITY_SWEEP: 4, REJECTION: 4, DISPLACEMENT: 5, STRUCTURE: 5, SETUP_INVALIDATION_REVIEW: 6 };
+const EVENT_PRIORITY = { ZONE_APPROACH: 1, PERIODIC_RECHECK: 2, ZONE_ENTRY: 3, LIQUIDITY_SWEEP: 4, REJECTION: 4, DISPLACEMENT: 5, STRUCTURE: 5, ZONE_INVALIDATION: 6, SETUP_INVALIDATION_REVIEW: 7 };
 const pendingEvents = [];
 let drainingEvents = false;
 let unsubscribePriceTicks = null;
@@ -94,9 +96,10 @@ function rememberSent(setup, key) {
 function message(s) {
   return `◇ <b>CONTEXTUAL SETUP — NOT A CONFIRMED TRADE</b>\n\n<b>Instrument:</b> ${s.symbol}\n<b>Timeframe:</b> ${s.tf}\n<b>Direction:</b> ${s.side}\n<b>Entry:</b> ${fmt(s.symbol, s.entry)}\n<b>Stop Loss:</b> ${fmt(s.symbol, s.sl)}\n<b>TP1:</b> ${fmt(s.symbol, s.tp1)}\n<b>TP2:</b> ${finite(s.tp2) ? fmt(s.symbol, s.tp2) : '—'}\n<b>R:R:</b> ${Number(s.rr || 0).toFixed(2)}R\n<b>Score:</b> ${s.score20 ?? '—'}/20\n<b>Model estimate:</b> ${s.probability ?? '—'}% (not a backtested win rate)\n\n<i>These are the existing GEMINI IDEA levels from the website analysis response. No levels or strategy rules were recalculated.</i>`;
 }
-async function getAnalysis(base, symbol, tf, zoneConfirmationOnly = false, zoneConfirmationTf = '30M', forceRefresh = false) {
+async function getAnalysis(base, symbol, tf, zoneConfirmationOnly = false, zoneConfirmationTf = '30M', forceRefresh = false, zoneEvent = '') {
   const mode = zoneConfirmationOnly ? `&zoneConfirmationOnly=1&zoneConfirmationTf=${encodeURIComponent(zoneConfirmationTf)}&refresh=1` : (forceRefresh ? '&refresh=1' : '');
-  const url = `${base}/api/analysis/${encodeURIComponent(symbol)}?tf=${encodeURIComponent(tf)}&contextualMonitor=1${mode}`;
+  const eventMode = zoneEvent ? `&zoneEvent=${encodeURIComponent(zoneEvent)}` : '';
+  const url = `${base}/api/analysis/${encodeURIComponent(symbol)}?tf=${encodeURIComponent(tf)}&contextualMonitor=1${mode}${eventMode}`;
   const response = await fetch(url, { headers: { 'x-contextual-monitor': '1' }, signal: AbortSignal.timeout(90000) });
   if (!response.ok) throw new Error(`analysis HTTP ${response.status}`);
   return response.json();
@@ -190,6 +193,24 @@ export function registerGeminiZoneSnapshot(symbol, pairState, analysisSnapshot =
   return true;
 }
 
+// The persistent daily market map is the authoritative source for monitoring.
+// Legacy zone-pair storage is only a fallback for symbols without today's map.
+export async function restoreDailyGeminiZoneSnapshot(symbol) {
+  const key = String(symbol || '').toUpperCase();
+  if (!key) return null;
+  const daily = await loadDailyGeminiMarketMap(key).catch(error => {
+    console.warn(`[Contextual] daily map restore ${key}:`, error.message);
+    return null;
+  });
+  if (daily?.scanStatus === 'COMPLETE' && daily.pair) {
+    const restored = { ...daily, pair: daily.pair, lockedForDay: true, restoredFromDailyMap: true };
+    registerGeminiZoneSnapshot(key, restored);
+    return restored;
+  }
+  const legacy = await getGeminiZonePair(key).catch(() => null);
+  if (legacy?.pair) { registerGeminiZoneSnapshot(key, legacy); return legacy; }
+  return null;
+}
 
 async function enqueueGeminiEvent(event) {
   const now = Date.now();
@@ -278,6 +299,30 @@ async function inspectExistingCandleEvents(symbol, price, nearest) {
   for (const [type, detected] of candidates) if (detected) await enqueueGeminiEvent({ symbol, price, type, zone: nearest.zone, candleTime, key: `${symbol}:${zoneIdentity(nearest.zone)}:${type}:${candleTime}`, createdAt: Date.now() });
 }
 
+async function inspectDailyZoneInvalidation(symbol) {
+  const key = String(symbol || '').toUpperCase();
+  const now = Date.now();
+  const last = lastCandlePollAt.get(`${key}:4H`) || 0;
+  if (now - last < Math.max(CANDLE_EVENT_POLL_MS, 60000)) return;
+  lastCandlePollAt.set(`${key}:4H`, now);
+  const candles = await getCandles(key, '4h').catch(() => []);
+  if (!Array.isArray(candles) || candles.length < 2) return;
+  const completed = candles.filter(c => c && c.complete !== false && c.isComplete !== false);
+  if (completed.length < 2) return;
+  const result = await detectDailyMapBreak(key, completed, calcATR(completed, 14)).catch(() => null);
+  if (!result?.invalidatedSides?.length) return;
+  const map = result.map;
+  registerGeminiZoneSnapshot(key, { ...map, pair: map.pair, lockedForDay: true, restoredFromDailyMap: true });
+  for (const side of result.invalidatedSides) {
+    const brokenZone = map.pair?.[side];
+    await enqueueGeminiEvent({
+      symbol: key, price: Number(completed.at(-1)?.close), type: 'ZONE_INVALIDATION',
+      zone: brokenZone || { id: `${key}:${side}:broken` }, side,
+      key: `${key}:${side}:ZONE_INVALIDATION:${map.day}:${brokenZone?.brokenAt || ''}`, createdAt: now,
+    });
+  }
+}
+
 export async function processGeminiPriceUpdate(symbol, price) {
   const key = String(symbol || '').toUpperCase(), value = Number(price);
   if (!key || !Number.isFinite(value) || value <= 0) return;
@@ -287,8 +332,13 @@ export async function processGeminiPriceUpdate(symbol, price) {
     const setupKey = `${key}:${activeSetup.tf}:${activeSetup.side}:${activeSetup.entry}:${activeSetup.sl}:SETUP_INVALIDATION_REVIEW`;
     await enqueueGeminiEvent({ symbol: key, price: value, type: 'SETUP_INVALIDATION_REVIEW', zone: snapshot?.pair?.bullish || snapshot?.pair?.bearish || { id: setupKey }, key: setupKey, createdAt: Date.now() });
   }
-  if (!snapshot?.pair) { lastPrices.set(key, value); return; }
-  const nearest = nearestZone(snapshot, value), previous = lastPrices.get(key);
+  if (!snapshot?.pair) {
+    const restored = await restoreDailyGeminiZoneSnapshot(key);
+    if (!restored?.pair) { lastPrices.set(key, value); return; }
+  }
+  await inspectDailyZoneInvalidation(key).catch(error => console.warn(`[Contextual] ${key} zone invalidation:`, error.message));
+  const activeSnapshot = geminiZoneSnapshots.get(key) || snapshot;
+  const nearest = nearestZone(activeSnapshot, value), previous = lastPrices.get(key);
   lastPrices.set(key, value);
   if (!nearest || nearest.distancePct > APPROACH_PCT) {
     lastZoneStates.set(key, { zone: null, inside: false, approaching: false });
@@ -296,8 +346,14 @@ export async function processGeminiPriceUpdate(symbol, price) {
   }
   const transition = classifyZoneTransition(value, nearest.zone, lastZoneStates.get(key), APPROACH_PCT);
   const { zone: id, inside, approaching, entered } = transition;
+  const priorTransition = lastZoneStates.get(key);
+  lastZoneStates.set(`${key}:prior`, priorTransition || null);
   lastZoneStates.set(key, { zone: id, inside, approaching, price: value, at: Date.now() });
-  // Approach is preparation only. Entry and existing candle-event flags trigger Gemini.
+  // A transition into the approach band sends one preparation request for this
+  // instrument/zone. Repeated ticks inside the band are deduplicated.
+  if (approaching && !inside && previous !== value && !lastEventByKey.has(`${key}:${id}:ZONE_APPROACH:${getUtcMarketDay()}`)) {
+    await enqueueGeminiEvent({ symbol: key, price: value, type: 'ZONE_APPROACH', zone: nearest.zone, key: `${key}:${id}:ZONE_APPROACH:${getUtcMarketDay()}`, createdAt: Date.now() });
+  }
   if (entered) await enqueueGeminiEvent({ symbol: key, price: value, type: 'ZONE_ENTRY', zone: nearest.zone, key: `${key}:${id}:ZONE_ENTRY:${Date.now()}`, createdAt: Date.now() });
   else if (inside && Date.now() - (lastFallbackCheckAt.get(key) || 0) >= FALLBACK_RECHECK_MS) {
     lastFallbackCheckAt.set(key, Date.now());
@@ -316,8 +372,8 @@ export async function runContextualMonitorOnce() {
     for (const symbol of symbols) {
       let snapshot = geminiZoneSnapshots.get(symbol);
       if (!snapshot?.pair) {
-        const persistedPair = await getGeminiZonePair(symbol).catch(() => null);
-        if (persistedPair?.pair) { registerGeminiZoneSnapshot(symbol, persistedPair); snapshot = geminiZoneSnapshots.get(symbol); }
+        await restoreDailyGeminiZoneSnapshot(symbol);
+        snapshot = geminiZoneSnapshots.get(symbol);
       }
       const live = getLatestPrice(symbol);
       const price = live?.price ?? snapshot?.currentPrice;

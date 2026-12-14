@@ -98,3 +98,25 @@ test('sweep, rejection, displacement and structure request fresh Gemini analysis
     assert.equal(calls, 1, `${type} should request a fresh Gemini review`);
   }
 });
+
+test('zone approach sends one preparation analysis with event context', async () => {
+  const { executeGeminiEvent } = await import('./geminiEventDispatcher.js');
+  const calls = [];
+  await executeGeminiEvent({ type: 'ZONE_APPROACH', symbol: 'BTCUSD', price: 99 }, { pair: { bullish: { low: 100, high: 102 } } }, {
+    baseUrl: 'http://test',
+    getAnalysis: async (...args) => { calls.push(args.slice(1)); return { zonePreparationMode: true }; },
+    confirmAtZone: async () => assert.fail('approach must not confirm a trade'),
+  });
+  assert.deepEqual(calls, [['BTCUSD', '4H', false, '30M', true, 'approach']]);
+});
+
+test('zone invalidation requests targeted analysis for only the affected instrument and side', async () => {
+  const { executeGeminiEvent } = await import('./geminiEventDispatcher.js');
+  const calls = [];
+  await executeGeminiEvent({ type: 'ZONE_INVALIDATION', symbol: 'EURUSD', side: 'bullish', price: 1.07 }, {}, {
+    baseUrl: 'http://test',
+    getAnalysis: async (...args) => { calls.push(args.slice(1)); return { status: 'WAITING' }; },
+    confirmAtZone: async () => assert.fail('invalidation uses targeted rediscovery, not confirmation'),
+  });
+  assert.deepEqual(calls, [['EURUSD', '4H', false, '30M', true, 'invalidation:bullish']]);
+});
