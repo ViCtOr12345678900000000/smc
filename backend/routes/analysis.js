@@ -532,7 +532,7 @@ let weekendScannerInFlight = null;
 const SCANNER_CACHE_TTL = 300000;
 let backgroundScannerInFlight = null;
 
-async function buildIndependentScannerResults({ cryptoOnly = false, includeGemini = false } = {}) {
+async function buildIndependentScannerResults({ cryptoOnly = false, includeGemini = true } = {}) {
   const settings=await getSettings(); const configured=(settings.symbols||SYMBOLS).map(normalizeSymbol); const symbols=cryptoOnly ? ['BTCUSD','ETHUSD'] : configured;
   const list=[];
   const diagnostics={symbolsScanned:0,bullishCandidates:0,bearishCandidates:0,geminiBullishCandidates:0,geminiBearishCandidates:0,geminiBuyConfirmed:0,geminiSellConfirmed:0,engineSubmitted:0,geminiSubmitted:0,engineRejected:0,geminiRejected:0,rejections:{}};
@@ -650,8 +650,8 @@ async function buildIndependentScannerResults({ cryptoOnly = false, includeGemin
           } else if (aiStatus === 'TESTING' || aiStatus === 'INVALIDATED') {
             const lifecycleAlert = { ...ai, probability:scannerProbability, minSignalProbability:MIN_SIGNAL_PROBABILITY, symbol:s, tf:'1H', entryTf:'1H', side, direction:side, status:aiStatus, validatedStatus:aiStatus, signalOrigin:'GEMINI', system:'GEMINI', livePrice, price:livePrice };
             const telegramToggle = aiStatus === 'TESTING' ? 'alertOnTesting' : 'alertOnInvalidated';
-            if (settings.alertsEnabled !== false && settings[telegramToggle] !== false && reserveGeminiPublication(symbol, entryTf, finalResult, 'trade-telegram')) {
-              try { await sendTradeAlert(lifecycleAlert); } catch(e) { console.warn(`[GEMINI SCANNER TELEGRAM] ${aiStatus}`,e.message); }
+            if (settings.alertsEnabled !== false && settings[telegramToggle] !== false && reserveGeminiPublication(s, '1H', lifecycleAlert, 'trade-telegram')) {
+              try { await sendTradeAlert(lifecycleAlert); } catch(e) { releaseGeminiPublication(s, '1H', lifecycleAlert, 'trade-telegram'); console.warn(`[GEMINI SCANNER TELEGRAM] ${aiStatus}`,e.message); }
             }
             try { globalThis.__broadcastAlert?.({...lifecycleAlert,type:'alert',newStatus:aiStatus,prevStatus:'FIRST_SEEN',time:Date.now()}); } catch {}
           }
