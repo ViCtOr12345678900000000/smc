@@ -36,3 +36,16 @@ test('background SMC Engine scanner runs every ten minutes without invoking Gemi
   assert.match(server, /BACKGROUND_SCANNER_INTERVAL_MS\s*=\s*10\s*\*\s*60\s*\*\s*1000/);
   assert.match(route, /buildIndependentScannerResults\(\{\s*cryptoOnly,\s*includeGemini:\s*false\s*\}\)/);
 });
+
+test('interactive scanner keeps Gemini analysis enabled while background Engine scan opts out explicitly', async () => {
+  const route = await read('../routes/analysis.js');
+  assert.match(route, /buildIndependentScannerResults\(\{\s*cryptoOnly\s*=\s*false,\s*includeGemini\s*=\s*true\s*\}\s*=\s*\{\}\)/);
+  assert.match(route, /const job = buildIndependentScannerResults\(\);/);
+  assert.match(route, /buildIndependentScannerResults\(\{\s*cryptoOnly,\s*includeGemini:\s*false\s*\}\)/);
+});
+
+test('scanner lifecycle Telegram publication uses the current symbol and releases failed reservations', async () => {
+  const route = await read('../routes/analysis.js');
+  assert.match(route, /reserveGeminiPublication\(s,\s*'1H',\s*lifecycleAlert,\s*'trade-telegram'\)/);
+  assert.match(route, /releaseGeminiPublication\(s,\s*'1H',\s*lifecycleAlert,\s*'trade-telegram'\)/);
+});
