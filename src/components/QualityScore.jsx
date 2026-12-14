@@ -1,6 +1,7 @@
 import { Cpu, Bot, RefreshCw } from 'lucide-react';
 
 const fmt = (v) => (v == null || !Number.isFinite(Number(v)) ? '—' : Number(v).toFixed(2));
+const FACTORS = [['htfContext','HTF context'],['srLocation','S/R location'],['structure','Structure'],['liquidity','Liquidity'],['obFvg','OB / FVG'],['displacement','Displacement'],['candleConfirmation','Candle confirmation'],['ltfConfirmation','LTF confirmation'],['targetSpace','Target space'],['rrQuality','RR quality']];
 
 const QUALITY_THEME_VARS = {
   '--smc-grad-engine': 'linear-gradient(135deg, rgba(139,92,246,0.09) 0%, rgba(255,255,255,0.96) 100%)',
@@ -57,6 +58,30 @@ function Panel({ title, data, engine, refreshing = false }) {
         {!engine && refreshing ? 'Please wait — refreshing Gemini analysis…' : (data?.reason || data?.aiExplanation || 'No qualifying setup at this time.')}
       </p>
       {engine && Number(score) === 0 && <p className="mt-2 text-[10px] leading-relaxed text-zinc-500">0/20 means no directional confluence qualified on this scan; it does not mean the Engine scanner is switched off.</p>}
+      {Object.keys(data?.scoreBreakdown || data?.score?.breakdown || {}).length > 0 && <div className="mt-3 border-t border-black/10 pt-2">
+        <p className="mb-2 text-[10px] font-bold uppercase tracking-wide text-zinc-500">20-point confirmation factors</p>
+        <div className="grid grid-cols-2 gap-x-3 gap-y-1.5">
+          {FACTORS.map(([key, label]) => {
+            const value = (data?.scoreBreakdown || data?.score?.breakdown || {})[key];
+            return <div key={key} className="flex items-center justify-between gap-2 text-[10px]">
+              <span className="text-zinc-600">{label}</span><b className="font-mono text-zinc-800">{value == null ? '—' : `${value}/2`}</b>
+            </div>;
+          })}
+        </div>
+      </div>}
+      {Array.isArray(data?.confirmationDiagnostics?.checks) && <div className="mt-3 border-t border-black/10 pt-2">
+        <p className="mb-2 text-[10px] font-bold uppercase tracking-wide text-zinc-500">Entry confirmation gates</p>
+        <div className="space-y-1.5">{data.confirmationDiagnostics.checks.map((check, index) => <div key={`${check.name}-${index}`} className="flex items-start gap-2 text-[10px] leading-relaxed">
+          <span className={check.passed ? 'font-bold text-emerald-700' : 'font-bold text-rose-700'}>{check.passed ? 'PASS' : 'WAIT'}</span>
+          <span className="min-w-0"><b className="text-zinc-700">{check.name}:</b> <span className="text-zinc-500">{check.detail}</span></span>
+        </div>)}</div>
+      </div>}
+      {(data?.missingConditions?.length > 0 || data?.structuralFailures?.length > 0) && <div className="mt-3 rounded-lg border border-rose-200 bg-rose-50/70 p-2">
+        <p className="mb-1 text-[10px] font-bold uppercase tracking-wide text-rose-700">Why confirmation is waiting</p>
+        <ul className="list-disc space-y-0.5 pl-4 text-[10px] leading-relaxed text-rose-800">
+          {[...(data?.missingConditions || []), ...(data?.structuralFailures || [])].filter((item, index, all) => all.indexOf(item) === index).slice(0, 8).map((item, index) => <li key={index}>{typeof item === 'string' ? item : item?.reason || JSON.stringify(item)}</li>)}
+        </ul>
+      </div>}
       <div className="mt-2.5 border-t border-black/10 pt-2 text-[10px] text-zinc-500">
         <b>Active location:</b> {data?.activeZone?.name || data?.activeZone?.type || 'None'} ·{' '}
         {data?.activeZone?.status || data?.reactionEvent?.status || 'WAITING'}
