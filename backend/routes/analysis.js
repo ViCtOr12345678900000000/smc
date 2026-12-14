@@ -23,7 +23,9 @@ import { buildEngineFramework, buildGeminiFramework, buildConfluence } from '../
 import { verifySetupWithCandles } from '../services/candleVerification.js';
 import { saveStaticSR, saveZoneSnapshot, saveZoneRegistry, loadZoneRegistry, saveScanner, loadStaticSR, loadZoneSnapshot, loadScanner } from '../services/persist.js';
 import { updateGeminiZonePair } from '../services/geminiZonePair.js';
+import { registerGeminiZoneSnapshot } from '../services/contextualMonitor.js';
 import { validateReactionZoneEvidence } from '../services/reactionZoneEvidence.js';
+import { reserveGeminiPublication, releaseGeminiPublication } from '../services/geminiPublicationGuard.js';
 // V7: SMC ENGINE and GEMINI are independent traders. Each owns its own signal, lifecycle and ledger.
 // TELEGRAM: confirmed system signals are tagged with their origin before publication.
 
@@ -36,6 +38,7 @@ const SETUP_MAP = { '15m': '30m', '30m': '1H', '1H': '4H', '2H': '4H', '4H': '1D
 // INTEGRATED FIX: PRIOR_CONFIRMED store — in-memory, per symbol:tf. Survives across polls until invalidated/expired.
 // This is what gemini.js draws on the chart image. Without this, prior was always null in gemini.js.
 const PRIOR_CONFIRMED = new Map();
+const LATEST_GEMINI_BY_SYMBOL = new Map();
 const priorKey = (symbol, tf) => `${symbol}:${tf}`;
 
 // Persist the exact Static S/R snapshot used by the analysis response. This is
@@ -367,18 +370,9 @@ router.get('/:symbol', async (req,res)=>{
 
     // A Gemini-labelled reaction zone is not promoted to the primary map until its
     // exact boundaries overlap a real 4H swing-origin candle followed by displacement.
-    const proposedReactionZones = Array.isArray(ai.reactionZones) ? ai.reactionZones : [];
-    const zoneEvidence = validateReactionZoneEvidence(proposedReactionZones, h4Candles);
-    const acceptedIds = new Set(zoneEvidence.zones.map(z => String(z.id || '')));
-    const rejectedById = new Map(zoneEvidence.rejected.map(item => [String(item.id || ''), item]));
-    // Validation controls trade promotion, not chart visibility. Preserve every proposed
-    // zone and explicitly mark candidates that did not pass the evidence gate.
-    ai.reactionZones = proposedReactionZones.map(zone => {
-      const id = String(zone?.id || '');
-      if (acceptedIds.has(id)) return { ...zoneEvidence.zones.find(z => String(z.id || '') === id), validated: true, validationStatus: 'VALIDATED' };
-      return { ...zone, validated: false, validationStatus: 'UNVALIDATED', validationReason: rejectedById.get(id)?.reason || 'NOT_VALIDATED' };
-    });
-    ai.reactionZoneValidation = { rejected: zoneEvidence.rejected, accepted: zoneEvidence.zones.length, displayed: ai.reactionZones.length };
+    const zoneEvidence = validateReactionZoneEvidence(ai.reactionZones || [], h4Candles);
+    ai.reactionZones = zoneEvidence.zones;
+    ai.reactionZoneValidation = { rejected: zoneEvidence.rejected, accepted: zoneEvidence.zones.length };
     let finalStatus=ai.validatedStatus||'TESTING';
     const side=toSide(ai.side||ai.direction);
     const geminiProbability = calcProbability({ symbol, score20: ai.score20, livePrice, brokerPrice: brokerPrice || null, side, entry: ai.entry, sl: ai.sl, tp1: ai.tp1, rr: ai.rr, activeZone: ai.activeZone, entryZone: ai.entryZone, displacement: ai.displacement, htfAligned: ai.htfAligned });
@@ -478,6 +472,7 @@ router.get('/:symbol', async (req,res)=>{
       // Gemini's own 4H/1H zones are paired and locked independently of the SMC Engine.
       // No new Gemini request is made; this is a deterministic lifecycle update on the existing response.
       finalResult.geminiZonePair = await updateGeminiZonePair(symbol, { price: livePrice, zones: ai.reactionZones || [], candles: h4Candles });
+      registerGeminiZoneSnapshot(symbol, finalResult.geminiZonePair, finalResult);
       finalResult.reactionZoneValidation = ai.reactionZoneValidation;
     } catch (e) { console.warn(`[Gemini zone pair] ${symbol}: ${e.message}`); }
     finalResult.entryZone=buildEntryZone({...finalResult,entryZone:ai.entryZone||null});
@@ -490,20 +485,22 @@ router.get('/:symbol', async (req,res)=>{
       if(finalResult.status==='CONFIRMED') setPriorConfirmed(symbol, entryTf, finalResult);
       else if(finalResult.status==='INVALIDATED'||finalResult.status==='EXPIRED') clearPriorConfirmed(symbol, entryTf);
     }
-    if(finalResult.status==='CONFIRMED' && !zoneConfirmationOnly) {
-      await addTrade({...geminiOnly,id:`GEMINI-${symbol}-${finalResult.entry}-${Date.now()}`,signalOrigin:'GEMINI',rulesSnapshot:settings.rulesFrozen?settings.frozenRules:{minRR:settings.minRR,minScore:settings.minScore},mode:settings.mode});
+    if(finalResult.status==='CONFIRMED' && !zoneConfirmationOnly && reserveGeminiPublication(symbol, entryTf, finalResult, 'trade-ledger')) {
+      try { await addTrade({...geminiOnly,id:`GEMINI-${symbol}-${finalResult.entry}-${Date.now()}`,signalOrigin:'GEMINI',rulesSnapshot:settings.rulesFrozen?settings.frozenRules:{minRR:settings.minRR,minScore:settings.minScore},mode:settings.mode}); }
+      catch (error) { releaseGeminiPublication(symbol, entryTf, finalResult, 'trade-ledger'); throw error; }
     }
     // Publish lifecycle alerts from chart Gemini as well as confirmed trades.
     if(!zoneConfirmationOnly && ['CONFIRMED','TESTING','INVALIDATED'].includes(String(finalResult.status||'').toUpperCase())) {
       const telegramToggle = finalResult.status === 'CONFIRMED' ? 'alertOnConfirmed' : finalResult.status === 'TESTING' ? 'alertOnTesting' : 'alertOnInvalidated';
-      if (settings.alertsEnabled !== false && settings[telegramToggle] !== false) {
+      if (settings.alertsEnabled !== false && settings[telegramToggle] !== false && reserveGeminiPublication(symbol, entryTf, finalResult, 'trade-telegram')) {
         try { await sendTradeAlert({...geminiOnly, status:finalResult.status, validatedStatus:finalResult.status, signalOrigin:'GEMINI', system:'GEMINI', livePrice}); }
-        catch(e) { console.warn('[GEMINI TELEGRAM]',e.message); }
+        catch(e) { releaseGeminiPublication(symbol, entryTf, finalResult, 'trade-telegram'); console.warn('[GEMINI TELEGRAM]',e.message); }
       }
     }
-    if (!zoneConfirmationOnly) broadcastAlert(finalResult,symbol);
+    if (!zoneConfirmationOnly && reserveGeminiPublication(symbol, entryTf, finalResult, 'websocket-lifecycle')) broadcastAlert(finalResult,symbol);
 
     const geminiSystem={...geminiOnly,system:'GEMINI',signalOrigin:'GEMINI'};
+    if (!zoneConfirmationOnly) LATEST_GEMINI_BY_SYMBOL.set(symbol, { ...geminiSystem, updatedAt: Date.now() });
     const confluence = buildConfluence(engineSystem, geminiSystem);
     const out={
       ...finalResult, zoneConfirmationOnly, confirmationTf: zoneConfirmationOnly ? zoneConfirmationTf : confirmationTf, engineSignal: zoneConfirmationOnly ? null : engineSignal, confluence, systemResults:{ENGINE:engineSystem,GEMINI:geminiSystem}, systems:{engine:engineSystem,gemini:geminiSystem},
@@ -535,7 +532,7 @@ let weekendScannerInFlight = null;
 const SCANNER_CACHE_TTL = 300000;
 let backgroundScannerInFlight = null;
 
-async function buildIndependentScannerResults({ cryptoOnly = false } = {}) {
+async function buildIndependentScannerResults({ cryptoOnly = false, includeGemini = false } = {}) {
   const settings=await getSettings(); const configured=(settings.symbols||SYMBOLS).map(normalizeSymbol); const symbols=cryptoOnly ? ['BTCUSD','ETHUSD'] : configured;
   const list=[];
   const diagnostics={symbolsScanned:0,bullishCandidates:0,bearishCandidates:0,geminiBullishCandidates:0,geminiBearishCandidates:0,geminiBuyConfirmed:0,geminiSellConfirmed:0,engineSubmitted:0,geminiSubmitted:0,engineRejected:0,geminiRejected:0,rejections:{}};
@@ -577,8 +574,8 @@ async function buildIndependentScannerResults({ cryptoOnly = false } = {}) {
       const scannerEngineSignal=engineCandidate(eng,s,'1H',livePrice,null,staticSR,engHtf?.direction||'Neutral',m30)||{system:'ENGINE',signalOrigin:'ENGINE',symbol:s,status:'WAITING',validatedStatus:'WAITING',direction:eng?.direction||'Neutral',score20:engScore20,entry:null,sl:null,tp1:null,tp2:null,rr:null,reason:eng?.reason||'No candidate passed the engine rules.',candidateModels:eng?.candidateModels||[],rejectionDiagnostics:eng?.rejectionDiagnostics||null,regime:eng?.regime||regime,breakout:eng?.breakout||breakout,htfMarketMap:eng?.htfMarketMap||null,lifecycleState:eng?.lifecycleState||'SCANNING'};
       scannerEngineSignal.analyticalReport = buildEngineFramework(eng || scannerEngineSignal, { symbol:s, tf:'1H', livePrice, status: scannerEngineSignal.validatedStatus || scannerEngineSignal.status });
       await recordSystemEvaluation('ENGINE', { ...scannerEngineSignal, symbol:s, tf:'1H', livePrice });
-      if(!settings.geminiEnabled){
-        const independentEngine=engineCandidate(eng,s,'1H',livePrice,null,staticSR,engHtf?.direction||'Neutral',m30)||{system:'ENGINE',signalOrigin:'ENGINE',symbol:s,status:'WAITING',validatedStatus:'WAITING',direction:eng?.direction||'Neutral',score20:engScore20,entry:null,sl:null,tp1:null,tp2:null,rr:null,candidateModels:eng?.candidateModels||[],rejectionDiagnostics:eng?.rejectionDiagnostics||null,regime:eng?.regime||regime,breakout:eng?.breakout||breakout,htfMarketMap:eng?.htfMarketMap||null,lifecycleState:eng?.lifecycleState||'SCANNING'}; independentEngine.analyticalReport=buildEngineFramework(eng||independentEngine,{symbol:s,tf:'1H',livePrice,status:independentEngine.validatedStatus||independentEngine.status}); const offGemini={system:'GEMINI',signalOrigin:'GEMINI',status:'OFF',validatedStatus:'OFF',score20:null}; list.push({symbol:s,price:livePrice,status:'WAITING',validatedStatus:'WAITING',lifecycle:'LIVE',systems:{engine:independentEngine,gemini:offGemini},systemResults:{ENGINE:independentEngine,GEMINI:offGemini},engineSignal:independentEngine,confluence:buildConfluence(independentEngine,offGemini),staticSR,priceAction,regime,breakout,source:'v7-independent-dual'});
+      if(!includeGemini || !settings.geminiEnabled){
+        const independentEngine=engineCandidate(eng,s,'1H',livePrice,null,staticSR,engHtf?.direction||'Neutral',m30)||{system:'ENGINE',signalOrigin:'ENGINE',symbol:s,status:'WAITING',validatedStatus:'WAITING',direction:eng?.direction||'Neutral',score20:engScore20,entry:null,sl:null,tp1:null,tp2:null,rr:null,candidateModels:eng?.candidateModels||[],rejectionDiagnostics:eng?.rejectionDiagnostics||null,regime:eng?.regime||regime,breakout:eng?.breakout||breakout,htfMarketMap:eng?.htfMarketMap||null,lifecycleState:eng?.lifecycleState||'SCANNING'}; independentEngine.analyticalReport=buildEngineFramework(eng||independentEngine,{symbol:s,tf:'1H',livePrice,status:independentEngine.validatedStatus||independentEngine.status}); const cachedGemini = settings.geminiEnabled ? (LATEST_GEMINI_BY_SYMBOL.get(s) || null) : null; const offGemini = cachedGemini ? { ...cachedGemini, cacheAgeMs: Date.now() - Number(cachedGemini.updatedAt || Date.now()), analysisSource: 'LATEST_CHART_ANALYSIS' } : {system:'GEMINI',signalOrigin:'GEMINI',status:settings.geminiEnabled ? 'MONITORING' : 'OFF',validatedStatus:settings.geminiEnabled ? 'MONITORING' : 'OFF',score20:null,reason:settings.geminiEnabled ? 'Gemini runs independently from the Engine scanner.' : 'Gemini is disabled in settings.'}; list.push({symbol:s,price:livePrice,status:'WAITING',validatedStatus:'WAITING',lifecycle:'LIVE',systems:{engine:independentEngine,gemini:offGemini},systemResults:{ENGINE:independentEngine,GEMINI:offGemini},engineSignal:independentEngine,confluence:buildConfluence(independentEngine,offGemini),staticSR,priceAction,regime,breakout,source:'v7-independent-dual'});
       } else {
         const dataFeed={
           symbol:s,price:livePrice,livePrice,tf:'1H',entryTf:'1H',setupTf:'4H',candles:h1,staticSR,priceAction,
@@ -653,7 +650,7 @@ async function buildIndependentScannerResults({ cryptoOnly = false } = {}) {
           } else if (aiStatus === 'TESTING' || aiStatus === 'INVALIDATED') {
             const lifecycleAlert = { ...ai, probability:scannerProbability, minSignalProbability:MIN_SIGNAL_PROBABILITY, symbol:s, tf:'1H', entryTf:'1H', side, direction:side, status:aiStatus, validatedStatus:aiStatus, signalOrigin:'GEMINI', system:'GEMINI', livePrice, price:livePrice };
             const telegramToggle = aiStatus === 'TESTING' ? 'alertOnTesting' : 'alertOnInvalidated';
-            if (settings.alertsEnabled !== false && settings[telegramToggle] !== false) {
+            if (settings.alertsEnabled !== false && settings[telegramToggle] !== false && reserveGeminiPublication(symbol, entryTf, finalResult, 'trade-telegram')) {
               try { await sendTradeAlert(lifecycleAlert); } catch(e) { console.warn(`[GEMINI SCANNER TELEGRAM] ${aiStatus}`,e.message); }
             }
             try { globalThis.__broadcastAlert?.({...lifecycleAlert,type:'alert',newStatus:aiStatus,prevStatus:'FIRST_SEEN',time:Date.now()}); } catch {}
@@ -669,9 +666,8 @@ async function buildIndependentScannerResults({ cryptoOnly = false } = {}) {
   return output.map(row=>({...row,scannerDiagnostics:diagnostics}));
 }
 
-// Backend-owned scan entry point. It shares the same in-flight locks and caches
-// as the HTTP scanner route, so a scheduled tick and a user refresh cannot run
-// overlapping Gemini scans in this Node process.
+// Backend-owned SMC Engine-only scheduled scan. Gemini runs on its own chart/event
+// cadence and is never invoked by this slower Engine scheduler.
 export async function runBackgroundScannerTick({ getLockdownState } = {}) {
   if (backgroundScannerInFlight) return backgroundScannerInFlight;
   let state = { locked: true };
@@ -682,7 +678,7 @@ export async function runBackgroundScannerTick({ getLockdownState } = {}) {
   if (existing) return existing;
   const job = (async () => {
     console.info(`[Background scanner] Starting ${cryptoOnly ? 'BTCUSD, ETHUSD only (lockdown)' : 'configured markets'} scan`);
-    const result = await buildIndependentScannerResults({ cryptoOnly });
+    const result = await buildIndependentScannerResults({ cryptoOnly, includeGemini: false });
     const stampedAt = Date.now();
     if (cryptoOnly) {
       weekendScannerCache = result;
