@@ -367,9 +367,18 @@ router.get('/:symbol', async (req,res)=>{
 
     // A Gemini-labelled reaction zone is not promoted to the primary map until its
     // exact boundaries overlap a real 4H swing-origin candle followed by displacement.
-    const zoneEvidence = validateReactionZoneEvidence(ai.reactionZones || [], h4Candles);
-    ai.reactionZones = zoneEvidence.zones;
-    ai.reactionZoneValidation = { rejected: zoneEvidence.rejected, accepted: zoneEvidence.zones.length };
+    const proposedReactionZones = Array.isArray(ai.reactionZones) ? ai.reactionZones : [];
+    const zoneEvidence = validateReactionZoneEvidence(proposedReactionZones, h4Candles);
+    const acceptedIds = new Set(zoneEvidence.zones.map(z => String(z.id || '')));
+    const rejectedById = new Map(zoneEvidence.rejected.map(item => [String(item.id || ''), item]));
+    // Validation controls trade promotion, not chart visibility. Preserve every proposed
+    // zone and explicitly mark candidates that did not pass the evidence gate.
+    ai.reactionZones = proposedReactionZones.map(zone => {
+      const id = String(zone?.id || '');
+      if (acceptedIds.has(id)) return { ...zoneEvidence.zones.find(z => String(z.id || '') === id), validated: true, validationStatus: 'VALIDATED' };
+      return { ...zone, validated: false, validationStatus: 'UNVALIDATED', validationReason: rejectedById.get(id)?.reason || 'NOT_VALIDATED' };
+    });
+    ai.reactionZoneValidation = { rejected: zoneEvidence.rejected, accepted: zoneEvidence.zones.length, displayed: ai.reactionZones.length };
     let finalStatus=ai.validatedStatus||'TESTING';
     const side=toSide(ai.side||ai.direction);
     const geminiProbability = calcProbability({ symbol, score20: ai.score20, livePrice, brokerPrice: brokerPrice || null, side, entry: ai.entry, sl: ai.sl, tp1: ai.tp1, rr: ai.rr, activeZone: ai.activeZone, entryZone: ai.entryZone, displacement: ai.displacement, htfAligned: ai.htfAligned });
