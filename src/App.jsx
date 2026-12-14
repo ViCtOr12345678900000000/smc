@@ -317,7 +317,7 @@ export default function App() {
   }, []);
 
   const shouldLoadLive = page === 'live';
-  const { data, loading, live } = useLiveAnalysis(shouldLoadLive ? selected.symbol : null, tf);
+  const { data, loading, live, refresh: refreshLiveAnalysis, refreshing: analysisRefreshing, refreshError: analysisRefreshError } = useLiveAnalysis(shouldLoadLive ? selected.symbol : null, tf);
   const [scannerRows, setScannerRows] = useState([]);
   const [history, setHistory] = useState([]);
   const [historyStats, setHistoryStats] = useState({});
@@ -1221,7 +1221,7 @@ export default function App() {
 
                 <div className="grid lg:grid-cols-[1fr_1.15fr] gap-4 items-start">
                   <div className="space-y-3 min-w-0">
-                    {liveData && <QualityScore result={liveData} />}
+                    {liveData && <QualityScore result={liveData} onRefresh={refreshLiveAnalysis} refreshing={analysisRefreshing} refreshError={analysisRefreshError} />}
                     {showTesting && (
                       <div className="bg-[#FEF9E7] border border-[#F3D97A]/60 rounded-xl p-4 text-[12px] text-[#8A6D1B] font-medium">
                         Gemini's independent result: {liveData.status}. The SMC engine is evaluated separately in the comparison panels.
