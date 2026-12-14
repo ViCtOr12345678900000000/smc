@@ -3,7 +3,7 @@ import { API_URL, WS_URL } from '../lib/api';
 
 const cache = new Map();
 const CACHE_TTL = 60 * 1000;
-const CHART_ANALYSIS_INTERVAL = 5 * 60 * 1000;
+const CHART_ANALYSIS_INTERVAL = 3 * 60 * 1000;
 
 export function useLiveAnalysis(symbol, tf = '4H') {
   // Chart timeframe is view-only: keep Gemini analysis and the locked primary zone map on 4H across every chart selection.
@@ -43,7 +43,7 @@ export function useLiveAnalysis(symbol, tf = '4H') {
     setLive(false);
     lastWsUpdate.current = 0;
 
-    // Initial analysis runs immediately. Subsequent chart analyses run every five minutes
+    // Initial analysis runs immediately. Subsequent chart analyses run every three minutes
     // while this chart is active; they bypass the backend response cache deliberately.
     const refreshAnalysis = async (force = false) => {
       if (!mounted || requestInFlight) return;
