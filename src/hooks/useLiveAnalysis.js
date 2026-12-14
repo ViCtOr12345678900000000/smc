@@ -18,6 +18,9 @@ export function useLiveAnalysis(symbol, tf = '4H') {
     return !(hit && Date.now() - hit.time < CACHE_TTL);
   });
   const [live, setLive] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [refreshError, setRefreshError] = useState('');
+  const manualRefreshRef = useRef(null);
   const wsRef = useRef(null);
   const retryRef = useRef(null);
   const pollRef = useRef(null);
@@ -45,9 +48,19 @@ export function useLiveAnalysis(symbol, tf = '4H') {
 
     // Initial analysis runs immediately. Subsequent chart analyses run every three minutes
     // while this chart is active; they bypass the backend response cache deliberately.
-    const refreshAnalysis = async (force = false) => {
-      if (!mounted || requestInFlight) return;
-      if (typeof document !== 'undefined' && document.visibilityState === 'hidden' && !force) return;
+    const refreshAnalysis = async (force = false, manual = false) => {
+      if (!mounted) return;
+      if (manual) { setRefreshing(true); setRefreshError(''); }
+      if (requestInFlight) {
+        if (!manual) return;
+        // A manual refresh takes priority over a background poll already in flight.
+        activeController?.abort();
+        for (let wait = 0; requestInFlight && wait < 50; wait++) {
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+        if (!mounted || requestInFlight) { if (manual) setRefreshing(false); return; }
+      }
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden' && !force) { if (manual) setRefreshing(false); return; }
       requestInFlight = true;
       const myRequestId = ++requestIdRef.current;
       const controller = new AbortController();
@@ -55,24 +68,36 @@ export function useLiveAnalysis(symbol, tf = '4H') {
       try {
         const refreshParam = force ? '&refresh=1' : '';
         const response = await fetch(`${API_URL}/api/analysis/${symbol}?tf=${safeTf}${refreshParam}`, { signal: controller.signal });
-        if (!response.ok) throw new Error(`Analysis ${response.status}`);
+        if (!response.ok) {
+          let detail = '';
+          try { const body = await response.json(); detail = body?.error || body?.message || ''; } catch {}
+          throw new Error(detail || `Analysis request failed (${response.status})`);
+        }
         const result = await response.json();
         if (!mounted || myRequestId !== requestIdRef.current) return;
         if (!result?.symbol || result.symbol === 'null' || result.symbol === 'undefined') return;
         cache.set(thisKey, { data: result, time: Date.now() });
         setData(result);
         setLoading(false);
+        const geminiStatus = String(result?.systems?.gemini?.status || result?.systems?.gemini?.validatedStatus || '').toUpperCase();
+        const geminiMessage = result?.systems?.gemini?.error || result?.systems?.gemini?.reason || result?.geminiError || '';
+        if (manual && (geminiStatus.includes('503') || /\b503\b|unavailable|temporarily overloaded/i.test(String(geminiMessage)))) {
+          setRefreshError(String(geminiMessage || 'Gemini is temporarily unavailable. Please try again shortly.'));
+        }
       } catch (error) {
         if (error.name !== 'AbortError' && mounted && myRequestId === requestIdRef.current) {
           // Preserve the last successful analysis during temporary API/network failures.
           setLoading(false);
+          if (manual) setRefreshError(error.message || 'Unable to refresh analysis.');
         }
       } finally {
+        if (manual) setRefreshing(false);
         requestInFlight = false;
         if (activeController === controller) activeController = null;
       }
     };
 
+    manualRefreshRef.current = () => refreshAnalysis(true, true);
     refreshAnalysis(false);
     pollRef.current = setInterval(() => refreshAnalysis(true), CHART_ANALYSIS_INTERVAL);
 
@@ -117,6 +142,7 @@ export function useLiveAnalysis(symbol, tf = '4H') {
 
     return () => {
       mounted = false;
+      manualRefreshRef.current = null;
       requestIdRef.current++;
       if (activeController) activeController.abort();
       clearInterval(pollRef.current);
@@ -129,5 +155,6 @@ export function useLiveAnalysis(symbol, tf = '4H') {
     };
   }, [symbol, safeTf]);
 
-  return { data, loading, live };
+  const refresh = () => manualRefreshRef.current?.();
+  return { data, loading, live, refresh, refreshing, refreshError };
 }
