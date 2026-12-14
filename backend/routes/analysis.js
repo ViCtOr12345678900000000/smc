@@ -270,7 +270,7 @@ router.get('/:symbol', async (req,res)=>{
     const atr=calcATR(candles,14);
     let ema={emaAligned:false}; try{ ema=getEMAAlignment(candles); }catch{}
     const session=getSession();
-    let staticSR=null; try{ staticSR=buildStaticSR({weekly:weeklyCandles,daily:dailyCandles,h1:h1Candles,currentPrice:livePrice}); }catch(e){ console.warn(`[S/R calculation] ${symbol}: ${e.message}`); }
+    let staticSR=null; try{ staticSR=buildStaticSR({weekly:weeklyCandles,daily:dailyCandles,h4:h4Candles,h1:h1Candles,currentPrice:livePrice}); }catch(e){ console.warn(`[S/R calculation] ${symbol}: ${e.message}`); }
     // If fresh candles are unavailable/incomplete, recover the last valid S/R
     // snapshot instead of returning empty levels or overwriting good data.
     staticSR = await restoreAnalysisLocations(symbol, staticSR);
@@ -546,7 +546,7 @@ async function buildIndependentScannerResults({ cryptoOnly = false, includeGemin
       const wsPrice=getLatestPrice(s);
       const livePrice=Number.isFinite(wsPrice?.price) && Date.now()-wsPrice.time < 120000 ? wsPrice.price : (Number.isFinite(candlePrice) && candlePrice > 0 ? candlePrice : null);
       const atr=calcATR(h1,14);
-      let staticSR=null; try{ staticSR=buildStaticSR({weekly:w1,daily:d1,h1:h1,currentPrice:livePrice}); }catch{}
+      let staticSR=null; try{ staticSR=buildStaticSR({weekly:w1,daily:d1,h4:h4,h1:h1,currentPrice:livePrice}); }catch{}
       staticSR = await restoreAnalysisLocations(s, staticSR);
       if (hasSRLevels(staticSR)) await persistAnalysisLocations(s, staticSR, 'scanner');
       const isForexList = !['BTCUSD','ETHUSD'].includes(s);
