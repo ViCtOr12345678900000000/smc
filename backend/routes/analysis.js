@@ -473,6 +473,23 @@ router.get('/:symbol', async (req,res)=>{
       // No new Gemini request is made; this is a deterministic lifecycle update on the existing response.
       finalResult.geminiZonePair = await updateGeminiZonePair(symbol, { price: livePrice, zones: ai.reactionZones || [], candles: h4Candles });
       registerGeminiZoneSnapshot(symbol, finalResult.geminiZonePair, finalResult);
+      // The pair may contain a previously validated, still-active locked side even
+      // when this response did not propose a replacement. Keep the plan and chart
+      // on the same authoritative pair rather than showing a zone while saying it
+      // is unavailable. Never create a zone: only use the validated pair record.
+      if (finalResult.contextualPlan && Array.isArray(finalResult.contextualPlan.scenarios)) {
+        const locked = finalResult.geminiZonePair?.pair || {};
+        finalResult.contextualPlan.scenarios = finalResult.contextualPlan.scenarios.map(sc => {
+          const side = String(sc.side || '').toUpperCase();
+          const zone = side === 'BUY' ? locked.bullish : side === 'SELL' ? locked.bearish : null;
+          if (!zone || ['BROKEN','INVALIDATED','EXPIRED'].includes(String(zone.lifecycle || zone.status || '').toUpperCase())) return sc;
+          const thesis = String(sc.thesis || '').replace(/No validated 4H (bullish demand|bearish supply) reaction zone is available\.?/ig, '').trim();
+          return { ...sc, state: sc.state === 'UNAVAILABLE' ? 'CONDITIONAL' : sc.state, thesis,
+            zone: { id: zone.id, type: side === 'BUY' ? 'BULLISH_REACTION' : 'BEARISH_REACTION', low: zone.low, high: zone.high, timeframe: '4H' },
+            activationConditions: Array.isArray(sc.activationConditions) && sc.activationConditions.length ? sc.activationConditions : ['Price returns to this locked 4H reaction zone.', 'Wait for a completed lower-timeframe reaction and Gemini’s existing confirmation gates.'],
+            zoneTimeframe: '4H', executionTimeframeNote: 'Lower-timeframe candles may refine confirmation only after price reaches this locked 4H reaction zone.' };
+        });
+      }
       finalResult.reactionZoneValidation = ai.reactionZoneValidation;
     } catch (e) { console.warn(`[Gemini zone pair] ${symbol}: ${e.message}`); }
     finalResult.entryZone=buildEntryZone({...finalResult,entryZone:ai.entryZone||null});
@@ -560,7 +577,7 @@ async function buildIndependentScannerResults({ cryptoOnly = false, includeGemin
           engHtf=runSMCEngine(h4,s,'Neutral','4H',engineContext);
           eng=runSMCEngine(h1,s,engHtf?.direction||'Neutral','1H',engineContext);
         }
-        if(eng) engReaction=runReactionZoneEngine({price:livePrice,zones:[...(staticSR?.daily||[]),...(staticSR?.weekly||[]),...(staticSR?.h1||[])],atr});
+        if(engHtf) engReaction=runReactionZoneEngine({price:livePrice,zones:engHtf?.marketLocations?.reactionZones || [],atr:engHtf?.atr || atr});
         regime=runRegimeEngine({candles1H:h1,candles4H:h4,candles1D:d1});
         breakout=runBreakoutEngine({candles:h1,srZonesHTF:[...(staticSR?.weekly||[]),...(staticSR?.daily||[]),...(staticSR?.h1||[])]});
       } catch {}
@@ -572,10 +589,19 @@ async function buildIndependentScannerResults({ cryptoOnly = false, includeGemin
         if (engSignal) { engSignal.analyticalReport = buildEngineFramework(eng, { symbol:s, tf:'1H', livePrice, status: engSignal ? 'CONFIRMED' : 'WAITING' }); diagnostics.engineSubmitted++; await publishEngineSignal(engSignal); } else reject('ENGINE', eng?.rejectionDiagnostics?.reason || eng?.reason || 'Candidate failed Engine validation gates');
       } catch (e) { console.warn('[ENGINE SCANNER]', e.message); }
       const scannerEngineSignal=engineCandidate(eng,s,'1H',livePrice,null,staticSR,engHtf?.direction||'Neutral',m30)||{system:'ENGINE',signalOrigin:'ENGINE',symbol:s,status:'WAITING',validatedStatus:'WAITING',direction:eng?.direction||'Neutral',score20:engScore20,entry:null,sl:null,tp1:null,tp2:null,rr:null,reason:eng?.reason||'No candidate passed the engine rules.',candidateModels:eng?.candidateModels||[],rejectionDiagnostics:eng?.rejectionDiagnostics||null,regime:eng?.regime||regime,breakout:eng?.breakout||breakout,htfMarketMap:eng?.htfMarketMap||null,lifecycleState:eng?.lifecycleState||'SCANNING'};
+      // Keep the independent Engine's 4H reaction map attached to its own result.
+      // This map is informational; it never changes the Engine score or trade gates.
+      scannerEngineSignal.smcEvidence = eng;
+      scannerEngineSignal.reactionZone = engReaction;
+      scannerEngineSignal.reactionZones = engHtf?.marketLocations?.reactionZones || [];
+      scannerEngineSignal.marketLocations = engHtf?.marketLocations || null;
+      scannerEngineSignal.staticSR = { h4: engHtf?.marketLocations?.supportResistance || [] };
+      scannerEngineSignal.engineAnalysisStatus = eng ? 'ANALYZED' : 'UNAVAILABLE';
+      scannerEngineSignal.engineAnalysisTimeframe = '1H + 4H';
       scannerEngineSignal.analyticalReport = buildEngineFramework(eng || scannerEngineSignal, { symbol:s, tf:'1H', livePrice, status: scannerEngineSignal.validatedStatus || scannerEngineSignal.status });
       await recordSystemEvaluation('ENGINE', { ...scannerEngineSignal, symbol:s, tf:'1H', livePrice });
       if(!includeGemini || !settings.geminiEnabled){
-        const independentEngine=engineCandidate(eng,s,'1H',livePrice,null,staticSR,engHtf?.direction||'Neutral',m30)||{system:'ENGINE',signalOrigin:'ENGINE',symbol:s,status:'WAITING',validatedStatus:'WAITING',direction:eng?.direction||'Neutral',score20:engScore20,entry:null,sl:null,tp1:null,tp2:null,rr:null,candidateModels:eng?.candidateModels||[],rejectionDiagnostics:eng?.rejectionDiagnostics||null,regime:eng?.regime||regime,breakout:eng?.breakout||breakout,htfMarketMap:eng?.htfMarketMap||null,lifecycleState:eng?.lifecycleState||'SCANNING'}; independentEngine.analyticalReport=buildEngineFramework(eng||independentEngine,{symbol:s,tf:'1H',livePrice,status:independentEngine.validatedStatus||independentEngine.status}); const cachedGemini = settings.geminiEnabled ? (LATEST_GEMINI_BY_SYMBOL.get(s) || null) : null; const offGemini = cachedGemini ? { ...cachedGemini, cacheAgeMs: Date.now() - Number(cachedGemini.updatedAt || Date.now()), analysisSource: 'LATEST_CHART_ANALYSIS' } : {system:'GEMINI',signalOrigin:'GEMINI',status:settings.geminiEnabled ? 'MONITORING' : 'OFF',validatedStatus:settings.geminiEnabled ? 'MONITORING' : 'OFF',score20:null,reason:settings.geminiEnabled ? 'Gemini runs independently from the Engine scanner.' : 'Gemini is disabled in settings.'}; list.push({symbol:s,price:livePrice,status:'WAITING',validatedStatus:'WAITING',lifecycle:'LIVE',systems:{engine:independentEngine,gemini:offGemini},systemResults:{ENGINE:independentEngine,GEMINI:offGemini},engineSignal:independentEngine,confluence:buildConfluence(independentEngine,offGemini),staticSR,priceAction,regime,breakout,source:'v7-independent-dual'});
+        const independentEngine=engineCandidate(eng,s,'1H',livePrice,null,staticSR,engHtf?.direction||'Neutral',m30)||{system:'ENGINE',signalOrigin:'ENGINE',symbol:s,status:'WAITING',validatedStatus:'WAITING',direction:eng?.direction||'Neutral',score20:engScore20,entry:null,sl:null,tp1:null,tp2:null,rr:null,candidateModels:eng?.candidateModels||[],rejectionDiagnostics:eng?.rejectionDiagnostics||null,regime:eng?.regime||regime,breakout:eng?.breakout||breakout,htfMarketMap:eng?.htfMarketMap||null,lifecycleState:eng?.lifecycleState||'SCANNING'}; independentEngine.smcEvidence=eng; independentEngine.reactionZone=engReaction; independentEngine.reactionZones=engHtf?.marketLocations?.reactionZones||[]; independentEngine.marketLocations=engHtf?.marketLocations||null; independentEngine.staticSR={h4:engHtf?.marketLocations?.supportResistance||[]}; independentEngine.engineAnalysisStatus=eng?'ANALYZED':'UNAVAILABLE'; independentEngine.engineAnalysisTimeframe='1H + 4H'; independentEngine.analyticalReport=buildEngineFramework(eng||independentEngine,{symbol:s,tf:'1H',livePrice,status:independentEngine.validatedStatus||independentEngine.status}); const cachedGemini = settings.geminiEnabled ? (LATEST_GEMINI_BY_SYMBOL.get(s) || null) : null; const offGemini = cachedGemini ? { ...cachedGemini, cacheAgeMs: Date.now() - Number(cachedGemini.updatedAt || Date.now()), analysisSource: 'LATEST_CHART_ANALYSIS' } : {system:'GEMINI',signalOrigin:'GEMINI',status:settings.geminiEnabled ? 'MONITORING' : 'OFF',validatedStatus:settings.geminiEnabled ? 'MONITORING' : 'OFF',score20:null,reason:settings.geminiEnabled ? 'Gemini runs independently from the Engine scanner.' : 'Gemini is disabled in settings.'}; list.push({symbol:s,price:livePrice,status:'WAITING',validatedStatus:'WAITING',lifecycle:'LIVE',systems:{engine:independentEngine,gemini:offGemini},systemResults:{ENGINE:independentEngine,GEMINI:offGemini},engineSignal:independentEngine,confluence:buildConfluence(independentEngine,offGemini),staticSR,priceAction,regime,breakout,source:'v7-independent-dual'});
       } else {
         const dataFeed={
           symbol:s,price:livePrice,livePrice,tf:'1H',entryTf:'1H',setupTf:'4H',candles:h1,staticSR,priceAction,
