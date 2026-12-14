@@ -20,6 +20,23 @@ export function keyFor(purpose) {
 }
 const DEAD_MODELS = new Map();
 const DEAD_TTL_MS = 10 * 60 * 1000;
+// A quota response applies to the API key/project, not just one model. Stop
+// model-fallback retries for that key and briefly cool down subsequent calls.
+const QUOTA_COOLDOWNS = new Map();
+const DEFAULT_QUOTA_COOLDOWN_MS = 60 * 1000;
+function quotaKeyFingerprint(key, purpose) { return `${purpose}:${String(key || '').slice(-8)}`; }
+function quotaCooldownRemaining(key, purpose) {
+  const until = QUOTA_COOLDOWNS.get(quotaKeyFingerprint(key, purpose)) || 0;
+  if (until <= Date.now()) { QUOTA_COOLDOWNS.delete(quotaKeyFingerprint(key, purpose)); return 0; }
+  return until - Date.now();
+}
+function markQuotaCooldown(key, purpose) {
+  const configured = Number(process.env.GEMINI_QUOTA_COOLDOWN_MS);
+  const duration = Number.isFinite(configured) && configured >= 1000 ? configured : DEFAULT_QUOTA_COOLDOWN_MS;
+  QUOTA_COOLDOWNS.set(quotaKeyFingerprint(key, purpose), Date.now() + duration);
+  return duration;
+}
+export function getGeminiQuotaCooldownRemaining(key, purpose = 'signals') { return quotaCooldownRemaining(key, purpose); }
 function isDeadModel(m) {
   const n = String(m || '').trim().toLowerCase();
   if (!n) return false;
@@ -1182,6 +1199,8 @@ export async function interpretWithGemini(marketData, opts = {}) {
   const prior = opts.priorConfirmed || null;
   const purpose = opts.geminiKeyPurpose || opts.geminiPurpose || 'signals';
   const geminiKey = opts.geminiKey || keyFor(purpose);
+  const quotaWait = quotaCooldownRemaining(geminiKey, purpose);
+  if (quotaWait > 0) throw new Error(`Gemini quota cooldown active for ${Math.ceil(quotaWait / 1000)}s; request skipped to prevent additional quota-consuming retries.`);
   const entryTf = String(marketData.entryTf || marketData.tf || '1H').toUpperCase();
   const zoneConfirmationMode = opts.zoneConfirmationMode === true;
   const zoneConfirmTf = String(opts.zoneConfirmationTf || '30M').toUpperCase();
@@ -1355,10 +1374,18 @@ CONTEXTUAL PLAN RULES (MANDATORY): Return a forward-looking contextualPlan indep
           lastError = e; allErrors.push(`${model}: ${e.message.slice(0, 200)}`);
           if (isDeadError(e.message)) { markDeadModel(model); break; }
           if (!isQuotaError(e.message)) break;
+          // A 429/quota-exhausted response is project/key-wide. Trying the
+          // fallback model only creates more requests against the same quota.
+          if (/\b429\b|quota|resource exhausted|rate.?limit|exceeded/i.test(e.message)) {
+            const waitMs = markQuotaCooldown(geminiKey, purpose);
+            lastError = new Error(`${e.message} (further Gemini requests paused for ${Math.ceil(waitMs / 1000)}s)`);
+            break;
+          }
           if (attempt < maxAttempts - 1) await new Promise(r => setTimeout(r, 2000));
         }
       }
       if (gotIt) break;
+      if (quotaCooldownRemaining(geminiKey, purpose) > 0) break;
       await new Promise(r => setTimeout(r, 500));
     }
     if (!rawText) throw lastError ? new Error(`All Gemini models failed [${tryOrder.join(', ')}] — ${allErrors.join(' | ')}`) : new Error('All Gemini models failed');
