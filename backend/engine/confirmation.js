@@ -15,7 +15,9 @@ export function determineStatus({ inZone, rejection, engulfing, displacement, sc
   const hasConfirmation = !!(rejection || engulfing || srRejection?.rejected || breakoutRetest?.isRetest || sweepReversal?.isReversal);
   if (!hasConfirmation) missing.push('Rejection / Engulfing / Retest / Sweep Reversal');
   if (!entryModel) missing.push('Entry model');
-  if (typeof rr === 'number' && rr < 2) missing.push(`RR ${rr.toFixed(2)}R < 2R`);
+  // RR is mandatory: missing/non-finite geometry must never pass confirmation.
+  if (typeof rr !== 'number' || !Number.isFinite(rr)) missing.push('Risk/reward unavailable — executable entry, SL and TP1 are required');
+  else if (rr < 2) missing.push(`RR ${rr.toFixed(2)}R < 2R`);
   // FIXED: was /16 < 11. Now /20 < 15 — matches scoring.js + gemini.js minScore20.
   const total = Number(score?.total ?? 0);
   if (total < 15) missing.push(`Score ${total}/20 < 15`);
