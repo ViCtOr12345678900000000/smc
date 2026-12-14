@@ -293,10 +293,29 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '4H', analysis, onT
     // Engine fallback is deliberately a 4H-only S/R map. Higher/lower
     // timeframe levels remain available to the strategy internally, but are
     // not rendered as independent support/resistance overlays.
-    const engineSR = asLevels(engineStaticSR.h4)
+    const engineSRAll = asLevels(engineStaticSR.h4)
       .filter((z) => String(z?.tf || z?.timeframe || '4H').toUpperCase() === '4H')
       .filter((z) => Number.isFinite(Number(z?.price ?? z?.level)) || (Number.isFinite(Number(z?.low ?? z?.bottom)) && Number.isFinite(Number(z?.high ?? z?.top))));
-    const engineReaction = eng?.marketLocations?.reactionZones || eng?.reactionZones || [];
+    // Show only the strongest 4H support and strongest 4H resistance.
+    // Strength is evidence-led (reactions/pivots/touches/departure), not simply nearest.
+    const strengthOf = (z) => {
+      const evidence = z?.evidence || {};
+      const number = (...values) => values.map(Number).find(Number.isFinite) || 0;
+      const grade = String(z?.strength || z?.classification || z?.importance || '').toUpperCase();
+      return number(z?.reactionTouches, evidence.distinctReactionTouches) * 4
+        + number(z?.pivotTouches, evidence.pivotTouches) * 3
+        + number(z?.touches, evidence.totalTouches) * 2
+        + number(z?.departureATR, evidence.departureATR) * 2
+        + (grade.includes('MAJOR') || grade.includes('STRONG') ? 8 : grade.includes('MEDIUM') ? 4 : 0);
+    };
+    const strongestBySide = (sidePattern) => engineSRAll
+      .filter((z) => sidePattern.test(String(z?.type || z?.side || '').toUpperCase()))
+      .sort((a, b) => strengthOf(b) - strengthOf(a))[0];
+    const strongestSupport = strongestBySide(/SUPPORT|DEMAND|BULL/);
+    const strongestResistance = strongestBySide(/RESISTANCE|SUPPLY|BEAR/);
+    const engineSR = [strongestSupport, strongestResistance].filter(Boolean);
+    const engineReaction = eng?.reactionZones || eng?.marketLocations?.reactionZones || eng?.reactionZone?.zones || [];
+    const engineReaction4H = engineReaction.filter((z) => String(z?.tf || z?.timeframe || '').toUpperCase() === '4H');
     const engineOBs = asLevels(eng?.orderBlocks || eng?.smc?.orderBlocks || analysis?.orderBlocks);
     const engineFVGs = asLevels(eng?.fvgs || eng?.smc?.fvgs || analysis?.fvgs);
     const gemSMC = gem?.smc || gem?.geminiSMC || {};
@@ -446,7 +465,7 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '4H', analysis, onT
       if (overlayVisibility.FVG) drawZones(gemFVGs, 'GEMINI FVG', '#94A3B8', 4);
     } else {
       if (overlayVisibility.SUPPORT_RESISTANCE) drawSRLevels(engineSR, 'ENGINE');
-      if (overlayVisibility.REACTION) drawZones(engineReaction, 'ENGINE REACTION', '#64748B', 5, true);
+      if (overlayVisibility.REACTION) drawZones(engineReaction4H, 'ENGINE 4H REACTION', '#64748B', 2, true);
       if (overlayVisibility.ORDER_BLOCK) drawZones(engineOBs, 'ENGINE OB', '#8B5CF6', 4);
       if (overlayVisibility.FVG) drawZones(engineFVGs, 'ENGINE FVG', '#64748B', 4);
     }

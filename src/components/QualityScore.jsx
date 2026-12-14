@@ -50,9 +50,13 @@ function Panel({ title, data, engine, refreshing = false }) {
           <b>{fmt(data?.tp1)}</b>
         </div>
       </div>
+      {engine && data?.engineAnalysisStatus && <p className="mt-2 text-[10px] font-mono font-bold text-emerald-700">
+        {data.engineAnalysisStatus === 'ANALYZED' ? `ENGINE SCAN COMPLETED · ${data.engineAnalysisTimeframe || '1H + 4H'}` : 'ENGINE SCAN UNAVAILABLE'}
+      </p>}
       <p className="mt-3 text-[11px] leading-relaxed text-zinc-600">
         {!engine && refreshing ? 'Please wait — refreshing Gemini analysis…' : (data?.reason || data?.aiExplanation || 'No qualifying setup at this time.')}
       </p>
+      {engine && Number(score) === 0 && <p className="mt-2 text-[10px] leading-relaxed text-zinc-500">0/20 means no directional confluence qualified on this scan; it does not mean the Engine scanner is switched off.</p>}
       <div className="mt-2.5 border-t border-black/10 pt-2 text-[10px] text-zinc-500">
         <b>Active location:</b> {data?.activeZone?.name || data?.activeZone?.type || 'None'} ·{' '}
         {data?.activeZone?.status || data?.reactionEvent?.status || 'WAITING'}
