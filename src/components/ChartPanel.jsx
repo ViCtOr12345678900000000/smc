@@ -290,13 +290,12 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '4H', analysis, onT
       Array.isArray(value) ? value : Array.isArray(value?.levels) ? value.levels : Array.isArray(value?.zones) ? value.zones : [];
     const geminiSR = asLevels(geminiSRRaw);
     const engineStaticSR = eng?.staticSR || analysis?.staticSR || analysis?.analysis?.staticSR || {};
-    const engineSR = [
-      ...asLevels(engineStaticSR.weekly),
-      ...asLevels(engineStaticSR.daily),
-      ...asLevels(engineStaticSR.h4),
-      ...asLevels(engineStaticSR.h1),
-      ...asLevels(eng?.srZones),
-    ].filter((z) => Number.isFinite(Number(z?.price ?? z?.level)) || (Number.isFinite(Number(z?.low ?? z?.bottom)) && Number.isFinite(Number(z?.high ?? z?.top))));
+    // Engine fallback is deliberately a 4H-only S/R map. Higher/lower
+    // timeframe levels remain available to the strategy internally, but are
+    // not rendered as independent support/resistance overlays.
+    const engineSR = asLevels(engineStaticSR.h4)
+      .filter((z) => String(z?.tf || z?.timeframe || '4H').toUpperCase() === '4H')
+      .filter((z) => Number.isFinite(Number(z?.price ?? z?.level)) || (Number.isFinite(Number(z?.low ?? z?.bottom)) && Number.isFinite(Number(z?.high ?? z?.top))));
     const engineReaction = eng?.marketLocations?.reactionZones || eng?.reactionZones || [];
     const engineOBs = asLevels(eng?.orderBlocks || eng?.smc?.orderBlocks || analysis?.orderBlocks);
     const engineFVGs = asLevels(eng?.fvgs || eng?.smc?.fvgs || analysis?.fvgs);
@@ -317,10 +316,10 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '4H', analysis, onT
       slValue,
       tp1Value,
       tp2Value,
-      JSON.stringify(geminiZones),
+      geminiZones.length,
       JSON.stringify(geminiSR),
       JSON.stringify(engineSR),
-      JSON.stringify(engineReaction),
+      engineReaction.length,
       gemOBs.length,
       gemFVGs.length,
       analysis?.zoneRegistry?.updatedAt || '',
@@ -406,7 +405,7 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '4H', analysis, onT
       return '#64748B';
     };
 
-    const drawZones = (zones, label, color, max = 5, directional = false, showValidation = false, includeInvalidated = false) => {
+    const drawZones = (zones, label, color, max = 5, directional = false) => {
       const seen = new Set();
       zones.slice(0, max).forEach((z) => {
         const low = Number(z?.low ?? z?.bottom ?? z?.price);
@@ -418,11 +417,8 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '4H', analysis, onT
         const lo = Math.min(low, high);
         const hi = Math.max(low, high);
         const state = String(z?.lifecycle || z?.status || 'ACTIVE').toUpperCase();
-        if (!includeInvalidated && ['BROKEN', 'INVALIDATED', 'EXPIRED'].includes(state)) return;
-        const validation = String(z?.validationStatus || z?.validation?.status || '').toUpperCase();
-        const validated = z?.validated === true || ['VALIDATED', 'CONFIRMED', 'ACCEPTED'].includes(validation);
-        const validationLabel = showValidation && !validated ? ' UNVALIDATED' : '';
-        const title = `${label} ${z?.currentType || z?.type || z?.direction || ''} ${state}${validationLabel}`.trim().slice(0, 60);
+        if (['BROKEN', 'INVALIDATED', 'EXPIRED'].includes(state)) return;
+        const title = `${label} ${z?.currentType || z?.type || z?.direction || ''} ${state}`.trim().slice(0, 34);
         const zoneColor = directional ? reactionZoneColor(z) : color;
         add(hi, `${title} HIGH`, zoneColor, 2, 1);
         if (hi !== lo) add((hi + lo) / 2, title, zoneColor, 0, 2);
@@ -432,20 +428,25 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '4H', analysis, onT
 
     if (chartSource === 'GEMINI') {
       const lockedPair = analysis?.geminiZonePair?.pair;
-      if (overlayVisibility.REACTION) {
-        const allGeminiZones = [...geminiZones];
-        [lockedPair?.bullish, lockedPair?.bearish].filter(Boolean).forEach((zone) => {
-          const key = `${Number(zone.low).toFixed(6)}:${Number(zone.high).toFixed(6)}`;
-          if (!allGeminiZones.some((item) => `${Number(item.low).toFixed(6)}:${Number(item.high).toFixed(6)}` === key)) allGeminiZones.push(zone);
-        });
-        drawZones(allGeminiZones, 'GEMINI REACTION', '#64748B', 20, true, true, true);
-      }
+      if (lockedPair) {
+        const drawLockedSide = (zone, side) => {
+          if (!zone) return;
+          const low = Number(zone.low);
+          const high = Number(zone.high);
+          if (!Number.isFinite(low) || !Number.isFinite(high) || high <= low) return;
+          const color = side === 'BULLISH' ? '#2563EB' : '#DC2626';
+          add(high, `4H ${side} REACTION HIGH`, color, 2, 2);
+          add(low, `4H ${side} REACTION LOW`, color, 2, 2);
+        };
+        drawLockedSide(lockedPair.bullish, 'BULLISH');
+        drawLockedSide(lockedPair.bearish, 'BEARISH');
+      } // Never display unvalidated one-sided candidates as if they were the locked primary 4H map.
       if (overlayVisibility.SUPPORT_RESISTANCE) drawSRLevels(geminiSR, 'GEMINI');
       if (overlayVisibility.ORDER_BLOCK) drawZones(gemOBs, 'GEMINI OB', '#A78BFA', 4);
       if (overlayVisibility.FVG) drawZones(gemFVGs, 'GEMINI FVG', '#94A3B8', 4);
     } else {
       if (overlayVisibility.SUPPORT_RESISTANCE) drawSRLevels(engineSR, 'ENGINE');
-      if (overlayVisibility.REACTION) drawZones(engineReaction, 'ENGINE REACTION', '#64748B', 20, true, true, true);
+      if (overlayVisibility.REACTION) drawZones(engineReaction, 'ENGINE REACTION', '#64748B', 5, true);
       if (overlayVisibility.ORDER_BLOCK) drawZones(engineOBs, 'ENGINE OB', '#8B5CF6', 4);
       if (overlayVisibility.FVG) drawZones(engineFVGs, 'ENGINE FVG', '#64748B', 4);
     }
@@ -582,7 +583,7 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '4H', analysis, onT
             <div>
               <p className="text-[12px] font-extrabold text-zinc-800">Chart layer controls</p>
               <p className="text-[10px] text-zinc-500">
-                Choose a source. Its reaction zones are always enabled; unvalidated zones remain clearly labelled.
+                Choose one source at a time, then control each chart category independently.
               </p>
             </div>
             <div className="flex gap-1.5">
@@ -609,7 +610,7 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '4H', analysis, onT
           <div className="flex flex-wrap gap-2 mb-3">
             <button
               type="button"
-              onClick={() => { setChartSource('GEMINI'); setOverlay('REACTION', true); }}
+              onClick={() => setChartSource('GEMINI')}
               className={`px-3 py-2 rounded-lg border text-[11px] font-bold ${
                 chartSource === 'GEMINI'
                   ? 'bg-violet-600 text-white border-violet-600'
@@ -620,7 +621,7 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '4H', analysis, onT
             </button>
             <button
               type="button"
-              onClick={() => { setChartSource('ENGINE'); setOverlay('REACTION', true); }}
+              onClick={() => setChartSource('ENGINE')}
               className={`px-3 py-2 rounded-lg border text-[11px] font-bold ${
                 chartSource === 'ENGINE'
                   ? 'bg-amber-500 text-white border-amber-500'
@@ -630,7 +631,7 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '4H', analysis, onT
               Engine fallback
             </button>
             <span className="self-center text-[10px] text-zinc-500">
-              Showing {chartSource === 'GEMINI' ? 'Gemini' : 'Engine'} reaction zones and overlays.
+              Showing {chartSource === 'GEMINI' ? 'Gemini 4H zones' : 'Engine 4H S/R only'} — never both.
             </span>
           </div>
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2">
