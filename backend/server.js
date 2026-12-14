@@ -27,6 +27,7 @@ import { getLockdownState, isWeekendCryptoException, requireUnlocked } from './s
 import { persistSet, loadServerAlertState, saveServerAlertState, isSupabaseConfigured } from './services/persist.js';
 import { registerAnalyticsRuntimeReset } from './services/analyticsReset.js';
 import { startContextualMonitor } from './services/contextualMonitor.js';
+import { coalesceAnalysisRequest } from './services/analysisCoordinator.js';
 
 const app = express();
 const ALLOWED_ORIGINS = [
@@ -306,7 +307,7 @@ app.get('/api/candles/:symbol', async (req, res) => {
 
 app.use('/api/chat', requireUnlocked, chatRouter);
 app.use('/api/optimization', requireUnlocked, optimizationRouter);
-app.use('/api/analysis', requireUnlocked, analysisRouter);
+app.use('/api/analysis', requireUnlocked, coalesceAnalysisRequest, analysisRouter);
 // V7 scanner uses the same independent dual-system pipeline as single-symbol analysis.
 app.use('/api/scanner', requireUnlocked, analysisRouter);
 app.use('/api/backtest', requireUnlocked, backtestRouter);
@@ -414,7 +415,7 @@ onPriceTick(({ symbol, price, source }) => {
 
 
 const PORT = process.env.PORT || 3001;
-const BACKGROUND_SCANNER_INTERVAL_MS = Math.max(60000, Number(process.env.BACKGROUND_SCANNER_INTERVAL_MS) || 300000);
+const BACKGROUND_SCANNER_INTERVAL_MS = 10 * 60 * 1000; // fixed 10-minute SMC Engine cadence
 let backgroundScannerTimer = null;
 let backgroundScannerTickRunning = false;
 function startBackgroundScanner() {
