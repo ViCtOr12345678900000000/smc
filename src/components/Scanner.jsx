@@ -340,7 +340,7 @@ export default function Scanner({ onSelect, selected }) {
             type="button"
             onClick={handleManualRefresh}
             disabled={manualRefreshing}
-            className="flex items-center gap-2 rounded-xl border border-white/15 bg-white/10 px-4 py-2.5 text-xs font-bold transition hover:bg-white/15"
+            className="flex items-center gap-2 text-emerald-600 rounded-xl border border-white/15 bg-white/10 px-4 py-2.5 text-xs font-bold transition hover:bg-white/15"
           >
             <RefreshCw size={14} className={manualRefreshing ? 'animate-spin' : ''} /> {manualRefreshing ? 'Refreshing…' : 'Refresh scan'}
           </button>
