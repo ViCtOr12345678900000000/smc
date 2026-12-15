@@ -4,6 +4,7 @@ import { API_URL, WS_URL } from '../lib/api';
 const cache = new Map();
 const CACHE_TTL = 60 * 1000;
 const CHART_ANALYSIS_INTERVAL = 3 * 60 * 1000;
+const LIVE_ANALYSIS_TIMEOUT_MS = 45000;
 
 export function useLiveAnalysis(symbol, tf = '4H') {
   // Chart timeframe is view-only: keep Gemini analysis and the locked primary zone map on 4H across every chart selection.
@@ -65,6 +66,8 @@ export function useLiveAnalysis(symbol, tf = '4H') {
       const myRequestId = ++requestIdRef.current;
       const controller = new AbortController();
       activeController = controller;
+      let timedOut = false;
+      const timeoutId = setTimeout(() => { timedOut = true; controller.abort(); }, LIVE_ANALYSIS_TIMEOUT_MS);
       try {
         const refreshParam = force ? '&refresh=1' : '';
         const response = await fetch(`${API_URL}/api/analysis/${symbol}?tf=${safeTf}${refreshParam}`, { signal: controller.signal });
@@ -85,12 +88,16 @@ export function useLiveAnalysis(symbol, tf = '4H') {
           setRefreshError(String(geminiMessage || 'Gemini is temporarily unavailable. Please try again shortly.'));
         }
       } catch (error) {
-        if (error.name !== 'AbortError' && mounted && myRequestId === requestIdRef.current) {
+        if ((error.name !== 'AbortError' || timedOut) && mounted && myRequestId === requestIdRef.current) {
           // Preserve the last successful analysis during temporary API/network failures.
           setLoading(false);
-          if (manual) setRefreshError(error.message || 'Unable to refresh analysis.');
+          const message = error.name === 'AbortError'
+            ? `Live analysis exceeded ${Math.round(LIVE_ANALYSIS_TIMEOUT_MS / 1000)} seconds. The backend or a market-data/AI provider may be delayed.`
+            : (error.message || 'Unable to load live analysis.');
+          setRefreshError(message);
         }
       } finally {
+        clearTimeout(timeoutId);
         if (manual) setRefreshing(false);
         requestInFlight = false;
         if (activeController === controller) activeController = null;
