@@ -1,10 +1,11 @@
 import { Router } from 'express';
-import { getHistory, addTrade, updateTradeResult, addPartialResult, moveTradeStopToBE, getStats, deleteTrade, deleteDuplicates, getTradesToday } from '../services/history.js';
+import { getHistory, addTrade, updateTradeResult, addPartialResult, moveTradeStopToBE, getStats, deleteTrade, deleteDuplicates, getTradesToday, updateTradeOutcome } from '../services/history.js';
 import { normalizeSymbol } from '../services/alerts.js';
 import { importLegacyHistory, migrateLocalHistoryFile } from '../services/history.js';
 const router = Router();
 
 function originOf(t = {}) {
+  if (String(t.signalOrigin || t.system || t.origin || '').trim().toUpperCase() === 'MANUAL' || t.isManual) return 'MANUAL';
   if (t.isContextual || String(t.signalOrigin || t.system || t.origin || '').toUpperCase() === 'CONTEXTUAL' || String(t.id || '').toUpperCase().startsWith('CONTEXTUAL-')) return 'CONTEXTUAL';
   const explicit = [t.signalOrigin,t.system,t.origin,t.signalSystem,t.aiSystem,t.strategy].map(v=>String(v||'').trim().toUpperCase());
   const source = [t.source,t.provider,t.aiProvider,t.model,t.geminiModel,t._usedModel].map(v=>String(v||'').toUpperCase()).join(' ');
@@ -26,7 +27,7 @@ function calcStats(trades) {
   const wins = closed.filter(t => resultOf(t) === 'WIN').length;
   const losses = closed.filter(t => resultOf(t) === 'LOSS').length;
   const totalRClosed = closed.reduce((a,t)=>a+(Number(t.pnlR)||0),0);
-  const bySystem = Object.fromEntries(['ENGINE','GEMINI'].map(system => {
+  const bySystem = Object.fromEntries(['ENGINE','GEMINI','MANUAL'].map(system => {
     const rows = trades.filter(t => originOf(t) === system);
     const done = rows.filter(t => ['WIN','LOSS','BE'].includes(resultOf(t)));
     const w = done.filter(t => resultOf(t)==='WIN');
@@ -81,17 +82,20 @@ router.post('/', async (req, res) => {
     const t = req.body;
     if (!t?.symbol || t?.entry == null) return res.status(400).json({ error: 'symbol + entry required' });
     const origin = originOf(t);
-    if (!['ENGINE','GEMINI'].includes(origin)) return res.status(400).json({ error: 'signalOrigin must be ENGINE or GEMINI' });
-    if (t.isGeminiPending || t.geminiError || String(t.validatedStatus || t.status || '').toUpperCase() !== 'CONFIRMED') {
+    const isManual = origin === 'MANUAL' || t.isManual === true;
+    if (!isManual && !['ENGINE','GEMINI'].includes(origin)) return res.status(400).json({ error: 'signalOrigin must be ENGINE, GEMINI or MANUAL' });
+    if (!isManual && (t.isGeminiPending || t.geminiError || String(t.validatedStatus || t.status || '').toUpperCase() !== 'CONFIRMED')) {
       return res.status(400).json({ error: 'Only independently CONFIRMED signals can be saved.' });
     }
     const saved = await addTrade({
       ...t,
-      id: t.id || `${t.symbol}-${t.entry}-${Date.now()}`,
-      status: t.status || 'CONFIRMED',
-      validatedStatus: t.validatedStatus || 'CONFIRMED',
+      id: t.id || `${isManual ? 'MANUAL' : t.symbol}-${t.symbol}-${t.entry}-${Date.now()}`,
+      signalOrigin: isManual ? 'MANUAL' : origin,
+      isManual,
+      status: isManual ? 'OPEN' : (t.status || 'CONFIRMED'),
+      validatedStatus: isManual ? 'MANUAL' : (t.validatedStatus || 'CONFIRMED'),
       timestamp: t.timestamp || new Date().toISOString(),
-      source: t.source || 'manual-telegram-restore',
+      source: isManual ? 'manual-journal-entry' : (t.source || 'manual-telegram-restore'),
     }, { force: true });
     if (!saved) return res.status(400).json({ error: 'Signal was not accepted into history.' });
     res.json({ ok: true, trade: normalizeTrade(saved) });
@@ -101,6 +105,13 @@ router.post('/', async (req, res) => {
   }
 });
 
+router.post('/:id/outcome', async (req, res) => {
+  try {
+    const trade = await updateTradeOutcome(req.params.id, req.body?.result, req.body?.pnlR);
+    if (!trade) return res.status(404).json({ error: 'Trade not found' });
+    return res.json(normalizeTrade(trade));
+  } catch (e) { return res.status(400).json({ error: e.message }); }
+});
 router.post('/:id/partial', async (req, res) => {
   try {
     const trade = await addPartialResult(req.params.id, req.body || {});
