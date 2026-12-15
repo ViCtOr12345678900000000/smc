@@ -617,7 +617,7 @@ export default function HistoryPage() {
               </div>
             </div>
 
-            <div className="smc-calendar-weekdays mb-2 grid grid-cols-7 text-center text-[10px] font-extrabold uppercase tracking-wider text-[var(--smc-muted)]">
+            <div className="smc-calendar-weekdays mb-2  grid-cols-7 text-center text-[10px] font-extrabold uppercase tracking-wider text-[var(--smc-muted)]">
               {['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((d) => (
                 <div key={d} className="py-2">
                   {d}
@@ -625,7 +625,7 @@ export default function HistoryPage() {
               ))}
             </div>
 
-            <div className="smc-calendar-grid grid grid-cols-7 gap-1.5 sm:gap-2">
+            <div className="smc-calendar-grid  grid-cols-7 gap-1.5 sm:gap-2">
               {monthDays.map((d) => {
                 const key = dayKey(d);
                 const item = byDay.get(key);
