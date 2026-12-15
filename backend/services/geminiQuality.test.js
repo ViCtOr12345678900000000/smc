@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { auditGeminiCandidates, auditGeminiPrimary, enforceStructuralGate } from './gemini.js';
+import { auditGeminiCandidates, auditGeminiPrimary, enforceStructuralGate, geminiCandleLimits } from './gemini.js';
 
 test('Gemini V2 preserves a bearish SELL candidate with explicit evidence', () => {
   const [candidate] = auditGeminiCandidates([{ model: 'SR_REJECTION', state: 'CONFIRMED', side: 'SELL', evidence: ['Price swept buy-side liquidity above resistance', 'Completed bearish rejection candle closed back below resistance'] }]);
@@ -39,4 +39,15 @@ test('Gemini exposes its own HTF market-location decision and explicit missing-l
   assert.equal(result.marketLocationAnalysis.status, 'NO_VALID_LOCATION');
   assert.equal(result.marketLocationAnalysis.gateAllowed, false);
   assert.match(result.marketLocationAnalysis.reason, /No valid BUY-aligned higher-timeframe location interaction/);
+});
+
+
+test('scanner Gemini uses a smaller multi-timeframe candle window while analysis retains full history', () => {
+  const scanner = geminiCandleLimits('scanner');
+  const analysis = geminiCandleLimits('signals');
+  assert.deepEqual(scanner, { '30m': 90, '15m': 0, '1H': 100, '2H': 0, '4H': 100, '1D': 60, '1W': 40 });
+  assert.equal(scanner['4H'] >= 80, true, 'retain enough 4H history for swing-origin zone analysis');
+  assert.equal(analysis['30m'], 120);
+  assert.equal(analysis['4H'], 120);
+  assert.equal(analysis['1D'], 80);
 });

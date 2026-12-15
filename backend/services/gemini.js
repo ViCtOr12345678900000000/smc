@@ -1181,8 +1181,15 @@ The risk engine determines WHETHER the trade is worth taking.
 `;
 
 // Gemini receives market data only. No SMC-engine direction, levels, zones, score or proposal is passed here.
+// Scanner is a recurring broad-market workload, so it uses a smaller but still
+// structurally useful candle window. Interactive analysis retains the full window.
+export function geminiCandleLimits(purpose = 'signals') {
+  if (purpose === 'scanner') return { '30m': 90, '15m': 0, '1H': 100, '2H': 0, '4H': 100, '1D': 60, '1W': 40 };
+  return { '30m': 120, '15m': 120, '1H': 120, '2H': 100, '4H': 120, '1D': 80, '1W': 60 };
+}
+
 function compressCandles(candles, n = 120) {
-  if (!candles?.length) return [];
+  if (!candles?.length || !Number.isFinite(Number(n)) || Number(n) <= 0) return [];
   return candles.filter(c => c?.complete === true && [c.time, c.open, c.high, c.low, c.close].every(v => v != null && Number.isFinite(Number(v)))).slice(-n).map(c => [c.time, +Number(c.open).toFixed(5), +Number(c.high).toFixed(5), +Number(c.low).toFixed(5), +Number(c.close).toFixed(5)]);
 }
 
@@ -1276,6 +1283,7 @@ export async function interpretWithGemini(marketData, opts = {}) {
       } catch (e) { console.warn('Chart render failed, falling back to text candles:', e.message); }
     }
 
+    const candleLimits = geminiCandleLimits(purpose);
     const prompt = `You are an INDEPENDENT SMC + PRICE ACTION TRADING SYSTEM. You are one of two competing traders. You must make your own decision using ONLY the raw market data, candle data, chart image, and non-directional market context supplied in this request. You are NOT given another system's analysis and must not assume another system exists.
 Independently scan for valid BUY and SELL opportunities. Determine your own market structure, liquidity, institutional zones, support/resistance, confirmation, entry, stop loss, targets and invalidation. Do not infer a directional bias from another system. Every candidate must cite observable evidence from the supplied data. Never fabricate prices, candles, zones, touch counts or indicators. If evidence is insufficient, return WAITING / NO_TRADE. In addition, act as a forward-looking trading strategist: publish conditional high-probability scenarios describing the most plausible future retest/reaction opportunity on BOTH sides when evidence supports them, exact activation conditions, proposed execution geometry only when derivable, and explicit break/reanalysis contingencies. These scenarios are planning guidance, not trade confirmations.
 You are solely responsible for your own signal decision. Apply the objective structural and risk validation gates below; never bypass them. Your output must stand alone and must not refer to, agree with, disagree with, or copy another system.
@@ -1301,13 +1309,13 @@ ${prior ? `PRIOR_CONFIRMED (LOCKED): ${JSON.stringify({ symbol: prior.symbol, si
 INDEPENDENT MARKET CONTEXT: ${JSON.stringify({symbol:marketData.symbol, entryTf:marketData.entryTf||marketData.tf, setupTf:marketData.setupTf, setupLabel:marketData.setupLabel, livePrice:opts.livePrice ?? marketData.price})}. No calculated indicators, zones, structure, directional bias or other-system output is supplied; derive your own from the raw candles.
 MULTI-TIMEFRAME PRICE ACTION (MANDATORY): Assess each timeframe in parallel, not sequentially and not by copying one timeframe result into another. For ${entryTf} entries, the required assessments are ${paTimeframes.map(x => x.timeframe).join()}. The ${confirmTf} row is the mandatory completed-candle trigger. Other rows are supporting confluence/conflict only. For every row return timeframe, role, candleTime (exact timestamp of the last completed candle actually assessed), candleClosed:true only when the feed explicitly marks it complete, direction (BULLISH/BEARISH/NEUTRAL/MIXED/NO_TRIGGER), patterns[], evidence[] with observed OHLC-based facts, and state (CONFIRMED/WEAK/NO_TRIGGER/CONFLICT). Do not invent a pattern or candle time. Return alignment with bullishCount, bearishCount, neutralCount, conflicts[], and summary.
 CANDLES [time, open, high, low, close] — CLOSED CANDLES ONLY, last candle is last CLOSED, not forming:
-30m: ${JSON.stringify(compressCandles(candles['30m'] || candles[marketData.entryTf] || [], 120))}
-15m: ${JSON.stringify(compressCandles(candles['15m'] || [], 120))}
-1H: ${JSON.stringify(compressCandles(candles['1H'] || [], 120))}
-2H: ${JSON.stringify(compressCandles(candles['2H'] || [], 100))}
-4H: ${JSON.stringify(compressCandles(candles['4H'] || [], 120))}
-1D: ${JSON.stringify(compressCandles(candles['1D'] || [], 80))}
-1W: ${JSON.stringify(compressCandles(candles['1W'] || [], 60))}
+30m: ${JSON.stringify(compressCandles(candles['30m'] || candles[marketData.entryTf] || [], candleLimits['30m']))}
+15m: ${JSON.stringify(compressCandles(candles['15m'] || [], candleLimits['15m']))}
+1H: ${JSON.stringify(compressCandles(candles['1H'] || [], candleLimits['1H']))}
+2H: ${JSON.stringify(compressCandles(candles['2H'] || [], candleLimits['2H']))}
+4H: ${JSON.stringify(compressCandles(candles['4H'] || [], candleLimits['4H']))}
+1D: ${JSON.stringify(compressCandles(candles['1D'] || [], candleLimits['1D']))}
+1W: ${JSON.stringify(compressCandles(candles['1W'] || [], candleLimits['1W']))}
 Return STRICT JSON ONLY:
 {
   "aiExplanation": "2-3 sentences, institutional tone, mention model + SMC + PA confluence + setupLabel + strongest AGAINST",
