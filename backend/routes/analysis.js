@@ -418,7 +418,20 @@ router.get('/:symbol', async (req,res)=>{
       zonePreparationMode: zoneEvent === 'approach',
     };
     const geminiIndependentFeed = { symbol, tf:entryTf, entryTf, setupTf, setupLabel:dataFeed.setupLabel, price:livePrice, livePrice, system:'GEMINI', signalOrigin:'GEMINI' };
-    const ai = await interpretWithGemini(geminiIndependentFeed, geminiOpts);
+    // Bound Gemini's wait so a slow model cannot leave Live Analysis spinning
+    // indefinitely. The independent Engine result and persisted Gemini map are
+    // still returned through the existing unavailable/fallback response path.
+    const GEMINI_ANALYSIS_TIMEOUT_MS = 22000;
+    let geminiTimeoutId;
+    const ai = await Promise.race([
+      interpretWithGemini(geminiIndependentFeed, geminiOpts),
+      new Promise((resolve) => {
+        geminiTimeoutId = setTimeout(() => resolve({
+          geminiError: `Gemini analysis timed out after ${Math.round(GEMINI_ANALYSIS_TIMEOUT_MS / 1000)} seconds. The Engine result remains independent; retry Gemini shortly.`,
+          validatedStatus: 'UNAVAILABLE',
+        }), GEMINI_ANALYSIS_TIMEOUT_MS);
+      }),
+    ]).finally(() => clearTimeout(geminiTimeoutId));
 
     if(!ai || ai.geminiError || ai.validatedStatus==='UNAVAILABLE'){
       const geminiSystem={system:'GEMINI',signalOrigin:'GEMINI',symbol,tf:entryTf,status:'UNAVAILABLE',validatedStatus:'UNAVAILABLE',direction:'Neutral',score20:null,entry:null,sl:null,tp1:null,tp2:null,rr:null,reason:ai?.geminiError||'Gemini request failed.',error:ai?.geminiError||'Gemini request failed.',alertType:'NO ALERT'};
