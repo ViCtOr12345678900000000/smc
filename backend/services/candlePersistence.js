@@ -43,17 +43,28 @@ export async function loadStoredCandles(symbol, timeframe, limit = KEEP) {
 }
 
 export async function saveStoredCandles(symbol, timeframe, candles) {
-  if (!ENABLED) return false;
+  const label = `${String(symbol).toUpperCase()} ${String(timeframe).toLowerCase()}`;
+  if (!ENABLED) {
+    console.warn(`[CandleStore] Save unavailable for ${label}: missing SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY/SUPABASE_SECRET_KEY`);
+    return false;
+  }
+  const inputCount = Array.isArray(candles) ? candles.length : 0;
   const rows = cleanRows(symbol, timeframe, candles).slice(-KEEP);
-  if (!rows.length) return false;
+  if (!rows.length) {
+    console.warn(`[CandleStore] Save skipped for ${label}: received ${inputCount} candles, but none had valid timestamps and OHLC values`);
+    return false;
+  }
   try {
     const res = await fetch(`${SUPABASE_URL}/rest/v1/rpc/upsert_smc_candles`, {
       method: 'POST', headers: headers(), body: JSON.stringify({ p_rows: rows, p_keep: KEEP }),
     });
-    if (!res.ok) throw new Error(`upsert/prune failed (${res.status}): ${(await res.text()).slice(0, 300)}`);
+    if (!res.ok) throw new Error(`upsert/prune failed (${res.status}): ${(await res.text()).slice(0, 500)}`);
+    let affected = null;
+    try { affected = await res.json(); } catch {}
+    console.log(`[CandleStore] Saved ${label}: ${rows.length} candles submitted; database upsert result=${JSON.stringify(affected) ?? 'accepted'}; retained latest ${KEEP}`);
     return true;
   } catch (error) {
-    console.warn(`[CandleStore] Save skipped for ${symbol} ${timeframe}: ${error.message}`);
+    console.error(`[CandleStore] Save FAILED for ${label}: ${error.message}`);
     return false;
   }
 }
