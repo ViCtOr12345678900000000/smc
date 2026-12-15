@@ -524,7 +524,10 @@ export function enforceStructuralGate(parsed, opts = {}) {
   return { score20: score, validatedStatus: status, structuralFailures: failures, probability: prob, originalScore20: Number(parsed.score20 ?? 0), orderType: parsed.orderType, marketLocationAnalysis };
 }
 
+let geminiRequestSequence = 0;
 async function callGemini(systemPrompt, userPrompt, chartB64 = null, model = GEMINI_MODELS[0], apiKey = null, purpose = 'signals') {
+  const requestId = `gm-${Date.now()}-${++geminiRequestSequence}`;
+  const startedAt = Date.now();
   const key = apiKey || keyFor(purpose);
   if (!key) throw new Error('GEMINI_API_KEY missing in env — add GEMINI_API_KEY_ANALYSIS and GEMINI_API_KEY_SCANNER in Render > Environment');
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
@@ -546,7 +549,20 @@ async function callGemini(systemPrompt, userPrompt, chartB64 = null, model = GEM
     throw new Error(`Gemini ${res.status} [${model}]: ${errText.slice(0, 300)}`);
   }
   const data = await res.json();
+  const usage = data?.usageMetadata || {};
   const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+  console.info('[Gemini usage]', JSON.stringify({
+    requestId, purpose, model, durationMs: Date.now() - startedAt,
+    systemPromptChars: String(systemPrompt || '').length,
+    userPromptChars: String(userPrompt || '').length,
+    chartImageBytes: chartB64 ? Math.floor(chartB64.length * 3 / 4) : 0,
+    promptTokenCount: usage.promptTokenCount ?? null,
+    candidatesTokenCount: usage.candidatesTokenCount ?? null,
+    totalTokenCount: usage.totalTokenCount ?? null,
+    cachedContentTokenCount: usage.cachedContentTokenCount ?? null,
+    thoughtsTokenCount: usage.thoughtsTokenCount ?? null,
+    finishReason: data?.candidates?.[0]?.finishReason || null,
+  }));
   if (!text) throw new Error(`Gemini returned no text [${model}]: ` + JSON.stringify(data).slice(0, 300));
   return text;
 }
@@ -1410,6 +1426,7 @@ CONTEXTUAL PLAN RULES (MANDATORY): Return a forward-looking contextualPlan indep
     let parsed;
     try { parsed = safeParseGeminiJSON(rawText); }
     catch (parseErr) {
+      console.warn('[Gemini JSON repair]', JSON.stringify({ purpose, model: usedModel, error: parseErr.message.slice(0, 180), promptChars: prompt.length, chartImageBytes: chartB64 ? Math.floor(chartB64.length * 3 / 4) : 0 }));
       const repairIdx = Math.min(tryOrder.indexOf(usedModel) + 1, tryOrder.length - 1);
       const repairModel = tryOrder[repairIdx] || usedModel;
       const repairText = await callGemini(SYSTEM_PROMPT, prompt + `\n\nIMPORTANT: Your last reply was INVALID JSON (${parseErr.message.slice(0, 150)}). Return STRICT JSON ONLY, no markdown, no trailing commas. Keep reactionZones to max 2 zones.`, chartB64, repairModel, usedKey || geminiKey, purpose);
