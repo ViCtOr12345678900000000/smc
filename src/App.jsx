@@ -143,17 +143,7 @@ function LiveClock({ lockdown }) {
 
   const lockdownCountdown = (() => {
     if (!lockdown.locked) return null;
-    let target = lockdown.daily?.locked && lockdown.daily?.unlockAt ? new Date(lockdown.daily.unlockAt) : null;
-    if (lockdown.news?.locked && Array.isArray(lockdown.news.events)) {
-      const newsEnds = lockdown.news.events.map(event => {
-        const raw = Number(event.ts) > 0 ? Number(event.ts) * (Number(event.ts) < 1e12 ? 1000 : 1) : new Date(event.time).getTime();
-        return Number.isFinite(raw) ? raw + 30 * 60 * 1000 : null;
-      }).filter(Boolean);
-      if (newsEnds.length) {
-        const nearest = new Date(Math.max(...newsEnds));
-        if (!target || nearest > target) target = nearest;
-      }
-    }
+    const target = lockdown.news?.unlockAt ? new Date(lockdown.news.unlockAt) : null;
     if (!target || Number.isNaN(target.getTime())) return 'Until the lock clears';
     const seconds = Math.max(0, Math.floor((target.getTime() - now.getTime()) / 1000));
     const hh = String(Math.floor(seconds / 3600)).padStart(2, '0');
@@ -852,8 +842,8 @@ export default function App() {
                     {lockdown.weekendCryptoOpen
                       ? 'Weekend crypto exception: BTCUSD and ETHUSD analysis and signal generation remain available. All other instruments remain locked; high-impact USD news lockdown still applies.'
                       : (lockdown.reasons || []).includes('NEWS_CALENDAR_UNAVAILABLE') ? `The independent economic-calendar feed could not be verified, so trading remains paused. ${lockdown.news?.refreshError || lockdown.news?.error || 'Check the calendar feed connection and its last successful update.'} ${lockdown.news?.generatedAt ? `Last calendar update: ${new Date(lockdown.news.generatedAt).toLocaleString()}.` : ''} This safety check is separate from Gemini and Render health.`
-                      : lockdown.news?.locked && lockdown.news?.reason === 'HIGH_IMPACT_NEWS_WINDOW'
-                        ? `High-impact USD news window is active. New analysis, signal generation and backtesting are paused; existing position monitoring and trade management remain available. ${lockdown.news.events?.length ? `Active release(s): ${lockdown.news.events.map(e => `${e.title} (${e.currency}, ${new Date(e.time).toLocaleTimeString('en-GB', { timeZone: 'Africa/Lagos', hour: '2-digit', minute: '2-digit' })} WAT)`).join('; ')}.` : ''}`
+                      : lockdown.news?.locked && lockdown.news?.reason === 'HIGH_IMPACT_NEWS_PRELOCK'
+                        ? `High-impact USD news is within its 30-minute pre-release blackout. New analysis, signal generation and backtesting are paused until the scheduled release; they resume at release time. ${lockdown.news.events?.length ? `Upcoming release(s): ${lockdown.news.events.map(e => `${e.title} (${e.currency}, ${new Date(e.ts).toLocaleTimeString('en-GB', { timeZone: 'Africa/Lagos', hour: '2-digit', minute: '2-digit' })} WAT)`).join('; ')}.` : ''}`
                         : 'New analysis, signal generation and backtesting are paused. Existing position monitoring and trade management remain available.'}
                   </p>
                   <p className="mt-2 text-[11px] text-rose-200">
@@ -864,8 +854,8 @@ export default function App() {
                   </p>
                 </div>
                 <div className="flex flex-col items-end gap-1">
-                  <span className="rounded-full bg-rose-800 px-3 py-2 text-xs font-bold whitespace-nowrap">{lockdown.weekendCryptoOpen ? 'BTC / ETH ONLY' : 'ANALYSIS PAUSED'}</span>
-                  <span className="text-[11px] font-mono text-rose-100 tabular" aria-live="off">{lockdown.weekendCryptoOpen ? 'Other markets unlock in' : 'Unlock in'} {lockdownCountdown}</span>
+                  <span className="rounded-full bg-rose-800 px-3 py-2 text-xs font-bold whitespace-nowrap">{'ANALYSIS PAUSED'}</span>
+                  <span className="text-[11px] font-mono text-rose-100 tabular" aria-live="off">Unlocks at news release in {lockdownCountdown}</span>
                 </div>
               </div>
             </section>
@@ -1066,14 +1056,6 @@ export default function App() {
                       </div>
                     ) : (
                       <ChartPanel symbol={selected.symbol} tf={tf} onTfChange={setTf} analysis={liveData} />
-                    )}
-                    {analysisRefreshError && (
-                      <div role="status" className="mt-3 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-[12px] text-amber-900">
-                        <strong>Live analysis delayed:</strong> {analysisRefreshError}
-                        <button type="button" onClick={refreshLiveAnalysis} disabled={analysisRefreshing} className="ml-2 font-bold underline disabled:opacity-50">
-                          {analysisRefreshing ? 'Retrying…' : 'Retry analysis'}
-                        </button>
-                      </div>
                     )}
 
                     {(liveData?.contextualPlan || liveData?.systems?.gemini?.contextualPlan) && (() => { const plan = liveData.contextualPlan || liveData.systems.gemini.contextualPlan; return (
