@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   fetchHistory,
+  addManualHistoryTrade,
+  setHistoryTradeOutcome,
   closeHistoryTrade,
   beHistoryTrade,
   cancelHistoryTrade,
@@ -48,6 +50,9 @@ export default function HistoryPage() {
   const [busy, setBusy] = useState('');
   const [filter, setFilter] = useState('ALL');
   const [exitDialog, setExitDialog] = useState(null);
+  const [manualOpen, setManualOpen] = useState(false);
+  const [outcomeDialog, setOutcomeDialog] = useState(null);
+  const [manualForm, setManualForm] = useState({ symbol: 'XAUUSD', direction: 'BUY', entry: '', sl: '', tp1: '', tp2: '', tf: '4H', notes: '' });
   const [confirmDialog, setConfirmDialog] = useState(null);
 
   const load = useCallback(async ({ isBackground = false } = {}) => {
@@ -257,6 +262,45 @@ export default function HistoryPage() {
     }
   };
 
+  const saveManualTrade = async (event) => {
+    event.preventDefault();
+    const entry = Number(manualForm.entry), sl = Number(manualForm.sl);
+    const tp1 = manualForm.tp1 === '' ? null : Number(manualForm.tp1);
+    const tp2 = manualForm.tp2 === '' ? null : Number(manualForm.tp2);
+    if (!manualForm.symbol.trim() || !Number.isFinite(entry) || entry <= 0 || !Number.isFinite(sl) || sl <= 0 || entry === sl) {
+      setError('Enter a symbol, valid entry and a stop loss different from entry.'); return;
+    }
+    if ((manualForm.tp1 !== '' && (!Number.isFinite(tp1) || tp1 <= 0)) || (manualForm.tp2 !== '' && (!Number.isFinite(tp2) || tp2 <= 0))) {
+      setError('Targets must be valid positive prices.'); return;
+    }
+    const risk = Math.abs(entry - sl);
+    const reward = tp1 == null ? null : (manualForm.direction === 'SELL' ? entry - tp1 : tp1 - entry);
+    const rr = reward != null && reward > 0 ? Number((reward / risk).toFixed(2)) : null;
+    await act('manual-add', async () => {
+      await addManualHistoryTrade({
+        symbol: manualForm.symbol.trim().toUpperCase(), direction: manualForm.direction,
+        entry, sl, initialSl: sl, tp1, tp2, rr, rrPlanned: rr,
+        tf: manualForm.tf, notes: manualForm.notes.trim(),
+        createdAt: new Date().toISOString(), timestamp: new Date().toISOString(),
+        status: 'OPEN', result: 'OPEN', signalOrigin: 'MANUAL', isManual: true,
+      });
+      setManualOpen(false);
+      setManualForm({ symbol: 'XAUUSD', direction: 'BUY', entry: '', sl: '', tp1: '', tp2: '', tf: '4H', notes: '' });
+      setNotice('Manual trade added to your trading history.');
+    });
+  };
+
+  const submitOutcome = async () => {
+    if (!outcomeDialog) return;
+    const { trade, result, pnlR } = outcomeDialog;
+    const value = Number(pnlR);
+    if (!Number.isFinite(value) || (result === 'WIN' && value <= 0) || (result === 'LOSS' && value >= 0) || (result === 'BE' && value !== 0)) {
+      setError('Use positive R for profit, negative R for loss, and 0R for break-even.'); return;
+    }
+    setOutcomeDialog(null);
+    await act(trade.id, () => setHistoryTradeOutcome(trade.id, result, value));
+  };
+
   return (
     <main className="smc-page smc-page-history space-y-5">
       <section className="overflow-hidden border border-[var(--smc-border)] bg-[var(--smc-surface)]">
@@ -271,14 +315,10 @@ export default function HistoryPage() {
                 Confirmed setups and every closed trading day, with realized R results and trade details.
               </p>
             </div>
-            <button
-              type="button"
-              onClick={() => load()}
-              disabled={syncing}
-              className="flex items-center gap-2 border border-[var(--smc-border)] bg-[var(--smc-surface)] px-3.5 py-2 text-xs font-bold uppercase tracking-wider hover:border-[var(--smc-accent)] transition"
-            >
-              <RefreshCw size={14} className={syncing ? 'animate-spin' : ''} /> Refresh
-            </button>
+            <div className="flex flex-wrap gap-2">
+              <button type="button" onClick={() => setManualOpen(true)} className="border border-[var(--smc-accent)] bg-[var(--smc-accent)] px-3.5 py-2 text-xs font-bold uppercase tracking-wider text-white">+ Add manual trade</button>
+              <button type="button" onClick={() => load()} disabled={syncing} className="flex items-center gap-2 border border-[var(--smc-border)] bg-[var(--smc-surface)] px-3.5 py-2 text-xs font-bold uppercase tracking-wider hover:border-[var(--smc-accent)] transition"><RefreshCw size={14} className={syncing ? 'animate-spin' : ''} /> Refresh</button>
+            </div>
           </div>
 
           <div className="mt-6 grid grid-cols-2 gap-3 sm:grid-cols-5">
@@ -320,6 +360,28 @@ export default function HistoryPage() {
             </div>
           </div>
         </div>
+
+        {manualOpen && (
+          <div className="border-b border-[var(--smc-border)] bg-[var(--smc-surface-raised)] p-4 sm:p-6">
+            <form onSubmit={saveManualTrade} className="grid max-w-3xl grid-cols-2 gap-3 border border-[var(--smc-accent)] bg-[var(--smc-surface)] p-4 sm:grid-cols-3">
+              <div className="col-span-2 sm:col-span-3"><b className="text-xs font-extrabold uppercase tracking-wider">Add a manual trade</b><p className="mt-1 text-[10px] text-[var(--smc-muted)]">This is recorded as MANUAL and does not need Engine or Gemini confirmation.</p></div>
+              <label className="text-[10px]">Symbol<input required value={manualForm.symbol} onChange={e=>setManualForm(v=>({...v,symbol:e.target.value}))} placeholder="XAUUSD" className="mt-1 w-full border border-[var(--smc-border)] bg-[var(--smc-surface-raised)] p-2 text-xs" /></label>
+              <label className="text-[10px]">Direction<select value={manualForm.direction} onChange={e=>setManualForm(v=>({...v,direction:e.target.value}))} className="mt-1 w-full border border-[var(--smc-border)] bg-[var(--smc-surface-raised)] p-2 text-xs"><option value="BUY">BUY / LONG</option><option value="SELL">SELL / SHORT</option></select></label>
+              <label className="text-[10px]">Timeframe<select value={manualForm.tf} onChange={e=>setManualForm(v=>({...v,tf:e.target.value}))} className="mt-1 w-full border border-[var(--smc-border)] bg-[var(--smc-surface-raised)] p-2 text-xs">{['15m','30m','1H','2H','4H','1D'].map(x=><option key={x}>{x}</option>)}</select></label>
+              {['entry','sl','tp1','tp2'].map((field)=><label key={field} className="text-[10px]">{({entry:'Entry',sl:'Stop loss',tp1:'Target 1 (optional)',tp2:'Target 2 (optional)'})[field]}<input type="number" step="any" required={field==='entry'||field==='sl'} value={manualForm[field]} onChange={e=>setManualForm(v=>({...v,[field]:e.target.value}))} className="mt-1 w-full border border-[var(--smc-border)] bg-[var(--smc-surface-raised)] p-2 text-xs" /></label>)}
+              <label className="col-span-2 text-[10px] sm:col-span-3">Notes (optional)<input value={manualForm.notes} onChange={e=>setManualForm(v=>({...v,notes:e.target.value}))} className="mt-1 w-full border border-[var(--smc-border)] bg-[var(--smc-surface-raised)] p-2 text-xs" /></label>
+              <div className="col-span-2 flex flex-wrap gap-2 sm:col-span-3"><button disabled={busy==='manual-add'} className="bg-[var(--smc-accent)] px-4 py-2 text-xs font-bold uppercase text-white disabled:opacity-50">{busy==='manual-add'?'Saving…':'Save trade'}</button><button type="button" onClick={()=>setManualOpen(false)} className="border border-[var(--smc-border)] px-4 py-2 text-xs font-bold uppercase">Cancel</button></div>
+            </form>
+          </div>
+        )}
+        {outcomeDialog && (
+          <div className="border-b border-[var(--smc-border)] bg-[var(--smc-surface-raised)] p-4 sm:p-6"><div className="max-w-md space-y-3 border border-[var(--smc-accent)] bg-[var(--smc-surface)] p-4">
+            <b className="text-xs font-extrabold uppercase">Mark {outcomeDialog.trade.symbol} as {outcomeDialog.result}</b>
+            <label className="block text-[10px]">Realised result in R<input type="number" step="0.01" value={outcomeDialog.pnlR} onChange={e=>setOutcomeDialog(v=>({...v,pnlR:e.target.value}))} className="mt-1 w-full border border-[var(--smc-border)] bg-[var(--smc-surface-raised)] p-2 text-xs" /></label>
+            <p className="text-[10px] text-[var(--smc-muted)]">Enter the actual R multiple so total R, expectancy and performance statistics are accurate.</p>
+            <div className="flex gap-2"><button type="button" onClick={submitOutcome} className="bg-[var(--smc-accent)] px-4 py-2 text-xs font-bold uppercase text-white">Save outcome</button><button type="button" onClick={()=>setOutcomeDialog(null)} className="border border-[var(--smc-border)] px-4 py-2 text-xs font-bold uppercase">Cancel</button></div>
+          </div></div>
+        )}
 
         {exitDialog && (
           <div className="border-b border-[var(--smc-border)] bg-[var(--smc-surface-raised)] p-4 sm:p-6">
@@ -383,7 +445,7 @@ export default function HistoryPage() {
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <div>
               <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-[var(--smc-accent)]">
-                Confirmed signal ledger
+                Open trade ledger
               </p>
               <h2 className="mt-1 text-lg font-black">
                 Active setups{' '}
@@ -392,7 +454,7 @@ export default function HistoryPage() {
                 </span>
               </h2>
               <p className="mt-1 text-[11px] text-[var(--smc-muted)]">
-                Confirmed Engine and Gemini setups stay here until you record an exit or cancel them.
+                Engine, Gemini and manually entered trades stay here until you record an outcome or cancel them.
               </p>
             </div>
             <span className="text-[10px] uppercase tracking-wider text-[var(--smc-muted)]">
@@ -450,6 +512,9 @@ export default function HistoryPage() {
                     </div>
 
                     <div className="mt-3 flex flex-wrap gap-2 border-t border-[var(--smc-border)] pt-3">
+                      <button type="button" disabled={busy===t.id} onClick={()=>setOutcomeDialog({trade:t,result:'WIN',pnlR:String(Number(t.rr || t.rrPlanned || 1) > 0 ? Number(t.rr || t.rrPlanned || 1) : 1)})} className="border border-emerald-600/40 bg-emerald-600/10 px-3 py-2 text-[10px] font-bold uppercase text-emerald-700 disabled:opacity-50">Mark profit</button>
+                      <button type="button" disabled={busy===t.id} onClick={()=>setOutcomeDialog({trade:t,result:'LOSS',pnlR:'-1'})} className="border border-rose-600/40 bg-rose-600/10 px-3 py-2 text-[10px] font-bold uppercase text-rose-700 disabled:opacity-50">Mark loss</button>
+                      <button type="button" disabled={busy===t.id} onClick={()=>setOutcomeDialog({trade:t,result:'BE',pnlR:'0'})} className="border border-[var(--smc-border)] px-3 py-2 text-[10px] font-bold uppercase disabled:opacity-50">Mark BE</button>
                       <button
                         type="button"
                         disabled={busy === t.id}
@@ -552,7 +617,7 @@ export default function HistoryPage() {
               </div>
             </div>
 
-            <div className="smc-calendar-weekdays mb-2  grid-cols-7 text-center text-[10px] font-extrabold uppercase tracking-wider text-[var(--smc-muted)]">
+            <div className="smc-calendar-weekdays mb-2 grid grid-cols-7 text-center text-[10px] font-extrabold uppercase tracking-wider text-[var(--smc-muted)]">
               {['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((d) => (
                 <div key={d} className="py-2">
                   {d}
@@ -560,7 +625,7 @@ export default function HistoryPage() {
               ))}
             </div>
 
-            <div className="smc-calendar-grid  grid-cols-7 gap-1.5 sm:gap-2">
+            <div className="smc-calendar-grid grid grid-cols-7 gap-1.5 sm:gap-2">
               {monthDays.map((d) => {
                 const key = dayKey(d);
                 const item = byDay.get(key);
