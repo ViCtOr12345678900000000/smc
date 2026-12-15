@@ -57,6 +57,7 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '4H', analysis, onT
   const [keptCandles, setKeptCandles] = useState([]);
   const [currentTime, setCurrentTime] = useState(() => new Date());
   const [polledCandles, setPolledCandles] = useState([]);
+  const [chartLoadError, setChartLoadError] = useState('');
   const [liveTick, setLiveTick] = useState(null);
   const [showOverlayControls, setShowOverlayControls] = useState(false);
   const [chartSource, setChartSource] = useState('GEMINI');
@@ -203,6 +204,7 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '4H', analysis, onT
     const cacheKey = `${symbol}:${effectiveTf}`;
     let candleCache = candleSnapshotCache.get(cacheKey) || [];
     let hasInitialLoad = candleCache.length > 0;
+    setChartLoadError('');
 
     const applyCandles = (data, replace = false) => {
       if (dead || !Array.isArray(data) || !data.length) return;
@@ -241,16 +243,18 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '4H', analysis, onT
       try {
         if (!hasInitialLoad) {
           // Fast first paint: fetch a small recent window before full history.
-          const quick = await fetch(`${API}/api/candles/${symbol}?tf=${effectiveTf}&limit=${INITIAL_CANDLES_LIMIT}&count=${INITIAL_CANDLES_LIMIT}`);
+          const quick = await fetch(`${API}/api/candles/${symbol}?tf=${encodeURIComponent(effectiveTf)}&limit=${INITIAL_CANDLES_LIMIT}&count=${INITIAL_CANDLES_LIMIT}`, { cache: 'no-store' });
           if (!quick.ok) throw new Error(`Candle request failed (${quick.status})`);
-          applyCandles(await quick.json());
+          const quickData = await quick.json();
+          if (!Array.isArray(quickData) || quickData.length === 0) throw new Error(`No ${effectiveTf} candles returned for ${symbol}`);
+          applyCandles(quickData);
           inFlight = false;
           if (!dead && !historyLoading) {
             historyLoading = true;
             // Complete the 1,000-candle history in the background.
-            fetch(`${API}/api/candles/${symbol}?tf=${effectiveTf}&limit=${CANDLES_LIMIT}&count=${CANDLES_LIMIT}`)
+            fetch(`${API}/api/candles/${symbol}?tf=${encodeURIComponent(effectiveTf)}&limit=${CANDLES_LIMIT}&count=${CANDLES_LIMIT}`, { cache: 'no-store' })
               .then((res) => { if (!res.ok) throw new Error(`History request failed (${res.status})`); return res.json(); })
-              .then((data) => applyCandles(data, true))
+              .then((data) => { if (Array.isArray(data) && data.length) applyCandles(data, true); })
               .catch(() => {})
               .finally(() => { historyLoading = false; });
           }
@@ -259,10 +263,13 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '4H', analysis, onT
 
         const lastTime = candleCache.length ? candleCache[candleCache.length - 1].time : null;
         const query = lastTime ? `since=${lastTime * 1000}&limit=${CANDLES_LIMIT}` : `limit=${CANDLES_LIMIT}&count=${CANDLES_LIMIT}`;
-        const res = await fetch(`${API}/api/candles/${symbol}?tf=${effectiveTf}&${query}`);
+        const res = await fetch(`${API}/api/candles/${symbol}?tf=${encodeURIComponent(effectiveTf)}&${query}`, { cache: 'no-store' });
         if (!res.ok) throw new Error(`Candle request failed (${res.status})`);
-        applyCandles(await res.json());
-      } catch {
+        const data = await res.json();
+        if (!Array.isArray(data)) throw new Error(`Invalid ${effectiveTf} candle response`);
+        if (data.length) applyCandles(data);
+      } catch (error) {
+        if (!dead && !hasInitialLoad) setChartLoadError(error?.message || `Unable to load ${effectiveTf} candles`);
         consecutiveFailures += 1;
         // If incremental polling repeatedly fails, allow a fresh quick snapshot.
         if (consecutiveFailures >= 3) hasInitialLoad = false;
@@ -285,7 +292,10 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '4H', analysis, onT
   }, [symbol]);
 
   const formatted = useMemo(() => {
-    const source = polledCandles.length ? polledCandles : (analysis?.candles?.length ? analysis.candles : keptCandles);
+    // Chart candles must come from the selected timeframe endpoint/cache.
+    // Falling back to analysis.candles here can silently display the analysis
+    // timeframe (often 4H) after a 2H/1H chart request fails.
+    const source = polledCandles.length ? polledCandles : keptCandles;
     if (!source?.length) return [];
     const mapped = source
       .map((c) => ({
@@ -806,7 +816,7 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '4H', analysis, onT
           <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-white/90 pointer-events-none">
             <div className="w-6 h-6 border-2 border-zinc-200 border-t-[#C9A227] rounded-full animate-spin" />
             <span className="text-[12px] font-mono text-zinc-600">
-              Loading {symbol} {effectiveTf} chart...
+              {chartLoadError ? `${effectiveTf} chart unavailable: ${chartLoadError}` : `Loading ${symbol} ${effectiveTf} chart...`}
             </span>
           </div>
         )}
