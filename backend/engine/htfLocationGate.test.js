@@ -69,3 +69,24 @@ test('direction-aligned rejection takes priority over a closer opposite-side zon
   assert.equal(result.allowed, true);
   assert.equal(result.zone.id, 'supply');
 });
+
+test('HTF gate accepts a tested major support level from the independent S/R map', () => {
+  const result = evaluateHTFLocationGate({
+    side: 'BUY', score: 15,
+    htfMarketMap: { supportResistance: [
+      { id: 'major-support', type: 'SUPPORT', status: 'TESTING', strength: 'STRONG', distanceToPrice: 0 },
+    ] },
+  });
+  assert.equal(result.allowed, true);
+  assert.equal(result.zone.id, 'major-support');
+});
+
+test('HTF gate still refuses an untested developing structural candidate', () => {
+  const result = evaluateHTFLocationGate({
+    side: 'BUY', score: 20,
+    htfMarketMap: { zones: [
+      { id: 'candidate', type: 'BULLISH_REACTION', direction: 'Bullish', status: 'DEVELOPING_CANDIDATE' },
+    ] },
+  });
+  assert.equal(result.allowed, false);
+});

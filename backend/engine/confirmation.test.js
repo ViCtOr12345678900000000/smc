@@ -21,3 +21,11 @@ test('Engine confirmation passes when every mandatory gate including RR is satis
   assert.equal(result.status, 'CONFIRMED');
   assert.deepEqual(result.missing, []);
 });
+
+test('Engine confirmation uses the same 15/20 release threshold as scoring and route publication', () => {
+  const below = determineStatus({ ...base, score: { total: 14, grade: 'B' }, rr: 2 });
+  assert.equal(below.status, 'TESTING');
+  assert.ok(below.missing.some(item => item.includes('14/20 < 15')));
+  const at = determineStatus({ ...base, score: { total: 15, grade: 'A' }, rr: 2 });
+  assert.equal(at.status, 'CONFIRMED');
+});

@@ -36,3 +36,4 @@ test('Engine scores its own mapped major support/reaction location instead of re
   assert.equal(result.rejectionDiagnostics.activeLocation, true);
   assert.equal(result.rejectionDiagnostics.scoredLocation, result.marketLocations.activeZone.type);
 });
+

@@ -16,7 +16,9 @@ const zoneSide = (zone) => {
 
 const eligibleStatus = (zone) => {
   const status = String(zone?.status || zone?.lifecycle || '').toUpperCase();
-  return ['REJECTED', 'BREAKOUT_RETEST_CONFIRMED', 'TESTING', 'APPROACHING'].includes(status);
+  // A mapped major S/R level is a valid location when price is testing it or
+  // approaching it. Developing structural hypotheses are deliberately excluded.
+  return ['REJECTED', 'BREAKOUT_RETEST_CONFIRMED', 'TESTING', 'APPROACHING', 'IN_ZONE', 'TOUCHING'].includes(status);
 };
 
 const statusRank = (zone) => ({
@@ -40,8 +42,14 @@ export function evaluateHTFLocationGate({
   displacement = false,
 } = {}) {
   const requestedSide = normalizeSide(side || direction);
-  const zones = Array.isArray(htfMarketMap?.zones) ? htfMarketMap.zones : [];
+  const zones = [
+    ...(Array.isArray(htfMarketMap?.zones) ? htfMarketMap.zones : []),
+    ...(Array.isArray(htfMarketMap?.supportResistance) ? htfMarketMap.supportResistance : []),
+    ...(Array.isArray(htfMarketMap?.srZones) ? htfMarketMap.srZones : []),
+  ];
   const active = htfMarketMap?.activeZone ? [htfMarketMap.activeZone] : [];
+  const majorLevels = [htfMarketMap?.majorSupport, htfMarketMap?.majorResistance, htfMarketMap?.support, htfMarketMap?.resistance].filter(Boolean);
+  zones.push(...majorLevels);
   const candidates = [...active, ...zones]
     .filter((zone, index, all) => zone && all.findIndex(other => (zone.id && other.id === zone.id) || other === zone) === index)
     .filter(zone => eligibleStatus(zone) && (!requestedSide || zoneSide(zone) === requestedSide))

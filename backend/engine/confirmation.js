@@ -20,7 +20,8 @@ export function determineStatus({ inZone, rejection, engulfing, displacement, sc
   else if (rr < 2) missing.push(`RR ${rr.toFixed(2)}R < 2R`);
   // FIXED: was /16 < 11. Now /20 < 15 — matches scoring.js + gemini.js minScore20.
   const total = Number(score?.total ?? 0);
-  if (total < 15) missing.push(`Score ${total}/20 < 15`);
+  const minimumScore = 15;
+  if (total < minimumScore) missing.push(`Score ${total}/20 < ${minimumScore}`);
   // NOTE: displacement and liquiditySwept are NO LONGER mandatory. They are confluence only.
   if (missing.length > 0) return { status: 'TESTING', grade: score?.grade || 'B', reason: `In zone, waiting for: ${missing.join(', ')}`, missing };
   return { status: 'CONFIRMED', grade: score?.grade || 'A', reason: `All mandatory conditions met • Grade ${score?.grade || 'A'} • ${entryModel}`, missing: [] };
