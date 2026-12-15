@@ -61,7 +61,7 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '4H', analysis, onT
   const [showOverlayControls, setShowOverlayControls] = useState(false);
   const [chartSource, setChartSource] = useState('GEMINI');
   const [overlayVisibility, setOverlayVisibility] = useState({
-    SUPPORT_RESISTANCE: false,
+    SUPPORT_RESISTANCE: true,
     REACTION: true,
     ORDER_BLOCK: false,
     FVG: false,
@@ -331,19 +331,26 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '4H', analysis, onT
     const geminiZones = Array.isArray(gem?.reactionZones)
       ? gem.reactionZones
       : (Array.isArray(analysis?.reactionZones) ? analysis.reactionZones : []);
-    const geminiSRRaw = gem?.geminiSR ?? analysis?.geminiSR ?? [];
     const asLevels = (value) =>
       Array.isArray(value) ? value : Array.isArray(value?.levels) ? value.levels : Array.isArray(value?.zones) ? value.zones : [];
+    const geminiSRRaw = [...asLevels(gem?.geminiSR), ...asLevels(analysis?.geminiSR)];
     const geminiSR = asLevels(geminiSRRaw);
+    const engineEvidence = eng?.smcEvidence || eng?.smc || eng?.analysis?.smcEvidence || {};
+    const engineMap = eng?.htfMarketMap || eng?.engine4HZoneMap || engineEvidence?.htfMarketMap || {};
+    const engineLocations = eng?.marketLocations || engineEvidence?.marketLocations || engineMap?.marketLocations || {};
     const engineStaticSR = eng?.staticSR || analysis?.staticSR || analysis?.analysis?.staticSR || {};
-    // Engine fallback is deliberately a 4H-only S/R map. Higher/lower
-    // timeframe levels remain available to the strategy internally, but are
-    // not rendered as independent support/resistance overlays.
-    const engineSRAll = asLevels(engineStaticSR.h4)
+    // The Engine owns a dedicated 4H location map. Accept its native S/R list
+    // as well as the static-SR response shape so chart controls never depend
+    // on a single response wrapper.
+    const engineSRRaw = [
+      ...asLevels(engineStaticSR.h4),
+      ...asLevels(engineLocations.supportResistance),
+      ...asLevels(engineMap.supportResistance),
+      ...asLevels(eng?.srZonesHTF),
+    ];
+    const engineSRAll = engineSRRaw
       .filter((z) => String(z?.tf || z?.timeframe || '4H').toUpperCase() === '4H')
       .filter((z) => Number.isFinite(Number(z?.price ?? z?.level)) || (Number.isFinite(Number(z?.low ?? z?.bottom)) && Number.isFinite(Number(z?.high ?? z?.top))));
-    // Show only the strongest 4H support and strongest 4H resistance.
-    // Strength is evidence-led (reactions/pivots/touches/departure), not simply nearest.
     const strengthOf = (z) => {
       const evidence = z?.evidence || {};
       const number = (...values) => values.map(Number).find(Number.isFinite) || 0;
@@ -354,19 +361,17 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '4H', analysis, onT
         + number(z?.departureATR, evidence.departureATR) * 2
         + (grade.includes('MAJOR') || grade.includes('STRONG') ? 8 : grade.includes('MEDIUM') ? 4 : 0);
     };
-    const strongestBySide = (sidePattern) => engineSRAll
-      .filter((z) => sidePattern.test(String(z?.type || z?.side || '').toUpperCase()))
-      .sort((a, b) => strengthOf(b) - strengthOf(a))[0];
-    const strongestSupport = strongestBySide(/SUPPORT|DEMAND|BULL/);
-    const strongestResistance = strongestBySide(/RESISTANCE|SUPPLY|BEAR/);
-    const engineSR = [strongestSupport, strongestResistance].filter(Boolean);
-    const engineReaction = eng?.reactionZones || eng?.marketLocations?.reactionZones || eng?.reactionZone?.zones || [];
-    const engineReaction4H = engineReaction.filter((z) => String(z?.tf || z?.timeframe || '').toUpperCase() === '4H');
-    const engineOBs = asLevels(eng?.orderBlocks || eng?.smc?.orderBlocks || analysis?.orderBlocks);
-    const engineFVGs = asLevels(eng?.fvgs || eng?.smc?.fvgs || analysis?.fvgs);
+    // Four strongest distinct 4H levels overall, not merely one per side.
+    const engineSR = [...new Map(engineSRAll.map(z => [`${String(z.type||z.side||'LEVEL').toUpperCase()}:${Number(z.price ?? z.level ?? ((Number(z.low)+Number(z.high))/2)).toFixed(5)}`, z])).values()]
+      .sort((a,b) => strengthOf(b)-strengthOf(a) || Number(b.touches||0)-Number(a.touches||0))
+      .slice(0,4);
+    const engineReaction = [...asLevels(eng?.engine4HReactionZones), ...asLevels(engineMap?.reactionZones), ...asLevels(engineLocations?.reactionZones), ...asLevels(eng?.reactionZones), ...asLevels(engineEvidence?.reactionZones), ...asLevels(eng?.reactionZone?.zones)];
+    const engineReaction4H = engineReaction.filter((z) => String(z?.tf || z?.timeframe || '4H').toUpperCase() === '4H');
+    const engineOBs = [...asLevels(eng?.orderBlocks), ...asLevels(engineEvidence?.orderBlocks), ...asLevels(eng?.smc?.orderBlocks), ...asLevels(analysis?.orderBlocks)];
+    const engineFVGs = [...asLevels(eng?.fvgs), ...asLevels(engineEvidence?.fvgs), ...asLevels(eng?.smc?.fvgs), ...asLevels(analysis?.fvgs)];
     const gemSMC = gem?.smc || gem?.geminiSMC || {};
-    const gemOBs = asLevels(gem?.orderBlocks || gemSMC?.orderBlocks || gem?.obZones || analysis?.orderBlocks);
-    const gemFVGs = asLevels(gem?.fvgs || gemSMC?.fvgs || gem?.fvgZones || analysis?.fvgs);
+    const gemOBs = [...asLevels(gem?.orderBlocks), ...asLevels(gemSMC?.orderBlocks), ...asLevels(gem?.obZones), ...asLevels(analysis?.orderBlocks)];
+    const gemFVGs = [...asLevels(gem?.fvgs), ...asLevels(gemSMC?.fvgs), ...asLevels(gem?.fvgZones), ...asLevels(analysis?.fvgs)];
 
     const entryValue = Number(signal?.entry ?? analysis?.entry);
     const slValue = Number(signal?.sl ?? analysis?.sl ?? analysis?.invalidation);
@@ -383,8 +388,12 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '4H', analysis, onT
       tp2Value,
       geminiZones.length,
       JSON.stringify(geminiSR),
+      JSON.stringify(gem?.reactionZoneCandidates || analysis?.reactionZoneCandidates || []),
       JSON.stringify(engineSR),
       engineReaction.length,
+      JSON.stringify(engineReaction4H),
+      JSON.stringify(engineOBs),
+      JSON.stringify(engineFVGs),
       gemOBs.length,
       gemFVGs.length,
       analysis?.zoneRegistry?.updatedAt || '',
@@ -509,7 +518,10 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '4H', analysis, onT
         };
         drawLockedSide(lockedPair.bullish, 'BULLISH');
         drawLockedSide(lockedPair.bearish, 'BEARISH');
-      } // Never display unvalidated one-sided candidates as if they were the locked primary 4H map.
+      }
+      // Developing structural candidates are visible but explicitly labelled;
+      // they are not presented as validated or day-locked reaction zones.
+      drawZones(asLevels(gem?.reactionZoneCandidates || analysis?.reactionZoneCandidates), 'GEMINI DEVELOPING', '#D97706', 2, true);
       if (overlayVisibility.SUPPORT_RESISTANCE) drawSRLevels(geminiSR, 'GEMINI');
       if (overlayVisibility.ORDER_BLOCK) drawZones(gemOBs, 'GEMINI OB', '#A78BFA', 4);
       if (overlayVisibility.FVG) drawZones(gemFVGs, 'GEMINI FVG', '#94A3B8', 4);
@@ -700,7 +712,7 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '4H', analysis, onT
               Engine fallback
             </button>
             <span className="self-center text-[10px] text-zinc-500">
-              Showing {chartSource === 'GEMINI' ? 'Gemini 4H zones' : 'Engine 4H S/R only'} — never both.
+              Showing {chartSource === 'GEMINI' ? 'Gemini zones' : 'Engine zones'} — never both.
             </span>
           </div>
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2">
