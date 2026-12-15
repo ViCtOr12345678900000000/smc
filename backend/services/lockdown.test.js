@@ -2,16 +2,17 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { dailyLockState, isRelevantNewsEvent, isWeekendCryptoException, LOCKDOWN_DISABLED_FOR_DIAGNOSTICS } from './lockdown.js';
 
-test('daily lockdown follows Lagos 19:30–07:00 window', () => {
-  assert.equal(dailyLockState(new Date('2026-12-08T18:19:00Z')).prelock, false); // 19:19 WAT
-  const warning = dailyLockState(new Date('2026-12-08T18:20:00Z')); // 19:20 WAT
+test('daily lockdown follows Lagos 21:00–07:00 window with a 10-minute warning', () => {
+  assert.equal(dailyLockState(new Date('2026-12-08T19:49:00Z')).prelock, false); // 20:49 WAT
+  const warning = dailyLockState(new Date('2026-12-08T19:50:00Z')); // 20:50 WAT
   assert.equal(warning.prelock, true);
   assert.equal(warning.locked, false);
-  assert.equal(new Date(warning.lockAt).toISOString(), '2026-12-08T18:30:00.000Z');
-  assert.equal(dailyLockState(new Date('2026-12-08T18:29:00Z')).prelock, true); // 19:29 WAT
-  assert.equal(dailyLockState(new Date('2026-12-08T18:30:00Z')).locked, true);  // 19:30 WAT
+  assert.equal(new Date(warning.lockAt).toISOString(), '2026-12-08T20:00:00.000Z');
+  assert.equal(new Date(warning.prelockAt).toISOString(), '2026-12-08T19:50:00.000Z');
+  assert.equal(dailyLockState(new Date('2026-12-08T19:59:00Z')).prelock, true); // 20:59 WAT
+  assert.equal(dailyLockState(new Date('2026-12-08T20:00:00Z')).locked, true);  // 21:00 WAT
   assert.equal(dailyLockState(new Date('2026-12-08T22:59:00Z')).locked, true);  // 23:59 WAT
-  assert.equal(dailyLockState(new Date('2026-12-09T05:59:00Z')).locked, true);  // 07:59 WAT
+  assert.equal(dailyLockState(new Date('2026-12-09T05:59:00Z')).locked, true);  // 06:59 WAT
   assert.equal(dailyLockState(new Date('2026-12-09T06:00:00Z')).locked, false); // 07:00 WAT
 });
 
@@ -25,8 +26,8 @@ test('news blackout only considers active high-impact USD events', () => {
 });
 
 test('daily lockdown schedule still identifies weekend and Friday evening windows', () => {
-  const fridayBeforeClose = dailyLockState(new Date('2026-12-11T18:29:00Z')); // Friday 19:29 WAT
-  const fridayAfterClose = dailyLockState(new Date('2026-12-11T18:30:00Z')); // Friday 19:30 WAT
+  const fridayBeforeClose = dailyLockState(new Date('2026-12-11T19:59:00Z')); // Friday 20:59 WAT
+  const fridayAfterClose = dailyLockState(new Date('2026-12-11T20:00:00Z')); // Friday 21:00 WAT
   const saturday = dailyLockState(new Date('2026-12-12T01:00:00Z')); // Saturday 02:00 WAT
   const monday = dailyLockState(new Date('2026-12-14T01:00:00Z'));
   assert.equal(fridayBeforeClose.weekendCryptoOpen, false);

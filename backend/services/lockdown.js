@@ -27,7 +27,7 @@ export function isWeekendCryptoException(state, symbol) {
 export function dailyLockState(now = new Date()) {
   const p = partsInLagos(now);
   const minute = p.hour * 60 + p.minute;
-  const lockMinute = 19 * 60 + 30;
+  const lockMinute = 21 * 60;
   const prelockMinute = lockMinute - 10;
   const weekday = new Date(Date.UTC(p.year, p.month - 1, p.day)).getUTCDay();
   const weekend = weekday === 0 || weekday === 6;
@@ -37,8 +37,8 @@ export function dailyLockState(now = new Date()) {
   const dailyWindowLocked = minute >= lockMinute || minute < 7 * 60;
   const locked = weekend || dailyWindowLocked;
   const prelock = !locked && minute >= prelockMinute && minute < lockMinute;
-  const lockAt = new Date(Date.UTC(p.year, p.month - 1, p.day, 19, 30) - 60 * 60 * 1000);
-  let unlockDayOffset = minute >= 19 * 60 + 30 ? 1 : 0;
+  const lockAt = new Date(Date.UTC(p.year, p.month - 1, p.day, 21, 0) - 60 * 60 * 1000);
+  let unlockDayOffset = minute >= lockMinute ? 1 : 0;
   // During the weekend, non-crypto markets remain locked until Monday 07:00 WAT.
   if (weekend) unlockDayOffset = weekday === 6 ? 2 : 1;
   else if (weekendCryptoOpen) unlockDayOffset = 3;
