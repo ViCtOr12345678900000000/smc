@@ -297,8 +297,20 @@ app.get('/api/candles/:symbol', async (req, res) => {
   const limit = Number.isFinite(rawLimit) ? Math.max(50, Math.min(Math.floor(rawLimit), 1000)) : 1000;
   try {
     const candles = await getCandles(symbol, tf, limit);
+    const allCandles = Array.isArray(candles) ? candles : [];
+    const sinceRaw = req.query.since;
+    let responseCandles = allCandles;
+    if (sinceRaw != null && sinceRaw !== '') {
+      const since = Number(sinceRaw);
+      if (!Number.isFinite(since) || since <= 0) return res.status(400).json({ error: 'Invalid since timestamp' });
+      const intervalMs = ({ '15m': 15, '30m': 30, '1h': 60, '2h': 120, '4h': 240 }[tf]) * 60 * 1000;
+      // Include the latest candle at/before the cursor so a still-forming bar
+      // can be updated, plus every newer bar in case the client missed a poll.
+      const overlapFrom = since - intervalMs;
+      responseCandles = allCandles.filter(c => Number(c.time ?? c.timestamp ?? c.openTime) >= overlapFrom);
+    }
     res.set('Cache-Control', 'no-store');
-    res.json(Array.isArray(candles) ? candles : []);
+    res.json(responseCandles);
   } catch (error) {
     console.error(`[Candles] ${symbol} ${tf}:`, error.message);
     res.status(502).json({ error: 'Unable to load candles for requested timeframe', symbol, timeframe: tf });
