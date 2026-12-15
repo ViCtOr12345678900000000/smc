@@ -31,3 +31,30 @@ test('alert clearly says touch is not a trade signal', () => {
   assert.match(message,/GEMINI/);
   assert.match(message,/not a BUY\/SELL signal/);
 });
+
+
+test('detects a first live tick entering a zone using the scanner price baseline', async () => {
+  const messages=[];
+  const monitor=createZoneTouchMonitor({send:async message=>{messages.push(message);return true;}});
+  monitor.setSnapshot([{symbol:'XAUUSD',price:2000,systems:{engine:{marketLocations:{reactionZones:[{id:'first-touch',type:'BULLISH_REACTION',low:1998,high:1999}]}}}}]);
+  await monitor.onPriceTick({symbol:'XAUUSD',price:1998.5});
+  assert.equal(messages.length,1);
+  assert.match(messages[0],/ENGINE/);
+});
+
+test('does not start cooldown when Telegram delivery fails; retries on next valid touch', async () => {
+  let time=100000; let attempts=0;
+  const monitor=createZoneTouchMonitor({send:async()=>++attempts > 1,now:()=>time,cooldownMs:1000});
+  monitor.setSnapshot([{symbol:'BTCUSD',price:99200,systems:{gemini:{reactionZones:[{id:'g-retry',type:'BEARISH_REACTION',low:99000,high:99100}]}}}]);
+  await monitor.onPriceTick({symbol:'BTCUSD',price:99050});
+  await monitor.onPriceTick({symbol:'BTCUSD',price:99200});
+  time+=1001;
+  await monitor.onPriceTick({symbol:'BTCUSD',price:99050});
+  assert.equal(attempts,2);
+});
+
+test('collects Engine support and resistance arrays from marketLocations', () => {
+  const zones=collectTouchZones({symbol:'EURUSD',price:1.1,systems:{engine:{marketLocations:{supportResistance:[{id:'sr-support',type:'SUPPORT',price:1.099}]}}}});
+  assert.equal(zones.length,1);
+  assert.equal(zones[0].category,'SUPPORT / RESISTANCE');
+});

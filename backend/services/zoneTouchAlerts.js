@@ -36,10 +36,15 @@ function collectSystemZones(row, systemName) {
   add(system.geminiSR, 'SUPPORT_RESISTANCE');
   add(system.marketLocations?.reactionZones, 'REACTION');
   add(system.marketLocations?.supportResistance, 'SUPPORT_RESISTANCE');
+  add(system.marketLocations?.srZones, 'SUPPORT_RESISTANCE');
+  add(system.supportResistance, 'SUPPORT_RESISTANCE');
+  add(system.supportZones, 'SUPPORT');
+  add(system.resistanceZones, 'RESISTANCE');
   add(system.staticSR?.h4, 'SUPPORT_RESISTANCE');
   for (const tf of ['weekly', 'daily', 'h4', 'h1']) add(system.staticSR?.[tf], 'SUPPORT_RESISTANCE');
   if (systemName === 'GEMINI') { add(row.reactionZones, 'REACTION'); add(row.geminiSR, 'SUPPORT_RESISTANCE'); }
   if (systemName === 'ENGINE') {
+    add(row.marketLocations?.supportResistance, 'SUPPORT_RESISTANCE');
     add(row.staticSR?.weekly, 'SUPPORT_RESISTANCE');
     add(row.staticSR?.daily, 'SUPPORT_RESISTANCE');
     add(row.staticSR?.h1, 'SUPPORT_RESISTANCE');
@@ -96,13 +101,14 @@ export function createZoneTouchMonitor({ send, cooldownMs = 10 * 60 * 1000, now 
 
   function setSnapshot(rows = []) {
     snapshot = Array.isArray(rows) ? rows : [];
-    // Seed current occupancy on map refresh so a zone discovered around price
-    // does not create a false touch notification.
+    // Seed occupancy from the latest live tick, or the scanner's own price
+    // snapshot when the monitor has not received a tick yet.
     for (const row of snapshot) {
       const symbol = normalizeSymbol(row.symbol);
-      const price = Number(lastPrices.get(symbol));
-      if (!Number.isFinite(price)) continue;
-      for (const zone of collectTouchZones(row)) zoneStates.set(zone.key, zoneContainsPrice(zone, price));
+      const live = Number(lastPrices.get(symbol));
+      const baseline = Number.isFinite(live) ? live : Number(row.price);
+      if (!Number.isFinite(baseline)) continue;
+      for (const zone of collectTouchZones(row)) zoneStates.set(zone.key, zoneContainsPrice(zone, baseline));
     }
   }
 
@@ -112,33 +118,37 @@ export function createZoneTouchMonitor({ send, cooldownMs = 10 * 60 * 1000, now 
     if (!symbol || !Number.isFinite(current)) return [];
     const previous = lastPrices.get(symbol);
     lastPrices.set(symbol, current);
-    if (!Number.isFinite(previous)) {
-      for (const row of snapshot) {
-        if (normalizeSymbol(row.symbol) !== symbol) continue;
-        for (const zone of collectTouchZones(row)) zoneStates.set(zone.key, zoneContainsPrice(zone, current));
-      }
-      return [];
-    }
     const sent = [];
     for (const row of snapshot) {
       if (normalizeSymbol(row.symbol) !== symbol) continue;
       for (const zone of collectTouchZones(row)) {
         const inside = zoneContainsPrice(zone, current);
+        const knownState = zoneStates.has(zone.key);
         const wasInside = zoneStates.get(zone.key) === true;
-        const crossed = previous < zone.low && current > zone.high || previous > zone.high && current < zone.low;
+        const baseline = Number.isFinite(previous) ? previous : Number(row.price);
+        const hasBaseline = Number.isFinite(baseline);
+        const crossed = hasBaseline && (baseline < zone.low && current > zone.high || baseline > zone.high && current < zone.low);
+        const entered = hasBaseline && !zoneContainsPrice(zone, baseline) && inside;
         zoneStates.set(zone.key, inside);
-        if ((!inside && !crossed) || wasInside) continue;
+        // On process startup, compare the scanner's captured price to the first
+        // live tick. If neither exists, establish state without inventing a touch.
+        if ((!inside && !crossed) || wasInside || (!knownState && !hasBaseline)) continue;
+        if (knownState && wasInside) continue;
+        if (!inside && !crossed) continue;
+        if (hasBaseline && !entered && !crossed && !inside) continue;
         const last = lastSent.get(zone.key) || 0;
         if (now() - last < cooldownMs) continue;
-        lastSent.set(zone.key, now());
         const message = formatZoneTouchMessage(zone, current, new Date(now()));
         if (typeof send === 'function') {
-          try { const ok = await send(message, zone); if (ok) sent.push(zone); }
-          catch (error) { console.warn(`[Zone touch Telegram] ${symbol} ${zone.system}: ${error.message}`); }
-        }
+          try {
+            const ok = await send(message, zone);
+            if (ok) { lastSent.set(zone.key, now()); sent.push(zone); }
+            else console.warn(`[Zone touch Telegram] Delivery returned false for ${symbol} ${zone.system} ${zone.category} ${zone.type}`);
+          } catch (error) { console.warn(`[Zone touch Telegram] ${symbol} ${zone.system}: ${error.message}`); }
+        } else console.warn(`[Zone touch monitor] No Telegram sender configured for ${symbol} ${zone.system}`);
       }
     }
     return sent;
   }
-  return { setSnapshot, onPriceTick, getSnapshot: () => snapshot };
+  return { setSnapshot, onPriceTick, getSnapshot: () => snapshot, getDiagnostics: () => ({ symbols: [...new Set(snapshot.map(row => normalizeSymbol(row.symbol)))], rows: snapshot.length, zones: snapshot.reduce((n, row) => n + collectTouchZones(row).length, 0), lastPrices: Object.fromEntries(lastPrices), activeCooldowns: lastSent.size }) };
 }
