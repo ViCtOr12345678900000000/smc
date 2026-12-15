@@ -65,6 +65,18 @@ export async function fetchHistory() {
   if (!r.ok) throw new Error(`History ${r.status}`);
   return r.json();
 }
+export async function addManualHistoryTrade(trade) {
+  const r = await fetchWithTimeout(`${BASE}/history`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...trade, signalOrigin: 'MANUAL', isManual: true }) }, 30000);
+  const payload = await r.json().catch(() => ({}));
+  if (!r.ok || payload?.error) throw new Error(payload.error || `Add trade ${r.status}`);
+  return payload;
+}
+export async function setHistoryTradeOutcome(id, result, pnlR) {
+  const r = await fetchWithTimeout(`${BASE}/history/${encodeURIComponent(id)}/outcome`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ result, pnlR }) }, 30000);
+  const payload = await r.json().catch(() => ({}));
+  if (!r.ok || payload?.error) throw new Error(payload.error || `Outcome update ${r.status}`);
+  return payload;
+}
 export async function closeHistoryTrade(id, body) {
   const r = await fetchWithTimeout(`${BASE}/history/${id}/close`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }, 30000);
   if (!r.ok) throw new Error(`Close ${r.status}`);
