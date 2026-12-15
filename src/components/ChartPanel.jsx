@@ -1,9 +1,9 @@
 /* eslint-disable react-hooks/exhaustive-deps */
 import { useEffect, useRef, useMemo, useState } from 'react';
 import { createChart, ColorType } from 'lightweight-charts';
-import { connectLivePrices } from '../lib/api';
+import { API_URL, connectLivePrices } from '../lib/api';
 
-const API = import.meta.env.VITE_API_URL || '';
+const API = API_URL.replace(/\/$/, '');
 const DECIMALS = { XAUUSD: 2, XAGUSD: 2, BTCUSD: 0, ETHUSD: 2, EURUSD: 5, GBPUSD: 5, AUDUSD: 5, USDJPY: 3 };
 const TF_OPTIONS = [
   { label: '15m', value: '15m' },
