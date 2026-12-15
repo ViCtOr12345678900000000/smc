@@ -46,6 +46,14 @@ const LATEST_GEMINI_BY_SYMBOL = new Map();
 // same large Gemini prompt on every refresh is wasteful and rarely adds value.
 const GEMINI_SCANNER_REUSE_MS = Math.max(60000, Number(process.env.GEMINI_SCANNER_REUSE_MS || 600000));
 const GEMINI_SCANNER_RESULTS = new Map();
+// Coalesce simultaneous scanner requests for the exact same symbol + closed-candle state.
+// This only prevents duplicate in-flight API calls; it does not suppress new market states.
+const GEMINI_SCANNER_INFLIGHT = new Map();
+const scannerMarketFingerprint = (...series) => series.map(candles => {
+  const c = Array.isArray(candles) && candles.length ? candles[candles.length - 1] : null;
+  if (!c) return '-';
+  return Array.isArray(c) ? `${c[0] ?? ''}:${c[4] ?? ''}` : `${c.time ?? c.timestamp ?? ''}:${c.close ?? c.c ?? ''}`;
+}).join('|');
 const priorKey = (symbol, tf) => `${symbol}:${tf}`;
 
 // Persist the exact Static S/R snapshot used by the analysis response. This is
@@ -421,6 +429,8 @@ router.get('/:symbol', async (req,res)=>{
       dailyZoneMapExists: !!dailyMarketMap,
       targetedZoneSide: ['bullish','bearish'].includes(targetedZoneSide) ? targetedZoneSide : null,
       zonePreparationMode: zoneEvent === 'approach',
+      zoneEvent,
+      geminiTriggerReason: zoneEvent.startsWith('invalidation:') ? 'ZONE_INVALIDATION_REDISCOVERY' : zoneEvent === 'approach' ? 'ZONE_APPROACH' : zoneConfirmationOnly ? 'ZONE_CONFIRMATION' : 'USER_OR_CHART_ANALYSIS',
     };
     const geminiIndependentFeed = { symbol, tf:entryTf, entryTf, setupTf, setupLabel:dataFeed.setupLabel, price:livePrice, livePrice, system:'GEMINI', signalOrigin:'GEMINI' };
     const ai = await interpretWithGemini(geminiIndependentFeed, geminiOpts);
@@ -760,28 +770,41 @@ async function buildIndependentScannerResults({ cryptoOnly = false, includeGemin
           priorConfirmed: priorConfirmedScanner,
           lockedDailyZones: existingDailyMap?.pair ? [existingDailyMap.pair.bullish, existingDailyMap.pair.bearish].filter(zone => zone && !['BROKEN','INVALIDATED','EXPIRED'].includes(String(zone.lifecycle || zone.status || '').toUpperCase())) : [],
           dailyZoneMapExists: !!existingDailyMap,
+          geminiTriggerReason: 'MULTI_INSTRUMENT_SCANNER_REFRESH',
           targetedZoneSide: ['bullish','bearish'].find(side => ['BROKEN','INVALIDATED','EXPIRED'].includes(String(existingDailyMap?.pair?.[side]?.lifecycle || existingDailyMap?.pair?.[side]?.status || '').toUpperCase())) || null,
         };
         const brokenSignature = ['bullish','bearish'].filter(side => ['BROKEN','INVALIDATED','EXPIRED'].includes(String(existingDailyMap?.pair?.[side]?.lifecycle || existingDailyMap?.pair?.[side]?.status || '').toUpperCase())).join(',');
         const cachedScanner = GEMINI_SCANNER_RESULTS.get(s);
+        const marketFingerprint = scannerMarketFingerprint(m30, h1, h4);
+        const scannerCacheKey = `${s}|${brokenSignature}|${marketFingerprint}`;
         const cacheIsUsable = cachedScanner
           && cachedScanner.brokenSignature === brokenSignature
+          && cachedScanner.marketFingerprint === marketFingerprint
           && Date.now() - cachedScanner.cachedAt < GEMINI_SCANNER_REUSE_MS;
         const geminiAnalysisPrice = livePrice;
         const geminiAnalysisAt = new Date().toISOString();
         let ai;
         if (cacheIsUsable) {
           ai = { ...cachedScanner.result, scannerCacheReuse: true, scannerCacheAgeMs: Date.now() - cachedScanner.cachedAt };
-          console.info(`[Gemini scanner reuse] ${s}: reused analysis from ${Math.round(ai.scannerCacheAgeMs / 1000)}s ago; brokenSide=${brokenSignature || 'none'}`);
+          console.info(`[Gemini scanner reuse] ${s}: reused same closed-candle state from ${Math.round(ai.scannerCacheAgeMs / 1000)}s ago; brokenSide=${brokenSignature || 'none'}`);
+        } else if (GEMINI_SCANNER_INFLIGHT.has(scannerCacheKey)) {
+          ai = { ...(await GEMINI_SCANNER_INFLIGHT.get(scannerCacheKey)), scannerInflightReuse: true };
+          console.info(`[Gemini scanner inflight reuse] ${s}: joined existing request; trigger=MULTI_INSTRUMENT_SCANNER_REFRESH`);
         } else {
           diagnostics.geminiSubmitted++;
-          ai = await interpretWithGemini({...dataFeed,system:'GEMINI',signalOrigin:'GEMINI'}, geminiOptsScanner);
+          const scannerPromise = interpretWithGemini({...dataFeed,system:'GEMINI',signalOrigin:'GEMINI'}, geminiOptsScanner);
+          GEMINI_SCANNER_INFLIGHT.set(scannerCacheKey, scannerPromise);
+          try {
+            ai = await scannerPromise;
+            if (ai && typeof ai === 'object' && !ai.geminiError && ai.validatedStatus !== 'UNAVAILABLE') {
+              GEMINI_SCANNER_RESULTS.set(s, { result: { ...ai }, cachedAt: Date.now(), brokenSignature, marketFingerprint });
+            }
+          } finally {
+            if (GEMINI_SCANNER_INFLIGHT.get(scannerCacheKey) === scannerPromise) GEMINI_SCANNER_INFLIGHT.delete(scannerCacheKey);
+          }
           if (ai && typeof ai === 'object') {
             ai.analysisPrice = geminiAnalysisPrice;
             ai.analysisAt = geminiAnalysisAt;
-            if (!ai.geminiError && ai.validatedStatus !== 'UNAVAILABLE') {
-              GEMINI_SCANNER_RESULTS.set(s, { result: { ...ai }, cachedAt: Date.now(), brokenSignature });
-            }
           }
         }
         if (ai && typeof ai === 'object' && !ai.analysisAt) {
