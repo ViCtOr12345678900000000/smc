@@ -25,7 +25,7 @@ import { saveStaticSR, saveZoneSnapshot, saveZoneRegistry, loadZoneRegistry, sav
 import { updateGeminiZonePair } from '../services/geminiZonePair.js';
 import { saveDailyGeminiMarketMap, loadDailyGeminiMarketMap, restoreDailyGeminiMarketMap, detectDailyMapBreak } from '../services/dailyGeminiMarketMap.js';
 import { registerGeminiZoneSnapshot } from '../services/contextualMonitor.js';
-import { validateReactionZoneEvidence, getMissing4HReactionSides } from '../services/reactionZoneEvidence.js';
+import { validateReactionZoneEvidence } from '../services/reactionZoneEvidence.js';
 import { reserveGeminiPublication, releaseGeminiPublication } from '../services/geminiPublicationGuard.js';
 import { deriveEngineScannerStatus, deriveScannerStatus } from '../services/scannerLifecycle.js';
 // V7: SMC ENGINE and GEMINI are independent traders. Each owns its own signal, lifecycle and ledger.
@@ -41,6 +41,11 @@ const SETUP_MAP = { '15m': '30m', '30m': '1H', '1H': '4H', '2H': '4H', '4H': '1D
 // This is what gemini.js draws on the chart image. Without this, prior was always null in gemini.js.
 const PRIOR_CONFIRMED = new Map();
 const LATEST_GEMINI_BY_SYMBOL = new Map();
+// A scanner response is reused briefly when a symbol has no completed daily
+// map yet. The broad scanner itself refreshes every 5 minutes; repeating the
+// same large Gemini prompt on every refresh is wasteful and rarely adds value.
+const GEMINI_SCANNER_REUSE_MS = Math.max(60000, Number(process.env.GEMINI_SCANNER_REUSE_MS || 600000));
+const GEMINI_SCANNER_RESULTS = new Map();
 const priorKey = (symbol, tf) => `${symbol}:${tf}`;
 
 // Persist the exact Static S/R snapshot used by the analysis response. This is
@@ -431,21 +436,10 @@ router.get('/:symbol', async (req,res)=>{
     // exact boundaries overlap a real 4H swing-origin candle followed by displacement.
     const rawReactionZones = Array.isArray(ai.reactionZones) ? ai.reactionZones : [];
     const zoneEvidence = validateReactionZoneEvidence(rawReactionZones.filter(z => String(z.timeframe || z.tf || '').toUpperCase() === '4H'), h4Candles, '4H');
-    const fourHourSideStatus = getMissing4HReactionSides(zoneEvidence.zones);
-    const { missing4HSide: missing4hSide, missingSides: missing4hSides } = fourHourSideStatus;
-    const sideOfCandidate = (z) => {
-      const label = `${z?.side || ''} ${z?.direction || ''} ${z?.type || ''} ${z?.name || ''}`.toUpperCase();
-      if (/BULL|DEMAND/.test(label)) return 'BULLISH';
-      if (/BEAR|SUPPLY/.test(label)) return 'BEARISH';
-      return null;
-    };
-    // Strict fallback: use 2H only when exactly one 4H side is absent.
-    // If both sides are missing, do not silently choose bullish first.
-    const fallbackCandidates = missing4hSide ? rawReactionZones.filter(z =>
-      String(z.timeframe || z.tf || z.timeFrame || '').toUpperCase().replace(/^H2$/, '2H') === '2H' && sideOfCandidate(z) === missing4hSide
-    ) : [];
+    const present4hSides = new Set(zoneEvidence.zones.map(z => z.side));
+    const missing4hSide = !present4hSides.has('BULLISH') ? 'BULLISH' : !present4hSides.has('BEARISH') ? 'BEARISH' : null;
+    const fallbackCandidates = missing4hSide ? rawReactionZones.filter(z => String(z.timeframe || z.tf || '').toUpperCase() === '2H' && (String(z.side || z.direction || z.type || '').toUpperCase().includes(missing4hSide))) : [];
     const fallbackEvidence = missing4hSide ? validateReactionZoneEvidence(fallbackCandidates, h2Candles, '2H') : { zones: [], rejected: [] };
-    console.log(`[Gemini 4H zone map] ${symbol}: status=${fourHourSideStatus.status}; accepted4H=${zoneEvidence.zones.length}; missing=${missing4hSides.join(',') || 'none'}; rejected4H=${zoneEvidence.rejected.length}; 2HFallbackCandidates=${fallbackCandidates.length}; accepted2H=${fallbackEvidence.zones.length}`);
     ai.reactionZones = [...zoneEvidence.zones, ...fallbackEvidence.zones];
     // If Gemini still cannot validate a reaction origin on one side, expose its
     // own 4H S/R structural reference as a clearly-labelled developing candidate.
@@ -461,7 +455,7 @@ router.get('/:symbol', async (req,res)=>{
       if (high <= low) { const halfBand = Math.max(Number(atr || 0) * 0.12, Math.abs(low) * 0.00005); low -= halfBand; high += halfBand; }
       return { ...sr, id:`GEMINI-${side}-STRUCTURAL-CANDIDATE`, type:side === 'BULLISH' ? 'BULLISH_REACTION' : 'BEARISH_REACTION', side, direction:side === 'BULLISH' ? 'Bullish' : 'Bearish', low, high, tf:'4H', timeframe:'4H', source:'GEMINI_4H_SR_STRUCTURAL_FALLBACK', quality:'DEVELOPING', status:'DEVELOPING_CANDIDATE', lifecycle:'DEVELOPING_CANDIDATE', candidateOnly:true, isTradeSignal:false };
     }).filter(Boolean);
-    ai.reactionZoneValidation = { rejected: [...zoneEvidence.rejected, ...fallbackEvidence.rejected], accepted: ai.reactionZones.length, primary4H: zoneEvidence.zones.length, secondary2HFallback: fallbackEvidence.zones.length, developingStructuralCandidates: ai.reactionZoneCandidates.length, missing4HSide: missing4hSide, missing4HSides: missing4hSides, fourHourStatus: fourHourSideStatus.status };
+    ai.reactionZoneValidation = { rejected: [...zoneEvidence.rejected, ...fallbackEvidence.rejected], accepted: ai.reactionZones.length, primary4H: zoneEvidence.zones.length, secondary2HFallback: fallbackEvidence.zones.length, developingStructuralCandidates: ai.reactionZoneCandidates.length, missing4HSide };
     let finalStatus=ai.validatedStatus||'TESTING';
     const side=toSide(ai.side||ai.direction);
     const geminiProbability = calcProbability({ symbol, score20: ai.score20, livePrice, brokerPrice: brokerPrice || null, side, entry: ai.entry, sl: ai.sl, tp1: ai.tp1, rr: ai.rr, activeZone: ai.activeZone, entryZone: ai.entryZone, displacement: ai.displacement, htfAligned: ai.htfAligned });
@@ -768,11 +762,32 @@ async function buildIndependentScannerResults({ cryptoOnly = false, includeGemin
           dailyZoneMapExists: !!existingDailyMap,
           targetedZoneSide: ['bullish','bearish'].find(side => ['BROKEN','INVALIDATED','EXPIRED'].includes(String(existingDailyMap?.pair?.[side]?.lifecycle || existingDailyMap?.pair?.[side]?.status || '').toUpperCase())) || null,
         };
-        diagnostics.geminiSubmitted++;
+        const brokenSignature = ['bullish','bearish'].filter(side => ['BROKEN','INVALIDATED','EXPIRED'].includes(String(existingDailyMap?.pair?.[side]?.lifecycle || existingDailyMap?.pair?.[side]?.status || '').toUpperCase())).join(',');
+        const cachedScanner = GEMINI_SCANNER_RESULTS.get(s);
+        const cacheIsUsable = cachedScanner
+          && cachedScanner.brokenSignature === brokenSignature
+          && Date.now() - cachedScanner.cachedAt < GEMINI_SCANNER_REUSE_MS;
         const geminiAnalysisPrice = livePrice;
         const geminiAnalysisAt = new Date().toISOString();
-        const ai = await interpretWithGemini({...dataFeed,system:'GEMINI',signalOrigin:'GEMINI'}, geminiOptsScanner);
-        if (ai && typeof ai === 'object') { ai.analysisPrice = geminiAnalysisPrice; ai.analysisAt = geminiAnalysisAt; }
+        let ai;
+        if (cacheIsUsable) {
+          ai = { ...cachedScanner.result, scannerCacheReuse: true, scannerCacheAgeMs: Date.now() - cachedScanner.cachedAt };
+          console.info(`[Gemini scanner reuse] ${s}: reused analysis from ${Math.round(ai.scannerCacheAgeMs / 1000)}s ago; brokenSide=${brokenSignature || 'none'}`);
+        } else {
+          diagnostics.geminiSubmitted++;
+          ai = await interpretWithGemini({...dataFeed,system:'GEMINI',signalOrigin:'GEMINI'}, geminiOptsScanner);
+          if (ai && typeof ai === 'object') {
+            ai.analysisPrice = geminiAnalysisPrice;
+            ai.analysisAt = geminiAnalysisAt;
+            if (!ai.geminiError && ai.validatedStatus !== 'UNAVAILABLE') {
+              GEMINI_SCANNER_RESULTS.set(s, { result: { ...ai }, cachedAt: Date.now(), brokenSignature });
+            }
+          }
+        }
+        if (ai && typeof ai === 'object' && !ai.analysisAt) {
+          ai.analysisPrice = geminiAnalysisPrice;
+          ai.analysisAt = geminiAnalysisAt;
+        }
         if(!ai || ai.geminiError || ai.validatedStatus==='UNAVAILABLE'){
           const restoredMap = existingDailyMap?.pair ? existingDailyMap : await loadDailyGeminiMarketMap(s).catch(()=>null);
           const geminiUnavailable={system:'GEMINI',signalOrigin:'GEMINI',analysisPrice:geminiAnalysisPrice,analysisAt:geminiAnalysisAt,status:'UNAVAILABLE',validatedStatus:'UNAVAILABLE',score20:null,reason:ai?.geminiError||'Gemini unavailable',geminiZonePair:restoredMap?.pair ? {pair:restoredMap.pair,locked:true,lockedForDay:true,status:'RESTORED DAILY MAP — GEMINI TEMPORARILY UNAVAILABLE'} : null,reactionZones:restoredMap?.pair ? [restoredMap.pair.bullish,restoredMap.pair.bearish].filter(Boolean) : []};
