@@ -376,6 +376,8 @@ router.get('/:symbol', async (req,res)=>{
         breakout: engineContext.breakout || breakout, htfBias,
       } : null,
     };
+    engineSystem.analysisPrice = livePrice;
+    engineSystem.analysisAt = new Date().toISOString();
     engineSystem.confirmationDiagnostics = engineConfirmationDiagnostics;
     engineSystem.scoreBreakdown = engineContext?.score?.breakdown || engineContext?.scoreBreakdown || engineSystem.scoreBreakdown || {};
     engineSystem.missingConditions = engineConfirmationDiagnostics.missingConditions;
@@ -583,6 +585,8 @@ router.get('/:symbol', async (req,res)=>{
       }
       finalResult.reactionZoneValidation = ai.reactionZoneValidation;
     } catch (e) { console.warn(`[Gemini zone pair] ${symbol}: ${e.message}`); }
+    finalResult.analysisPrice = livePrice;
+    finalResult.analysisAt = new Date().toISOString();
     finalResult.entryZone=buildEntryZone({...finalResult,entryZone:ai.entryZone||null});
     stripFakeLevels(finalResult);
     finalResult.analyticalReport = buildGeminiFramework({ ...ai, ...finalResult, status: finalStatus, validatedStatus: finalStatus }, { symbol, tf: entryTf, livePrice });
@@ -655,6 +659,9 @@ async function buildIndependentScannerResults({ cryptoOnly = false, includeGemin
       const candlePrice=Number(h1[h1.length-1]?.close);
       const wsPrice=getLatestPrice(s);
       const livePrice=Number.isFinite(wsPrice?.price) && Date.now()-wsPrice.time < 120000 ? wsPrice.price : (Number.isFinite(candlePrice) && candlePrice > 0 ? candlePrice : null);
+      // Capture the price/time snapshot used for this scanner's independent Engine evaluation.
+      const engineAnalysisPrice = livePrice;
+      const engineAnalysisAt = new Date().toISOString();
       const atr=calcATR(h1,14);
       let staticSR=null; try{ staticSR=buildStaticSR({weekly:w1,daily:d1,h4:h4,h1:h1,currentPrice:livePrice}); }catch{}
       staticSR = await restoreAnalysisLocations(s, staticSR);
@@ -686,6 +693,8 @@ async function buildIndependentScannerResults({ cryptoOnly = false, includeGemin
       const scannerEngineSignal=confirmedEngineCandidate||{system:'ENGINE',signalOrigin:'ENGINE',symbol:s,status:engineLifecycleStatus,validatedStatus:engineLifecycleStatus,direction:eng?.direction||'Neutral',score20:engScore20,entry:null,sl:null,tp1:null,tp2:null,rr:null,reason:eng?.reason||'No candidate passed the Engine release gates; structural candidates remain under observation.',candidateModels:eng?.candidateModels||[],rejectionDiagnostics:eng?.rejectionDiagnostics||null,regime:eng?.regime||regime,breakout:eng?.breakout||breakout,htfMarketMap:eng?.htfMarketMap||null,lifecycleState:eng?.lifecycleState||'SCANNING'};
       // Keep the independent Engine's 4H reaction map attached to its own result.
       // This map is informational; it never changes the Engine score or trade gates.
+      scannerEngineSignal.analysisPrice = engineAnalysisPrice;
+      scannerEngineSignal.analysisAt = engineAnalysisAt;
       scannerEngineSignal.smcEvidence = eng;
       scannerEngineSignal.reactionZone = engReaction;
       scannerEngineSignal.reactionZones = engHtf?.marketLocations?.reactionZones || [];
@@ -697,7 +706,7 @@ async function buildIndependentScannerResults({ cryptoOnly = false, includeGemin
       await recordSystemEvaluation('ENGINE', { ...scannerEngineSignal, symbol:s, tf:'1H', livePrice });
       engineFallbackSnapshot = scannerEngineSignal;
       if(!includeGemini || !settings.geminiEnabled){
-        const independentConfirmed=engineCandidate(eng,s,'1H',livePrice,null,staticSR,engHtf?.direction||'Neutral',m30); const independentStatus=deriveEngineScannerStatus(eng,independentConfirmed); const independentEngine=independentConfirmed||{system:'ENGINE',signalOrigin:'ENGINE',symbol:s,status:independentStatus,validatedStatus:independentStatus,direction:eng?.direction||'Neutral',score20:engScore20,entry:null,sl:null,tp1:null,tp2:null,rr:null,candidateModels:eng?.candidateModels||[],rejectionDiagnostics:eng?.rejectionDiagnostics||null,regime:eng?.regime||regime,breakout:eng?.breakout||breakout,htfMarketMap:eng?.htfMarketMap||null,lifecycleState:eng?.lifecycleState||'SCANNING'}; independentEngine.smcEvidence=eng; independentEngine.reactionZone=engReaction; independentEngine.reactionZones=engHtf?.marketLocations?.reactionZones||[]; independentEngine.marketLocations=engHtf?.marketLocations||null; independentEngine.staticSR={h4:engHtf?.marketLocations?.supportResistance||[]}; independentEngine.engineAnalysisStatus=eng?'ANALYZED':'UNAVAILABLE'; independentEngine.engineAnalysisTimeframe='1H + 4H'; independentEngine.analyticalReport=buildEngineFramework(eng||independentEngine,{symbol:s,tf:'1H',livePrice,status:independentEngine.validatedStatus||independentEngine.status}); const cachedGemini = settings.geminiEnabled ? (LATEST_GEMINI_BY_SYMBOL.get(s) || null) : null; const offGemini = cachedGemini ? { ...cachedGemini, cacheAgeMs: Date.now() - Number(cachedGemini.updatedAt || Date.now()), analysisSource: 'LATEST_CHART_ANALYSIS' } : {system:'GEMINI',signalOrigin:'GEMINI',status:settings.geminiEnabled ? 'MONITORING' : 'OFF',validatedStatus:settings.geminiEnabled ? 'MONITORING' : 'OFF',score20:null,reason:settings.geminiEnabled ? 'Gemini runs independently from the Engine scanner.' : 'Gemini is disabled in settings.'}; list.push({symbol:s,price:livePrice,status:deriveScannerStatus(independentEngine.status,offGemini.status),validatedStatus:deriveScannerStatus(independentEngine.validatedStatus,offGemini.validatedStatus),lifecycle:'LIVE',systems:{engine:independentEngine,gemini:offGemini},systemResults:{ENGINE:independentEngine,GEMINI:offGemini},engineSignal:independentEngine,confluence:buildConfluence(independentEngine,offGemini),staticSR,priceAction,regime,breakout,source:'v7-independent-dual'});
+        const independentConfirmed=engineCandidate(eng,s,'1H',livePrice,null,staticSR,engHtf?.direction||'Neutral',m30); const independentStatus=deriveEngineScannerStatus(eng,independentConfirmed); const independentEngine=independentConfirmed||{system:'ENGINE',signalOrigin:'ENGINE',symbol:s,status:independentStatus,validatedStatus:independentStatus,direction:eng?.direction||'Neutral',score20:engScore20,entry:null,sl:null,tp1:null,tp2:null,rr:null,candidateModels:eng?.candidateModels||[],rejectionDiagnostics:eng?.rejectionDiagnostics||null,regime:eng?.regime||regime,breakout:eng?.breakout||breakout,htfMarketMap:eng?.htfMarketMap||null,lifecycleState:eng?.lifecycleState||'SCANNING'}; independentEngine.analysisPrice=engineAnalysisPrice; independentEngine.analysisAt=engineAnalysisAt; independentEngine.smcEvidence=eng; independentEngine.reactionZone=engReaction; independentEngine.reactionZones=engHtf?.marketLocations?.reactionZones||[]; independentEngine.marketLocations=engHtf?.marketLocations||null; independentEngine.staticSR={h4:engHtf?.marketLocations?.supportResistance||[]}; independentEngine.engineAnalysisStatus=eng?'ANALYZED':'UNAVAILABLE'; independentEngine.engineAnalysisTimeframe='1H + 4H'; independentEngine.analyticalReport=buildEngineFramework(eng||independentEngine,{symbol:s,tf:'1H',livePrice,status:independentEngine.validatedStatus||independentEngine.status}); const cachedGemini = settings.geminiEnabled ? (LATEST_GEMINI_BY_SYMBOL.get(s) || null) : null; const offGemini = cachedGemini ? { ...cachedGemini, cacheAgeMs: Date.now() - Number(cachedGemini.updatedAt || Date.now()), analysisSource: 'LATEST_CHART_ANALYSIS' } : {system:'GEMINI',signalOrigin:'GEMINI',status:settings.geminiEnabled ? 'MONITORING' : 'OFF',validatedStatus:settings.geminiEnabled ? 'MONITORING' : 'OFF',score20:null,reason:settings.geminiEnabled ? 'Gemini runs independently from the Engine scanner.' : 'Gemini is disabled in settings.'}; list.push({symbol:s,price:livePrice,status:deriveScannerStatus(independentEngine.status,offGemini.status),validatedStatus:deriveScannerStatus(independentEngine.validatedStatus,offGemini.validatedStatus),lifecycle:'LIVE',systems:{engine:independentEngine,gemini:offGemini},systemResults:{ENGINE:independentEngine,GEMINI:offGemini},engineSignal:independentEngine,confluence:buildConfluence(independentEngine,offGemini),staticSR,priceAction,regime,breakout,source:'v7-independent-dual'});
       } else {
         // Daily market-map gate: once this instrument has a saved map for the
         // current UTC day, the multi-instrument scanner must not spend another
@@ -749,10 +758,13 @@ async function buildIndependentScannerResults({ cryptoOnly = false, includeGemin
           targetedZoneSide: ['bullish','bearish'].find(side => ['BROKEN','INVALIDATED','EXPIRED'].includes(String(existingDailyMap?.pair?.[side]?.lifecycle || existingDailyMap?.pair?.[side]?.status || '').toUpperCase())) || null,
         };
         diagnostics.geminiSubmitted++;
+        const geminiAnalysisPrice = livePrice;
+        const geminiAnalysisAt = new Date().toISOString();
         const ai = await interpretWithGemini({...dataFeed,system:'GEMINI',signalOrigin:'GEMINI'}, geminiOptsScanner);
+        if (ai && typeof ai === 'object') { ai.analysisPrice = geminiAnalysisPrice; ai.analysisAt = geminiAnalysisAt; }
         if(!ai || ai.geminiError || ai.validatedStatus==='UNAVAILABLE'){
           const restoredMap = existingDailyMap?.pair ? existingDailyMap : await loadDailyGeminiMarketMap(s).catch(()=>null);
-          const geminiUnavailable={system:'GEMINI',signalOrigin:'GEMINI',status:'UNAVAILABLE',validatedStatus:'UNAVAILABLE',score20:null,reason:ai?.geminiError||'Gemini unavailable',geminiZonePair:restoredMap?.pair ? {pair:restoredMap.pair,locked:true,lockedForDay:true,status:'RESTORED DAILY MAP — GEMINI TEMPORARILY UNAVAILABLE'} : null,reactionZones:restoredMap?.pair ? [restoredMap.pair.bullish,restoredMap.pair.bearish].filter(Boolean) : []};
+          const geminiUnavailable={system:'GEMINI',signalOrigin:'GEMINI',analysisPrice:geminiAnalysisPrice,analysisAt:geminiAnalysisAt,status:'UNAVAILABLE',validatedStatus:'UNAVAILABLE',score20:null,reason:ai?.geminiError||'Gemini unavailable',geminiZonePair:restoredMap?.pair ? {pair:restoredMap.pair,locked:true,lockedForDay:true,status:'RESTORED DAILY MAP — GEMINI TEMPORARILY UNAVAILABLE'} : null,reactionZones:restoredMap?.pair ? [restoredMap.pair.bullish,restoredMap.pair.bearish].filter(Boolean) : []};
           await recordSystemEvaluation('GEMINI',{...geminiUnavailable,symbol:s,tf:'1H',livePrice});
           list.push({symbol:s,price:livePrice,status:deriveScannerStatus(scannerEngineSignal.status,geminiUnavailable.status),validatedStatus:deriveScannerStatus(scannerEngineSignal.validatedStatus,geminiUnavailable.validatedStatus),lifecycle:'LIVE',systems:{engine:scannerEngineSignal,gemini:geminiUnavailable},systemResults:{ENGINE:scannerEngineSignal,GEMINI:geminiUnavailable},engineSignal:scannerEngineSignal,geminiZonePair:geminiUnavailable.geminiZonePair,reactionZones:geminiUnavailable.reactionZones,staticSR,priceAction,regime,breakout,source:'v7-independent-dual',geminiError:ai?.geminiError});
         } else {
@@ -795,6 +807,7 @@ async function buildIndependentScannerResults({ cryptoOnly = false, includeGemin
           list.push({
             symbol:s,price:livePrice,livePrice,status:aiStatus,validatedStatus:aiStatus,
             lifecycle:'LIVE',
+            analysisPrice:geminiAnalysisPrice,analysisAt:geminiAnalysisAt,
             score20:ai.score20??0,scoreBreakdown:ai.scoreBreakdown||null,
             score:{total:ai.score20??0,grade:ai.grade||'C',label:ai.finalDecision||''},
             grade:ai.grade||'C',direction:side,side,
@@ -807,7 +820,7 @@ async function buildIndependentScannerResults({ cryptoOnly = false, includeGemin
             signalType:ai.signalType||null,alertType:ai.alertType||'NO ALERT',alertReason:ai.alertReason||'',
             finalDecision:ai.finalDecision||null,aiExplanation:ai.aiExplanation||'',source:ai.source||'gemini-independent-v7',
             geminiMTF:ai.geminiMTF||null,geminiSMC:ai.geminiSMC||null,geminiSR:ai.geminiSR||null,mtf:ai.geminiMTF||null,
-            staticSR,priceAction,system:'GEMINI',signalOrigin:'GEMINI',systems:{engine:scannerEngineSignal,gemini:{system:'GEMINI',signalOrigin:'GEMINI',status:aiStatus,validatedStatus:aiStatus,side,entry:ai.entry??null,sl:ai.sl??null,tp1:ai.tp1??null,tp2:ai.tp2??null,rr:ai.rr??null,score20:ai.score20??0,reason:ai.aiExplanation||'',directionalAudit:ai.directionalAudit||null,setupCandidates,contextualPlan:ai.contextualPlan||null,scoreBreakdown:ai.scoreBreakdown||{},missingConditions:ai.missingConditions||[],independentEvidence:ai.independentEvidence||[],priceActionEvidence:ai.priceActionEvidence||[],structuralFailures:ai.structuralFailures||[],analyticalReport:geminiReport,marketLocationAnalysis:ai.marketLocationAnalysis||null}},systemResults:{ENGINE:scannerEngineSignal,GEMINI:{system:'GEMINI',signalOrigin:'GEMINI',status:aiStatus,validatedStatus:aiStatus,side,entry:ai.entry??null,sl:ai.sl??null,tp1:ai.tp1??null,tp2:ai.tp2??null,rr:ai.rr??null,score20:ai.score20??0,reason:ai.aiExplanation||'',directionalAudit:ai.directionalAudit||null,setupCandidates,contextualPlan:ai.contextualPlan||null,scoreBreakdown:ai.scoreBreakdown||{},missingConditions:ai.missingConditions||[],independentEvidence:ai.independentEvidence||[],priceActionEvidence:ai.priceActionEvidence||[],structuralFailures:ai.structuralFailures||[],analyticalReport:geminiReport,marketLocationAnalysis:ai.marketLocationAnalysis||null}},engineSignal:scannerEngineSignal,confluence,analyticalReport:geminiReport,
+            staticSR,priceAction,system:'GEMINI',signalOrigin:'GEMINI',systems:{engine:scannerEngineSignal,gemini:{system:'GEMINI',signalOrigin:'GEMINI',analysisPrice:geminiAnalysisPrice,analysisAt:geminiAnalysisAt,status:aiStatus,validatedStatus:aiStatus,side,entry:ai.entry??null,sl:ai.sl??null,tp1:ai.tp1??null,tp2:ai.tp2??null,rr:ai.rr??null,score20:ai.score20??0,reason:ai.aiExplanation||'',directionalAudit:ai.directionalAudit||null,setupCandidates,contextualPlan:ai.contextualPlan||null,scoreBreakdown:ai.scoreBreakdown||{},missingConditions:ai.missingConditions||[],independentEvidence:ai.independentEvidence||[],priceActionEvidence:ai.priceActionEvidence||[],structuralFailures:ai.structuralFailures||[],analyticalReport:geminiReport,marketLocationAnalysis:ai.marketLocationAnalysis||null}},systemResults:{ENGINE:scannerEngineSignal,GEMINI:{system:'GEMINI',signalOrigin:'GEMINI',analysisPrice:geminiAnalysisPrice,analysisAt:geminiAnalysisAt,status:aiStatus,validatedStatus:aiStatus,side,entry:ai.entry??null,sl:ai.sl??null,tp1:ai.tp1??null,tp2:ai.tp2??null,rr:ai.rr??null,score20:ai.score20??0,reason:ai.aiExplanation||'',directionalAudit:ai.directionalAudit||null,setupCandidates,contextualPlan:ai.contextualPlan||null,scoreBreakdown:ai.scoreBreakdown||{},missingConditions:ai.missingConditions||[],independentEvidence:ai.independentEvidence||[],priceActionEvidence:ai.priceActionEvidence||[],structuralFailures:ai.structuralFailures||[],analyticalReport:geminiReport,marketLocationAnalysis:ai.marketLocationAnalysis||null}},engineSignal:scannerEngineSignal,confluence,analyticalReport:geminiReport,
             orderType: farList.orderType, geminiEntryFar: farList.far, geminiEntryDistPct: farList.distPct,
           });
           if (aiStatus === 'CONFIRMED') {
