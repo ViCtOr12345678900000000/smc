@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { validateReactionZoneEvidence } from './reactionZoneEvidence.js';
+import { validateReactionZoneEvidence, getMissing4HReactionSides } from './reactionZoneEvidence.js';
 
 function series() {
   const rows = [];
@@ -52,4 +52,23 @@ test('validates a missing-side 2H fallback against 2H candles without relabellin
   assert.equal(result.zones.length, 1);
   assert.equal(result.zones[0].timeframe, '2H');
   assert.equal(result.zones[0].tf, '2H');
+});
+
+
+test('reports a complete 4H map when both validated sides exist', () => {
+  assert.deepEqual(getMissing4HReactionSides([
+    { side: 'BULLISH' }, { side: 'BEARISH' },
+  ]), { missingSides: [], missing4HSide: null, status: 'COMPLETE' });
+});
+
+test('allows a 2H fallback target only when exactly one 4H side is missing', () => {
+  assert.deepEqual(getMissing4HReactionSides([{ side: 'BULLISH' }]), {
+    missingSides: ['BEARISH'], missing4HSide: 'BEARISH', status: 'ONE_SIDE_MISSING',
+  });
+});
+
+test('does not arbitrarily select bullish when both 4H sides are missing', () => {
+  assert.deepEqual(getMissing4HReactionSides([]), {
+    missingSides: ['BULLISH', 'BEARISH'], missing4HSide: null, status: 'BOTH_SIDES_MISSING',
+  });
 });

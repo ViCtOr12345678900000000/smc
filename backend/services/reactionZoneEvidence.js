@@ -24,6 +24,21 @@ function atrOf(candles, endIndex) {
   return ranges.reduce((a, b) => a + b, 0) / ranges.length;
 }
 
+
+/** Report which sides of Gemini's independently validated 4H map are absent.
+ * A 2H fallback is permitted only when exactly one side is missing.
+ */
+export function getMissing4HReactionSides(validatedZones = []) {
+  const present = new Set((Array.isArray(validatedZones) ? validatedZones : [])
+    .map(sideOf).filter(Boolean));
+  const missingSides = ['BULLISH', 'BEARISH'].filter(side => !present.has(side));
+  return {
+    missingSides,
+    missing4HSide: missingSides.length === 1 ? missingSides[0] : null,
+    status: missingSides.length === 0 ? 'COMPLETE' : missingSides.length === 1 ? 'ONE_SIDE_MISSING' : 'BOTH_SIDES_MISSING',
+  };
+}
+
 /** Validate Gemini's proposed 4H reaction zone against the actual 4H OHLC sequence.
  * A valid reaction zone must overlap a real origin candle, be a local swing extreme,
  * and be followed by a directional departure of at least 0.8 ATR within six candles.
