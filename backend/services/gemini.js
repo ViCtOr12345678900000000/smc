@@ -525,7 +525,7 @@ export function enforceStructuralGate(parsed, opts = {}) {
 }
 
 let geminiRequestSequence = 0;
-async function callGemini(systemPrompt, userPrompt, chartB64 = null, model = GEMINI_MODELS[0], apiKey = null, purpose = 'signals') {
+async function callGemini(systemPrompt, userPrompt, chartB64 = null, model = GEMINI_MODELS[0], apiKey = null, purpose = 'signals', requestContext = {}) {
   const requestId = `gm-${Date.now()}-${++geminiRequestSequence}`;
   const startedAt = Date.now();
   const key = apiKey || keyFor(purpose);
@@ -552,7 +552,10 @@ async function callGemini(systemPrompt, userPrompt, chartB64 = null, model = GEM
   const usage = data?.usageMetadata || {};
   const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
   console.info('[Gemini usage]', JSON.stringify({
-    requestId, purpose, model, durationMs: Date.now() - startedAt,
+    requestId, purpose, model, instrument: requestContext.instrument || null,
+    triggerReason: requestContext.triggerReason || (purpose === 'scanner' ? 'SCANNER_REFRESH' : 'CHART_ANALYSIS'),
+    entryTimeframe: requestContext.entryTimeframe || null,
+    zoneEvent: requestContext.zoneEvent || null, durationMs: Date.now() - startedAt,
     systemPromptChars: String(systemPrompt || '').length,
     userPromptChars: String(userPrompt || '').length,
     chartImageBytes: chartB64 ? Math.floor(chartB64.length * 3 / 4) : 0,
@@ -1236,6 +1239,12 @@ export async function interpretWithGemini(marketData, opts = {}) {
   const candles = opts.candles || {};
   const prior = opts.priorConfirmed || null;
   const purpose = opts.geminiKeyPurpose || opts.geminiPurpose || 'signals';
+  const requestContext = {
+    instrument: String(marketData.symbol || opts.instrument || '').toUpperCase() || null,
+    triggerReason: opts.geminiTriggerReason || (opts.zonePreparationMode ? 'ZONE_APPROACH' : opts.targetedZoneSide ? 'ZONE_INVALIDATION_REDISCOVERY' : opts.zoneConfirmationMode ? 'ZONE_CONFIRMATION' : purpose === 'scanner' ? 'SCANNER_REFRESH' : 'CHART_ANALYSIS'),
+    entryTimeframe: marketData.entryTf || marketData.tf || null,
+    zoneEvent: opts.zoneEvent || (opts.zonePreparationMode ? 'approach' : opts.targetedZoneSide ? `invalidation:${opts.targetedZoneSide}` : null),
+  };
   const routing = geminiRoutingConfig(purpose, opts);
   const geminiKey = routing.keys[0] || keyFor(purpose);
   if (!routing.keys.length) throw new Error('Gemini API key missing. Configure GEMINI_API_KEY_ANALYSIS and GEMINI_API_KEY_SCANNER in Render.');
@@ -1411,7 +1420,7 @@ CONTEXTUAL PLAN RULES (MANDATORY): Return a forward-looking contextualPlan indep
         const remaining = quotaCooldownRemaining(apiKey, purpose);
         if (remaining > 0) { allErrors.push(`${model}: key cooldown ${Math.ceil(remaining / 1000)}s`); continue; }
         try {
-          rawText = await callGemini(SYSTEM_PROMPT, prompt, chartB64, model, apiKey, purpose);
+          rawText = await callGemini(SYSTEM_PROMPT, prompt, chartB64, model, apiKey, purpose, requestContext);
           usedModel = model; usedKey = apiKey; modelSucceeded = true; break;
         } catch (e) {
           lastError = e; allErrors.push(`${model}: ${e.message.slice(0, 200)}`);
@@ -1437,7 +1446,7 @@ CONTEXTUAL PLAN RULES (MANDATORY): Return a forward-looking contextualPlan indep
       console.warn('[Gemini JSON repair]', JSON.stringify({ purpose, model: usedModel, error: parseErr.message.slice(0, 180), promptChars: prompt.length, chartImageBytes: chartB64 ? Math.floor(chartB64.length * 3 / 4) : 0 }));
       const repairIdx = Math.min(tryOrder.indexOf(usedModel) + 1, tryOrder.length - 1);
       const repairModel = tryOrder[repairIdx] || usedModel;
-      const repairText = await callGemini(SYSTEM_PROMPT, prompt + `\n\nIMPORTANT: Your last reply was INVALID JSON (${parseErr.message.slice(0, 150)}). Return STRICT JSON ONLY, no markdown, no trailing commas. Keep reactionZones to max 2 zones.`, chartB64, repairModel, usedKey || geminiKey, purpose);
+      const repairText = await callGemini(SYSTEM_PROMPT, prompt + `\n\nIMPORTANT: Your last reply was INVALID JSON (${parseErr.message.slice(0, 150)}). Return STRICT JSON ONLY, no markdown, no trailing commas. Keep reactionZones to max 2 zones.`, chartB64, repairModel, usedKey || geminiKey, purpose, { ...requestContext, triggerReason: `${requestContext.triggerReason}_JSON_REPAIR` });
       rawText = repairText;
       usedModel = repairModel;
       try { parsed = safeParseGeminiJSON(rawText); } catch (e2) { throw new Error(`Gemini returned broken JSON [${usedModel}]: ${e2.message}`); }
