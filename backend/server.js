@@ -13,6 +13,7 @@ import optimizationRouter from './routes/optimization.js';
 import tradeReviewRouter from './routes/tradeReview.js';
 import chatRouter from './routes/chat.js';
 import { getCandles } from './services/marketData.js';
+import { loadStoredCandles, saveStoredCandles } from './services/candlePersistence.js';
 import * as EngineModule from './engine/index.js';
 const runSMCEngine = EngineModule.runSMCEngine || EngineModule.default || EngineModule.runEngine || EngineModule.runSMC || null;
 import { calcProbability, buildEntryZone, normalizeSymbol } from './services/alerts.js';
@@ -284,6 +285,8 @@ app.get('/health', (req, res) => res.json({ status: 'ok', model: 'v7-independent
 app.get('/api/health', (req, res) => res.json({ status: 'ok', model: 'v7-independent-dual-system', time: new Date().toISOString(), priceFeed: getPriceFeedHealth() }));
 app.get('/api/lockdown', async (req, res) => { try { res.set('Cache-Control', 'no-store'); res.json(await getLockdownState()); } catch (e) { res.status(503).json({ locked: true, canAnalyze: false, reasons: ['LOCKDOWN_CHECK_FAILED'], error: e.message }); } });
 
+const KEEP_CANDLE_LIMIT = (limit) => Math.min(1000, Math.max(1, Number(limit) || 1000));
+
 // Chart candle endpoint: serve the exact requested chart timeframe (15m / 30m / 1H / 2H / 4H).
 // The previous frontend called this path, but no route was registered, so ChartPanel
 // silently fell back to analysis.candles (normally 30m) for every selection.
@@ -296,11 +299,26 @@ app.get('/api/candles/:symbol', async (req, res) => {
   const rawLimit = Number(req.query.limit ?? req.query.count ?? 1000);
   const limit = Number.isFinite(rawLimit) ? Math.max(50, Math.min(Math.floor(rawLimit), 1000)) : 1000;
   try {
-    const candles = await getCandles(symbol, tf, limit);
-    const allCandles = Array.isArray(candles) ? candles : [];
     const sinceRaw = req.query.since;
+    const isIncremental = sinceRaw != null && sinceRaw !== '';
+    if (!isIncremental) {
+      // Restore durable candles immediately on instrument/timeframe switches.
+      const stored = await loadStoredCandles(symbol, tf, limit);
+      if (stored?.length >= limit) {
+        res.set('Cache-Control', 'no-store');
+        res.json(stored);
+        // Refresh from the market-data provider without delaying chart paint.
+        void getCandles(symbol, tf, Math.max(limit, 1000)).then(rows => saveStoredCandles(symbol, tf, rows));
+        return;
+      }
+    }
+    const candles = await getCandles(symbol, tf, limit);
+    const providerCandles = Array.isArray(candles) ? candles : [];
+    const storedForMerge = !isIncremental ? (await loadStoredCandles(symbol, tf, KEEP_CANDLE_LIMIT(limit))) || [] : [];
+    const allCandles = [...new Map([...storedForMerge, ...providerCandles].map(c => [Number(c.time ?? c.timestamp ?? c.openTime), c])).values()]
+      .sort((a, b) => Number(a.time ?? a.timestamp ?? a.openTime) - Number(b.time ?? b.timestamp ?? b.openTime)).slice(-1000);
     let responseCandles = allCandles;
-    if (sinceRaw != null && sinceRaw !== '') {
+    if (isIncremental) {
       const since = Number(sinceRaw);
       if (!Number.isFinite(since) || since <= 0) return res.status(400).json({ error: 'Invalid since timestamp' });
       const intervalMs = ({ '15m': 15, '30m': 30, '1h': 60, '2h': 120, '4h': 240 }[tf]) * 60 * 1000;
@@ -309,6 +327,8 @@ app.get('/api/candles/:symbol', async (req, res) => {
       const overlapFrom = since - intervalMs;
       responseCandles = allCandles.filter(c => Number(c.time ?? c.timestamp ?? c.openTime) >= overlapFrom);
     }
+    // Also persists candles obtained from a warm in-process provider cache.
+    void saveStoredCandles(symbol, tf, allCandles);
     res.set('Cache-Control', 'no-store');
     res.json(responseCandles);
   } catch (error) {
