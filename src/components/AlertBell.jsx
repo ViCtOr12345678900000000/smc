@@ -24,6 +24,18 @@ const ALERT_STATUSES = [
 ];
 
 const isPendingStatus = (st) => String(st || '').toUpperCase().startsWith('PENDING_');
+const SCORE_LABELS = [['htfContext','HTF context'],['srLocation','S/R location'],['structure','Structure'],['liquidity','Liquidity'],['obFvg','OB / FVG'],['displacement','Displacement'],['candleConfirmation','Candle confirmation'],['ltfConfirmation','LTF confirmation'],['targetSpace','Target space'],['rrQuality','RR quality']];
+const buildAlertReason = (a) => {
+  const primary = a.aiExplanation || a.reasoningFor || a.reason || a.alertReason || a.explanation;
+  const missing = [...(Array.isArray(a.missingConditions) ? a.missingConditions : []), ...(Array.isArray(a.structuralFailures) ? a.structuralFailures : [])];
+  const location = a.marketLocationAnalysis;
+  const parts = [];
+  if (primary && !/^Gemini status changed$/i.test(String(primary).trim())) parts.push(String(primary));
+  if (location) parts.push(`Market location: ${location.type || 'Unclassified'} ${location.low ?? ''}${location.high != null ? `–${location.high}` : ''} · ${location.status || 'UNASSESSED'} · ${location.reason || ''}`.trim());
+  if (missing.length) parts.push(`Still required / failed: ${[...new Set(missing)].join(' • ')}`);
+  if (!parts.length) parts.push(`${a.side || a.direction || 'Direction not established'} setup is ${a.validatedStatus || a.status || 'being evaluated'}. Detailed evidence is shown below where available.`);
+  return parts.join('\n\n');
+};
 
 const DYNAMIC_THEME_VARS = {
   '--smc-grad-hero': 'linear-gradient(135deg, #0b101b 0%, #152238 55%, #1f2e48 100%)',
@@ -61,7 +73,15 @@ export default function AlertBell({ symbol, scannerRows = [], liveData, onOpenSi
       tp2: a.tp2 ?? null,
       side: a.side || a.direction || '',
       score20: a.score20 ?? a.score?.total ?? null,
-      reason: a.aiExplanation || a.reasoningFor || a.reason || a.alertReason || a.explanation || '',
+      reason: buildAlertReason(a),
+      scoreBreakdown: a.scoreBreakdown || a.score?.breakdown || a.systems?.gemini?.scoreBreakdown || {},
+      missingConditions: a.missingConditions || a.systems?.gemini?.missingConditions || [],
+      structuralFailures: a.structuralFailures || a.systems?.gemini?.structuralFailures || [],
+      independentEvidence: a.independentEvidence || a.priceActionEvidence || a.systems?.gemini?.independentEvidence || [],
+      priceActionEvidence: a.priceActionEvidence || [],
+      marketLocationAnalysis: a.marketLocationAnalysis || a.systems?.gemini?.marketLocationAnalysis || null,
+      activeZone: a.activeZone || null,
+      setupCandidates: a.setupCandidates || [],
       time: a.time || new Date().toISOString(),
       livePrice: a.livePrice ?? a.currentPrice ?? a.price ?? null,
       isPending,
@@ -111,7 +131,11 @@ export default function AlertBell({ symbol, scannerRows = [], liveData, onOpenSi
             tp2: a.tp2 ?? null,
             side: a.side || a.direction || '',
             score20: a.score20 ?? null,
-            reason: a.reasoningFor || a.reason || a.aiExplanation || a.alertReason || '',
+            reason: buildAlertReason(a),
+            scoreBreakdown: a.scoreBreakdown || a.score?.breakdown || {},
+            missingConditions: a.missingConditions || [], structuralFailures: a.structuralFailures || [],
+            independentEvidence: a.independentEvidence || a.priceActionEvidence || [], priceActionEvidence: a.priceActionEvidence || [],
+            marketLocationAnalysis: a.marketLocationAnalysis || null, activeZone: a.activeZone || null, setupCandidates: a.setupCandidates || [],
             time: a.time || new Date().toISOString(),
             livePrice: a.livePrice ?? a.currentPrice ?? null,
             isPending: isPendingStatus(_st) || !!a.isPending,
@@ -347,6 +371,27 @@ export default function AlertBell({ symbol, scannerRows = [], liveData, onOpenSi
                       <p className="text-[12px] text-[#17251E] mt-1.5 leading-relaxed whitespace-pre-wrap break-words" style={{ color: '#17251E' }}>
                         {fullMsg}
                       </p>
+                      {(Object.keys(a.scoreBreakdown || {}).length > 0 || a.marketLocationAnalysis || a.missingConditions?.length || a.structuralFailures?.length || a.independentEvidence?.length || a.activeZone) && (
+                        <div className="mt-2.5 rounded-xl border border-[#E7DFCE] bg-[#FAF8F2] p-2.5 space-y-2">
+                          {a.scoreBreakdown && Object.keys(a.scoreBreakdown).length > 0 && (
+                            <div>
+                              <p className="text-[10px] font-bold uppercase tracking-wide text-[#6B604C]">Score breakdown · {a.score20 ?? '—'}/20</p>
+                              <div className="grid grid-cols-2 gap-x-3 gap-y-1 mt-1">
+                                {SCORE_LABELS.filter(([key]) => a.scoreBreakdown[key] !== undefined).map(([key,label]) => (
+                                  <div key={key} className="flex justify-between gap-2 text-[10px] text-[#30352F]"><span>{label}</span><strong>{a.scoreBreakdown[key]}/2</strong></div>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+                          {a.marketLocationAnalysis && (
+                            <div className="text-[10px] text-[#30352F]"><strong>Gemini market location:</strong> {a.marketLocationAnalysis.type || '—'} {a.marketLocationAnalysis.low ?? '—'}–{a.marketLocationAnalysis.high ?? '—'} · {a.marketLocationAnalysis.status || 'UNASSESSED'}<div className="mt-0.5 text-[#6B604C]">{a.marketLocationAnalysis.reason || ''}</div></div>
+                          )}
+                          {a.activeZone && <div className="text-[10px] text-[#30352F]"><strong>Active zone:</strong> {a.activeZone.type || a.activeZone.name || 'Location'} {a.activeZone.low ?? '—'}–{a.activeZone.high ?? '—'} · {a.activeZone.status || 'MAPPED'}</div>}
+                          {a.independentEvidence?.length > 0 && <div className="text-[10px] text-[#30352F]"><strong>Observed evidence:</strong> {a.independentEvidence.join(' · ')}</div>}
+                          {a.missingConditions?.length > 0 && <div className="text-[10px] text-[#8A5A12]"><strong>Missing conditions:</strong> {a.missingConditions.join(' · ')}</div>}
+                          {a.structuralFailures?.length > 0 && <div className="text-[10px] text-[#9B3030]"><strong>Gate failures:</strong> {a.structuralFailures.join(' · ')}</div>}
+                        </div>
+                      )}
                       {isLong && (
                         <span
                           role="button"
