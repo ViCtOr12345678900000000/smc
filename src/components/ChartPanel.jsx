@@ -453,9 +453,13 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '4H', analysis, onT
           const low = Number(zone.low);
           const high = Number(zone.high);
           if (!Number.isFinite(low) || !Number.isFinite(high) || high <= low) return;
-          const color = side === 'BULLISH' ? '#2563EB' : '#DC2626';
-          add(high, `4H ${side} REACTION HIGH`, color, 2, 2);
-          add(low, `4H ${side} REACTION LOW`, color, 2, 2);
+          const state = String(zone.lifecycle || zone.status || 'ACTIVE').toUpperCase();
+          const broken = ['BROKEN','INVALIDATED','EXPIRED'].includes(state);
+          const color = broken ? '#F97316' : side === 'BULLISH' ? '#16A34A' : '#DC2626';
+          const timeframe = String(zone.timeframe || zone.tf || '4H').toUpperCase();
+          const stateLabel = broken ? ` ${state}` : '';
+          add(high, `${timeframe} ${side} REACTION${stateLabel} HIGH`, color, 2, 2);
+          add(low, `${timeframe} ${side} REACTION${stateLabel} LOW`, color, 2, 2);
         };
         drawLockedSide(lockedPair.bullish, 'BULLISH');
         drawLockedSide(lockedPair.bearish, 'BEARISH');
@@ -831,15 +835,17 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '4H', analysis, onT
                 <div
                   key={z.id || `${z.type}-${i}`}
                   className={`rounded-xl border p-2.5 ${
-                    active ? 'border-[#C9A227] bg-[#FEF9E7]' : 'border-[#EDE6D6] bg-[#FBF9F6]'
+                    ['BROKEN','INVALIDATED','EXPIRED'].includes(String(z.lifecycle || z.status || '').toUpperCase())
+                      ? 'border-orange-400 bg-orange-50'
+                      : active ? 'border-[#C9A227] bg-[#FEF9E7]' : 'border-[#EDE6D6] bg-[#FBF9F6]'
                   }`}
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-[11px] font-bold text-[#1A1815] truncate">
                       {z.name || z.type || 'Reaction zone'}
                     </span>
-                    <span className={`text-[9px] font-bold ${bull ? 'text-emerald-700' : 'text-rose-700'}`}>
-                      {z.direction || (bull ? 'Bullish' : 'Bearish')}
+                    <span className={`text-[9px] font-bold ${['BROKEN','INVALIDATED','EXPIRED'].includes(String(z.lifecycle || z.status || '').toUpperCase()) ? 'text-orange-600' : bull ? 'text-emerald-700' : 'text-rose-700'}`}>
+                      {z.direction || (bull ? 'Bullish' : 'Bearish')} · {String(z.timeframe || z.tf || '4H').toUpperCase()} · {String(z.lifecycle || z.status || 'ACTIVE').toUpperCase()}
                     </span>
                   </div>
                   <p className="text-[12px] font-mono font-bold tabular-nums text-[#1A1815] mt-1">
