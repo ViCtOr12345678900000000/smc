@@ -10,7 +10,7 @@
 import { renderChartImage, getPrimaryZoneChartCandles } from './chartImage.js';
 import { buildMarketLocations } from '../engine/marketLocations.js';
 import { evaluateHTFLocationGate } from '../engine/htfLocationGate.js';
-import { geminiRoutingConfig, isQuotaExhaustion } from './geminiModelManager.js';
+import { geminiRoutingConfig, isQuotaExhaustion, describeGeminiFailure } from './geminiModelManager.js';
 
 const GEMINI_MODELS = ['gemini-3.8-flash', 'gemini-3.5-flash-lite'];
 export function keyFor(purpose) {
@@ -1617,7 +1617,8 @@ CONTEXTUAL PLAN RULES (MANDATORY): Return a forward-looking contextualPlan indep
       entryTf, confirmTf,
     };
   } catch (e) {
-    console.error('Gemini failed; independent Gemini channel unavailable:', e.message);
+    const surfacedError = describeGeminiFailure(e, purpose, routing.keys);
+    console.error('Gemini failed; independent Gemini channel unavailable:', surfacedError);
     return {
       system:'GEMINI', signalOrigin:'GEMINI',
       aiExplanation:'Gemini is temporarily unavailable. The SMC engine operates independently and is not affected.',
@@ -1626,7 +1627,7 @@ CONTEXTUAL PLAN RULES (MANDATORY): Return a forward-looking contextualPlan indep
       orderType:'MARKET', missingConditions:['Gemini API unavailable; retry Gemini independently.'],
       reactionZones:[], activeZone:null, signalType:null, alertType:'NO ALERT', alertReason:'',
       geminiMTF:null, geminiSMC:null, geminiSR:null,
-      source:'gemini-unavailable-v7', geminiError:e.message, entryTf, confirmTf,
+      source:'gemini-unavailable-v7', geminiError:surfacedError, entryTf, confirmTf,
     };
   }
 }
