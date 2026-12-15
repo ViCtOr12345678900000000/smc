@@ -430,16 +430,7 @@ export default function Scanner({ onSelect, selected }) {
 
       <div className="p-3 sm:p-5">
         <div className="mb-3 grid grid-cols-3 gap-2" aria-label="Instrument status totals">
-          /* {[
-            { id: 'CONFIRMED', label: 'Confirmed instruments' },
-            { id: 'TESTING', label: 'Testing instruments' },
-            { id: 'WAITING', label: 'Waiting instruments' },
-          ].map((item) => (
-            <div key={item.id} className="min-w-0 rounded-xl border border-emerald-800 bg-emerald-700 px-2 py-2.5 text-center text-white shadow-sm">
-              <p className="text-[8px] font-extrabold uppercase leading-tight tracking-wide text-emerald-50 sm:text-[10px]">{item.label}</p>
-              <p className="mt-1 text-xl font-black font-mono tabular-nums leading-none sm:text-2xl">{totals[item.id].length}</p>
-            </div>
-          ))} */
+        
         </div>
         <div className="grid grid-cols-3 gap-2">
           {tabs.map((tab) => {
