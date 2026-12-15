@@ -411,15 +411,21 @@ router.get('/:symbol', async (req,res)=>{
 
     if(!ai || ai.geminiError || ai.validatedStatus==='UNAVAILABLE'){
       const geminiSystem={system:'GEMINI',signalOrigin:'GEMINI',symbol,tf:entryTf,status:'UNAVAILABLE',validatedStatus:'UNAVAILABLE',direction:'Neutral',score20:null,entry:null,sl:null,tp1:null,tp2:null,rr:null,reason:ai?.geminiError||'Gemini request failed.',error:ai?.geminiError||'Gemini request failed.',alertType:'NO ALERT'};
-      const out={...dataFeed,systemResults:{ENGINE:engineSystem,GEMINI:geminiSystem},systems:{engine:engineSystem,gemini:geminiSystem},confluence:buildConfluence(engineSystem,geminiSystem),status:'WAITING',validatedStatus:'WAITING',aiExplanation:'Gemini is unavailable. The independent SMC engine remains active.',source:'v7-independent-dual',geminiError:ai?.geminiError||'failed',engineSignal,score20:null,entry:null,sl:null,tp1:null,tp2:null,rr:null,alertType:'NO ALERT',mtf:summarizeMTF(mtf)};
+      const persistedPair = dailyMarketMap?.pair ? { pair: dailyMarketMap.pair, locked: true, lockedForDay: true, status: 'RESTORED DAILY MAP — GEMINI TEMPORARILY UNAVAILABLE', position: 'PERSISTED', updatedAt: dailyMarketMap.lastUpdatedAt } : null;
+      const out={...dataFeed,systemResults:{ENGINE:engineSystem,GEMINI:geminiSystem},systems:{engine:engineSystem,gemini:geminiSystem},confluence:buildConfluence(engineSystem,geminiSystem),status:'WAITING',validatedStatus:'WAITING',aiExplanation:'Gemini is unavailable. The independent SMC engine remains active. Previously saved reaction zones are restored.',source:'v7-independent-dual',geminiError:ai?.geminiError||'failed',engineSignal,geminiZonePair:persistedPair,dailyGeminiMarketMap:dailyMarketMap,reactionZones:persistedPair ? [persistedPair.pair.bullish,persistedPair.pair.bearish].filter(Boolean) : [],score20:null,entry:null,sl:null,tp1:null,tp2:null,rr:null,alertType:'NO ALERT',mtf:summarizeMTF(mtf)};
       setCached(cacheKey,entryTf,out); return res.json(out);
     }
 
     // A Gemini-labelled reaction zone is not promoted to the primary map until its
     // exact boundaries overlap a real 4H swing-origin candle followed by displacement.
-    const zoneEvidence = validateReactionZoneEvidence(ai.reactionZones || [], h4Candles);
-    ai.reactionZones = zoneEvidence.zones;
-    ai.reactionZoneValidation = { rejected: zoneEvidence.rejected, accepted: zoneEvidence.zones.length };
+    const rawReactionZones = Array.isArray(ai.reactionZones) ? ai.reactionZones : [];
+    const zoneEvidence = validateReactionZoneEvidence(rawReactionZones.filter(z => String(z.timeframe || z.tf || '').toUpperCase() === '4H'), h4Candles, '4H');
+    const present4hSides = new Set(zoneEvidence.zones.map(z => z.side));
+    const missing4hSide = !present4hSides.has('BULLISH') ? 'BULLISH' : !present4hSides.has('BEARISH') ? 'BEARISH' : null;
+    const fallbackCandidates = missing4hSide ? rawReactionZones.filter(z => String(z.timeframe || z.tf || '').toUpperCase() === '2H' && (String(z.side || z.direction || z.type || '').toUpperCase().includes(missing4hSide))) : [];
+    const fallbackEvidence = missing4hSide ? validateReactionZoneEvidence(fallbackCandidates, h2Candles, '2H') : { zones: [], rejected: [] };
+    ai.reactionZones = [...zoneEvidence.zones, ...fallbackEvidence.zones];
+    ai.reactionZoneValidation = { rejected: [...zoneEvidence.rejected, ...fallbackEvidence.rejected], accepted: ai.reactionZones.length, primary4H: zoneEvidence.zones.length, secondary2HFallback: fallbackEvidence.zones.length, missing4HSide };
     let finalStatus=ai.validatedStatus||'TESTING';
     const side=toSide(ai.side||ai.direction);
     const geminiProbability = calcProbability({ symbol, score20: ai.score20, livePrice, brokerPrice: brokerPrice || null, side, entry: ai.entry, sl: ai.sl, tp1: ai.tp1, rr: ai.rr, activeZone: ai.activeZone, entryZone: ai.entryZone, displacement: ai.displacement, htfAligned: ai.htfAligned });
@@ -518,7 +524,12 @@ router.get('/:symbol', async (req,res)=>{
     try {
       // Gemini's own 4H/1H zones are paired and locked independently of the SMC Engine.
       // No new Gemini request is made; this is a deterministic lifecycle update on the existing response.
-      finalResult.geminiZonePair = await updateGeminiZonePair(symbol, { price: livePrice, zones: ai.reactionZones || [], candles: h4Candles });
+      finalResult.geminiZonePair = await updateGeminiZonePair(symbol, { price: livePrice, zones: zoneEvidence.zones || [], candles: h4Candles });
+      if (finalResult.geminiZonePair?.pair && fallbackEvidence.zones.length && missing4hSide) {
+        const fallback = fallbackEvidence.zones.find(z => z.side === missing4hSide) || fallbackEvidence.zones[0];
+        const slot = missing4hSide === 'BULLISH' ? 'bullish' : 'bearish';
+        if (!finalResult.geminiZonePair.pair[slot]) finalResult.geminiZonePair = { ...finalResult.geminiZonePair, pair: { ...finalResult.geminiZonePair.pair, [slot]: { ...fallback, timeframe:'2H', tf:'2H', source:'2H_MISSING_SIDE_FALLBACK', dailyLocked:true } } };
+      }
       // Persist a day-scoped copy of Gemini's independently validated 4H zone pair.
       // A browser refresh/restart restores this map instead of rediscovering levels.
       try {
@@ -715,7 +726,10 @@ async function buildIndependentScannerResults({ cryptoOnly = false, includeGemin
         diagnostics.geminiSubmitted++;
         const ai = await interpretWithGemini({...dataFeed,system:'GEMINI',signalOrigin:'GEMINI'}, geminiOptsScanner);
         if(!ai || ai.geminiError || ai.validatedStatus==='UNAVAILABLE'){
-          const geminiUnavailable={system:'GEMINI',signalOrigin:'GEMINI',status:'UNAVAILABLE',validatedStatus:'UNAVAILABLE',score20:null,reason:ai?.geminiError||'Gemini unavailable'}; await recordSystemEvaluation('GEMINI',{...geminiUnavailable,symbol:s,tf:'1H',livePrice}); list.push({symbol:s,price:livePrice,status:'WAITING',validatedStatus:'WAITING',lifecycle:'LIVE',systems:{engine:scannerEngineSignal,gemini:geminiUnavailable},systemResults:{ENGINE:scannerEngineSignal,GEMINI:geminiUnavailable},engineSignal:scannerEngineSignal,staticSR,priceAction,regime,breakout,source:'v7-independent-dual',geminiError:ai?.geminiError});
+          const restoredMap = existingDailyMap?.pair ? existingDailyMap : await loadDailyGeminiMarketMap(s).catch(()=>null);
+          const geminiUnavailable={system:'GEMINI',signalOrigin:'GEMINI',status:'UNAVAILABLE',validatedStatus:'UNAVAILABLE',score20:null,reason:ai?.geminiError||'Gemini unavailable',geminiZonePair:restoredMap?.pair ? {pair:restoredMap.pair,locked:true,lockedForDay:true,status:'RESTORED DAILY MAP — GEMINI TEMPORARILY UNAVAILABLE'} : null,reactionZones:restoredMap?.pair ? [restoredMap.pair.bullish,restoredMap.pair.bearish].filter(Boolean) : []};
+          await recordSystemEvaluation('GEMINI',{...geminiUnavailable,symbol:s,tf:'1H',livePrice});
+          list.push({symbol:s,price:livePrice,status:'WAITING',validatedStatus:'WAITING',lifecycle:'LIVE',systems:{engine:scannerEngineSignal,gemini:geminiUnavailable},systemResults:{ENGINE:scannerEngineSignal,GEMINI:geminiUnavailable},engineSignal:scannerEngineSignal,geminiZonePair:geminiUnavailable.geminiZonePair,reactionZones:geminiUnavailable.reactionZones,staticSR,priceAction,regime,breakout,source:'v7-independent-dual',geminiError:ai?.geminiError});
         } else {
           // Persist the first validated 4H zone pair discovered by the daily
           // instrument scan. Existing maps are never overwritten by this path.
@@ -790,10 +804,11 @@ async function buildIndependentScannerResults({ cryptoOnly = false, includeGemin
       }
     }catch(e){
       const engineResult = engineFallbackSnapshot || {system:'ENGINE',signalOrigin:'ENGINE',symbol:s,status:'UNAVAILABLE',validatedStatus:'UNAVAILABLE',score20:null,reason:'Engine market-data or calculation stage failed before an independent result was produced.',engineAnalysisStatus:'UNAVAILABLE'};
-      const geminiResult = {system:'GEMINI',signalOrigin:'GEMINI',symbol:s,status:'UNAVAILABLE',validatedStatus:'UNAVAILABLE',score20:null,reason:e.message || 'Gemini analysis failed.'};
+      const restoredMap = await loadDailyGeminiMarketMap(s).catch(()=>null);
+      const geminiResult = {system:'GEMINI',signalOrigin:'GEMINI',symbol:s,status:'UNAVAILABLE',validatedStatus:'UNAVAILABLE',score20:null,reason:e.message || 'Gemini analysis failed.',geminiZonePair:restoredMap?.pair ? {pair:restoredMap.pair,locked:true,lockedForDay:true,status:'RESTORED DAILY MAP — GEMINI TEMPORARILY UNAVAILABLE'} : null,reactionZones:restoredMap?.pair ? [restoredMap.pair.bullish,restoredMap.pair.bearish].filter(Boolean) : []};
       // A Gemini quota/API failure must never overwrite an Engine result that
       // has already completed. Keep the two systems independently observable.
-      list.push({symbol:s,price:engineFallbackSnapshot?.livePrice ?? null,status:'WAITING',validatedStatus:'WAITING',lifecycle:'LIVE',systems:{engine:engineResult,gemini:geminiResult},systemResults:{ENGINE:engineResult,GEMINI:geminiResult},engineSignal:engineResult,source:'v7-independent-dual',geminiError:e.message});
+      list.push({symbol:s,price:engineFallbackSnapshot?.livePrice ?? null,status:'WAITING',validatedStatus:'WAITING',lifecycle:'LIVE',systems:{engine:engineResult,gemini:geminiResult},systemResults:{ENGINE:engineResult,GEMINI:geminiResult},engineSignal:engineResult,geminiZonePair:geminiResult.geminiZonePair,reactionZones:geminiResult.reactionZones,source:'v7-independent-dual',geminiError:e.message});
     }
   }
   list.sort((a,b)=>{ const rank={CONFIRMED:0,TESTING:1,WAITING:2,INVALIDATED:3,NO_TRADE:4}; if(rank[a.status]!==rank[b.status]) return rank[a.status]-rank[b.status]; if((b.score20??0)!==(a.score20??0)) return (b.score20??0)-(a.score20??0); return (b.rr||0)-(a.rr||0); });
