@@ -851,7 +851,7 @@ export default function App() {
                   <p className="mt-1 text-xs sm:text-sm text-rose-100">
                     {lockdown.weekendCryptoOpen
                       ? 'Weekend crypto exception: BTCUSD and ETHUSD analysis and signal generation remain available. All other instruments remain locked; high-impact USD news lockdown still applies.'
-                      : (lockdown.reasons || []).includes('NEWS_CALENDAR_UNAVAILABLE') ? 'The market systems may be online, but the independent economic-calendar feed is stale or unreachable. Trading remains paused until the calendar can be verified; this is a safety check, not a Gemini or Render outage.'
+                      : (lockdown.reasons || []).includes('NEWS_CALENDAR_UNAVAILABLE') ? `The independent economic-calendar feed could not be verified, so trading remains paused. ${lockdown.news?.refreshError || lockdown.news?.error || 'Check the calendar feed connection and its last successful update.'} ${lockdown.news?.generatedAt ? `Last calendar update: ${new Date(lockdown.news.generatedAt).toLocaleString()}.` : ''} This safety check is separate from Gemini and Render health.`
                       : 'New analysis, signal generation and backtesting are paused. Existing position monitoring and trade management remain available.'}
                   </p>
                   <p className="mt-2 text-[11px] text-rose-200">
