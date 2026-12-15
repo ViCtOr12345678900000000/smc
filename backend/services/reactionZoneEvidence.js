@@ -5,7 +5,7 @@ const sideOf = (z) => {
   if (/bear|supply/.test(value)) return 'BEARISH';
   return null;
 };
-const timeframeOf = (z) => String(z?.timeframe || z?.tf || z?.timeFrame || '').toUpperCase().replace(/^H4$/, '4H');
+const timeframeOf = (z) => String(z?.timeframe || z?.tf || z?.timeFrame || '').toUpperCase().replace(/^H4$/, '4H').replace(/^H2$/, '2H');
 
 function trueRange(c, prev) {
   const high = num(c?.high), low = num(c?.low), close = num(prev?.close);
@@ -28,7 +28,8 @@ function atrOf(candles, endIndex) {
  * A valid reaction zone must overlap a real origin candle, be a local swing extreme,
  * and be followed by a directional departure of at least 0.8 ATR within six candles.
  */
-export function validateReactionZoneEvidence(zones = [], candles = []) {
+export function validateReactionZoneEvidence(zones = [], candles = [], expectedTf = '4H') {
+  expectedTf = String(expectedTf || '4H').toUpperCase();
   const source = Array.isArray(candles) ? candles.filter(c => [c?.open,c?.high,c?.low,c?.close].every(v => num(v) !== null)) : [];
   if (source.length < 12) return { zones: [], rejected: [{ reason: 'INSUFFICIENT_4H_CANDLES', count: source.length }] };
   const valid = [], rejected = [];
@@ -36,8 +37,8 @@ export function validateReactionZoneEvidence(zones = [], candles = []) {
     const side = sideOf(zone);
     const tf = timeframeOf(zone);
     const low = num(zone?.low), high = num(zone?.high);
-    if (tf !== '4H' || !side || low === null || high === null || low <= 0 || high <= low) {
-      rejected.push({ id: zone?.id || null, reason: 'INVALID_4H_ZONE_METADATA_OR_BOUNDS' });
+    if (tf !== expectedTf || !side || low === null || high === null || low <= 0 || high <= low) {
+      rejected.push({ id: zone?.id || null, reason: `INVALID_${expectedTf}_ZONE_METADATA_OR_BOUNDS` });
       continue;
     }
     let best = null;
@@ -65,10 +66,10 @@ export function validateReactionZoneEvidence(zones = [], candles = []) {
       rejected.push({ id: zone?.id || null, reason: !best ? 'NO_ORIGIN_CANDLE_OVERLAP' : !best.pivot ? 'NOT_A_CONFIRMED_LOCAL_SWING_ORIGIN' : best.departure < 0.8 ? 'INSUFFICIENT_POST_ORIGIN_DISPLACEMENT' : 'WEAK_ORIGIN_OVERLAP', evidence: best ? { pivot: best.pivot, departureATR: +best.departure.toFixed(2), overlapRatio: +best.overlapRatio.toFixed(2) } : null });
       continue;
     }
-    valid.push({ ...zone, timeframe: '4H', tf: '4H', side, evidenceValidation: {
+    valid.push({ ...zone, timeframe: expectedTf, tf: expectedTf, side, evidenceValidation: {
       passed: true, originIndex: best.index, originTime: best.candle.time ?? best.candle.timestamp ?? null,
       departureATR: +best.departure.toFixed(2), swingPivot: true, originOverlap: +best.overlapRatio.toFixed(2),
-      evidence: side === 'BULLISH' ? '4H local swing-low origin followed by bullish displacement' : '4H local swing-high origin followed by bearish displacement',
+      evidence: side === 'BULLISH' ? `${expectedTf} local swing-low origin followed by bullish displacement` : `${expectedTf} local swing-high origin followed by bearish displacement`,
     }, structuralQuality: +(best.score).toFixed(2) });
   }
   return { zones: valid, rejected };

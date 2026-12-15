@@ -45,3 +45,11 @@ test('accepts a 4H supply zone only when its bounds overlap a swing-high origin 
   assert.equal(result.zones.length, 1);
   assert.equal(result.zones[0].side, 'BEARISH');
 });
+
+
+test('validates a missing-side 2H fallback against 2H candles without relabelling it as 4H', () => {
+  const result = validateReactionZoneEvidence([{ id: 'h2-demand', type: 'BULLISH_REACTION', timeframe: '2H', low: 84, high: 94 }], series(), '2H');
+  assert.equal(result.zones.length, 1);
+  assert.equal(result.zones[0].timeframe, '2H');
+  assert.equal(result.zones[0].tf, '2H');
+});

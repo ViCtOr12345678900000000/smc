@@ -64,3 +64,16 @@ test('two completed 4H closes beyond a zone mark only that side broken', async (
   assert.equal(result.map.pair.bullish.lifecycle, 'BROKEN');
   assert.equal(result.map.pair.bearish.lifecycle, 'ACTIVE');
 });
+
+
+test('daily map retains a broken zone and its opposite side across subsequent saves', async () => {
+  const persistDay = '2099-03-16';
+  const persistSymbol = 'TESTBROKENPERSIST';
+  await saveDailyGeminiMarketMap(persistSymbol, { pair: {
+    bullish: { id:'bull-broken', low:100, high:105, lifecycle:'BROKEN', status:'BROKEN', timeframe:'4H' },
+    bearish: { id:'bear-live', low:120, high:125, lifecycle:'ACTIVE', timeframe:'4H' },
+  } }, { day:persistDay });
+  const afterGeminiFailure = await saveDailyGeminiMarketMap(persistSymbol, { pair: { bullish:null, bearish:null } }, { day:persistDay, source:'gemini-error-recovery' });
+  assert.equal(afterGeminiFailure.pair.bullish.lifecycle, 'BROKEN');
+  assert.equal(afterGeminiFailure.pair.bearish.id, 'bear-live');
+});

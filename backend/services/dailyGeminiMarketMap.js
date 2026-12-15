@@ -63,6 +63,9 @@ export async function detectDailyMapBreak(symbol, candles = [], atr = 0, day = u
   const invalidatedSides = [];
   const pair = { ...saved.pair };
   for (const [side, zone] of Object.entries({ bullish:pair.bullish, bearish:pair.bearish })) {
+    // The 2H fallback is a secondary directional reference; this detector only
+    // receives 4H candles, so never invalidate a 2H zone using 4H closes.
+    if (String(zone?.timeframe || zone?.tf || '4H').toUpperCase() === '2H') continue;
     if (!zone || ['BROKEN','INVALIDATED','EXPIRED'].includes(String(zone.lifecycle || zone.status || '').toUpperCase())) continue;
     const low = Number(zone.low ?? zone.bottom ?? zone.minPrice);
     const high = Number(zone.high ?? zone.top ?? zone.maxPrice);
