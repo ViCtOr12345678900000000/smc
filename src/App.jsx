@@ -846,11 +846,12 @@ export default function App() {
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="min-w-0">
                   <div className="flex items-center gap-2 font-extrabold text-sm sm:text-base">
-                    <AlertTriangle size={18} /> {lockdown.weekendCryptoOpen ? 'CRYPTO WEEKEND MODE' : 'TRADING LOCKDOWN ACTIVE'}
+                    <AlertTriangle size={18} /> {lockdown.weekendCryptoOpen ? 'CRYPTO WEEKEND MODE' : (lockdown.reasons || []).includes('NEWS_CALENDAR_UNAVAILABLE') ? 'NEWS CALENDAR CHECK FAILED — TRADING PAUSED' : 'TRADING LOCKDOWN ACTIVE'}
                   </div>
                   <p className="mt-1 text-xs sm:text-sm text-rose-100">
                     {lockdown.weekendCryptoOpen
                       ? 'Weekend crypto exception: BTCUSD and ETHUSD analysis and signal generation remain available. All other instruments remain locked; high-impact USD news lockdown still applies.'
+                      : (lockdown.reasons || []).includes('NEWS_CALENDAR_UNAVAILABLE') ? 'The market systems may be online, but the independent economic-calendar feed is stale or unreachable. Trading remains paused until the calendar can be verified; this is a safety check, not a Gemini or Render outage.'
                       : 'New analysis, signal generation and backtesting are paused. Existing position monitoring and trade management remain available.'}
                   </p>
                   <p className="mt-2 text-[11px] text-rose-200">
