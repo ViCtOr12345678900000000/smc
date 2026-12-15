@@ -202,9 +202,17 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '4H', analysis, onT
 
   useEffect(() => {
     let dead = false;
+    let candleCache = [];
+    let hasInitialLoad = false;
+    let consecutiveFailures = 0;
     const load = async () => {
       try {
-        const res = await fetch(`${API}/api/candles/${symbol}?tf=${effectiveTf}&limit=${CANDLES_LIMIT}&count=${CANDLES_LIMIT}`);
+        const lastTime = candleCache.length ? candleCache[candleCache.length - 1].time : null;
+        const query = hasInitialLoad && lastTime
+          ? `since=${lastTime * 1000}&limit=${CANDLES_LIMIT}`
+          : `limit=${CANDLES_LIMIT}&count=${CANDLES_LIMIT}`;
+        const res = await fetch(`${API}/api/candles/${symbol}?tf=${effectiveTf}&${query}`);
+        if (!res.ok) throw new Error(`Candle request failed (${res.status})`);
         const data = await res.json();
         if (dead || !Array.isArray(data) || !data.length) return;
         const mapped = data
@@ -215,12 +223,21 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '4H', analysis, onT
             low: Number(c.low),
             close: Number(c.close),
           }))
-          .filter((c) => c.time > 0 && Number.isFinite(c.close));
-        const deduped = [...new Map(mapped.map((c) => [c.time, c])).values()].sort((a, b) => a.time - b.time);
-        setPolledCandles(deduped);
-        setKeptCandles(deduped);
-        setLiveTick(deduped[deduped.length - 1]?.close ?? null);
-      } catch {}
+          .filter((c) => c.time > 0 && Number.isFinite(c.open) && Number.isFinite(c.high) && Number.isFinite(c.low) && Number.isFinite(c.close));
+        if (!mapped.length) return;
+        const merged = hasInitialLoad ? [...candleCache, ...mapped] : mapped;
+        candleCache = [...new Map(merged.map((c) => [c.time, c])).values()]
+          .sort((a, b) => a.time - b.time).slice(-CANDLES_LIMIT);
+        hasInitialLoad = true;
+        consecutiveFailures = 0;
+        setPolledCandles(candleCache);
+        setKeptCandles(candleCache);
+        setLiveTick(candleCache[candleCache.length - 1]?.close ?? null);
+      } catch {
+        consecutiveFailures += 1;
+        // Reconcile from a fresh full snapshot after repeated incremental failures.
+        if (consecutiveFailures >= 3) hasInitialLoad = false;
+      }
     };
     load();
     const t = setInterval(load, 15000);
