@@ -1,4 +1,5 @@
 import axios from 'axios';
+import { saveStoredCandles } from './candlePersistence.js';
 
 // INTEGRATED v10: OANDA + Binance ONLY — NO YAHOO
 // Forex/Gold -> OANDA spot (Render env: OANDA_API_KEY + OANDA_ACCOUNT_ID + OANDA_ENV=live|practice)
@@ -161,11 +162,11 @@ export async function getCandles(symbol, tf = '30m', outputsize = 1000) {
       // 1. OANDA for Forex/Gold
       if (OANDA_MAP[symbol]) {
         const oanda = await getOandaCandles(symbol, tf, wanted).catch((e) => { console.log(`OANDA ${symbol} ${tf} failed:`, e.response?.data?.errorMessage || e.message); return null; });
-        if (oanda?.length) { cache.set(key, { time: Date.now(), data: oanda }); lastGood.set(key, oanda); return oanda; }
+        if (oanda?.length) { cache.set(key, { time: Date.now(), data: oanda }); lastGood.set(key, oanda); void saveStoredCandles(symbol, tf, oanda); return oanda; }
       }
       // 2. Binance for Crypto
       const binance = await getBinanceCandles(symbol, tf, wanted).catch(() => null);
-      if (binance?.length) { cache.set(key, { time: Date.now(), data: binance }); lastGood.set(key, binance); return binance; }
+      if (binance?.length) { cache.set(key, { time: Date.now(), data: binance }); lastGood.set(key, binance); void saveStoredCandles(symbol, tf, binance); return binance; }
       // 3. NO YAHOO — return last-good so chart never goes blank
       // UPGRADED: last-good is now stamped — callers can tell it's stale if they check _stale.
       if (lastGood.has(key)) return lastGood.get(key);
