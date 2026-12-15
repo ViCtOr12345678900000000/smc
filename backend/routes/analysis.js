@@ -105,15 +105,19 @@ const ENGINE_MIN_SCORE = Math.max(0, Math.min(20, Number(process.env.ENGINE_MIN_
 const MIN_SIGNAL_PROBABILITY = 60;
 function buildEngineConfirmationDiagnostics(engine, htfBias, livePrice, verificationCandles = [], brokerPrice = null) {
   const side = engine?.direction === 'Bullish' ? 'BUY' : engine?.direction === 'Bearish' ? 'SELL' : null;
-  const entry = Number(engine?.entry), sl = Number(engine?.sl), tp1 = Number(engine?.tp1);
-  const risk = Math.abs(entry - sl), reward = Math.abs(tp1 - entry);
+  const hasNumber = value => value !== null && value !== undefined && value !== '' && Number.isFinite(Number(value));
+  const entry = hasNumber(engine?.entry) ? Number(engine.entry) : null;
+  const sl = hasNumber(engine?.sl) ? Number(engine.sl) : null;
+  const tp1 = hasNumber(engine?.tp1) ? Number(engine.tp1) : null;
+  const geometryAvailable = entry !== null && sl !== null && tp1 !== null;
+  const risk = geometryAvailable ? Math.abs(entry - sl) : 0, reward = geometryAvailable ? Math.abs(tp1 - entry) : 0;
   const rr = risk > 0 && reward > 0 ? reward / risk : null;
   const aligned = htfBias === 'Neutral' || (side === 'BUY' && htfBias === 'Bullish') || (side === 'SELL' && htfBias === 'Bearish');
   const counterTrendQualified = !aligned && Number(engine?.score?.total || 0) >= 17 && (!!engine?.displacement?.isDisplacement || !!engine?.liquidity?.sweepReversal?.isReversal);
   const locationReactionOK = engine?.reactionConfirmed === true && ['REACTION_CONFIRMED','BREAKOUT_RETEST_CONFIRMED'].includes(engine?.reactionEvent?.status) && !!engine?.activeZone;
   const independentTriggerOK = !!engine?.triggerConfirmed && ['OB_REACTION','FVG_RETRACEMENT','LIQUIDITY_SWEEP_REVERSAL','BREAKOUT_RETEST','FAILED_BREAKOUT_REVERSAL'].includes(String(engine?.setupCategory || '').toUpperCase());
   const candleVerification = verifySetupWithCandles({ analysis: { side, entry, sl, tp1, activeZone: engine?.activeZone }, candles: verificationCandles, livePrice, symbol: engine?.symbol });
-  const probability = calcProbability({ symbol: engine?.symbol, brokerPrice, score20: Number(engine?.score?.total || 0), livePrice, side, entry, sl, tp1, rr: rr || 0, activeZone: engine?.activeZone, displacement: engine?.displacement, htfAligned: aligned });
+  const probability = geometryAvailable ? calcProbability({ symbol: engine?.symbol, brokerPrice, score20: Number(engine?.score?.total || 0), livePrice, side, entry, sl, tp1, rr: rr || 0, activeZone: engine?.activeZone, displacement: engine?.displacement, htfAligned: aligned }) : null;
   const checks = [
     ['Directional setup', !!side, side ? `${side} candidate` : 'Direction is neutral'],
     ['Reaction location', locationReactionOK || independentTriggerOK, locationReactionOK ? 'Reaction zone confirmed' : independentTriggerOK ? 'Independent setup trigger confirmed' : 'No confirmed reaction/entry location'],
@@ -122,18 +126,22 @@ function buildEngineConfirmationDiagnostics(engine, htfBias, livePrice, verifica
     ['Risk/reward', rr !== null && Number.isFinite(rr) && rr >= 2, rr === null ? 'Entry/SL/TP1 geometry unavailable' : `${rr.toFixed(2)}R (minimum 2R)`],
     ['Score threshold', Number(engine?.score?.total || 0) >= ENGINE_MIN_SCORE, `${Number(engine?.score?.total || 0)}/20 (minimum ${ENGINE_MIN_SCORE})`],
     ['HTF alignment', aligned || counterTrendQualified, aligned ? 'Aligned or neutral HTF' : counterTrendQualified ? 'Countertrend exception qualified' : 'Countertrend exception requires 17+ and displacement or sweep reversal'],
-    ['Signal probability', probability >= MIN_SIGNAL_PROBABILITY, `${Math.round(probability)}% (minimum ${MIN_SIGNAL_PROBABILITY}%)`],
-  ].map(([name, passed, detail]) => ({ name, passed, detail }));
+    ['Signal probability', probability !== null && probability >= MIN_SIGNAL_PROBABILITY, probability === null ? 'UNAVAILABLE — no executable entry geometry to assess probability.' : `${Math.round(probability)}% (minimum ${MIN_SIGNAL_PROBABILITY}%)`],
+  ].map(([name, passed, detail]) => ({ name, passed, detail, ...(String(detail).startsWith('UNAVAILABLE') ? { state: 'UNAVAILABLE' } : {}) }));
   const maxDist = ['BTCUSD','ETHUSD'].includes(String(engine?.symbol || '').toUpperCase()) ? 1.5 : 0.8;
-  const distancePct = livePrice && Number.isFinite(entry) ? Math.abs(livePrice-entry)/livePrice*100 : null;
-  checks.push({ name: 'Entry distance', passed: distancePct !== null && distancePct <= maxDist, detail: distancePct === null ? 'Live price or entry unavailable' : `${distancePct.toFixed(2)}% (maximum ${maxDist}%)` });
+  const distancePct = livePrice && entry !== null ? Math.abs(livePrice-entry)/livePrice*100 : null;
+  checks.push({ name: 'Entry distance', passed: distancePct !== null && distancePct <= maxDist, available: distancePct !== null, state: distancePct === null ? 'UNAVAILABLE' : distancePct <= maxDist ? 'PASS' : 'WAIT', detail: distancePct === null ? 'UNAVAILABLE — entry geometry has not been generated; distance is not calculated.' : `${distancePct.toFixed(2)}% (maximum ${maxDist}%)` });
   return { status: checks.every(x => x.passed) ? 'CONFIRMED' : 'TESTING', checks, missingConditions: checks.filter(x => !x.passed).map(x => `${x.name}: ${x.detail}`), scoreBreakdown: engine?.score?.breakdown || engine?.scoreBreakdown || {}, rr: rr === null ? null : +rr.toFixed(2), evidence: [engine?.triggerEvidence?.category, engine?.reactionEvent?.status].filter(Boolean) };
 }
 
 function engineCandidate(engine, symbol, tf, livePrice, brokerPrice, staticSR, htfBias, verificationCandles = []) {
   const side = engine?.direction === 'Bullish' ? 'BUY' : engine?.direction === 'Bearish' ? 'SELL' : null;
-  const entry = Number(engine?.entry), sl = Number(engine?.sl), tp1 = Number(engine?.tp1);
-  const risk = Math.abs(entry - sl), reward = Math.abs(tp1 - entry);
+  const hasNumber = value => value !== null && value !== undefined && value !== '' && Number.isFinite(Number(value));
+  const entry = hasNumber(engine?.entry) ? Number(engine.entry) : null;
+  const sl = hasNumber(engine?.sl) ? Number(engine.sl) : null;
+  const tp1 = hasNumber(engine?.tp1) ? Number(engine.tp1) : null;
+  const geometryAvailable = entry !== null && sl !== null && tp1 !== null;
+  const risk = geometryAvailable ? Math.abs(entry - sl) : 0, reward = geometryAvailable ? Math.abs(tp1 - entry) : 0;
   const rr = risk > 0 ? reward / risk : 0;
   const model = String(engine?.entryModel || '').toUpperCase();
   const locationReactionOK = engine?.reactionConfirmed === true && ['REACTION_CONFIRMED','BREAKOUT_RETEST_CONFIRMED'].includes(engine?.reactionEvent?.status) && !!engine?.activeZone;
@@ -141,7 +149,7 @@ function engineCandidate(engine, symbol, tf, livePrice, brokerPrice, staticSR, h
   const setupEvidenceOK = locationReactionOK || independentTriggerOK;
   const aligned = htfBias === 'Neutral' || (side === 'BUY' && htfBias === 'Bullish') || (side === 'SELL' && htfBias === 'Bearish');
   const counterTrendQualified = !aligned && Number(engine?.score?.total || 0) >= 17 && (!!engine?.displacement?.isDisplacement || !!engine?.liquidity?.sweepReversal?.isReversal);
-  const probability = calcProbability({ symbol, score20: Number(engine?.score?.total || 0), livePrice, brokerPrice, side, entry, sl, tp1, rr, activeZone: engine?.activeZone, displacement: engine?.displacement, htfAligned: aligned });
+  const probability = geometryAvailable ? calcProbability({ symbol, score20: Number(engine?.score?.total || 0), livePrice, brokerPrice, side, entry, sl, tp1, rr, activeZone: engine?.activeZone, displacement: engine?.displacement, htfAligned: aligned }) : 0;
   const candleVerification = verifySetupWithCandles({ analysis: { side, entry, sl, tp1, activeZone: engine?.activeZone }, candles: verificationCandles, livePrice, symbol });
   const valid = candleVerification.passed && probability >= MIN_SIGNAL_PROBABILITY && !!side && setupEvidenceOK && Number.isFinite(entry) && Number.isFinite(sl) && Number.isFinite(tp1) && risk > 0 && reward > 0 && rr >= 2 && (aligned || counterTrendQualified) && Number(engine?.score?.total || 0) >= ENGINE_MIN_SCORE;
   if (!valid) return null;
