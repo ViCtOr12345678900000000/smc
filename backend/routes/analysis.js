@@ -25,7 +25,7 @@ import { saveStaticSR, saveZoneSnapshot, saveZoneRegistry, loadZoneRegistry, sav
 import { updateGeminiZonePair } from '../services/geminiZonePair.js';
 import { saveDailyGeminiMarketMap, loadDailyGeminiMarketMap, restoreDailyGeminiMarketMap, detectDailyMapBreak } from '../services/dailyGeminiMarketMap.js';
 import { registerGeminiZoneSnapshot } from '../services/contextualMonitor.js';
-import { validateReactionZoneEvidence } from '../services/reactionZoneEvidence.js';
+import { validateReactionZoneEvidence, getMissing4HReactionSides } from '../services/reactionZoneEvidence.js';
 import { reserveGeminiPublication, releaseGeminiPublication } from '../services/geminiPublicationGuard.js';
 import { deriveEngineScannerStatus, deriveScannerStatus } from '../services/scannerLifecycle.js';
 // V7: SMC ENGINE and GEMINI are independent traders. Each owns its own signal, lifecycle and ledger.
@@ -418,20 +418,7 @@ router.get('/:symbol', async (req,res)=>{
       zonePreparationMode: zoneEvent === 'approach',
     };
     const geminiIndependentFeed = { symbol, tf:entryTf, entryTf, setupTf, setupLabel:dataFeed.setupLabel, price:livePrice, livePrice, system:'GEMINI', signalOrigin:'GEMINI' };
-    // Bound Gemini's wait so a slow model cannot leave Live Analysis spinning
-    // indefinitely. The independent Engine result and persisted Gemini map are
-    // still returned through the existing unavailable/fallback response path.
-    const GEMINI_ANALYSIS_TIMEOUT_MS = 22000;
-    let geminiTimeoutId;
-    const ai = await Promise.race([
-      interpretWithGemini(geminiIndependentFeed, geminiOpts),
-      new Promise((resolve) => {
-        geminiTimeoutId = setTimeout(() => resolve({
-          geminiError: `Gemini analysis timed out after ${Math.round(GEMINI_ANALYSIS_TIMEOUT_MS / 1000)} seconds. The Engine result remains independent; retry Gemini shortly.`,
-          validatedStatus: 'UNAVAILABLE',
-        }), GEMINI_ANALYSIS_TIMEOUT_MS);
-      }),
-    ]).finally(() => clearTimeout(geminiTimeoutId));
+    const ai = await interpretWithGemini(geminiIndependentFeed, geminiOpts);
 
     if(!ai || ai.geminiError || ai.validatedStatus==='UNAVAILABLE'){
       const geminiSystem={system:'GEMINI',signalOrigin:'GEMINI',symbol,tf:entryTf,status:'UNAVAILABLE',validatedStatus:'UNAVAILABLE',direction:'Neutral',score20:null,entry:null,sl:null,tp1:null,tp2:null,rr:null,reason:ai?.geminiError||'Gemini request failed.',error:ai?.geminiError||'Gemini request failed.',alertType:'NO ALERT'};
@@ -444,10 +431,21 @@ router.get('/:symbol', async (req,res)=>{
     // exact boundaries overlap a real 4H swing-origin candle followed by displacement.
     const rawReactionZones = Array.isArray(ai.reactionZones) ? ai.reactionZones : [];
     const zoneEvidence = validateReactionZoneEvidence(rawReactionZones.filter(z => String(z.timeframe || z.tf || '').toUpperCase() === '4H'), h4Candles, '4H');
-    const present4hSides = new Set(zoneEvidence.zones.map(z => z.side));
-    const missing4hSide = !present4hSides.has('BULLISH') ? 'BULLISH' : !present4hSides.has('BEARISH') ? 'BEARISH' : null;
-    const fallbackCandidates = missing4hSide ? rawReactionZones.filter(z => String(z.timeframe || z.tf || '').toUpperCase() === '2H' && (String(z.side || z.direction || z.type || '').toUpperCase().includes(missing4hSide))) : [];
+    const fourHourSideStatus = getMissing4HReactionSides(zoneEvidence.zones);
+    const { missing4HSide: missing4hSide, missingSides: missing4hSides } = fourHourSideStatus;
+    const sideOfCandidate = (z) => {
+      const label = `${z?.side || ''} ${z?.direction || ''} ${z?.type || ''} ${z?.name || ''}`.toUpperCase();
+      if (/BULL|DEMAND/.test(label)) return 'BULLISH';
+      if (/BEAR|SUPPLY/.test(label)) return 'BEARISH';
+      return null;
+    };
+    // Strict fallback: use 2H only when exactly one 4H side is absent.
+    // If both sides are missing, do not silently choose bullish first.
+    const fallbackCandidates = missing4hSide ? rawReactionZones.filter(z =>
+      String(z.timeframe || z.tf || z.timeFrame || '').toUpperCase().replace(/^H2$/, '2H') === '2H' && sideOfCandidate(z) === missing4hSide
+    ) : [];
     const fallbackEvidence = missing4hSide ? validateReactionZoneEvidence(fallbackCandidates, h2Candles, '2H') : { zones: [], rejected: [] };
+    console.log(`[Gemini 4H zone map] ${symbol}: status=${fourHourSideStatus.status}; accepted4H=${zoneEvidence.zones.length}; missing=${missing4hSides.join(',') || 'none'}; rejected4H=${zoneEvidence.rejected.length}; 2HFallbackCandidates=${fallbackCandidates.length}; accepted2H=${fallbackEvidence.zones.length}`);
     ai.reactionZones = [...zoneEvidence.zones, ...fallbackEvidence.zones];
     // If Gemini still cannot validate a reaction origin on one side, expose its
     // own 4H S/R structural reference as a clearly-labelled developing candidate.
@@ -463,7 +461,7 @@ router.get('/:symbol', async (req,res)=>{
       if (high <= low) { const halfBand = Math.max(Number(atr || 0) * 0.12, Math.abs(low) * 0.00005); low -= halfBand; high += halfBand; }
       return { ...sr, id:`GEMINI-${side}-STRUCTURAL-CANDIDATE`, type:side === 'BULLISH' ? 'BULLISH_REACTION' : 'BEARISH_REACTION', side, direction:side === 'BULLISH' ? 'Bullish' : 'Bearish', low, high, tf:'4H', timeframe:'4H', source:'GEMINI_4H_SR_STRUCTURAL_FALLBACK', quality:'DEVELOPING', status:'DEVELOPING_CANDIDATE', lifecycle:'DEVELOPING_CANDIDATE', candidateOnly:true, isTradeSignal:false };
     }).filter(Boolean);
-    ai.reactionZoneValidation = { rejected: [...zoneEvidence.rejected, ...fallbackEvidence.rejected], accepted: ai.reactionZones.length, primary4H: zoneEvidence.zones.length, secondary2HFallback: fallbackEvidence.zones.length, developingStructuralCandidates: ai.reactionZoneCandidates.length, missing4HSide };
+    ai.reactionZoneValidation = { rejected: [...zoneEvidence.rejected, ...fallbackEvidence.rejected], accepted: ai.reactionZones.length, primary4H: zoneEvidence.zones.length, secondary2HFallback: fallbackEvidence.zones.length, developingStructuralCandidates: ai.reactionZoneCandidates.length, missing4HSide: missing4hSide, missing4HSides: missing4hSides, fourHourStatus: fourHourSideStatus.status };
     let finalStatus=ai.validatedStatus||'TESTING';
     const side=toSide(ai.side||ai.direction);
     const geminiProbability = calcProbability({ symbol, score20: ai.score20, livePrice, brokerPrice: brokerPrice || null, side, entry: ai.entry, sl: ai.sl, tp1: ai.tp1, rr: ai.rr, activeZone: ai.activeZone, entryZone: ai.entryZone, displacement: ai.displacement, htfAligned: ai.htfAligned });
