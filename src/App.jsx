@@ -1067,6 +1067,14 @@ export default function App() {
                     ) : (
                       <ChartPanel symbol={selected.symbol} tf={tf} onTfChange={setTf} analysis={liveData} />
                     )}
+                    {analysisRefreshError && (
+                      <div role="status" className="mt-3 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-[12px] text-amber-900">
+                        <strong>Live analysis delayed:</strong> {analysisRefreshError}
+                        <button type="button" onClick={refreshLiveAnalysis} disabled={analysisRefreshing} className="ml-2 font-bold underline disabled:opacity-50">
+                          {analysisRefreshing ? 'Retrying…' : 'Retry analysis'}
+                        </button>
+                      </div>
+                    )}
 
                     {(liveData?.contextualPlan || liveData?.systems?.gemini?.contextualPlan) && (() => { const plan = liveData.contextualPlan || liveData.systems.gemini.contextualPlan; return (
                       <section className="bg-white border border-[#DCCB9A] rounded-[16px] p-5 mt-4 shadow-sm">
