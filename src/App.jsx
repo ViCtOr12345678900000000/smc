@@ -820,7 +820,7 @@ export default function App() {
                 <div className="min-w-0">
                   <div className="font-extrabold text-sm">DAILY LOCKDOWN IN 10 MINUTES</div>
                   <p className="text-xs mt-1">
-                    Engine and Gemini remain operational until 7:30 PM WAT. Open positions should be reviewed before the rest window, because fresh analysis will be unavailable during lockdown.
+                    Engine and Gemini remain operational until 9:00 PM WAT. Open positions should be reviewed before the rest window, because fresh analysis will be unavailable during lockdown.
                   </p>
                   <p className="text-[11px] mt-1 font-semibold">No positions will be closed automatically. Existing trade records remain accessible.</p>
                 </div>
