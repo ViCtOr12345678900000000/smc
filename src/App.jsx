@@ -14,7 +14,7 @@ import BacktestPage from './pages/BacktestPage';
 import NewsPage from './pages/NewsPage';
 import AIChatPage from './pages/AIChatPage';
 import { useLiveAnalysis } from './hooks/useLiveAnalysis';
-import { fetchScanner, fetchHistory, connectLivePrices } from './lib/api';
+import { API_URL, fetchScanner, fetchHistory, connectLivePrices } from './lib/api';
 
 const NAV_TRADE = [
   { id: 'overview', label: 'Command Center', icon: LayoutDashboard },
@@ -644,11 +644,11 @@ export default function App() {
     let alive = true;
     const refreshLock = async () => {
       try {
-        const response = await fetch(`${import.meta.env.VITE_API_URL || ''}/api/lockdown`, { cache: 'no-store' });
+        const response = await fetch(`${API_URL}/api/lockdown`, { cache: 'no-store' });
         const value = await response.json();
-        if (alive) setLockdown(response.ok ? value : { locked: true, reasons: ['LOCKDOWN_STATUS_UNAVAILABLE'], timezone: 'Africa/Lagos' });
+        if (alive) setLockdown(response.ok && typeof value?.locked === 'boolean' ? value : { locked: true, reasons: ['LOCKDOWN_STATUS_UNAVAILABLE'], statusError: `Lockdown endpoint returned HTTP ${response.status}`, timezone: 'Africa/Lagos' });
       } catch {
-        if (alive) setLockdown({ locked: true, reasons: ['LOCKDOWN_STATUS_UNAVAILABLE'], timezone: 'Africa/Lagos' });
+        if (alive) setLockdown({ locked: true, reasons: ['LOCKDOWN_STATUS_UNAVAILABLE'], statusError: 'Could not reach the configured backend lockdown endpoint.', timezone: 'Africa/Lagos' });
       }
     };
     refreshLock();
@@ -852,10 +852,15 @@ export default function App() {
                     {lockdown.weekendCryptoOpen
                       ? 'Weekend crypto exception: BTCUSD and ETHUSD analysis and signal generation remain available. All other instruments remain locked; high-impact USD news lockdown still applies.'
                       : (lockdown.reasons || []).includes('NEWS_CALENDAR_UNAVAILABLE') ? `The independent economic-calendar feed could not be verified, so trading remains paused. ${lockdown.news?.refreshError || lockdown.news?.error || 'Check the calendar feed connection and its last successful update.'} ${lockdown.news?.generatedAt ? `Last calendar update: ${new Date(lockdown.news.generatedAt).toLocaleString()}.` : ''} This safety check is separate from Gemini and Render health.`
-                      : 'New analysis, signal generation and backtesting are paused. Existing position monitoring and trade management remain available.'}
+                      : lockdown.news?.locked && lockdown.news?.reason === 'HIGH_IMPACT_NEWS_WINDOW'
+                        ? `High-impact USD news window is active. New analysis, signal generation and backtesting are paused; existing position monitoring and trade management remain available. ${lockdown.news.events?.length ? `Active release(s): ${lockdown.news.events.map(e => `${e.title} (${e.currency}, ${new Date(e.time).toLocaleTimeString('en-GB', { timeZone: 'Africa/Lagos', hour: '2-digit', minute: '2-digit' })} WAT)`).join('; ')}.` : ''}`
+                        : 'New analysis, signal generation and backtesting are paused. Existing position monitoring and trade management remain available.'}
                   </p>
                   <p className="mt-2 text-[11px] text-rose-200">
                     {(lockdown.reasons || []).map(r => r.replaceAll('_', ' ')).join(' • ') || 'Lockdown status unavailable'} · Africa/Lagos (WAT)
+                    {lockdown.news?.calendarStatus ? ` · Calendar: ${lockdown.news.calendarStatus}` : ''}
+                    {lockdown.news?.generatedAt ? ` · Updated ${new Date(lockdown.news.generatedAt).toLocaleTimeString('en-GB', { timeZone: 'Africa/Lagos', hour: '2-digit', minute: '2-digit' })} WAT` : ''}
+                    {lockdown.statusError ? ` · ${lockdown.statusError}` : ''}
                   </p>
                 </div>
                 <div className="flex flex-col items-end gap-1">
