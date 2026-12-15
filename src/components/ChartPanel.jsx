@@ -13,6 +13,9 @@ const TF_OPTIONS = [
   { label: '4H', value: '4H' },
 ];
 const CANDLES_LIMIT = 1000;
+const INITIAL_CANDLES_LIMIT = 200;
+// Session-memory cache: avoids refetching a full chart when revisiting an instrument/timeframe.
+const candleSnapshotCache = new Map();
 
 const CHART_THEME_VARS = {
   '--smc-grad-hero': 'linear-gradient(135deg, #0b101b 0%, #152238 55%, #1f2e48 100%)',
@@ -79,16 +82,13 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '4H', analysis, onT
     const n = normalizeTf(next);
     if (onTfChange) onTfChange(n);
     else setLocalTf(n);
-    setPolledCandles([]);
-    setKeptCandles([]);
     lastCandleKey.current = '';
     lastLevelsKey.current = '';
     fittedRef.current = false;
   };
 
   useEffect(() => {
-    setPolledCandles([]);
-    setKeptCandles([]);
+    // Keep the current plot visible while the next instrument/timeframe loads.
     lastCandleKey.current = '';
     fittedRef.current = false;
   }, [effectiveTf, symbol]);
@@ -141,15 +141,10 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '4H', analysis, onT
       lastCandleKey.current = '';
       lastLevelsKey.current = '';
       fittedRef.current = false;
-      setPolledCandles([]);
-      setKeptCandles([]);
-      try {
-        seriesRef.current?.setData([]);
-      } catch {}
+      // Do not blank the chart during an instrument switch. The keyed cache
+      // below replaces it as soon as cached/new candles are available.
       priceLinesRef.current.forEach((l) => {
-        try {
-          seriesRef.current?.removePriceLine(l);
-        } catch {}
+        try { seriesRef.current?.removePriceLine(l); } catch {}
       });
       priceLinesRef.current = [];
     }
@@ -202,49 +197,83 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '4H', analysis, onT
 
   useEffect(() => {
     let dead = false;
-    let candleCache = [];
-    let hasInitialLoad = false;
+    let inFlight = false;
+    let historyLoading = false;
     let consecutiveFailures = 0;
+    const cacheKey = `${symbol}:${effectiveTf}`;
+    let candleCache = candleSnapshotCache.get(cacheKey) || [];
+    let hasInitialLoad = candleCache.length > 0;
+
+    const applyCandles = (data, replace = false) => {
+      if (dead || !Array.isArray(data) || !data.length) return;
+      const mapped = data.map((c) => ({
+        time: toSeconds(c.time ?? c.timestamp ?? c.openTime),
+        open: Number(c.open), high: Number(c.high), low: Number(c.low), close: Number(c.close),
+      })).filter((c) => c.time > 0 && Number.isFinite(c.open) && Number.isFinite(c.high)
+        && Number.isFinite(c.low) && Number.isFinite(c.close));
+      if (!mapped.length) return;
+      const merged = replace ? [...mapped, ...candleCache] : [...candleCache, ...mapped];
+      candleCache = [...new Map(merged.map((c) => [c.time, c])).values()]
+        .sort((a, b) => a.time - b.time).slice(-CANDLES_LIMIT);
+      candleSnapshotCache.set(cacheKey, candleCache);
+      hasInitialLoad = true;
+      consecutiveFailures = 0;
+      setPolledCandles(candleCache);
+      setKeptCandles(candleCache);
+      setLiveTick(candleCache[candleCache.length - 1]?.close ?? null);
+    };
+
+    // Paint a previously viewed instrument immediately from session memory.
+    if (candleCache.length) {
+      setPolledCandles(candleCache);
+      setKeptCandles(candleCache);
+      setLiveTick(candleCache[candleCache.length - 1]?.close ?? null);
+    } else {
+      // Never leave the previous instrument's candles under the new symbol.
+      setPolledCandles([]);
+      setKeptCandles([]);
+      try { seriesRef.current?.setData([]); } catch {}
+    }
+
     const load = async () => {
+      if (dead || inFlight) return;
+      inFlight = true;
       try {
+        if (!hasInitialLoad) {
+          // Fast first paint: fetch a small recent window before full history.
+          const quick = await fetch(`${API}/api/candles/${symbol}?tf=${effectiveTf}&limit=${INITIAL_CANDLES_LIMIT}&count=${INITIAL_CANDLES_LIMIT}`);
+          if (!quick.ok) throw new Error(`Candle request failed (${quick.status})`);
+          applyCandles(await quick.json());
+          inFlight = false;
+          if (!dead && !historyLoading) {
+            historyLoading = true;
+            // Complete the 1,000-candle history in the background.
+            fetch(`${API}/api/candles/${symbol}?tf=${effectiveTf}&limit=${CANDLES_LIMIT}&count=${CANDLES_LIMIT}`)
+              .then((res) => { if (!res.ok) throw new Error(`History request failed (${res.status})`); return res.json(); })
+              .then((data) => applyCandles(data, true))
+              .catch(() => {})
+              .finally(() => { historyLoading = false; });
+          }
+          return;
+        }
+
         const lastTime = candleCache.length ? candleCache[candleCache.length - 1].time : null;
-        const query = hasInitialLoad && lastTime
-          ? `since=${lastTime * 1000}&limit=${CANDLES_LIMIT}`
-          : `limit=${CANDLES_LIMIT}&count=${CANDLES_LIMIT}`;
+        const query = lastTime ? `since=${lastTime * 1000}&limit=${CANDLES_LIMIT}` : `limit=${CANDLES_LIMIT}&count=${CANDLES_LIMIT}`;
         const res = await fetch(`${API}/api/candles/${symbol}?tf=${effectiveTf}&${query}`);
         if (!res.ok) throw new Error(`Candle request failed (${res.status})`);
-        const data = await res.json();
-        if (dead || !Array.isArray(data) || !data.length) return;
-        const mapped = data
-          .map((c) => ({
-            time: toSeconds(c.time ?? c.timestamp ?? c.openTime),
-            open: Number(c.open),
-            high: Number(c.high),
-            low: Number(c.low),
-            close: Number(c.close),
-          }))
-          .filter((c) => c.time > 0 && Number.isFinite(c.open) && Number.isFinite(c.high) && Number.isFinite(c.low) && Number.isFinite(c.close));
-        if (!mapped.length) return;
-        const merged = hasInitialLoad ? [...candleCache, ...mapped] : mapped;
-        candleCache = [...new Map(merged.map((c) => [c.time, c])).values()]
-          .sort((a, b) => a.time - b.time).slice(-CANDLES_LIMIT);
-        hasInitialLoad = true;
-        consecutiveFailures = 0;
-        setPolledCandles(candleCache);
-        setKeptCandles(candleCache);
-        setLiveTick(candleCache[candleCache.length - 1]?.close ?? null);
+        applyCandles(await res.json());
       } catch {
         consecutiveFailures += 1;
-        // Reconcile from a fresh full snapshot after repeated incremental failures.
+        // If incremental polling repeatedly fails, allow a fresh quick snapshot.
         if (consecutiveFailures >= 3) hasInitialLoad = false;
+      } finally {
+        inFlight = false;
       }
     };
+
     load();
     const t = setInterval(load, 15000);
-    return () => {
-      dead = true;
-      clearInterval(t);
-    };
+    return () => { dead = true; clearInterval(t); };
   }, [symbol, effectiveTf]);
 
   useEffect(() => {
