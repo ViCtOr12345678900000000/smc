@@ -14,6 +14,7 @@ function requireSupabase() {
   return supabase;
 }
 function inferOrigin(t = {}) {
+  if (String(t.signalOrigin || t.system || t.origin || '').trim().toUpperCase() === 'MANUAL' || t.isManual) return 'MANUAL';
   if (t.isContextual || String(t.signalOrigin || t.system || t.origin || '').toUpperCase() === 'CONTEXTUAL' || String(t.id || '').toUpperCase().startsWith('CONTEXTUAL-')) return 'CONTEXTUAL';
   // Older rows may store their provenance under different keys in details JSONB.
   const explicit = [t.signalOrigin, t.system, t.origin, t.signalSystem, t.aiSystem, t.strategy].map(v => String(v || '').trim().toUpperCase());
@@ -203,6 +204,26 @@ export async function updateTradeResult(id, result, exitPrice, pnlR, opts = {}) 
     t.closedAt=new Date().toISOString(); return t;
   });
 }
+export async function updateTradeOutcome(id, result, pnlR) {
+  const outcome = String(result || '').toUpperCase();
+  if (!['WIN', 'LOSS', 'BE'].includes(outcome)) throw new Error('Outcome must be WIN, LOSS or BE');
+  const r = Number(pnlR);
+  if (!Number.isFinite(r) || (outcome === 'WIN' && r <= 0) || (outcome === 'LOSS' && r >= 0) || (outcome === 'BE' && r !== 0)) {
+    throw new Error('Enter a positive R for profit, a negative R for loss, or 0 for break-even.');
+  }
+  return mutate(id, trade => {
+    trade.result = outcome;
+    trade.status = outcome;
+    trade.pnlR = Math.round(r * 10000) / 10000;
+    trade.rrAchieved = trade.pnlR;
+    trade.finalLegR = trade.pnlR;
+    trade.realizedRUnavailable = false;
+    trade.closedAt = new Date().toISOString();
+    if (outcome === 'BE') trade.beStatus = 'BE_CLOSED';
+    return trade;
+  });
+}
+
 export async function deleteTrade(id) {
   const client=requireSupabase(); const {error}=await client.from(TABLE).delete().eq('id',String(id));
   if(error)throw new Error(`Supabase delete failed: ${error.message}`);
@@ -236,7 +257,7 @@ export async function getStats() {
   const totalR=closed.reduce((s,t)=>s+(Number(t.pnlR)||0),0), decisive=wins.length+losses.length;
   const avgWin=wins.length?wins.reduce((s,t)=>s+Math.max(0,Number(t.pnlR)||0),0)/wins.length:0;
   const avgLoss=losses.length?Math.abs(losses.reduce((s,t)=>s+Math.min(0,Number(t.pnlR)||0),0)/losses.length):0;
-  const bySystem=Object.fromEntries(['ENGINE','GEMINI'].map(system=>{
+  const bySystem=Object.fromEntries(['ENGINE','GEMINI','MANUAL'].map(system=>{
     const rows=list.filter(t=>inferOrigin(t)===system), done=rows.filter(t=>['WIN','LOSS','BE'].includes(resultOf(t)));
     const w=done.filter(t=>resultOf(t)==='WIN'), l=done.filter(t=>resultOf(t)==='LOSS');
     const gp=w.reduce((s,t)=>s+Math.max(0,Number(t.pnlR)||0),0), gl=Math.abs(l.reduce((s,t)=>s+Math.min(0,Number(t.pnlR)||0),0));
