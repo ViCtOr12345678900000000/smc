@@ -308,7 +308,10 @@ app.get('/api/candles/:symbol', async (req, res) => {
         res.set('Cache-Control', 'no-store');
         res.json(stored);
         // Refresh from the market-data provider without delaying chart paint.
-        void getCandles(symbol, tf, Math.max(limit, 1000)).then(rows => saveStoredCandles(symbol, tf, rows));
+        void getCandles(symbol, tf, Math.max(limit, 1000)).then(async rows => {
+          const saved = await saveStoredCandles(symbol, tf, rows);
+          if (!saved) console.warn(`[CandleStore] Background refresh did not persist ${symbol} ${tf}`);
+        }).catch(error => console.error(`[CandleStore] Background refresh failed for ${symbol} ${tf}:`, error.message));
         return;
       }
     }
@@ -327,8 +330,10 @@ app.get('/api/candles/:symbol', async (req, res) => {
       const overlapFrom = since - intervalMs;
       responseCandles = allCandles.filter(c => Number(c.time ?? c.timestamp ?? c.openTime) >= overlapFrom);
     }
-    // Also persists candles obtained from a warm in-process provider cache.
-    void saveStoredCandles(symbol, tf, allCandles);
+    // Persist provider/cache results before responding so Render logs confirm the write attempt.
+    // A Supabase outage must not block chart delivery; saveStoredCandles handles failures and returns false.
+    const saved = await saveStoredCandles(symbol, tf, allCandles);
+    if (!saved) console.warn(`[CandleStore] Chart response served without durable save: ${symbol} ${tf} (${allCandles.length} candles)`);
     res.set('Cache-Control', 'no-store');
     res.json(responseCandles);
   } catch (error) {
