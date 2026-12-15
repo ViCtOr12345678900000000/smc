@@ -17,7 +17,8 @@ import { loadStoredCandles, saveStoredCandles } from './services/candlePersisten
 import * as EngineModule from './engine/index.js';
 const runSMCEngine = EngineModule.runSMCEngine || EngineModule.default || EngineModule.runEngine || EngineModule.runSMC || null;
 import { calcProbability, buildEntryZone, normalizeSymbol } from './services/alerts.js';
-import { sendTradeAlert } from './services/telegram.js';
+import { sendTradeAlert, sendTelegram } from './services/telegram.js';
+import { createZoneTouchMonitor } from './services/zoneTouchAlerts.js';
 import { addTrade } from './services/history.js';
 import { startPriceWS, onPriceTick, getPriceFeedHealth } from './services/priceWS.js';
 import { getSettings } from './services/settings.js';
@@ -25,7 +26,7 @@ import { renderChartImage } from './services/chartImage.js';
 import { getSystemEvaluations } from './services/evaluations.js';
 import { getDailyNews, getNewsSnapshot } from './services/news.js';
 import { getLockdownState, isWeekendCryptoException, requireUnlocked } from './services/lockdown.js';
-import { persistSet, loadServerAlertState, saveServerAlertState, isSupabaseConfigured } from './services/persist.js';
+import { persistSet, loadServerAlertState, saveServerAlertState, loadScanner, isSupabaseConfigured } from './services/persist.js';
 import { registerAnalyticsRuntimeReset } from './services/analyticsReset.js';
 import { startContextualMonitor } from './services/contextualMonitor.js';
 import { coalesceAnalysisRequest } from './services/analysisCoordinator.js';
@@ -409,6 +410,15 @@ app.get('/api/test-setup', async (req, res) => {
 const server = http.createServer(app);
 const wss = new WebSocketServer({ server, path: '/ws' });
 const clients = new Set();
+const zoneTouchMonitor = createZoneTouchMonitor({ send: (message) => zoneTouchSettingsEnabled ? sendTelegram(message) : false });
+let zoneTouchSettingsEnabled = true;
+async function refreshZoneTouchSettings() {
+  try {
+    const settings = await getSettings();
+    zoneTouchSettingsEnabled = settings.alertsEnabled !== false && settings.alertTelegram !== false && settings.zoneTouchAlertsEnabled !== false;
+  } catch { zoneTouchSettingsEnabled = true; }
+}
+
 wss.on('connection', (ws) => {
   const client = { ws, symbols: new Set(['XAUUSD']), tf: '15m', symbol: 'XAUUSD' };
   clients.add(client);
@@ -440,6 +450,7 @@ globalThis.__broadcastAlert = (msg) => {
 };
 
 onPriceTick(({ symbol, price, source }) => {
+  zoneTouchMonitor.onPriceTick({ symbol, price }).catch(error => console.warn('[Zone touch monitor]', error.message));
   symbol = normalizeSymbol(symbol);
   livePrices.set(symbol, price);
   if (source) livePriceSources.set(symbol, source);
@@ -464,8 +475,11 @@ function startBackgroundScanner() {
   const tick = async () => {
     if (backgroundScannerTickRunning) return;
     backgroundScannerTickRunning = true;
-    try { await runBackgroundScannerTick({ getLockdownState }); }
-    catch (error) { console.error('[Background scanner] Tick failed:', error.message); }
+    try {
+      const rows = await runBackgroundScannerTick({ getLockdownState });
+      if (Array.isArray(rows)) zoneTouchMonitor.setSnapshot(rows);
+      await refreshZoneTouchSettings();
+    } catch (error) { console.error('[Background scanner] Tick failed:', error.message); }
     finally { backgroundScannerTickRunning = false; }
   };
   // Delay the first scan briefly so market-data/WebSocket services can initialise.
@@ -475,6 +489,14 @@ function startBackgroundScanner() {
   backgroundScannerTimer.unref?.();
   console.log(`[Background scanner] Started; interval=${BACKGROUND_SCANNER_INTERVAL_MS}ms; independent of browser sessions`);
 }
+async function bootstrapZoneTouchSnapshot() {
+  try {
+    const saved = await loadScanner();
+    if (saved?.data?.length) zoneTouchMonitor.setSnapshot(saved.data);
+  } catch (error) { console.warn('[Zone touch monitor] Snapshot restore failed:', error.message); }
+  await refreshZoneTouchSettings();
+}
+
 async function bootstrapPersistentState() {
   if (!isSupabaseConfigured) return;
   try {
@@ -495,6 +517,7 @@ async function bootstrapPersistentState() {
     console.error('[Persistence] Could not restore alert state from Supabase:', error.message);
   }
 }
-bootstrapPersistentState().finally(() => {
+bootstrapPersistentState().finally(async () => {
+  await bootstrapZoneTouchSnapshot();
   server.listen(PORT, () => { console.log(`✅ SMC Backend on http://localhost:${PORT} | V7 independent SMC Engine + Gemini | Manual Exness outcome tracking`); startPriceWS(); startContextualMonitor(); startBackgroundScanner(); });
 });
