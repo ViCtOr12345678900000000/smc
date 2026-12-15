@@ -349,13 +349,13 @@ export default function Scanner({ onSelect, selected }) {
           <span className="rounded-lg border border-white/10 bg-white/[.07] px-3 py-2 text-[10px] font-mono tabular-nums text-slate-300">
             {updated ? `Last scan · ${updated.toLocaleTimeString()}` : 'Waiting for market data'}
           </span>
-          <label className="flex items-center gap-2 rounded-lg border border-white/10 bg-white/[.07] px-3 py-2">
+          <label className="h-9 overflow-hidden flex items-center gap-2 rounded-lg border border-white/10 bg-white/[.07] px-3 py-2">
             <Search size={12} className="text-slate-400" />
             <input
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Find instrument"
-              className="w-32 bg-transparent font-mono text-xs outline-none placeholder:text-slate-400"
+              className="w-32  md:w-68 bg-transparent font-mono text-[5px] outline-none placeholder:text-slate-400 placeholder:text-[10px]"
             />
           </label>
           <span className="ml-auto flex items-center gap-1.5 text-[10px] font-mono text-emerald-300">
