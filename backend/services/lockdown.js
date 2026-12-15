@@ -54,17 +54,18 @@ export async function getLockdownState(now = new Date()) {
   try {
     const calendar = await getEconomicCalendar();
     const fetchedAt = new Date(calendar.generatedAt || calendar.serverTime || 0).getTime();
-    if (!calendar.events || calendar.stale || !Number.isFinite(fetchedAt) || Date.now() - fetchedAt > CALENDAR_MAX_AGE_MS) {
-      news = { locked: true, reason: 'NEWS_CALENDAR_UNAVAILABLE', events: [], calendarStatus: 'stale_or_missing' };
+    const calendarAgeMs = Number.isFinite(fetchedAt) ? Math.max(0, now.getTime() - fetchedAt) : null;
+    if (!calendar.events || calendar.stale || !Number.isFinite(fetchedAt) || calendarAgeMs > CALENDAR_MAX_AGE_MS) {
+      news = { locked: true, reason: 'NEWS_CALENDAR_UNAVAILABLE', events: [], calendarStatus: calendar.stale ? 'stale' : 'stale_or_missing', source: calendar.source || null, generatedAt: calendar.generatedAt || null, calendarAgeMs, refreshError: calendar.refreshError || null };
     } else {
       const events = calendar.events.filter(isRelevantNewsEvent);
       const withTimes = events.map(e => ({ ...e, eventTs: Number(e.ts) > 0 ? Number(e.ts) * (Number(e.ts) < 1e12 ? 1000 : 1) : new Date(e.time).getTime() })).filter(e => Number.isFinite(e.eventTs));
       const active = withTimes.filter(e => Math.abs(now.getTime() - e.eventTs) <= WINDOW_MS);
       const upcoming = withTimes.filter(e => e.eventTs > now.getTime() && e.eventTs - now.getTime() <= 10 * 60 * 1000);
-      news = { locked: active.length > 0, reason: active.length ? 'HIGH_IMPACT_NEWS_WINDOW' : null, events: active.map(e => ({ id: e.id, title: e.title, currency: e.currency, time: e.time, ts: e.eventTs })), upcomingEvents: upcoming.map(e => ({ id: e.id, title: e.title, currency: e.currency, time: e.time, ts: e.eventTs })), calendarStatus: 'fresh' };
+      news = { locked: active.length > 0, reason: active.length ? 'HIGH_IMPACT_NEWS_WINDOW' : null, events: active.map(e => ({ id: e.id, title: e.title, currency: e.currency, time: e.time, ts: e.eventTs })), upcomingEvents: upcoming.map(e => ({ id: e.id, title: e.title, currency: e.currency, time: e.time, ts: e.eventTs })), calendarStatus: 'fresh', source: calendar.source || null, generatedAt: calendar.generatedAt || null, calendarAgeMs };
     }
   } catch (error) {
-    news = { locked: true, reason: 'NEWS_CALENDAR_UNAVAILABLE', events: [], calendarStatus: 'error', error: error.message };
+    news = { locked: true, reason: 'NEWS_CALENDAR_UNAVAILABLE', events: [], calendarStatus: 'error', error: error.message, source: null, generatedAt: null, calendarAgeMs: null };
   }
   const underlyingLocked = daily.locked || news.locked;
   const locked = LOCKDOWN_DISABLED_FOR_DIAGNOSTICS ? false : underlyingLocked;
