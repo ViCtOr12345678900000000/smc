@@ -416,6 +416,7 @@ async function refreshZoneTouchSettings() {
   try {
     const settings = await getSettings();
     zoneTouchSettingsEnabled = settings.alertsEnabled !== false && settings.alertTelegram !== false && settings.zoneTouchAlertsEnabled !== false;
+    console.info(`[Zone touch monitor] Telegram touch alerts ${zoneTouchSettingsEnabled ? 'ENABLED' : 'DISABLED'} (alerts=${settings.alertsEnabled !== false}, telegram=${settings.alertTelegram !== false}, zoneTouch=${settings.zoneTouchAlertsEnabled !== false})`);
   } catch { zoneTouchSettingsEnabled = true; }
 }
 
@@ -477,7 +478,11 @@ function startBackgroundScanner() {
     backgroundScannerTickRunning = true;
     try {
       const rows = await runBackgroundScannerTick({ getLockdownState });
-      if (Array.isArray(rows)) zoneTouchMonitor.setSnapshot(rows);
+      if (Array.isArray(rows)) {
+        zoneTouchMonitor.setSnapshot(rows);
+        const d = zoneTouchMonitor.getDiagnostics();
+        console.info(`[Zone touch monitor] Snapshot refreshed: ${d.rows} rows, ${d.zones} zones across ${d.symbols.length} symbols`);
+      }
       await refreshZoneTouchSettings();
     } catch (error) { console.error('[Background scanner] Tick failed:', error.message); }
     finally { backgroundScannerTickRunning = false; }
@@ -492,7 +497,11 @@ function startBackgroundScanner() {
 async function bootstrapZoneTouchSnapshot() {
   try {
     const saved = await loadScanner();
-    if (saved?.data?.length) zoneTouchMonitor.setSnapshot(saved.data);
+    if (saved?.data?.length) {
+      zoneTouchMonitor.setSnapshot(saved.data);
+      const d = zoneTouchMonitor.getDiagnostics();
+      console.info(`[Zone touch monitor] Restored snapshot: ${d.rows} rows, ${d.zones} zones across ${d.symbols.length} symbols`);
+    } else console.warn('[Zone touch monitor] No saved scanner snapshot found; touch alerts will wait for the first background scan.');
   } catch (error) { console.warn('[Zone touch monitor] Snapshot restore failed:', error.message); }
   await refreshZoneTouchSettings();
 }
