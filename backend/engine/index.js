@@ -228,7 +228,14 @@ export function runSMCEngine(candles = [], symbol = 'XAUUSD', htfBias = 'Neutral
   // If 4H candles are unavailable, do not silently fall back to an entry-timeframe zone.
   const activeZone = htfMarketMap?.activeZone || null;
   const interaction = htfMarketMap?.interaction || { confirmed:false, direction:'Neutral', status:'WAITING', reason:'Engine 4H zone map unavailable; waiting for 4H candles.' };
-  let direction = interaction.confirmed ? interaction.direction : 'Neutral';
+  const entryLocation = marketLocations.activeZone || null;
+  const entryLocationInteraction = marketLocations.interaction || { confirmed:false, direction:'Neutral', status:'WAITING' };
+  // The Engine scores both its independent 4H map and the entry-timeframe map.
+  // A nearby major S/R level must be visible in the analysis even before a candle
+  // has completed a rejection; confirmation rules remain separate.
+  const scoringLocation = activeZone || entryLocation;
+  const scoringInteraction = interaction.confirmed ? interaction : entryLocationInteraction;
+  let direction = interaction.confirmed ? interaction.direction : (entryLocationInteraction.confirmed ? entryLocationInteraction.direction : 'Neutral');
   const breakoutEvent = breakout.events?.find(e => e.status === 'RETEST_HELD') || null;
   const failedBreakoutEvent = breakout.events?.find(e => e.type === 'FAILED_BREAKOUT' || e.type === 'FAILED_BREAKDOWN') || null;
   const failedBreakoutSide = failedBreakoutEvent?.direction || null;
@@ -270,8 +277,8 @@ export function runSMCEngine(candles = [], symbol = 'XAUUSD', htfBias = 'Neutral
   const triggeredFVG = liveFVGs.find(z => z.type === 'BULLISH_FVG' && last.low <= z.high && last.close > z.mid && bullishReject)
     || liveFVGs.find(z => z.type === 'BEARISH_FVG' && last.high >= z.low && last.close < z.mid && bearishReject);
   const sweepSide = lastWickLow && bullishReject ? 'Bullish' : lastWickHigh && bearishReject ? 'Bearish' : null;
-  let setupCategory = interaction.confirmed ? 'SR_REACTION' : triggeredOB ? 'OB_REACTION' : triggeredFVG ? 'FVG_RETRACEMENT' : sweepSide ? 'LIQUIDITY_SWEEP_REVERSAL' : failedBreakoutEvent ? 'FAILED_BREAKOUT_REVERSAL' : breakoutEvent ? 'BREAKOUT_RETEST' : null;
-  if (!interaction.confirmed) direction = triggeredOB ? (triggeredOB.type === 'DEMAND' ? 'Bullish' : 'Bearish') : triggeredFVG ? (triggeredFVG.type === 'BULLISH_FVG' ? 'Bullish' : 'Bearish') : (sweepSide || failedBreakoutSide || breakoutSide || 'Neutral');
+  let setupCategory = (interaction.confirmed || entryLocationInteraction.confirmed) ? 'SR_REACTION' : triggeredOB ? 'OB_REACTION' : triggeredFVG ? 'FVG_RETRACEMENT' : sweepSide ? 'LIQUIDITY_SWEEP_REVERSAL' : failedBreakoutEvent ? 'FAILED_BREAKOUT_REVERSAL' : breakoutEvent ? 'BREAKOUT_RETEST' : null;
+  if (!interaction.confirmed && !entryLocationInteraction.confirmed) direction = triggeredOB ? (triggeredOB.type === 'DEMAND' ? 'Bullish' : 'Bearish') : triggeredFVG ? (triggeredFVG.type === 'BULLISH_FVG' ? 'Bullish' : 'Bearish') : (sweepSide || failedBreakoutSide || breakoutSide || 'Neutral');
   // Directional context is scored only after an independent setup family has
   // established its side. The ten displayed factors below are the canonical 0-2
   // components and always add exactly to the Engine's 20-point score.
@@ -281,27 +288,28 @@ export function runSMCEngine(candles = [], symbol = 'XAUUSD', htfBias = 'Neutral
   let triggerEvidence = null;
   // BOS/CHOCH adds optional score; it is never a prerequisite for an independently
   // triggered OB, FVG, sweep, or mapped S/R/reaction setup.
-  if (interaction.confirmed && activeZone) {
+  if ((interaction.confirmed && activeZone) || (entryLocationInteraction.confirmed && entryLocation)) {
+    const reactionZone = interaction.confirmed ? activeZone : entryLocation;
     entry = price;
     const buffer = atr * 0.2;
     if (direction === 'Bullish') {
-      sl = activeZone.low - buffer;
+      sl = reactionZone.low - buffer;
       const risk = entry - sl;
       const target = opposingSR?.price && opposingSR.price > entry ? opposingSR.price : entry + risk * 2;
       tp1 = target;
       tp2 = entry + risk * 3;
       rr = risk > 0 ? (tp1 - entry) / risk : 0;
     } else if (direction === 'Bearish') {
-      sl = activeZone.high + buffer;
+      sl = reactionZone.high + buffer;
       const risk = sl - entry;
       const target = opposingSR?.price && opposingSR.price < entry ? opposingSR.price : entry - risk * 2;
       tp1 = target;
       tp2 = entry - risk * 3;
       rr = risk > 0 ? (entry - tp1) / risk : 0;
     }
-    entryModel = interaction.status === 'BREAKOUT_RETEST_CONFIRMED'
+    entryModel = (interaction.confirmed ? interaction : entryLocationInteraction).status === 'BREAKOUT_RETEST_CONFIRMED'
       ? 'Support/Resistance Breakout Retest'
-      : (activeZone.type === 'BULLISH_REACTION' || activeZone.type === 'BEARISH_REACTION' ? 'Reaction Zone Rejection' : 'Support/Resistance Rejection');
+      : (reactionZone.type === 'BULLISH_REACTION' || reactionZone.type === 'BEARISH_REACTION' ? 'Reaction Zone Rejection' : 'Support/Resistance Rejection');
     if (!(rr >= 2)) { entry = null; sl = null; tp1 = null; tp2 = null; rr = 0; entryModel = null; }
   }
   if (!interaction.confirmed && setupCategory) {
@@ -322,13 +330,15 @@ export function runSMCEngine(candles = [], symbol = 'XAUUSD', htfBias = 'Neutral
 
   const alignedRegime = (regime.regime === 'TRENDING_BULLISH' && direction === 'Bullish') || (regime.regime === 'TRENDING_BEARISH' && direction === 'Bearish');
   const directionalCandle = direction === 'Bullish' ? bullishReject : direction === 'Bearish' ? bearishReject : false;
-  const activeLocationQuality = activeZone && ['REJECTED','TESTING','APPROACHING','DEVELOPING_CANDIDATE'].includes(String(activeZone.status).toUpperCase());
+  const activeLocationQuality = scoringLocation && ['REJECTED','TESTING','APPROACHING','DEVELOPING_CANDIDATE','BREAKOUT_RETEST_CONFIRMED'].includes(String(scoringLocation.status).toUpperCase());
+  const locationInside = !!(scoringLocation && Number(price) >= Number(scoringLocation.low) && Number(price) <= Number(scoringLocation.high));
+  const locationStrong = ['STRONG','MEDIUM'].includes(String(scoringLocation?.strength || '').toUpperCase());
   const opposingDistance = opposingSR && Number.isFinite(Number(opposingSR.price)) ? Math.abs(Number(opposingSR.price) - price) : null;
   const riskForScore = entry != null && sl != null ? Math.abs(entry - sl) : 0;
   const targetSpacePoints = opposingDistance == null ? 1 : (riskForScore > 0 && opposingDistance >= riskForScore * 2 ? 2 : 0);
   breakdown = {
     htfContext: Math.min(2, (htfAligned ? 1 : 0) + (alignedRegime ? 1 : 0)),
-    srLocation: interaction.confirmed ? 2 : activeLocationQuality ? 1 : 0,
+    srLocation: (interaction.confirmed || entryLocationInteraction.confirmed || (locationInside && locationStrong)) ? 2 : activeLocationQuality ? 1 : 0,
     structure: structureAligned ? 2 : ['BOS_UP','BOS_DOWN'].includes(structureType) ? 1 : 0,
     liquidity: liquiditySwept ? 2 : 0,
     obFvg: (triggeredOB || triggeredFVG) ? 2 : (hasOBConfluence || hasFVG) ? 1 : 0,
@@ -364,13 +374,13 @@ export function runSMCEngine(candles = [], symbol = 'XAUUSD', htfBias = 'Neutral
     { model: 'LIQUIDITY_SWEEP_REVERSAL', side: lastWickLow && bullishReject ? 'BUY' : lastWickHigh && bearishReject ? 'SELL' : null, evidence: [lastWickLow ? 'Sell-side liquidity swept' : lastWickHigh ? 'Buy-side liquidity swept' : null, bullishReject || bearishReject ? 'Rejection candle closed' : null].filter(Boolean), state: (lastWickLow && bullishReject) || (lastWickHigh && bearishReject) ? 'TESTING' : (liquiditySwept ? 'WATCHING' : 'NOT_PRESENT') },
     { model: 'OB_REACTION', side: bullishReject && liveOBs.some(z => z.type === 'DEMAND' && last.low <= z.high && last.low >= z.low - atr * .15) ? 'BUY' : bearishReject && liveOBs.some(z => z.type === 'SUPPLY' && last.high >= z.low && last.high <= z.high + atr * .15) ? 'SELL' : null, evidence: ['Unmitigated directional order block', bullishReject || bearishReject ? 'Rejection candle' : null].filter(Boolean), state: liveOBs.some(z => (z.type === 'DEMAND' && last.low <= z.high && last.low >= z.low - atr * .15) || (z.type === 'SUPPLY' && last.high >= z.low && last.high <= z.high + atr * .15)) ? ((bullishReject || bearishReject) ? 'TESTING' : 'WATCHING') : 'NOT_PRESENT' },
     { model: 'FVG_RETRACEMENT', side: liveFVGs.some(z => z.type === 'BULLISH_FVG' && last.low <= z.high && last.close >= z.low) && bullishReject ? 'BUY' : liveFVGs.some(z => z.type === 'BEARISH_FVG' && last.high >= z.low && last.close <= z.high) && bearishReject ? 'SELL' : null, evidence: ['Unmitigated directional fair-value gap', bullishReject || bearishReject ? 'Rejection candle' : null].filter(Boolean), state: liveFVGs.some(z => (z.type === 'BULLISH_FVG' && last.low <= z.high && last.close >= z.low) || (z.type === 'BEARISH_FVG' && last.high >= z.low && last.close <= z.high)) ? (bullishReject || bearishReject ? 'TESTING' : 'WATCHING') : 'NOT_PRESENT' },
-    { model: 'SR_REJECTION_BREAKOUT_RETEST', side: interaction.confirmed ? (direction === 'Bullish' ? 'BUY' : direction === 'Bearish' ? 'SELL' : null) : null, evidence: [activeZone ? 'Mapped support/resistance or reaction zone' : null, interaction.confirmed ? 'Completed-candle location reaction' : null].filter(Boolean), state: interaction.confirmed ? 'TESTING' : activeZone ? 'WATCHING' : 'NOT_PRESENT' },
+    { model: 'SR_REJECTION_BREAKOUT_RETEST', side: (interaction.confirmed || entryLocationInteraction.confirmed) ? (direction === 'Bullish' ? 'BUY' : direction === 'Bearish' ? 'SELL' : null) : null, evidence: [scoringLocation ? `Mapped ${scoringLocation.type || 'support/resistance'} location (${scoringLocation.status})` : null, (interaction.confirmed || entryLocationInteraction.confirmed) ? 'Completed-candle location reaction' : null].filter(Boolean), state: (interaction.confirmed || entryLocationInteraction.confirmed) ? 'TESTING' : scoringLocation ? 'WATCHING' : 'NOT_PRESENT' },
     { model: 'BREAKOUT_RETEST', side: breakoutSide === 'Bullish' ? 'BUY' : breakoutSide === 'Bearish' ? 'SELL' : null, evidence: breakoutEvent ? [breakoutEvent.type, breakoutEvent.note || breakoutEvent.status] : [], state: breakoutEvent ? 'TESTING' : 'NOT_PRESENT' },
     { model: 'FAILED_BREAKOUT_REVERSAL', side: failedBreakoutSide === 'BULLISH' ? 'BUY' : failedBreakoutSide === 'BEARISH' ? 'SELL' : null, evidence: failedBreakoutEvent ? [failedBreakoutEvent.type, 'Directional candle closed back inside the prior range'] : [], state: failedBreakoutEvent ? 'TESTING' : 'NOT_PRESENT' },
   ];
   const candidateCount = candidateModels.filter(c => c.state !== 'NOT_PRESENT').length;
   const rejectionDiagnostics = {
-    candlesAvailable: candles.length, activeLocation: !!activeZone, locationInteraction: !!interaction.confirmed,
+    candlesAvailable: candles.length, activeLocation: !!scoringLocation, locationInteraction: !!(interaction.confirmed || entryLocationInteraction.confirmed), entryTimeframeLocation: entryLocation?.type || null, entryTimeframeLocationStatus: entryLocation?.status || null, scoredLocation: scoringLocation?.type || null,
     regime: regime.regime, volatility: regime.volatility, breakoutEvents: breakout.events?.length || 0, htfMapAvailable: !!htfMarketMap, htfMapTimeframe: htfMarketMap?.timeframe || htfMarketMap?.tf || null, htfBullishZoneAvailable: !!htfMarketMap?.bullishZone, htfBearishZoneAvailable: !!htfMarketMap?.bearishZone, htfActiveLocation: htfMarketMap?.activeZone?.type || null, htfLocationAllowed: htfLocationGate.allowed,
     liquiditySweep: !!liquiditySwept, displacement: !!isDisplacement, alignedOB: !!nearestOB,
     directionalFVG: !!hasFVG, htfAligned: !!htfAligned, candidateModels: candidateCount,
@@ -395,8 +405,8 @@ export function runSMCEngine(candles = [], symbol = 'XAUUSD', htfBias = 'Neutral
     keyZones,
     setup: setupCategory || candidateModels.find(c => c.state !== 'NOT_PRESENT')?.model || null,
     confirmation: {
-      observed: [interaction.confirmed && 'Closed-candle reaction at mapped location', liquiditySwept && 'Liquidity sweep', isDisplacement && 'Displacement', breakoutEvent && 'Breakout retest held', failedBreakoutEvent && 'Failed breakout'].filter(Boolean),
-      missing: [!interaction.confirmed && 'No confirmed reaction at mapped location', !liquiditySwept && 'No current-candle liquidity sweep', !isDisplacement && 'No qualifying displacement', !htfMarketMap && 'Higher-timeframe map unavailable', !htfAligned && 'Higher-timeframe directional alignment not established'].filter(Boolean),
+      observed: [(interaction.confirmed || entryLocationInteraction.confirmed) && 'Closed-candle reaction at mapped location', liquiditySwept && 'Liquidity sweep', isDisplacement && 'Displacement', breakoutEvent && 'Breakout retest held', failedBreakoutEvent && 'Failed breakout'].filter(Boolean),
+      missing: [!(interaction.confirmed || entryLocationInteraction.confirmed) && 'No confirmed reaction at mapped location', !liquiditySwept && 'No current-candle liquidity sweep', !isDisplacement && 'No qualifying displacement', !htfMarketMap && 'Higher-timeframe map unavailable', !htfAligned && 'Higher-timeframe directional alignment not established'].filter(Boolean),
       htfLocation: htfLocationGate.reason,
     },
     score: { total: score, max: 20, grade, meaning: 'Directional confluence only; not an executable-trade or confirmation score.', breakdown },
@@ -440,7 +450,9 @@ export function runSMCEngine(candles = [], symbol = 'XAUUSD', htfBias = 'Neutral
     candidateModels, rejectionDiagnostics, regime, breakout, htfMarketMap, engine4HZoneMap: htfMarketMap?.owner === 'SMC_ENGINE' ? htfMarketMap : null, setupMarketMap, htfLocationGate, primaryHTFZone: htfMarketMap?.activeZone || null, classification, decision, lifecycleState: entry != null && score >= 12 ? 'CONFIRMED_CANDIDATE' : interaction.confirmed ? 'WAITING_CONFIRMATION' : activeZone || candidateCount ? 'TESTING' : 'SCANNING',
     reason, explanation: reason,
     entryModel, setupCategory, triggerConfirmed: !!triggerEvidence || !!interaction.confirmed || breakoutEvent?.status === 'RETEST_HELD' || !!failedBreakoutEvent, triggerEvidence: triggerEvidence || (breakoutEvent ? { category: 'BREAKOUT_RETEST', event: breakoutEvent, candleTime: last.time ?? null } : failedBreakoutEvent ? { category: 'FAILED_BREAKOUT_REVERSAL', event: failedBreakoutEvent, candleTime: last.time ?? null } : null),
-    activeZone,
+    activeZone: scoringLocation,
+    htfActiveZone: activeZone,
+    entryTimeframeActiveZone: entryLocation,
     zoneSource: 'SMC-ENGINE',
     displacement: { isDisplacement, bodyRatio: +bodyRatio.toFixed(2) },
     atr,
