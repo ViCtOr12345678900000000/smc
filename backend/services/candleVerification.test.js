@@ -24,3 +24,12 @@ test('candle verifier independently validates bearish SELL-side candle evidence'
   assert.equal(result.passed,true);
   assert.ok(result.evidence.includes('bearish_engulfing'));
 });
+
+test('candle verifier treats missing entry geometry as unavailable, not a zero-price entry',()=>{
+  const rows = Array.from({length:14},(_,i)=>({open:100+i*.1,high:101+i*.1,low:99+i*.1,close:100.2+i*.1}));
+  const result = verifySetupWithCandles({analysis:{side:'SELL',entry:null,sl:null,tp1:null},candles:rows,livePrice:100,symbol:'XAUUSD'});
+  assert.equal(result.geometryAvailable,false);
+  assert.equal(result.passed,false);
+  assert.ok(result.reasons.some(reason=>reason.includes('geometry unavailable')));
+  assert.ok(!result.reasons.some(reason=>reason.includes('more than 2%')));
+});

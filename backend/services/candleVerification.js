@@ -11,12 +11,16 @@ export function verifySetupWithCandles({ analysis = {}, candles = [], livePrice,
   const reasons = [];
   if (!normalizedSide) reasons.push('No independently verifiable BUY/SELL direction.');
   if (rows.length < 12) reasons.push(`Insufficient confirmation candles: ${rows.length}/12 required.`);
-  const entry = Number(analysis.entry), sl = Number(analysis.sl), tp1 = Number(analysis.tp1);
-  if (![entry,sl,tp1].every(Number.isFinite)) reasons.push('Entry, stop loss and TP1 must all be numeric.');
-  const risk = Math.abs(entry-sl), reward = Math.abs(tp1-entry);
-  if (!(risk > 0 && reward > 0 && reward/risk >= 2)) reasons.push('Independent risk geometry check failed: require valid SL/TP1 and at least 1:2 R:R.');
+  const hasNumber = value => value !== null && value !== undefined && value !== '' && Number.isFinite(Number(value));
+  const entry = hasNumber(analysis.entry) ? Number(analysis.entry) : null;
+  const sl = hasNumber(analysis.sl) ? Number(analysis.sl) : null;
+  const tp1 = hasNumber(analysis.tp1) ? Number(analysis.tp1) : null;
+  const geometryAvailable = entry !== null && sl !== null && tp1 !== null;
+  if (!geometryAvailable) reasons.push('Entry geometry unavailable: entry, stop loss and TP1 have not been generated yet.');
+  const risk = geometryAvailable ? Math.abs(entry-sl) : 0, reward = geometryAvailable ? Math.abs(tp1-entry) : 0;
+  if (geometryAvailable && !(risk > 0 && reward > 0 && reward/risk >= 2)) reasons.push('Independent risk geometry check failed: require valid SL/TP1 and at least 1:2 R:R.');
   const price = Number(livePrice);
-  if (Number.isFinite(price) && price > 0 && Number.isFinite(entry)) {
+  if (Number.isFinite(price) && price > 0 && entry !== null) {
     const maxPct = ['BTCUSD','ETHUSD'].includes(String(symbol).toUpperCase()) ? 5 : 2;
     if (Math.abs(price-entry)/price*100 > maxPct) reasons.push(`Entry is more than ${maxPct}% from live price.`);
   }
@@ -65,5 +69,5 @@ export function verifySetupWithCandles({ analysis = {}, candles = [], livePrice,
   }
   const uniqueEvidence = [...new Set(evidence)];
   if (!uniqueEvidence.length) reasons.push('No recent directional candle trigger independently verified (rejection, engulfing, displacement, sweep/reclaim or accepted close-break).');
-  return { passed: reasons.length === 0, side: normalizedSide, candleCount: rows.length, evidence: uniqueEvidence, reasons };
+  return { passed: reasons.length === 0, side: normalizedSide, candleCount: rows.length, geometryAvailable, evidence: uniqueEvidence, reasons };
 }
