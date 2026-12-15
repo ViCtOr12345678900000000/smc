@@ -150,7 +150,7 @@ function engineCandidate(engine, symbol, tf, livePrice, brokerPrice, staticSR, h
   const distance = Math.abs(livePrice-entry)/livePrice*100;
   if (!livePrice || distance > maxDist) return null;
   const key = `${symbol}:${tf}:${side}:${entry.toFixed(5)}:${sl.toFixed(5)}`;
-  return { id:`ENGINE-${key}`, candleVerification, source:'ENGINE_INDEPENDENT', signalOrigin:'ENGINE', symbol, tf, entryTf:tf, side, direction:side, bias:engine.direction, status:'CONFIRMED', validatedStatus:'CONFIRMED', entry, sl, tp1, tp2:engine.tp2 ?? null, rr:+rr.toFixed(2), score20:Number(engine.score.total), score:{total:Number(engine.score.total),grade:engine.grade,breakdown:engine.score.breakdown}, grade:engine.grade, entryModel:engine.entryModel, setupCategory:engine.setupCategory||null, triggerEvidence:engine.triggerEvidence||null, triggerConfirmed:!!engine.triggerConfirmed, activeZone:engine.activeZone, reactionEvent:engine.reactionEvent, reactionZones:engine.reactionZones, marketLocations:engine.marketLocations, orderBlocks:engine.orderBlocks, liquidity:engine.liquidity, structure:engine.structure, displacement:engine.displacement, livePrice, brokerPrice:brokerPrice||null, distanceFromEntryPct:+distance.toFixed(3), probability, minSignalProbability:MIN_SIGNAL_PROBABILITY, alertType:`ENGINE ${side} SIGNAL`, reason:`Independent SMC engine: ${engine.reason}`, aiExplanation:`Independent SMC engine: ${engine.reason}`, confirmedAt:new Date().toISOString(), lifecycle:'LIVE', engineMinScore:ENGINE_MIN_SCORE, counterTrendQualified, candidateModels:engine.candidateModels||[], rejectionDiagnostics:engine.rejectionDiagnostics||null, regime:engine.regime||null, breakout:engine.breakout||null, htfMarketMap:engine.htfMarketMap||null, lifecycleState:engine.lifecycleState||'SCANNING', staticSR };
+  return { id:`ENGINE-${key}`, candleVerification, source:'ENGINE_INDEPENDENT', signalOrigin:'ENGINE', symbol, tf, entryTf:tf, side, direction:side, bias:engine.direction, status:'CONFIRMED', validatedStatus:'CONFIRMED', entry, sl, tp1, tp2:engine.tp2 ?? null, rr:+rr.toFixed(2), score20:Number(engine.score.total), score:{total:Number(engine.score.total),grade:engine.grade,breakdown:engine.score.breakdown}, grade:engine.grade, entryModel:engine.entryModel, setupCategory:engine.setupCategory||null, triggerEvidence:engine.triggerEvidence||null, triggerConfirmed:!!engine.triggerConfirmed, activeZone:engine.activeZone, reactionEvent:engine.reactionEvent, reactionZones:engine.reactionZones, engine4HReactionZones:engine.htfMarketMap?.reactionZones||[], marketLocations:engine.marketLocations, orderBlocks:engine.orderBlocks, fvgs:engine.fvgs, breakers:engine.breakers, liquidity:engine.liquidity, structure:engine.structure, displacement:engine.displacement, livePrice, brokerPrice:brokerPrice||null, distanceFromEntryPct:+distance.toFixed(3), probability, minSignalProbability:MIN_SIGNAL_PROBABILITY, alertType:`ENGINE ${side} SIGNAL`, reason:`Independent SMC engine: ${engine.reason}`, aiExplanation:`Independent SMC engine: ${engine.reason}`, confirmedAt:new Date().toISOString(), lifecycle:'LIVE', engineMinScore:ENGINE_MIN_SCORE, counterTrendQualified, candidateModels:engine.candidateModels||[], rejectionDiagnostics:engine.rejectionDiagnostics||null, regime:engine.regime||null, breakout:engine.breakout||null, htfMarketMap:engine.htfMarketMap||null, lifecycleState:engine.lifecycleState||'SCANNING', staticSR };
 }
 async function publishEngineSignal(signal) {
   if (!signal) return;
@@ -425,7 +425,21 @@ router.get('/:symbol', async (req,res)=>{
     const fallbackCandidates = missing4hSide ? rawReactionZones.filter(z => String(z.timeframe || z.tf || '').toUpperCase() === '2H' && (String(z.side || z.direction || z.type || '').toUpperCase().includes(missing4hSide))) : [];
     const fallbackEvidence = missing4hSide ? validateReactionZoneEvidence(fallbackCandidates, h2Candles, '2H') : { zones: [], rejected: [] };
     ai.reactionZones = [...zoneEvidence.zones, ...fallbackEvidence.zones];
-    ai.reactionZoneValidation = { rejected: [...zoneEvidence.rejected, ...fallbackEvidence.rejected], accepted: ai.reactionZones.length, primary4H: zoneEvidence.zones.length, secondary2HFallback: fallbackEvidence.zones.length, missing4HSide };
+    // If Gemini still cannot validate a reaction origin on one side, expose its
+    // own 4H S/R structural reference as a clearly-labelled developing candidate.
+    // It is not promoted into the locked/validated reaction-zone pair.
+    const availableSides = new Set(ai.reactionZones.map(z => String(z.side || z.direction || '').toUpperCase()));
+    const geminiSRRows = Array.isArray(ai.geminiSR) ? ai.geminiSR : Array.isArray(ai.geminiSMC?.geminiSR) ? ai.geminiSMC.geminiSR : [];
+    ai.reactionZoneCandidates = ['BULLISH','BEARISH'].filter(side => !availableSides.has(side)).map(side => {
+      const sr = geminiSRRows.filter(z => String(z.tf || z.timeframe || '').toUpperCase() === '4H' && String(z.type || z.side || '').toUpperCase().includes(side === 'BULLISH' ? 'SUPPORT' : 'RESISTANCE'))
+        .sort((a,b) => Number(b.touches || 0) - Number(a.touches || 0))[0];
+      if (!sr) return null;
+      let low = Number(sr.low ?? sr.bottom ?? sr.price), high = Number(sr.high ?? sr.top ?? sr.price);
+      if (!Number.isFinite(low) || !Number.isFinite(high)) return null;
+      if (high <= low) { const halfBand = Math.max(Number(atr || 0) * 0.12, Math.abs(low) * 0.00005); low -= halfBand; high += halfBand; }
+      return { ...sr, id:`GEMINI-${side}-STRUCTURAL-CANDIDATE`, type:side === 'BULLISH' ? 'BULLISH_REACTION' : 'BEARISH_REACTION', side, direction:side === 'BULLISH' ? 'Bullish' : 'Bearish', low, high, tf:'4H', timeframe:'4H', source:'GEMINI_4H_SR_STRUCTURAL_FALLBACK', quality:'DEVELOPING', status:'DEVELOPING_CANDIDATE', lifecycle:'DEVELOPING_CANDIDATE', candidateOnly:true, isTradeSignal:false };
+    }).filter(Boolean);
+    ai.reactionZoneValidation = { rejected: [...zoneEvidence.rejected, ...fallbackEvidence.rejected], accepted: ai.reactionZones.length, primary4H: zoneEvidence.zones.length, secondary2HFallback: fallbackEvidence.zones.length, developingStructuralCandidates: ai.reactionZoneCandidates.length, missing4HSide };
     let finalStatus=ai.validatedStatus||'TESTING';
     const side=toSide(ai.side||ai.direction);
     const geminiProbability = calcProbability({ symbol, score20: ai.score20, livePrice, brokerPrice: brokerPrice || null, side, entry: ai.entry, sl: ai.sl, tp1: ai.tp1, rr: ai.rr, activeZone: ai.activeZone, entryZone: ai.entryZone, displacement: ai.displacement, htfAligned: ai.htfAligned });
@@ -491,7 +505,7 @@ router.get('/:symbol', async (req,res)=>{
       invalidation:ai.sl??ai.invalidation??null,
       score20:ai.score20??0, score:{total:ai.score20??0, grade:ai.grade||gradeFromScore20(ai.score20), label:ai.finalDecision||''}, grade:ai.grade||gradeFromScore20(ai.score20),
       scoreBreakdown:ai.scoreBreakdown||null, reasoningFor:ai.reasoningFor||null, reasoningAgainst:ai.reasoningAgainst||null, missingConditions:warnings,
-      reactionZones:ai.reactionZones||[], activeZone:ai.activeZone||null, signalType:ai.signalType||null,
+      reactionZones:ai.reactionZones||[], reactionZoneCandidates:ai.reactionZoneCandidates||[], activeZone:ai.activeZone||null, signalType:ai.signalType||null,
       alertType: finalStatus === 'TESTING' && (ai.alertType === 'NO ALERT' || !ai.alertType) ? 'NO ALERT' : (ai.alertType||'NO ALERT'), alertReason:ai.alertReason||'',
       geminiMTF:ai.geminiMTF||null, geminiSMC:ai.geminiSMC||null, geminiSR:ai.geminiSR||null,
       brokerPrice:brokerPrice||null, staticSR, priceAction, reactionZone, regime, breakout,
