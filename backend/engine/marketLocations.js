@@ -63,65 +63,38 @@ function rejectionFor(zone, rows) {
 
 function buildReactionOriginZones(rows, atr, tf) {
   const zones=[]; const start=Math.max(3,rows.length-220);
+  if (!(atr > 0)) return zones;
   for(let i=start;i<rows.length-4;i++){
     const c=rows[i], o=candle(c,'open'), h=candle(c,'high'), l=candle(c,'low'), cl=candle(c,'close');
     const range=Math.max(h-l,1e-12), lower=Math.min(o,cl)-l, upper=h-Math.max(o,cl);
-    if(pivotAt(rows,i,'low',3) && lower/range>=0.28){
-      const follow=rows.slice(i+1,Math.min(rows.length,i+6));
-      const lift=follow.length?Math.max(...follow.map(x=>candle(x,'close')))-l:0;
-      if(lift>=atr*0.5){
-        const zone={id:`${tf}-BULL-RZ-${i}`,type:'BULLISH_REACTION',direction:'Bullish',name:'Bullish reaction zone',low:l,high:Math.min(o,cl),midpoint:(l+Math.min(o,cl))/2,tf,source:'WICK_REJECTION_ORIGIN',originIndex:i,touches:0,strength:lift>=atr? 'STRONG':'MEDIUM'};
-        zones.push(zone);
-      }
+    const follow=rows.slice(i+1,Math.min(rows.length,i+7));
+    if (follow.length < 2) continue;
+    const maxClose=Math.max(...follow.map(x=>candle(x,'close')));
+    const minClose=Math.min(...follow.map(x=>candle(x,'close')));
+    const lift=maxClose-l, drop=h-minClose;
+    const bullishPivot=pivotAt(rows,i,'low',3);
+    const bearishPivot=pivotAt(rows,i,'high',3);
+    // A bullish origin may be a rejection wick OR a compact base followed by
+    // decisive bullish displacement. This avoids requiring one candle shape.
+    const bullImpulse=follow.some(x => candle(x,'close')>candle(x,'open') && Math.abs(candle(x,'close')-candle(x,'open'))>=atr*0.55);
+    const bearImpulse=follow.some(x => candle(x,'close')<candle(x,'open') && Math.abs(candle(x,'close')-candle(x,'open'))>=atr*0.55);
+    const bullBase=range<=atr*1.35 && lift>=atr*0.8 && bullImpulse;
+    const bearBase=range<=atr*1.35 && drop>=atr*0.8 && bearImpulse;
+    if(bullishPivot && ((lower/range>=0.22 && lift>=atr*0.5) || bullBase)){
+      const top=Math.min(o,cl);
+      zones.push({id:`${tf}-BULL-RZ-${i}`,type:'BULLISH_REACTION',direction:'Bullish',name:'Bullish reaction zone',low:l,high:Math.max(top,l+atr*0.04),midpoint:(l+Math.max(top,l+atr*0.04))/2,tf,source:lower/range>=0.22?'WICK_REJECTION_ORIGIN':'BASE_DISPLACEMENT_ORIGIN',originIndex:i,touches:0,strength:lift>=atr*1.2?'STRONG':'MEDIUM',departureATR:+(lift/atr).toFixed(2),quality:'STRUCTURAL'});
     }
-    if(pivotAt(rows,i,'high',3) && upper/range>=0.28){
-      const follow=rows.slice(i+1,Math.min(rows.length,i+6));
-      const drop=follow.length?h-Math.min(...follow.map(x=>candle(x,'close'))):0;
-      if(drop>=atr*0.5){
-        const zone={id:`${tf}-BEAR-RZ-${i}`,type:'BEARISH_REACTION',direction:'Bearish',name:'Bearish reaction zone',low:Math.max(o,cl),high:h,midpoint:(Math.max(o,cl)+h)/2,tf,source:'WICK_REJECTION_ORIGIN',originIndex:i,touches:0,strength:drop>=atr?'STRONG':'MEDIUM'};
-        zones.push(zone);
-      }
+    if(bearishPivot && ((upper/range>=0.22 && drop>=atr*0.5) || bearBase)){
+      const bottom=Math.max(o,cl);
+      zones.push({id:`${tf}-BEAR-RZ-${i}`,type:'BEARISH_REACTION',direction:'Bearish',name:'Bearish reaction zone',low:Math.min(bottom,h-atr*0.04),high:h,midpoint:(Math.min(bottom,h-atr*0.04)+h)/2,tf,source:upper/range>=0.22?'WICK_REJECTION_ORIGIN':'BASE_DISPLACEMENT_ORIGIN',originIndex:i,touches:0,strength:drop>=atr*1.2?'STRONG':'MEDIUM',departureATR:+(drop/atr).toFixed(2),quality:'STRUCTURAL'});
     }
   }
-  // Deduplicate overlapping origin boxes, preserving the freshest/strongest origin.
   const out=[];
   for(const z of zones.reverse()){
     const overlap=out.find(x=>x.direction===z.direction && z.low<=x.high && z.high>=x.low);
     if(!overlap) out.push(z);
   }
-  return out.slice(0,12);
-}
-
-
-export function buildFallbackReactionZones(rows, atr, tf) {
-  // Always map the latest confirmed swing high and swing low as provisional
-  // reaction-origin locations when stricter wick/displacement detection finds none.
-  const start = Math.max(3, rows.length - 220);
-  const candidates = [];
-  for (let i = rows.length - 4; i >= start; i--) {
-    if (!candidates.some(z => z.direction === 'Bullish') && pivotAt(rows, i, 'low', 3)) {
-      const o = candle(rows[i], 'open'), c = candle(rows[i], 'close'), low = candle(rows[i], 'low');
-      const high = Math.min(o, c);
-      if (Number.isFinite(low) && Number.isFinite(high) && high > low) candidates.push({
-        id: `${tf}-BULL-RZ-FALLBACK-${i}`, type: 'BULLISH_REACTION', direction: 'Bullish',
-        name: 'Bullish swing reaction zone', low, high, midpoint: (low + high) / 2,
-        tf, source: 'SWING_ORIGIN_FALLBACK', originIndex: i, touches: 0,
-        strength: 'PROVISIONAL', validated: false, validationStatus: 'UNVALIDATED',
-      });
-    }
-    if (!candidates.some(z => z.direction === 'Bearish') && pivotAt(rows, i, 'high', 3)) {
-      const o = candle(rows[i], 'open'), c = candle(rows[i], 'close'), high = candle(rows[i], 'high');
-      const low = Math.max(o, c);
-      if (Number.isFinite(low) && Number.isFinite(high) && high > low) candidates.push({
-        id: `${tf}-BEAR-RZ-FALLBACK-${i}`, type: 'BEARISH_REACTION', direction: 'Bearish',
-        name: 'Bearish swing reaction zone', low, high, midpoint: (low + high) / 2,
-        tf, source: 'SWING_ORIGIN_FALLBACK', originIndex: i, touches: 0,
-        strength: 'PROVISIONAL', validated: false, validationStatus: 'UNVALIDATED',
-      });
-    }
-    if (candidates.length === 2) break;
-  }
-  return candidates;
+  return out.slice(0,16);
 }
 
 function evaluateZone(zone, rows, price, atr) {
@@ -155,9 +128,7 @@ export function buildMarketLocations(candles = [], { price, tf = '1H', atr: supp
     .sort((a,b)=>a.distanceToPrice-b.distanceToPrice);
   // Reaction zones are independent price-action locations derived from repeated swing
   // reactions. They are NOT populated from order blocks, breakers or FVGs.
-  const detectedReactionZones = buildReactionOriginZones(rows, atr, tf);
-  const reactionOrigins = detectedReactionZones.length ? detectedReactionZones : buildFallbackReactionZones(rows, atr, tf);
-  const reactionZones = reactionOrigins.map(z => evaluateZone(z, rows, current, atr));
+  const reactionZones = buildReactionOriginZones(rows, atr, tf).map(z => evaluateZone(z, rows, current, atr));
   const candidates = [...reactionZones, ...sr].sort((a,b)=>a.distanceToPrice-b.distanceToPrice);
   const activeZone = candidates.find(z => z.status==='REJECTED' || z.status==='BREAKOUT_RETEST_CONFIRMED' || z.status==='TESTING') || candidates.find(z=>z.status==='APPROACHING') || null;
   const interaction = activeZone?.status === 'REJECTED'

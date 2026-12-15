@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildMarketLocations, buildFallbackReactionZones } from './marketLocations.js';
+import { buildMarketLocations } from './marketLocations.js';
 
 function baseCandles() {
   const rows=[]; let p=100;
@@ -44,19 +44,12 @@ test('bullish setup event is born only after closed-candle rejection at bullish 
 });
 
 
-test('fallback reaction origins are mapped and labelled unvalidated when strict displacement filter finds none', () => {
-  const candles = [];
-  let price = 100;
-  for (let i = 0; i < 40; i++) {
-    const open = price;
-    const close = price + (i % 2 === 0 ? 0.12 : -0.10);
-    candles.push({ time: i + 1, open, high: Math.max(open, close) + 0.2, low: Math.min(open, close) - 0.2, close });
-    price = close;
-  }
-  // Insert clear local swing extremes without the required post-origin displacement.
-  candles[20] = { ...candles[20], low: candles[20].open - 0.8, high: candles[20].open + 0.15 };
-  candles[28] = { ...candles[28], high: candles[28].open + 0.8, low: candles[28].open - 0.15 };
-  const fallback = buildFallbackReactionZones(candles, 1, '4H');
-  assert.ok(fallback.length > 0);
-  assert.ok(fallback.every(z => z.source === 'SWING_ORIGIN_FALLBACK' && z.validated === false && z.validationStatus === 'UNVALIDATED'));
+test('reaction-origin discovery also recognises base-to-impulse departures',()=>{
+  const rows=[];
+  for(let i=0;i<60;i++) rows.push({time:i,open:100,high:100.2,low:99.8,close:100.05});
+  rows[30]={time:30,open:98.1,high:98.3,low:98.08,close:98.2};
+  rows[31]={time:31,open:98.2,high:102.7,low:98.15,close:102.5};
+  rows[32]={time:32,open:102.5,high:103,low:102.3,close:102.8};
+  const map=buildMarketLocations(rows,{tf:'4H'});
+  assert.ok(map.reactionZones.some(z=>z.source==='BASE_DISPLACEMENT_ORIGIN'));
 });

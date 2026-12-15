@@ -46,19 +46,28 @@ export function buildEngine4HZoneMap(candles4H, entryCandles, price, fallbackAtr
   const source = (candles4H || []).filter(c => c && c.complete !== false);
   if (source.length < 20) return null;
   const raw = buildMarketLocations(source, { price, tf: '4H', atr: calcATR(source, 14) || fallbackAtr });
-  const candidates = [...(raw.reactionZones || []), ...(raw.supportResistance || [])]
-    .filter(z => zoneDirection(z) && Number.isFinite(Number(z.low)) && Number.isFinite(Number(z.high)) && Number(z.high) > Number(z.low) && String(z.status || '').toUpperCase() !== 'BROKEN');
+  const valid = z => zoneDirection(z) && Number.isFinite(Number(z.low)) && Number.isFinite(Number(z.high)) && Number(z.high) > Number(z.low) && String(z.status || '').toUpperCase() !== 'BROKEN';
+  const candidates = [...(raw.reactionZones || []), ...(raw.supportResistance || [])].filter(valid);
   const rank = z => (String(z.source || '').includes('ORIGIN') ? 100 : 0) + (z.strength === 'STRONG' ? 20 : z.strength === 'MEDIUM' ? 10 : 0) + Math.max(0, 10 - Number(z.distanceATR || 10));
-  const pair = ['Bullish', 'Bearish'].map(direction => candidates
-    .filter(z => zoneDirection(z) === direction)
-    .sort((a,b) => rank(b)-rank(a) || Number(a.distanceToPrice ?? Infinity)-Number(b.distanceToPrice ?? Infinity))[0] || null);
+  const pair = ['Bullish', 'Bearish'].map(direction => {
+    const found = candidates.filter(z => zoneDirection(z) === direction)
+      .sort((a,b) => rank(b)-rank(a) || Number(a.distanceToPrice ?? Infinity)-Number(b.distanceToPrice ?? Infinity))[0];
+    if (found) return found;
+    // Always provide a transparent structural candidate for the missing side.
+    // This is a mapped swing-origin hypothesis, NOT a confirmed reaction or trade signal.
+    const sr = (raw.supportResistance || []).filter(z => zoneDirection(z) === direction && valid(z))
+      .sort((a,b) => Number(b.touches||0)-Number(a.touches||0) || Number(a.distanceToPrice??Infinity)-Number(b.distanceToPrice??Infinity))[0];
+    if (!sr) return null;
+    const low=Number(sr.low), high=Number(sr.high);
+    return { ...sr, id:`ENGINE-${direction.toUpperCase()}-STRUCTURAL-CANDIDATE`, type:direction==='Bullish'?'BULLISH_REACTION':'BEARISH_REACTION', name:`${direction} structural reaction candidate`, source:'STRUCTURAL_SWING_FALLBACK', quality:'DEVELOPING', strength:sr.strength||'WEAK', status:'DEVELOPING_CANDIDATE', lifecycle:'DEVELOPING_CANDIDATE', low, high, isTradeSignal:false, candidateOnly:true };
+  });
   const mapped = pair.filter(Boolean).map(zone => {
     const low = Number(zone.low), high = Number(zone.high);
     const rows = (entryCandles || []).filter(c => c && c.complete !== false);
     const last = rows.at(-1);
     const priceNow = Number(price);
     const intersects = last && Number(last.low) <= high && Number(last.high) >= low;
-    const broken = last && (zoneDirection(zone) === 'Bullish' ? Number(last.close) < low : Number(last.close) > high);
+    const broken = !zone.candidateOnly && last && (zoneDirection(zone) === 'Bullish' ? Number(last.close) < low : Number(last.close) > high);
     const prev = rows.at(-2), twoBack = rows.at(-3);
     const o = Number(last?.open), h = Number(last?.high), l = Number(last?.low), close = Number(last?.close);
     const po = Number(prev?.open), ph = Number(prev?.high), pl = Number(prev?.low), pc = Number(prev?.close);
@@ -84,7 +93,8 @@ export function buildEngine4HZoneMap(candles4H, entryCandles, price, fallbackAtr
     const distance = priceNow < low ? low-priceNow : priceNow > high ? priceNow-high : 0;
     const atr = calcATR(source, 14) || fallbackAtr || 0;
     let status = 'FAR';
-    if (broken) status = 'BROKEN';
+    if (zone.candidateOnly) status = 'DEVELOPING_CANDIDATE';
+    else if (broken) status = 'BROKEN';
     else if (bullishReject || bearishReject) status = 'REJECTED';
     else if (intersects) status = 'TESTING';
     else if (atr && distance <= atr * 2) status = 'APPROACHING';
@@ -100,7 +110,7 @@ export function buildEngine4HZoneMap(candles4H, entryCandles, price, fallbackAtr
       : activeZone?.status === 'APPROACHING'
         ? { status:'APPROACHING', direction:'Neutral', confirmed:false, zoneId:activeZone.id, reason:'Price approaching the Engine-owned 4H zone.' }
         : { status:'WAITING', direction:'Neutral', confirmed:false, reason:'Waiting for price to approach an Engine-owned 4H zone.' };
-  return { ...raw, tf:'4H', timeframe:'4H', zones, reactionZones:zones.filter(z => String(z.type).includes('REACTION')), activeZone, interaction, bullishZone:zones.find(z=>z.direction==='Bullish') || null, bearishZone:zones.find(z=>z.direction==='Bearish') || null, owner:'SMC_ENGINE', independentOfGemini:true, summary: activeZone ? `${activeZone.status} Engine 4H ${activeZone.direction} zone ${activeZone.low}-${activeZone.high}` : 'Engine 4H bullish/bearish zones mapped; waiting for interaction' };
+  return { ...raw, tf:'4H', timeframe:'4H', zones, reactionZones:zones.filter(z => String(z.type).includes('REACTION')), bullishZone:zones.find(z=>z.direction==='Bullish')||null, bearishZone:zones.find(z=>z.direction==='Bearish')||null, activeZone, interaction, bullishZone:zones.find(z=>z.direction==='Bullish') || null, bearishZone:zones.find(z=>z.direction==='Bearish') || null, owner:'SMC_ENGINE', independentOfGemini:true, summary: activeZone ? `${activeZone.status} Engine 4H ${activeZone.direction} zone ${activeZone.low}-${activeZone.high}` : 'Engine 4H bullish/bearish zones mapped; waiting for interaction' };
 }
 
 function gradeFrom20(s) {
