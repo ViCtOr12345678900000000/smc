@@ -72,7 +72,7 @@ function Panel({ title, data, engine, refreshing = false }) {
       {Array.isArray(data?.confirmationDiagnostics?.checks) && <div className="mt-3 border-t border-black/10 pt-2">
         <p className="mb-2 text-[10px] font-bold uppercase tracking-wide text-zinc-500">Entry confirmation gates</p>
         <div className="space-y-1.5">{data.confirmationDiagnostics.checks.map((check, index) => <div key={`${check.name}-${index}`} className="flex items-start gap-2 text-[10px] leading-relaxed">
-          <span className={check.passed ? 'font-bold text-emerald-700' : 'font-bold text-rose-700'}>{check.passed ? 'PASS' : 'WAIT'}</span>
+          <span className={check.state === 'UNAVAILABLE' ? 'font-bold text-zinc-500' : check.passed ? 'font-bold text-emerald-700' : 'font-bold text-rose-700'}>{check.state === 'UNAVAILABLE' ? 'N/A' : check.passed ? 'PASS' : 'WAIT'}</span>
           <span className="min-w-0"><b className="text-zinc-700">{check.name}:</b> <span className="text-zinc-500">{check.detail}</span></span>
         </div>)}</div>
       </div>}
