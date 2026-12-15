@@ -138,6 +138,12 @@ function SystemCard({ name, data, symbol }) {
       <div className="mt-2 text-[10px] font-mono tabular-nums text-zinc-500">
         R:R {report ? (report.riskToReward == null ? '—' : `${fmt(report.riskToReward, 2)}R`) : (data?.rr == null ? '—' : `${fmt(data.rr, 2)}R`)}
       </div>
+      <div className="mt-2 rounded-lg border border-white/80 bg-white/75 px-2 py-1.5 text-[9px] font-mono tabular-nums text-zinc-600">
+        <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+          <span>ANALYSED PRICE <b className="text-zinc-900">{fmt(data?.analysisPrice, dec(symbol))}</b></span>
+          <span>{data?.analysisAt ? `AT ${new Date(data.analysisAt).toLocaleString('en-GB', { timeZone: 'Africa/Lagos', day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false })} WAT` : 'ANALYSIS TIME —'}</span>
+        </div>
+      </div>
 
       {data?.activeZone && (
         <p className="mt-2 text-[10px] text-zinc-500">
@@ -340,7 +346,7 @@ export default function Scanner({ onSelect, selected }) {
             type="button"
             onClick={handleManualRefresh}
             disabled={manualRefreshing}
-            className="flex items-center gap-2 text-emerald-600 rounded-xl border border-white/15 bg-white/10 px-4 py-2.5 text-xs font-bold transition hover:bg-white/15"
+            className="flex items-center gap-2 rounded-xl border border-white/15 bg-white/10 px-4 py-2.5 text-xs font-bold transition hover:bg-white/15"
           >
             <RefreshCw size={14} className={manualRefreshing ? 'animate-spin' : ''} /> {manualRefreshing ? 'Refreshing…' : 'Refresh scan'}
           </button>
@@ -349,13 +355,13 @@ export default function Scanner({ onSelect, selected }) {
           <span className="rounded-lg border border-white/10 bg-white/[.07] px-3 py-2 text-[10px] font-mono tabular-nums text-slate-300">
             {updated ? `Last scan · ${updated.toLocaleTimeString()}` : 'Waiting for market data'}
           </span>
-          <label className="h-9 overflow-hidden flex items-center gap-2 rounded-lg border border-white/10 bg-white/[.07] px-3 py-2">
+          <label className="flex items-center gap-2 rounded-lg border border-white/10 bg-white/[.07] px-3 py-2">
             <Search size={12} className="text-slate-400" />
             <input
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Find instrument"
-              className="w-32  md:w-68 bg-transparent font-mono text-[5px] outline-none placeholder:text-slate-400 placeholder:text-[10px]"
+              className="w-32 bg-transparent font-mono text-xs outline-none placeholder:text-slate-400"
             />
           </label>
           <span className="ml-auto flex items-center gap-1.5 text-[10px] font-mono text-emerald-300">
@@ -430,7 +436,16 @@ export default function Scanner({ onSelect, selected }) {
 
       <div className="p-3 sm:p-5">
         <div className="mb-3 grid grid-cols-3 gap-2" aria-label="Instrument status totals">
-        
+          {[
+            { id: 'CONFIRMED', label: 'Confirmed instruments' },
+            { id: 'TESTING', label: 'Testing instruments' },
+            { id: 'WAITING', label: 'Waiting instruments' },
+          ].map((item) => (
+            <div key={item.id} className="min-w-0 rounded-xl border border-emerald-800 bg-emerald-700 px-2 py-2.5 text-center text-white shadow-sm">
+              <p className="text-[8px] font-extrabold uppercase leading-tight tracking-wide text-emerald-50 sm:text-[10px]">{item.label}</p>
+              <p className="mt-1 text-xl font-black font-mono tabular-nums leading-none sm:text-2xl">{totals[item.id].length}</p>
+            </div>
+          ))}
         </div>
         <div className="grid grid-cols-3 gap-2">
           {tabs.map((tab) => {
@@ -501,8 +516,9 @@ export default function Scanner({ onSelect, selected }) {
                       OPEN LIVE CHART ↗
                     </span>
                   </div>
-                  <span className="font-mono tabular-nums text-xs font-bold text-zinc-600">
-                    {fmt(row.price ?? row.livePrice ?? row.currentPrice, dec(row.symbol))}
+                  <span className="flex flex-col items-end font-mono tabular-nums">
+                    <small className="text-[8px] font-bold tracking-wider text-zinc-400">LIVE PRICE</small>
+                    <b className="text-xs text-zinc-700">{fmt(row.price ?? row.livePrice ?? row.currentPrice, dec(row.symbol))}</b>
                   </span>
                 </button>
                 {row.confluence && (
