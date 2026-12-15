@@ -414,7 +414,7 @@ export default function HistoryPage() {
                 </button>
               </div>
             </div>
-          </div>
+          </div> 
         )}
 
         {confirmDialog && (
