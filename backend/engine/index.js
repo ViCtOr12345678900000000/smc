@@ -75,8 +75,11 @@ export function buildEngine4HZoneMap(candles4H, entryCandles, price, fallbackAtr
     const range = Math.max(h-l, 1e-12), body = Math.abs(close-o);
     const lowerWick = Math.min(o,close)-l, upperWick = h-Math.max(o,close);
     const closePos = (close-l)/range;
-    const bullishPin = close > o && lowerWick/range >= 0.38 && closePos >= 0.65 && lowerWick >= Math.max(body, 1e-12)*1.5;
-    const bearishPin = close < o && upperWick/range >= 0.38 && closePos <= 0.35 && upperWick >= Math.max(body, 1e-12)*1.5;
+    // A meaningful rejection is not restricted to a textbook pin bar. Accept a
+    // directional close away from the tested boundary with a dominant wick; this
+    // captures real S/R rejections whose candle body is not unusually small.
+    const bullishPin = close > l + range * 0.55 && lowerWick/range >= 0.30 && lowerWick >= Math.max(body, 1e-12)*1.2 && lowerWick > upperWick * 1.15;
+    const bearishPin = close < l + range * 0.45 && upperWick/range >= 0.30 && upperWick >= Math.max(body, 1e-12)*1.2 && upperWick > lowerWick * 1.15;
     const bullishEngulf = prev && pc < po && close > o && o <= pc && close >= po && body > Math.abs(pc-po);
     const bearishEngulf = prev && pc > po && close < o && o >= pc && close <= po && body > Math.abs(pc-po);
     const bullishPiercing = prev && pc < po && close > o && o < pl && close > (po+pc)/2 && close < po;
@@ -87,8 +90,8 @@ export function buildEngine4HZoneMap(candles4H, entryCandles, price, fallbackAtr
     const bearishTweezer = prev && Math.abs(h-ph) <= Math.max((fallbackAtr || 0)*0.12, Math.abs(h)*0.00015) && close < o && pc > po;
     const bullishPatterns = [bullishPin && 'Hammer / bullish pin bar', bullishEngulf && 'Bullish engulfing', bullishPiercing && 'Piercing line', morningStar && 'Morning star', bullishTweezer && 'Tweezer bottom'].filter(Boolean);
     const bearishPatterns = [bearishPin && 'Shooting star / bearish pin bar', bearishEngulf && 'Bearish engulfing', bearishDarkCloud && 'Dark cloud cover', eveningStar && 'Evening star', bearishTweezer && 'Tweezer top'].filter(Boolean);
-    const bullishReject = zoneDirection(zone) === 'Bullish' && intersects && bullishPatterns.length > 0 && close > pc;
-    const bearishReject = zoneDirection(zone) === 'Bearish' && intersects && bearishPatterns.length > 0 && close < pc;
+    const bullishReject = zoneDirection(zone) === 'Bullish' && intersects && bullishPatterns.length > 0 && (close > pc || bullishPin);
+    const bearishReject = zoneDirection(zone) === 'Bearish' && intersects && bearishPatterns.length > 0 && (close < pc || bearishPin);
     const rejectionPatterns = bullishReject ? bullishPatterns : bearishReject ? bearishPatterns : [];
     const distance = priceNow < low ? low-priceNow : priceNow > high ? priceNow-high : 0;
     const atr = calcATR(source, 14) || fallbackAtr || 0;
@@ -253,22 +256,8 @@ export function runSMCEngine(candles = [], symbol = 'XAUUSD', htfBias = 'Neutral
     z.status !== 'BROKEN' && ((direction === 'Bullish' && z.type === 'RESISTANCE' && z.price > price) || (direction === 'Bearish' && z.type === 'SUPPORT' && z.price < price))
   ) || null;
 
-  const breakdown = {
-    reactionLocation: interaction.confirmed ? 4 : 0,
-    structure: ['BOS_UP','BOS_DOWN'].includes(structureType) ? 2 : 0,
-    liquidity: liquiditySwept ? 2 : 0,
-    displacement: isDisplacement ? 3 : (bodyRatio > 1.2 ? 1 : 0),
-    regimeAlignment: (regime.regime === 'TRENDING_BULLISH' && direction === 'Bullish') || (regime.regime === 'TRENDING_BEARISH' && direction === 'Bearish') ? 1 : 0,
-    breakoutAcceptance: breakoutEvent?.status === 'RETEST_HELD' ? 2 : 0,
-    failedBreakout: failedBreakoutEvent ? 2 : 0,
-    orderBlock: hasOBConfluence ? 1 : 0,
-    fvg: hasFVG ? 1 : 0,
-    htf: htfAligned ? 1 : 0,
-    // A distinct 4H directional location contribution; local S/R is not counted again.
-    htfLocation: htfMarketMap?.activeZone && ((direction === 'Bullish' && String(htfMarketMap.activeZone.direction || htfMarketMap.activeZone.type || '').toUpperCase().includes('BULL')) || (direction === 'Bearish' && String(htfMarketMap.activeZone.direction || htfMarketMap.activeZone.type || '').toUpperCase().includes('BEAR'))) ? 1 : 0,
-  };
-  let score = Object.values(breakdown).reduce((a,b)=>a+b,0);
-  score = Math.max(0, Math.min(20, score));
+  let breakdown = {};
+  let score = 0;
   let grade = gradeFrom20(score);
 
   const candleRange = Math.max(last.high - last.low, Number.EPSILON);
@@ -283,24 +272,16 @@ export function runSMCEngine(candles = [], symbol = 'XAUUSD', htfBias = 'Neutral
   const sweepSide = lastWickLow && bullishReject ? 'Bullish' : lastWickHigh && bearishReject ? 'Bearish' : null;
   let setupCategory = interaction.confirmed ? 'SR_REACTION' : triggeredOB ? 'OB_REACTION' : triggeredFVG ? 'FVG_RETRACEMENT' : sweepSide ? 'LIQUIDITY_SWEEP_REVERSAL' : failedBreakoutEvent ? 'FAILED_BREAKOUT_REVERSAL' : breakoutEvent ? 'BREAKOUT_RETEST' : null;
   if (!interaction.confirmed) direction = triggeredOB ? (triggeredOB.type === 'DEMAND' ? 'Bullish' : 'Bearish') : triggeredFVG ? (triggeredFVG.type === 'BULLISH_FVG' ? 'Bullish' : 'Bearish') : (sweepSide || failedBreakoutSide || breakoutSide || 'Neutral');
-  // Re-score directional context only after an independent setup family has established its side.
+  // Directional context is scored only after an independent setup family has
+  // established its side. The ten displayed factors below are the canonical 0-2
+  // components and always add exactly to the Engine's 20-point score.
   htfAligned = (direction === 'Bullish' && htfBull) || (direction === 'Bearish' && htfBear);
-  breakdown.htf = htfAligned ? 2 : 0;
-  breakdown.regimeAlignment = (regime.regime === 'TRENDING_BULLISH' && direction === 'Bullish') || (regime.regime === 'TRENDING_BEARISH' && direction === 'Bearish') ? 2 : 0;
   const structureAligned = (direction === 'Bullish' && structureType === 'BOS_UP') || (direction === 'Bearish' && structureType === 'BOS_DOWN');
-  breakdown.structure = structureAligned ? 3 : 0;
-  if (setupCategory && !interaction.confirmed) {
-    breakdown.orderBlock = triggeredOB ? 3 : breakdown.orderBlock;
-    breakdown.fvg = triggeredFVG ? 3 : breakdown.fvg;
-    breakdown.liquidity = sweepSide ? 3 : breakdown.liquidity;
-    breakdown.reactionLocation = 0;
-    score = Math.min(20, Object.values(breakdown).reduce((a,b)=>a+b,0));
-  }
   let entry = null, sl = null, tp1 = null, tp2 = null, rr = 0, entryModel = null;
   let triggerEvidence = null;
   // BOS/CHOCH adds optional score; it is never a prerequisite for an independently
   // triggered OB, FVG, sweep, or mapped S/R/reaction setup.
-  if (interaction.confirmed && activeZone && score >= 12) {
+  if (interaction.confirmed && activeZone) {
     entry = price;
     const buffer = atr * 0.2;
     if (direction === 'Bullish') {
@@ -323,7 +304,7 @@ export function runSMCEngine(candles = [], symbol = 'XAUUSD', htfBias = 'Neutral
       : (activeZone.type === 'BULLISH_REACTION' || activeZone.type === 'BEARISH_REACTION' ? 'Reaction Zone Rejection' : 'Support/Resistance Rejection');
     if (!(rr >= 2)) { entry = null; sl = null; tp1 = null; tp2 = null; rr = 0; entryModel = null; }
   }
-  if (!interaction.confirmed && setupCategory && score >= 12) {
+  if (!interaction.confirmed && setupCategory) {
     const zone = triggeredOB || triggeredFVG || (sweepSide ? { low: last.low, high: last.high } : (breakoutEvent?.level ?? failedBreakoutEvent?.level) != null ? { low: (breakoutEvent?.level ?? failedBreakoutEvent.level) - atr * 0.1, high: (breakoutEvent?.level ?? failedBreakoutEvent.level) + atr * 0.1, id: `BR-${breakoutEvent?.level ?? failedBreakoutEvent.level}` } : null);
     if (zone && direction !== 'Neutral') {
       entry = last.close;
@@ -339,9 +320,25 @@ export function runSMCEngine(candles = [], symbol = 'XAUUSD', htfBias = 'Neutral
     }
   }
 
-  breakdown.htfLocation = htfMarketMap?.activeZone && ((direction === 'Bullish' && String(htfMarketMap.activeZone.direction || htfMarketMap.activeZone.type || '').toUpperCase().includes('BULL')) || (direction === 'Bearish' && String(htfMarketMap.activeZone.direction || htfMarketMap.activeZone.type || '').toUpperCase().includes('BEAR'))) ? 1 : 0;
-  // Weights now total exactly 20; do not proportionally inflate/deflate evidence.
-  score = Math.max(0, Math.min(20, Object.values(breakdown).reduce((a, b) => a + b, 0)));
+  const alignedRegime = (regime.regime === 'TRENDING_BULLISH' && direction === 'Bullish') || (regime.regime === 'TRENDING_BEARISH' && direction === 'Bearish');
+  const directionalCandle = direction === 'Bullish' ? bullishReject : direction === 'Bearish' ? bearishReject : false;
+  const activeLocationQuality = activeZone && ['REJECTED','TESTING','APPROACHING','DEVELOPING_CANDIDATE'].includes(String(activeZone.status).toUpperCase());
+  const opposingDistance = opposingSR && Number.isFinite(Number(opposingSR.price)) ? Math.abs(Number(opposingSR.price) - price) : null;
+  const riskForScore = entry != null && sl != null ? Math.abs(entry - sl) : 0;
+  const targetSpacePoints = opposingDistance == null ? 1 : (riskForScore > 0 && opposingDistance >= riskForScore * 2 ? 2 : 0);
+  breakdown = {
+    htfContext: Math.min(2, (htfAligned ? 1 : 0) + (alignedRegime ? 1 : 0)),
+    srLocation: interaction.confirmed ? 2 : activeLocationQuality ? 1 : 0,
+    structure: structureAligned ? 2 : ['BOS_UP','BOS_DOWN'].includes(structureType) ? 1 : 0,
+    liquidity: liquiditySwept ? 2 : 0,
+    obFvg: (triggeredOB || triggeredFVG) ? 2 : (hasOBConfluence || hasFVG) ? 1 : 0,
+    displacement: isDisplacement ? 2 : bodyRatio >= 1.2 ? 1 : 0,
+    candleConfirmation: interaction.confirmed ? 2 : directionalCandle ? 1 : 0,
+    ltfConfirmation: (triggerEvidence || interaction.confirmed || breakoutEvent || failedBreakoutEvent) ? 2 : activeZone && activeZone.status === 'TESTING' ? 1 : 0,
+    targetSpace: targetSpacePoints,
+    rrQuality: rr >= 2 ? 2 : rr >= 1.5 ? 1 : 0,
+  };
+  score = Object.values(breakdown).reduce((a, b) => a + b, 0);
   grade = gradeFrom20(score);
 
   // Mandatory HTF location gate: for 1H entries the 4H map is authoritative.
