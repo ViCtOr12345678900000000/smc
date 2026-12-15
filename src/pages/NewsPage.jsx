@@ -52,7 +52,7 @@ export default function NewsPage() {
           </div>
           <h1 className="text-2xl font-bold tracking-tight mt-1">High-impact news</h1>
           <p className="text-xs text-[var(--smc-muted)] mt-1">
-            Scheduled red-folder events and instrument-by-instrument macro impact assessment.
+            Scheduled red-folder events, current directional bias, and conditional bullish/bearish scenarios for each instrument.
           </p>
         </div>
         <button
@@ -114,8 +114,9 @@ export default function NewsPage() {
 
             <section>
               <h2 className="font-bold text-xs uppercase tracking-[0.18em] text-[var(--smc-muted)] mb-3">
-                Instrument impact
+                Instrument impact & directional scenarios
               </h2>
+              <p className="text-[11px] text-[var(--smc-muted)] -mt-2 mb-3">Bullish/bearish panels describe conditional reactions, not guaranteed price moves. For unreleased data, the actual direction remains unknown until the release and market reaction are observed.</p>
               <div className="grid sm:grid-cols-2 xl:grid-cols-4 gap-3">
                 {(data.analysis?.instrumentBias || []).map((item) => (
                   <article
@@ -134,9 +135,21 @@ export default function NewsPage() {
                       </span>
                     </div>
                     <p className="text-[10px] text-[var(--smc-muted)] mt-1">
-                      Confidence: {item.confidence ?? '—'}
+                      Current bias confidence: {item.confidence ?? '—'}
                     </p>
-                    <p className="text-xs text-[var(--smc-muted)] leading-relaxed mt-3">{item.reason}</p>
+                    <p className="text-xs text-[var(--smc-muted)] leading-relaxed mt-3">{item.baseCase || item.reason}</p>
+                    <div className="mt-3 grid gap-2">
+                      <div className="border border-emerald-500/25 bg-emerald-500/5 p-2.5">
+                        <p className="text-[9px] font-bold uppercase tracking-wider text-emerald-700">Bullish scenario · what could push it up</p>
+                        <p className="text-xs leading-relaxed mt-1">{item.bullishIf || 'No bullish scenario returned by the analysis.'}</p>
+                      </div>
+                      <div className="border border-rose-500/25 bg-rose-500/5 p-2.5">
+                        <p className="text-[9px] font-bold uppercase tracking-wider text-rose-700">Bearish scenario · what could push it down</p>
+                        <p className="text-xs leading-relaxed mt-1">{item.bearishIf || 'No bearish scenario returned by the analysis.'}</p>
+                      </div>
+                    </div>
+                    {item.drivers?.length > 0 && <p className="text-[10px] text-[var(--smc-muted)] leading-relaxed mt-2">Drivers: {item.drivers.join(' · ')}</p>}
+                    <p className="text-[10px] text-[var(--smc-muted)] leading-relaxed mt-2">Evidence: {item.reason}</p>
                   </article>
                 ))}
               </div>
