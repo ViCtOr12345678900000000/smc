@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { auditGeminiCandidates, auditGeminiPrimary } from './gemini.js';
+import { auditGeminiCandidates, auditGeminiPrimary, enforceStructuralGate } from './gemini.js';
 
 test('Gemini V2 preserves a bearish SELL candidate with explicit evidence', () => {
   const [candidate] = auditGeminiCandidates([{ model: 'SR_REJECTION', state: 'CONFIRMED', side: 'SELL', evidence: ['Price swept buy-side liquidity above resistance', 'Completed bearish rejection candle closed back below resistance'] }]);
@@ -31,4 +31,12 @@ test('Gemini V2 downgrades a primary confirmation with insufficient distinct evi
 test('Gemini V2 keeps primary confirmation when at least two evidence points exist', () => {
   const result = auditGeminiPrimary({ validatedStatus: 'CONFIRMED', independentEvidence: ['4H swing high closed above', '30M retest held'], smcEvidence: [], priceActionEvidence: [], missingConditions: [] });
   assert.equal(result.validatedStatus, 'CONFIRMED');
+});
+
+test('Gemini exposes its own HTF market-location decision and explicit missing-location reason', () => {
+  const result = enforceStructuralGate({ side:'BUY', score20:12, validatedStatus:'TESTING', entry:null, sl:null, tp1:null }, { livePrice:150, symbol:'USDJPY', htfCandles:[], setupTf:'4H' });
+  assert.equal(result.marketLocationAnalysis.source, 'GEMINI_INDEPENDENT_CANDLE_ANALYSIS');
+  assert.equal(result.marketLocationAnalysis.status, 'NO_VALID_LOCATION');
+  assert.equal(result.marketLocationAnalysis.gateAllowed, false);
+  assert.match(result.marketLocationAnalysis.reason, /No valid BUY-aligned higher-timeframe location interaction/);
 });

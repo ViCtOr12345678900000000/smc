@@ -510,7 +510,18 @@ export function enforceStructuralGate(parsed, opts = {}) {
     }
   }
   if (status === 'CONFIRMED' && prob < 50) status = 'TESTING';
-  return { score20: score, validatedStatus: status, structuralFailures: failures, probability: prob, originalScore20: Number(parsed.score20 ?? 0), orderType: parsed.orderType };
+  const locationZone = htfLocationGate.zone || htfMap?.activeZone || null;
+  const marketLocationAnalysis = {
+    source: 'GEMINI_INDEPENDENT_CANDLE_ANALYSIS', timeframe: setupTf || '4H',
+    status: locationZone ? String(locationZone.status || locationZone.lifecycle || 'MAPPED').toUpperCase() : 'NO_VALID_LOCATION',
+    type: locationZone?.type || locationZone?.direction || null,
+    low: locationZone?.low ?? null, high: locationZone?.high ?? null,
+    name: locationZone?.name || null, distanceToPrice: locationZone?.distanceToPrice ?? null,
+    directionEligible: !!htfLocationGate.hasHTFLocation,
+    gateAllowed: !!htfLocationGate.allowed, reason: htfLocationGate.reason,
+    observedSupportResistance: (htfMap?.supportResistance || []).slice(0, 6).map(z => ({ type:z.type, low:z.low, high:z.high, status:z.status, distanceToPrice:z.distanceToPrice, strength:z.strength })),
+  };
+  return { score20: score, validatedStatus: status, structuralFailures: failures, probability: prob, originalScore20: Number(parsed.score20 ?? 0), orderType: parsed.orderType, marketLocationAnalysis };
 }
 
 async function callGemini(systemPrompt, userPrompt, chartB64 = null, model = GEMINI_MODELS[0], apiKey = null, purpose = 'signals') {
@@ -1570,6 +1581,10 @@ CONTEXTUAL PLAN RULES (MANDATORY): Return a forward-looking contextualPlan indep
       setupTf: marketData.setupTf || '4H',
       priceAction: parsed.priceAction || null,
     });
+    parsed.marketLocationAnalysis = gate.marketLocationAnalysis || null;
+    if (gate.marketLocationAnalysis?.gateAllowed && !parsed.activeZone && gate.marketLocationAnalysis.low != null && gate.marketLocationAnalysis.high != null) {
+      parsed.activeZone = { type: gate.marketLocationAnalysis.type, name: gate.marketLocationAnalysis.name || 'Gemini mapped HTF location', low: gate.marketLocationAnalysis.low, high: gate.marketLocationAnalysis.high, status: gate.marketLocationAnalysis.status, source: 'GEMINI_INDEPENDENT_CANDLES' };
+    }
     if (gate.structuralFailures.length > 0) {
       console.log(`[StructuralGate] ${marketData.symbol} ${parsed.score20} -> ${gate.score20} | ${parsed.validatedStatus} -> ${gate.validatedStatus} | ${gate.structuralFailures.join(' | ')}`);
       parsed.score20 = gate.score20;
