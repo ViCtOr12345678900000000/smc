@@ -98,9 +98,9 @@ async function persistAnalysisLocations(symbol, staticSR, source = 'analysis') {
 
 // Independent engine paper-trade ledger/dedupe. Gemini is never consulted here.
 const ENGINE_SENT = new Map();
-// Keep the route-level publication threshold aligned with the Engine's own 12/20
-// setup qualification. A stricter default here silently discarded valid Engine setups.
-const ENGINE_MIN_SCORE = Math.max(0, Math.min(20, Number(process.env.ENGINE_MIN_SCORE || 12)));
+// One consistent score threshold across Engine confirmation and publication.
+// confirmation.js requires 15/20; route publication must not advertise 12/20.
+const ENGINE_MIN_SCORE = Math.max(15, Math.min(20, Number(process.env.ENGINE_MIN_SCORE || 15)));
 // Hard release threshold shared by Engine, Gemini and Telegram. This is the app's
 // model-estimated setup probability, not a statistically calibrated win probability.
 const MIN_SIGNAL_PROBABILITY = 60;
