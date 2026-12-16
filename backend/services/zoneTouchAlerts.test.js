@@ -58,3 +58,26 @@ test('collects Engine support and resistance arrays from marketLocations', () =>
   assert.equal(zones.length,1);
   assert.equal(zones[0].category,'SUPPORT / RESISTANCE');
 });
+
+test('logs and detects an Engine or Gemini touch using the live tick source', async () => {
+  const messages=[];
+  const monitor=createZoneTouchMonitor({send:async (message, zone)=>{messages.push({message,zone});return true;}});
+  monitor.setSnapshot([{symbol:'BTCUSD',price:99200,systems:{
+    engine:{reactionZones:[{id:'e-live',type:'BULLISH_REACTION',low:99000,high:99100}]},
+    gemini:{reactionZones:[{id:'g-live',type:'BEARISH_REACTION',low:98900,high:98950}]},
+  }}]);
+  await monitor.onPriceTick({symbol:'BTCUSD',price:99050,source:'BINANCE'});
+  await monitor.onPriceTick({symbol:'BTCUSD',price:98925,source:'BINANCE'});
+  assert.equal(messages.length,2);
+  assert.deepEqual(messages.map(x=>x.zone.system).sort(),['ENGINE','GEMINI']);
+  assert.equal(monitor.getDiagnostics().engineZones,1);
+  assert.equal(monitor.getDiagnostics().geminiZones,1);
+});
+
+test('does not invent a touch when there is no scanner or prior-price baseline', async () => {
+  let attempts=0;
+  const monitor=createZoneTouchMonitor({send:async()=>{attempts++;return true;}});
+  monitor.setSnapshot([{symbol:'EURUSD',systems:{engine:{reactionZones:[{id:'no-base',type:'BULLISH_REACTION',low:1.09,high:1.10}]}}}]);
+  await monitor.onPriceTick({symbol:'EURUSD',price:1.095,source:'OANDA'});
+  assert.equal(attempts,0);
+});

@@ -93,62 +93,108 @@ export function formatZoneTouchMessage(zone, price, at = new Date()) {
   ].filter(Boolean).join('\n');
 }
 
-export function createZoneTouchMonitor({ send, cooldownMs = 10 * 60 * 1000, now = () => Date.now() } = {}) {
+export function createZoneTouchMonitor({ send, cooldownMs = 10 * 60 * 1000, now = () => Date.now(), logEveryMs = 30 * 1000 } = {}) {
   const lastPrices = new Map();
   const zoneStates = new Map();
   const lastSent = new Map();
+  const lastTickLog = new Map();
+  const lastNoSnapshotLog = new Map();
   let snapshot = [];
 
   function setSnapshot(rows = []) {
     snapshot = Array.isArray(rows) ? rows : [];
-    // Seed occupancy from the latest live tick, or the scanner's own price
-    // snapshot when the monitor has not received a tick yet.
+    const activeKeys = new Set();
+    let engineZones = 0;
+    let geminiZones = 0;
     for (const row of snapshot) {
       const symbol = normalizeSymbol(row.symbol);
       const live = Number(lastPrices.get(symbol));
       const baseline = Number.isFinite(live) ? live : Number(row.price);
-      if (!Number.isFinite(baseline)) continue;
-      for (const zone of collectTouchZones(row)) zoneStates.set(zone.key, zoneContainsPrice(zone, baseline));
+      for (const zone of collectTouchZones(row)) {
+        activeKeys.add(zone.key);
+        if (zone.system === 'ENGINE') engineZones++;
+        else if (zone.system === 'GEMINI') geminiZones++;
+        if (Number.isFinite(baseline)) zoneStates.set(zone.key, zoneContainsPrice(zone, baseline));
+      }
     }
+    // Drop state for zones no longer present in the scanner snapshot.
+    for (const key of zoneStates.keys()) if (!activeKeys.has(key)) zoneStates.delete(key);
+    return { rows: snapshot.length, zones: activeKeys.size, engineZones, geminiZones,
+      symbols: [...new Set(snapshot.map(row => normalizeSymbol(row.symbol)).filter(Boolean))] };
   }
 
-  async function onPriceTick({ symbol: rawSymbol, price }) {
+  async function onPriceTick({ symbol: rawSymbol, price, source = 'unknown' }) {
     const symbol = normalizeSymbol(rawSymbol);
     const current = Number(price);
-    if (!symbol || !Number.isFinite(current)) return [];
+    if (!symbol || !Number.isFinite(current)) {
+      console.warn(`[Zone touch monitor] Ignored invalid price tick: symbol=${rawSymbol || '—'} price=${price}`);
+      return [];
+    }
     const previous = lastPrices.get(symbol);
     lastPrices.set(symbol, current);
+    const matchingRows = snapshot.filter(row => normalizeSymbol(row.symbol) === symbol);
+    const zonesForSymbol = matchingRows.flatMap(collectTouchZones);
+    const time = now();
+    if (time - (lastTickLog.get(symbol) || 0) >= logEveryMs) {
+      console.info(`[Zone touch monitor] Price tick: ${symbol}=${current} source=${source} matchingRows=${matchingRows.length} monitoredZones=${zonesForSymbol.length}`);
+      lastTickLog.set(symbol, time);
+    }
+    if (!matchingRows.length) {
+      if (time - (lastNoSnapshotLog.get(symbol) || 0) >= logEveryMs) {
+        console.warn(`[Zone touch monitor] No scanner snapshot row for live symbol ${symbol}; available=${[...new Set(snapshot.map(row => normalizeSymbol(row.symbol)))].join(',') || 'none'}`);
+        lastNoSnapshotLog.set(symbol, time);
+      }
+      return [];
+    }
+
     const sent = [];
-    for (const row of snapshot) {
-      if (normalizeSymbol(row.symbol) !== symbol) continue;
-      for (const zone of collectTouchZones(row)) {
-        const inside = zoneContainsPrice(zone, current);
-        const knownState = zoneStates.has(zone.key);
-        const wasInside = zoneStates.get(zone.key) === true;
-        const baseline = Number.isFinite(previous) ? previous : Number(row.price);
-        const hasBaseline = Number.isFinite(baseline);
-        const crossed = hasBaseline && (baseline < zone.low && current > zone.high || baseline > zone.high && current < zone.low);
-        const entered = hasBaseline && !zoneContainsPrice(zone, baseline) && inside;
-        zoneStates.set(zone.key, inside);
-        // On process startup, compare the scanner's captured price to the first
-        // live tick. If neither exists, establish state without inventing a touch.
-        if ((!inside && !crossed) || wasInside || (!knownState && !hasBaseline)) continue;
-        if (knownState && wasInside) continue;
-        if (!inside && !crossed) continue;
-        if (hasBaseline && !entered && !crossed && !inside) continue;
-        const last = lastSent.get(zone.key) || 0;
-        if (now() - last < cooldownMs) continue;
-        const message = formatZoneTouchMessage(zone, current, new Date(now()));
-        if (typeof send === 'function') {
-          try {
-            const ok = await send(message, zone);
-            if (ok) { lastSent.set(zone.key, now()); sent.push(zone); }
-            else console.warn(`[Zone touch Telegram] Delivery returned false for ${symbol} ${zone.system} ${zone.category} ${zone.type}`);
-          } catch (error) { console.warn(`[Zone touch Telegram] ${symbol} ${zone.system}: ${error.message}`); }
-        } else console.warn(`[Zone touch monitor] No Telegram sender configured for ${symbol} ${zone.system}`);
+    for (const zone of zonesForSymbol) {
+      const inside = zoneContainsPrice(zone, current);
+      const knownState = zoneStates.has(zone.key);
+      const baseline = Number.isFinite(previous) ? previous : Number(matchingRows.find(row => normalizeSymbol(row.symbol) === symbol)?.price);
+      const hasBaseline = Number.isFinite(baseline);
+      const wasInside = knownState ? zoneStates.get(zone.key) === true : (hasBaseline && zoneContainsPrice(zone, baseline));
+      const crossed = hasBaseline && ((baseline < zone.low && current > zone.high) || (baseline > zone.high && current < zone.low));
+      const entered = hasBaseline && !wasInside && (inside || crossed);
+      zoneStates.set(zone.key, inside);
+
+      if (!hasBaseline) {
+        console.info(`[Zone touch monitor] Baseline unavailable; establishing occupancy: ${symbol} ${zone.system} ${zone.category} ${zone.type} zone=${zone.key}`);
+        continue;
+      }
+      if (!entered) continue;
+
+      console.info(`[Zone touch monitor] TOUCH DETECTED: ${symbol} ${zone.system} ${zone.category} ${zone.type} zone=${zone.low}-${zone.high} price=${current} source=${source} crossing=${crossed}`);
+      const last = lastSent.get(zone.key) || 0;
+      if (time - last < cooldownMs) {
+        console.info(`[Zone touch monitor] Telegram cooldown active: ${symbol} ${zone.system} remainingMs=${cooldownMs - (time - last)}`);
+        continue;
+      }
+      if (typeof send !== 'function') {
+        console.warn(`[Zone touch Telegram] No Telegram sender configured for ${symbol} ${zone.system}`);
+        continue;
+      }
+      const message = formatZoneTouchMessage(zone, current, new Date(time));
+      console.info(`[Zone touch Telegram] Sending: ${symbol} ${zone.system} ${zone.category} ${zone.type}`);
+      try {
+        const ok = await send(message, zone);
+        console.info(`[Zone touch Telegram] Delivery result: ${ok ? 'SUCCESS' : 'FAILED/RETURNED_FALSE'} for ${symbol} ${zone.system} ${zone.category} ${zone.type}`);
+        if (ok) { lastSent.set(zone.key, time); sent.push(zone); }
+      } catch (error) {
+        console.error(`[Zone touch Telegram] Delivery exception for ${symbol} ${zone.system} ${zone.category} ${zone.type}: ${error?.stack || error?.message || error}`);
       }
     }
     return sent;
   }
-  return { setSnapshot, onPriceTick, getSnapshot: () => snapshot, getDiagnostics: () => ({ symbols: [...new Set(snapshot.map(row => normalizeSymbol(row.symbol)))], rows: snapshot.length, zones: snapshot.reduce((n, row) => n + collectTouchZones(row).length, 0), lastPrices: Object.fromEntries(lastPrices), activeCooldowns: lastSent.size }) };
+
+  return { setSnapshot, onPriceTick, getSnapshot: () => snapshot,
+    getDiagnostics: () => ({
+      symbols: [...new Set(snapshot.map(row => normalizeSymbol(row.symbol)))],
+      rows: snapshot.length,
+      zones: snapshot.reduce((n, row) => n + collectTouchZones(row).length, 0),
+      engineZones: snapshot.reduce((n, row) => n + collectTouchZones(row).filter(z => z.system === 'ENGINE').length, 0),
+      geminiZones: snapshot.reduce((n, row) => n + collectTouchZones(row).filter(z => z.system === 'GEMINI').length, 0),
+      lastPrices: Object.fromEntries(lastPrices), activeCooldowns: lastSent.size,
+    })
+  };
 }
