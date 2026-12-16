@@ -1212,7 +1212,7 @@ export function geminiSystemPromptFor(purpose = 'signals') {
 // Scanner is a recurring broad-market workload, so it uses a smaller but still
 // structurally useful candle window. Interactive analysis retains the full window.
 export function geminiCandleLimits(purpose = 'signals') {
-  if (purpose === 'scanner') return { '30m': 90, '15m': 0, '1H': 100, '2H': 0, '4H': 100, '1D': 60, '1W': 40 };
+  if (purpose === 'scanner') return { '30m': 60, '15m': 0, '1H': 80, '2H': 0, '4H': 100, '1D': 40, '1W': 26 };
   return { '30m': 120, '15m': 120, '1H': 120, '2H': 100, '4H': 120, '1D': 80, '1W': 60 };
 }
 
