@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { auditGeminiCandidates, auditGeminiPrimary, enforceStructuralGate, geminiCandleLimits } from './gemini.js';
+import { auditGeminiCandidates, auditGeminiPrimary, enforceStructuralGate, geminiCandleLimits, geminiSystemPromptFor } from './gemini.js';
 
 test('Gemini V2 preserves a bearish SELL candidate with explicit evidence', () => {
   const [candidate] = auditGeminiCandidates([{ model: 'SR_REJECTION', state: 'CONFIRMED', side: 'SELL', evidence: ['Price swept buy-side liquidity above resistance', 'Completed bearish rejection candle closed back below resistance'] }]);
@@ -50,4 +50,26 @@ test('scanner Gemini uses a smaller multi-timeframe candle window while analysis
   assert.equal(analysis['30m'], 120);
   assert.equal(analysis['4H'], 120);
   assert.equal(analysis['1D'], 80);
+});
+
+
+test('scanner uses a compact role prompt while interactive analysis retains the full system prompt', () => {
+  const scannerPrompt = geminiSystemPromptFor('scanner');
+  const analysisPrompt = geminiSystemPromptFor('signals');
+  assert.ok(scannerPrompt.length < 2500, 'scanner system prompt should remain compact');
+  assert.ok(analysisPrompt.length > 20000, 'interactive analysis retains its full system prompt');
+  assert.match(scannerPrompt, /independent BUY and SELL assessments/i);
+  assert.match(scannerPrompt, /exact 4H candle origins/i);
+  assert.match(scannerPrompt, /completed-candle trigger/i);
+});
+
+test('scanner compact system prompt can be rolled back with an environment switch', () => {
+  const previous = process.env.GEMINI_SCANNER_FULL_SYSTEM_PROMPT;
+  try {
+    process.env.GEMINI_SCANNER_FULL_SYSTEM_PROMPT = 'true';
+    assert.ok(geminiSystemPromptFor('scanner').length > 20000);
+  } finally {
+    if (previous === undefined) delete process.env.GEMINI_SCANNER_FULL_SYSTEM_PROMPT;
+    else process.env.GEMINI_SCANNER_FULL_SYSTEM_PROMPT = previous;
+  }
 });
