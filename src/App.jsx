@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo } from 'react';
-import { useLocation, useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { getDailyThemeId, THEME_KEY } from './lib/dailyTheme';
 import { LayoutDashboard, ScanSearch, CandlestickChart, Zap, BarChart3, History, Settings, Search, CircleDot, Check, X, AlertTriangle, Menu, ChevronRight, ArrowUpRight, TrendingUp, Activity, FlaskConical, GitCompare, CalendarDays, MessageSquare, ShieldCheck, Layers } from 'lucide-react';
 import Scanner from './components/Scanner';
@@ -298,9 +298,12 @@ function useBrowserPageRoute() {
     if (!PATH_PAGES[path]) navigate(PAGE_PATHS.overview, { replace: true });
   }, [path, navigate]);
 
-  const setPage = (nextPage) => {
+  const setPage = (nextPage, symbol) => {
     const safePage = APP_PAGE_IDS.has(nextPage) ? nextPage : 'overview';
-    navigate(PAGE_PATHS[safePage]);
+    const nextParams = new URLSearchParams(location.search);
+    if (symbol) nextParams.set('symbol', String(symbol).toUpperCase());
+    const query = nextParams.toString();
+    navigate({ pathname: PAGE_PATHS[safePage], search: query ? `?${query}` : '' });
   };
 
   return [page, setPage];
@@ -309,9 +312,35 @@ function useBrowserPageRoute() {
 export default function App() {
   const [lockdown, setLockdown] = useState({ locked: false, reasons: [], timezone: 'Africa/Lagos', daily: {}, news: {} });
   const [page, setPage] = useBrowserPageRoute();
+  const [searchParams, setSearchParams] = useSearchParams();
 
   const [menuOpen, setMenuOpen] = useState(false);
-  const [selected, setSelected] = useState({ symbol: 'XAUUSD', price: 0 });
+  const [selected, setSelected] = useState(() => {
+    const requestedSymbol = new URLSearchParams(window.location.search).get('symbol')?.toUpperCase();
+    return { symbol: FALLBACK_SYMBOLS.includes(requestedSymbol) ? requestedSymbol : 'XAUUSD', price: 0 };
+  });
+  const selectMarket = (symbol, price = 0) => {
+    const normalizedSymbol = String(symbol || '').toUpperCase();
+    if (!FALLBACK_SYMBOLS.includes(normalizedSymbol)) return;
+    setSelected({ symbol: normalizedSymbol, price: Number(price) || 0 });
+    const nextParams = new URLSearchParams(searchParams);
+    nextParams.set('symbol', normalizedSymbol);
+    setSearchParams(nextParams, { replace: true });
+  };
+
+  // Keep the selected market synchronized with the URL so direct links,
+  // refreshes, and browser Back/Forward restore the same instrument.
+  useEffect(() => {
+    if (page !== 'live') return;
+    const urlSymbol = searchParams.get('symbol')?.toUpperCase();
+    if (FALLBACK_SYMBOLS.includes(urlSymbol) && urlSymbol !== selected.symbol) {
+      setSelected({ symbol: urlSymbol, price: 0 });
+    } else if (!FALLBACK_SYMBOLS.includes(urlSymbol)) {
+      const nextParams = new URLSearchParams(searchParams);
+      nextParams.set('symbol', selected.symbol);
+      setSearchParams(nextParams, { replace: true });
+    }
+  }, [page, searchParams]);
   const [tf, setTf] = useState('4H');
   const [openSignal, setOpenSignal] = useState(null);
   const [chatContext, setChatContext] = useState(null);
@@ -537,9 +566,9 @@ export default function App() {
     const h = (e) => {
       const a = e.detail;
       if (!a?.symbol) return;
-      setSelected({ symbol: a.symbol, price: a.entry || a.price || 0 });
+      selectMarket(a.symbol, a.entry || a.price || 0);
       setOpenSignal(null);
-      setPage('live');
+      setPage('live', a.symbol);
       window.scrollTo({ top: 0 });
     };
     window.addEventListener('smc-open-signal', h);
@@ -559,9 +588,9 @@ export default function App() {
 
   const handleSelect = (m) => {
     const price = Number(m?.price) > 0 ? Number(m.price) : (selected.symbol === m.symbol ? selected.price : 0);
-    setSelected({ symbol: m.symbol, price });
+    selectMarket(m.symbol, price);
     setTf('4H');
-    setPage('live');
+    setPage('live', m.symbol);
   };
 
   const go = (id) => {
@@ -818,9 +847,9 @@ export default function App() {
                     window.scrollTo({ top: 0 });
                     return;
                   }
-                  setSelected({ symbol: a.symbol, price: a.entry || a.price || selected.price });
+                  selectMarket(a.symbol, a.entry || a.price || selected.price);
                   setOpenSignal(null);
-                  setPage('live');
+                  setPage('live', a.symbol);
                   window.scrollTo({ top: 0 });
                 }}
               />
@@ -1045,7 +1074,7 @@ export default function App() {
                           key={sym}
                           onClick={() => {
                             const row = displayRows.find(r => r.symbol === sym);
-                            setSelected({ symbol: sym, price: Number(row?.price ?? row?.currentPrice ?? 0) });
+                            selectMarket(sym, Number(row?.price ?? row?.currentPrice ?? 0));
                             setTf('4H');
                           }}
                           className={`px-2.5 py-1 text-[11px] font-bold rounded-md border transition ${
@@ -1584,9 +1613,9 @@ export default function App() {
               </button>
               <button
                 onClick={() => {
-                  setSelected({ symbol: openSignal.symbol, price: openSignal.entry });
+                  selectMarket(openSignal.symbol, openSignal.entry);
                   setOpenSignal(null);
-                  setPage('live');
+                  setPage('live', openSignal.symbol);
                 }}
                 className="w-full py-3 rounded-lg bg-gradient-to-r from-[#C9A227] to-[#E7C95C] text-white text-[12.5px] font-bold shadow"
               >
