@@ -562,6 +562,7 @@ async function callGemini(systemPrompt, userPrompt, chartB64 = null, model = GEM
     requestId, purpose, model, systemPromptProfile: requestContext.systemPromptProfile || (purpose === 'scanner' ? (String(systemPrompt || '').length < 2500 ? 'scanner-compact-v1' : 'scanner-full-rollback') : 'full-analysis-v1'), instrument: requestContext.instrument || null,
     triggerReason: requestContext.triggerReason || (purpose === 'scanner' ? 'SCANNER_REFRESH' : 'CHART_ANALYSIS'),
     entryTimeframe: requestContext.entryTimeframe || null,
+    candleLimits: requestContext.candleLimits || null,
     zoneEvent: requestContext.zoneEvent || null, durationMs: Date.now() - startedAt,
     systemPromptChars: String(systemPrompt || '').length,
     userPromptChars: String(userPrompt || '').length,
@@ -1210,10 +1211,13 @@ export function geminiSystemPromptFor(purpose = 'signals') {
 
 // Gemini receives market data only. No SMC-engine direction, levels, zones, score or proposal is passed here.
 // Scanner is a recurring broad-market workload, so it uses a smaller but still
-// structurally useful candle window. Interactive analysis retains the full window.
+// structurally useful candle window. Interactive analysis retains all timeframes with a balanced window.
 export function geminiCandleLimits(purpose = 'signals') {
+  // Recurring scanner limits are unchanged from Phase 6.
   if (purpose === 'scanner') return { '30m': 60, '15m': 0, '1H': 80, '2H': 0, '4H': 100, '1D': 40, '1W': 26 };
-  return { '30m': 120, '15m': 120, '1H': 120, '2H': 100, '4H': 120, '1D': 80, '1W': 60 };
+  // Interactive analysis keeps every timeframe, but removes excess history.
+  // The primary 4H map retains 100 completed candles, matching the chart window.
+  return { '30m': 100, '15m': 80, '1H': 100, '2H': 80, '4H': 100, '1D': 50, '1W': 30 };
 }
 
 function compressCandles(candles, n = 120) {
@@ -1318,6 +1322,8 @@ export async function interpretWithGemini(marketData, opts = {}) {
     }
 
     const candleLimits = geminiCandleLimits(purpose);
+    requestContext.systemPromptProfile = purpose === 'scanner' ? requestContext.systemPromptProfile : 'interactive-balanced-candles-v1';
+    requestContext.candleLimits = candleLimits;
     const prompt = `You are an INDEPENDENT SMC + PRICE ACTION TRADING SYSTEM. You are one of two competing traders. You must make your own decision using ONLY the raw market data, candle data, chart image, and non-directional market context supplied in this request. You are NOT given another system's analysis and must not assume another system exists.
 Independently scan for valid BUY and SELL opportunities. Determine your own market structure, liquidity, institutional zones, support/resistance, confirmation, entry, stop loss, targets and invalidation. Do not infer a directional bias from another system. Every candidate must cite observable evidence from the supplied data. Never fabricate prices, candles, zones, touch counts or indicators. If evidence is insufficient, return WAITING / NO_TRADE. In addition, act as a forward-looking trading strategist: publish conditional high-probability scenarios describing the most plausible future retest/reaction opportunity on BOTH sides when evidence supports them, exact activation conditions, proposed execution geometry only when derivable, and explicit break/reanalysis contingencies. These scenarios are planning guidance, not trade confirmations.
 You are solely responsible for your own signal decision. Apply the objective structural and risk validation gates below; never bypass them. Your output must stand alone and must not refer to, agree with, disagree with, or copy another system.

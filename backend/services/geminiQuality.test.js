@@ -42,7 +42,7 @@ test('Gemini exposes its own HTF market-location decision and explicit missing-l
 });
 
 
-test('scanner Gemini uses a smaller multi-timeframe candle window while analysis retains full history', () => {
+test('scanner and interactive Gemini use separate balanced multi-timeframe candle windows', () => {
   const scanner = geminiCandleLimits('scanner');
   const analysis = geminiCandleLimits('signals');
   assert.deepEqual(scanner, { '30m': 60, '15m': 0, '1H': 80, '2H': 0, '4H': 100, '1D': 40, '1W': 26 });
@@ -51,9 +51,10 @@ test('scanner Gemini uses a smaller multi-timeframe candle window while analysis
   assert.equal(scanner['1H'], 80, 'retain several days of hourly structure while reducing redundant history');
   assert.equal(scanner['1D'], 40, 'retain multi-week daily context');
   assert.equal(scanner['1W'], 26, 'retain roughly six months of weekly context');
-  assert.equal(analysis['30m'], 120);
-  assert.equal(analysis['4H'], 120);
-  assert.equal(analysis['1D'], 80);
+  assert.deepEqual(analysis, { '30m': 100, '15m': 80, '1H': 100, '2H': 80, '4H': 100, '1D': 50, '1W': 30 });
+  assert.equal(analysis['4H'], 100, 'preserve the 100-candle primary 4H chart and zone-discovery window');
+  assert.equal(analysis['15m'], 80, 'retain lower-timeframe candles for eligible 30M-entry confirmation');
+  assert.equal(analysis['1D'], 50, 'retain substantial daily context while trimming excess history');
 });
 
 
