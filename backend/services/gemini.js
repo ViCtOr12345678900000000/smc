@@ -552,7 +552,7 @@ async function callGemini(systemPrompt, userPrompt, chartB64 = null, model = GEM
   const usage = data?.usageMetadata || {};
   const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
   console.info('[Gemini usage]', JSON.stringify({
-    requestId, purpose, model, instrument: requestContext.instrument || null,
+    requestId, purpose, model, systemPromptProfile: purpose === 'scanner' ? (String(systemPrompt || '').length < 2500 ? 'scanner-compact-v1' : 'scanner-full-rollback') : 'full-analysis-v1', instrument: requestContext.instrument || null,
     triggerReason: requestContext.triggerReason || (purpose === 'scanner' ? 'SCANNER_REFRESH' : 'CHART_ANALYSIS'),
     entryTimeframe: requestContext.entryTimeframe || null,
     zoneEvent: requestContext.zoneEvent || null, durationMs: Date.now() - startedAt,
@@ -1183,6 +1183,24 @@ The confirmation engine determines WHEN a trade is justified.
 The risk engine determines WHETHER the trade is worth taking.
 `;
 
+// Recurring scanner requests use a compact role prompt. Detailed, request-specific
+// rules and the full response contract remain in the user prompt below. This removes
+// repeated general guidance without changing candles, validation, or trade logic.
+const SCANNER_SYSTEM_PROMPT = `You are an independent SMC + Price Action market analyst. Analyse ONLY the raw completed OHLC candles and neutral context in the request; never use or infer another system's bias, zones, scores, or proposals.
+
+Perform independent BUY and SELL assessments using the same evidence standard. Map bullish demand and bearish supply separately from exact 4H candle origins and subsequent displacement. Use 2H only for a missing opposing side when exactly one defensible 4H side exists; never replace a valid 4H zone. Keep reaction zones, support/resistance, order blocks, breakers, and FVGs categorically separate.
+
+A zone touch or proximity is not a trade. Never confirm without the required completed-candle trigger, a reached/validated location, structural invalidation, valid entry/SL/target geometry, and the risk-to-reward/score gates stated in the request. Apply counter-trend requirements symmetrically. If evidence is insufficient, return WAITING/TESTING/NO_TRADE with null execution prices and explicit missing conditions. Never fabricate candles, prices, origins, touches, patterns, or targets.
+
+Return only the exact JSON structure requested. Keep directional fields consistent; preserve both supported sides and explain any genuinely unavailable side. Do not weaken validation to produce a signal.`;
+
+export function geminiSystemPromptFor(purpose = 'signals') {
+  if (purpose !== 'scanner') return SYSTEM_PROMPT;
+  // Emergency rollback switch for controlled A/B comparison in Render.
+  if (String(process.env.GEMINI_SCANNER_FULL_SYSTEM_PROMPT || '').toLowerCase() === 'true') return SYSTEM_PROMPT;
+  return SCANNER_SYSTEM_PROMPT;
+}
+
 // Gemini receives market data only. No SMC-engine direction, levels, zones, score or proposal is passed here.
 // Scanner is a recurring broad-market workload, so it uses a smaller but still
 // structurally useful candle window. Interactive analysis retains the full window.
@@ -1412,6 +1430,7 @@ CONTEXTUAL PLAN RULES (MANDATORY): Return a forward-looking contextualPlan indep
     const tryOrder = routing.models.filter(model => !isDeadModel(model));
     const keyOrder = routing.keys;
     const isScanner = purpose === 'scanner';
+    const requestSystemPrompt = geminiSystemPromptFor(purpose);
     let rawText = null; let usedModel = null; let usedKey = null; let lastError = null; const allErrors = [];
     for (const model of tryOrder) {
       let modelSucceeded = false;
@@ -1420,7 +1439,7 @@ CONTEXTUAL PLAN RULES (MANDATORY): Return a forward-looking contextualPlan indep
         const remaining = quotaCooldownRemaining(apiKey, purpose);
         if (remaining > 0) { allErrors.push(`${model}: key cooldown ${Math.ceil(remaining / 1000)}s`); continue; }
         try {
-          rawText = await callGemini(SYSTEM_PROMPT, prompt, chartB64, model, apiKey, purpose, requestContext);
+          rawText = await callGemini(requestSystemPrompt, prompt, chartB64, model, apiKey, purpose, requestContext);
           usedModel = model; usedKey = apiKey; modelSucceeded = true; break;
         } catch (e) {
           lastError = e; allErrors.push(`${model}: ${e.message.slice(0, 200)}`);
@@ -1446,7 +1465,7 @@ CONTEXTUAL PLAN RULES (MANDATORY): Return a forward-looking contextualPlan indep
       console.warn('[Gemini JSON repair]', JSON.stringify({ purpose, model: usedModel, error: parseErr.message.slice(0, 180), promptChars: prompt.length, chartImageBytes: chartB64 ? Math.floor(chartB64.length * 3 / 4) : 0 }));
       const repairIdx = Math.min(tryOrder.indexOf(usedModel) + 1, tryOrder.length - 1);
       const repairModel = tryOrder[repairIdx] || usedModel;
-      const repairText = await callGemini(SYSTEM_PROMPT, prompt + `\n\nIMPORTANT: Your last reply was INVALID JSON (${parseErr.message.slice(0, 150)}). Return STRICT JSON ONLY, no markdown, no trailing commas. Keep reactionZones to max 2 zones.`, chartB64, repairModel, usedKey || geminiKey, purpose, { ...requestContext, triggerReason: `${requestContext.triggerReason}_JSON_REPAIR` });
+      const repairText = await callGemini(requestSystemPrompt, prompt + `\n\nIMPORTANT: Your last reply was INVALID JSON (${parseErr.message.slice(0, 150)}). Return STRICT JSON ONLY, no markdown, no trailing commas. Keep reactionZones to max 2 zones.`, chartB64, repairModel, usedKey || geminiKey, purpose, { ...requestContext, triggerReason: `${requestContext.triggerReason}_JSON_REPAIR` });
       rawText = repairText;
       usedModel = repairModel;
       try { parsed = safeParseGeminiJSON(rawText); } catch (e2) { throw new Error(`Gemini returned broken JSON [${usedModel}]: ${e2.message}`); }
