@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { getDailyThemeId, THEME_KEY } from './lib/dailyTheme';
 import { LayoutDashboard, ScanSearch, CandlestickChart, Zap, BarChart3, History, Settings, Search, CircleDot, Check, X, AlertTriangle, Menu, ChevronRight, ArrowUpRight, TrendingUp, Activity, FlaskConical, GitCompare, CalendarDays, MessageSquare, ShieldCheck, Layers } from 'lucide-react';
 import Scanner from './components/Scanner';
@@ -285,34 +286,24 @@ const APP_PAGE_IDS = new Set(['overview', 'scanner', 'live', 'signals', 'tracker
 const PAGE_PATHS = Object.fromEntries([...APP_PAGE_IDS].map(id => [id, id === 'overview' ? '/' : `/${id}`]));
 const PATH_PAGES = Object.fromEntries(Object.entries(PAGE_PATHS).map(([id, path]) => [path, id]));
 
-// Small History-API router: page changes update the URL without reloading the
-// application shell; popstate restores the selected page on Back/Forward.
+// React Router owns URL state so deep links, browser history, and refreshes
+// all resolve through the same route table.
 function useBrowserPageRoute() {
-  const readPage = () => {
-    const path = window.location.pathname.replace(/\/+$/, '') || '/';
-    return PATH_PAGES[path] || 'overview';
-  };
-  const [page, setPageState] = useState(readPage);
+  const location = useLocation();
+  const navigate = useNavigate();
+  const path = location.pathname.replace(/\/+$/, '') || '/';
+  const page = PATH_PAGES[path] || 'overview';
 
   useEffect(() => {
-    const handlePopState = () => setPageState(readPage());
-    window.addEventListener('popstate', handlePopState);
-    // Unknown paths should resolve to the app's overview rather than a blank page.
-    const path = window.location.pathname.replace(/\/+$/, '') || '/';
-    if (!PATH_PAGES[path]) window.history.replaceState({ smcPage: 'overview' }, '', PAGE_PATHS.overview);
-    return () => window.removeEventListener('popstate', handlePopState);
-  }, []);
+    if (!PATH_PAGES[path]) navigate(PAGE_PATHS.overview, { replace: true });
+  }, [path, navigate]);
 
-  const navigate = (nextPage) => {
+  const setPage = (nextPage) => {
     const safePage = APP_PAGE_IDS.has(nextPage) ? nextPage : 'overview';
-    const nextPath = PAGE_PATHS[safePage];
-    if (window.location.pathname !== nextPath) {
-      window.history.pushState({ smcPage: safePage }, '', nextPath);
-    }
-    setPageState(safePage);
+    navigate(PAGE_PATHS[safePage]);
   };
 
-  return [page, navigate];
+  return [page, setPage];
 }
 
 export default function App() {
