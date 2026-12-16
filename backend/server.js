@@ -410,7 +410,15 @@ app.get('/api/test-setup', async (req, res) => {
 const server = http.createServer(app);
 const wss = new WebSocketServer({ server, path: '/ws' });
 const clients = new Set();
-const zoneTouchMonitor = createZoneTouchMonitor({ send: (message) => zoneTouchSettingsEnabled ? sendTelegram(message) : false });
+const zoneTouchMonitor = createZoneTouchMonitor({
+  send: async (message, zone) => {
+    if (!zoneTouchSettingsEnabled) {
+      console.warn(`[Zone touch Telegram] Blocked by settings: ${zone?.symbol || '—'} ${zone?.system || '—'}`);
+      return false;
+    }
+    return sendTelegram(message);
+  },
+});
 let zoneTouchSettingsEnabled = true;
 async function refreshZoneTouchSettings() {
   try {
@@ -451,7 +459,7 @@ globalThis.__broadcastAlert = (msg) => {
 };
 
 onPriceTick(({ symbol, price, source }) => {
-  zoneTouchMonitor.onPriceTick({ symbol, price }).catch(error => console.warn('[Zone touch monitor]', error.message));
+  zoneTouchMonitor.onPriceTick({ symbol, price, source }).catch(error => console.error('[Zone touch monitor] Price-tick handler failed:', error?.stack || error?.message || error));
   symbol = normalizeSymbol(symbol);
   livePrices.set(symbol, price);
   if (source) livePriceSources.set(symbol, source);
@@ -481,7 +489,7 @@ function startBackgroundScanner() {
       if (Array.isArray(rows)) {
         zoneTouchMonitor.setSnapshot(rows);
         const d = zoneTouchMonitor.getDiagnostics();
-        console.info(`[Zone touch monitor] Snapshot refreshed: ${d.rows} rows, ${d.zones} zones across ${d.symbols.length} symbols`);
+        console.info(`[Zone touch monitor] Snapshot refreshed: ${d.rows} rows, ${d.zones} zones (ENGINE=${d.engineZones}, GEMINI=${d.geminiZones}) across ${d.symbols.length} symbols [${d.symbols.join(', ')}]`);
       }
       await refreshZoneTouchSettings();
     } catch (error) { console.error('[Background scanner] Tick failed:', error.message); }
@@ -500,7 +508,7 @@ async function bootstrapZoneTouchSnapshot() {
     if (saved?.data?.length) {
       zoneTouchMonitor.setSnapshot(saved.data);
       const d = zoneTouchMonitor.getDiagnostics();
-      console.info(`[Zone touch monitor] Restored snapshot: ${d.rows} rows, ${d.zones} zones across ${d.symbols.length} symbols`);
+      console.info(`[Zone touch monitor] Restored snapshot: ${d.rows} rows, ${d.zones} zones (ENGINE=${d.engineZones}, GEMINI=${d.geminiZones}) across ${d.symbols.length} symbols [${d.symbols.join(', ')}]`);
     } else console.warn('[Zone touch monitor] No saved scanner snapshot found; touch alerts will wait for the first background scan.');
   } catch (error) { console.warn('[Zone touch monitor] Snapshot restore failed:', error.message); }
   await refreshZoneTouchSettings();
