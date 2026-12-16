@@ -281,9 +281,44 @@ function SignalDeskConfluence({ confluence, engineReport, geminiReport }) {
   );
 }
 
+const APP_PAGE_IDS = new Set(['overview', 'scanner', 'live', 'signals', 'tracker', 'history', 'settings', 'analytics', 'dual-lab', 'backtest', 'news', 'ai-chat']);
+const PAGE_PATHS = Object.fromEntries([...APP_PAGE_IDS].map(id => [id, id === 'overview' ? '/' : `/${id}`]));
+const PATH_PAGES = Object.fromEntries(Object.entries(PAGE_PATHS).map(([id, path]) => [path, id]));
+
+// Small History-API router: page changes update the URL without reloading the
+// application shell; popstate restores the selected page on Back/Forward.
+function useBrowserPageRoute() {
+  const readPage = () => {
+    const path = window.location.pathname.replace(/\/+$/, '') || '/';
+    return PATH_PAGES[path] || 'overview';
+  };
+  const [page, setPageState] = useState(readPage);
+
+  useEffect(() => {
+    const handlePopState = () => setPageState(readPage());
+    window.addEventListener('popstate', handlePopState);
+    // Unknown paths should resolve to the app's overview rather than a blank page.
+    const path = window.location.pathname.replace(/\/+$/, '') || '/';
+    if (!PATH_PAGES[path]) window.history.replaceState({ smcPage: 'overview' }, '', PAGE_PATHS.overview);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+
+  const navigate = (nextPage) => {
+    const safePage = APP_PAGE_IDS.has(nextPage) ? nextPage : 'overview';
+    const nextPath = PAGE_PATHS[safePage];
+    if (window.location.pathname !== nextPath) {
+      window.history.pushState({ smcPage: safePage }, '', nextPath);
+    }
+    setPageState(safePage);
+  };
+
+  return [page, navigate];
+}
+
 export default function App() {
   const [lockdown, setLockdown] = useState({ locked: false, reasons: [], timezone: 'Africa/Lagos', daily: {}, news: {} });
-  const [page, setPage] = useState('overview');
+  const [page, setPage] = useBrowserPageRoute();
+
   const [menuOpen, setMenuOpen] = useState(false);
   const [selected, setSelected] = useState({ symbol: 'XAUUSD', price: 0 });
   const [tf, setTf] = useState('4H');
