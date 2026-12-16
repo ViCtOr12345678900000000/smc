@@ -465,7 +465,7 @@ router.get('/:symbol', async (req,res)=>{
       if (high <= low) { const halfBand = Math.max(Number(atr || 0) * 0.12, Math.abs(low) * 0.00005); low -= halfBand; high += halfBand; }
       return { ...sr, id:`GEMINI-${side}-STRUCTURAL-CANDIDATE`, type:side === 'BULLISH' ? 'BULLISH_REACTION' : 'BEARISH_REACTION', side, direction:side === 'BULLISH' ? 'Bullish' : 'Bearish', low, high, tf:'4H', timeframe:'4H', source:'GEMINI_4H_SR_STRUCTURAL_FALLBACK', quality:'DEVELOPING', status:'DEVELOPING_CANDIDATE', lifecycle:'DEVELOPING_CANDIDATE', candidateOnly:true, isTradeSignal:false };
     }).filter(Boolean);
-    ai.reactionZoneValidation = { rejected: [...zoneEvidence.rejected, ...fallbackEvidence.rejected], accepted: ai.reactionZones.length, primary4H: zoneEvidence.zones.length, secondary2HFallback: fallbackEvidence.zones.length, developingStructuralCandidates: ai.reactionZoneCandidates.length, missing4HSide: missing4hSide };
+    ai.reactionZoneValidation = { rejected: [...zoneEvidence.rejected, ...fallbackEvidence.rejected], accepted: ai.reactionZones.length, primary4H: zoneEvidence.zones.length, secondary2HFallback: fallbackEvidence.zones.length, developingStructuralCandidates: ai.reactionZoneCandidates.length, missing4hSide: missing4hSide };
     let finalStatus=ai.validatedStatus||'TESTING';
     const side=toSide(ai.side||ai.direction);
     const geminiProbability = calcProbability({ symbol, score20: ai.score20, livePrice, brokerPrice: brokerPrice || null, side, entry: ai.entry, sl: ai.sl, tp1: ai.tp1, rr: ai.rr, activeZone: ai.activeZone, entryZone: ai.entryZone, displacement: ai.displacement, htfAligned: ai.htfAligned });
