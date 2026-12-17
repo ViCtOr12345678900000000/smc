@@ -1,20 +1,21 @@
 {
-  "name": "pti-backend",
-  "version": "3.10.0",
-  "private": true,
+  "name": "smc-backend",
+  "version": "1.0.0",
   "type": "module",
   "scripts": {
-    "dev": "node --watch src/server.js",
-    "start": "node src/server.js",
-    "test": "node --test"
-  },
-  "engines": {
-    "node": ">=20"
+    "dev": "node --watch server.js",
+    "start": "node server.js",
+    "test": "node --test services/dailyGeminiMarketMap.test.js services/candlestickPatterns.test.js services/backtest.test.js && node engine/test.js && node --test engine/reactionZone.test.js engine/regime.test.js engine/liquidity.test.js && node --test engine/confirmation.test.js engine/engineScoreBreakdown.test.js engine/htfLocationGate.test.js engine/marketLocations.test.js engine/engine4hZoneMap.test.js engine/institutionalReactionZones.test.js engine/opportunityDetectors.test.js services/history.test.js services/persist.test.js services/evaluations.test.js services/independence.test.js services/locationTaxonomy.test.js services/geminiQuality.test.js services/gemini4hZoneValidation.test.js services/analysisFramework.test.js services/candleVerification.test.js services/lockdown.test.js services/geminiZonePair.test.js services/reactionZoneEvidence.test.js services/chartImage.test.js services/contextualMonitor.test.js services/analysisCoordinator.test.js services/geminiModelManager.test.js services/geminiPublicationGuard.test.js services/setupInvalidationMonitor.test.js services/scannerLifecycle.test.js services/scannerIntelligence.test.js services/zoneTouchAlerts.test.js services/hybridTrader.test.js services/priceZoneIntelligence.test.js services/hybridLifecycleMonitor.test.js && node --test engine/risk.test.js services/probabilityCalibration.test.js && node --test services/oandaConfig.test.js services/riskRewardPolicy.test.js services/settings.test.js",
+    "test:history": "node --test services/history.test.js",
+    "test:architecture": "node --test services/independence.test.js"
   },
   "dependencies": {
+    "@google/generative-ai": "^0.21.0",
+    "@supabase/supabase-js": "^2.120.0",
+    "axios": "^1.7.7",
     "cors": "^2.8.5",
     "dotenv": "^16.4.5",
-    "express": "^4.21.2",
-    "pg": "^8.13.1"
+    "express": "^4.21.1",
+    "ws": "^8.18.0"
   }
 }
