@@ -1,6 +1,4 @@
 import axios from 'axios';
-import { saveStoredCandles } from './candlePersistence.js';
-import { getOandaConfig } from './oandaConfig.js';
 
 // INTEGRATED v10: OANDA + Binance ONLY — NO YAHOO
 // Forex/Gold -> OANDA spot (Render env: OANDA_API_KEY + OANDA_ACCOUNT_ID + OANDA_ENV=live|practice)
@@ -17,9 +15,11 @@ const CACHE_TTL = 90000;
 let lastCallTime = 0;
 let queue = Promise.resolve();
 
-const OANDA_CONFIG = getOandaConfig();
-const OANDA_TOKEN = OANDA_CONFIG.token;
-const OANDA_BASE = OANDA_CONFIG.baseUrl;
+const OANDA_TOKEN = process.env.OANDA_API_KEY || process.env.OANDA_TOKEN || '';
+const OANDA_ACCOUNT = process.env.OANDA_ACCOUNT_ID || '';
+// UPGRADED: was hardcoded to practice. Now OANDA_ENV=live -> api-fxtrade, otherwise practice.
+const OANDA_ENV = String(process.env.OANDA_ENV || 'practice').toLowerCase();
+const OANDA_BASE = OANDA_ENV === 'live' ? 'https://api-fxtrade.oanda.com' : 'https://api-fxpractice.oanda.com';
 
 export function normalizeSymbol(s) {
   const raw = String(s || '').toUpperCase().trim();
@@ -47,7 +47,7 @@ function normalizeTf(tf) { return String(tf || '30m').toLowerCase().trim(); }
 export function lastClosedCandle(candles) {
   if (!Array.isArray(candles) || !candles.length) return null;
   for (let i = candles.length - 1; i >= 0; i--) {
-    if (candles[i]?.complete !== false && candles[i]?._stale !== true) return candles[i];
+    if (candles[i]?.complete !== false) return candles[i];
   }
   // Never silently promote a forming candle to a closed candle.
   return null;
@@ -161,19 +161,19 @@ export async function getCandles(symbol, tf = '30m', outputsize = 1000) {
       // 1. OANDA for Forex/Gold
       if (OANDA_MAP[symbol]) {
         const oanda = await getOandaCandles(symbol, tf, wanted).catch((e) => { console.log(`OANDA ${symbol} ${tf} failed:`, e.response?.data?.errorMessage || e.message); return null; });
-        if (oanda?.length) { const retrievedAt = Date.now(); const fresh = oanda.map(c => ({ ...c, _source: 'OANDA', _retrievedAt: retrievedAt, _stale: false })); cache.set(key, { time: retrievedAt, data: fresh }); lastGood.set(key, fresh); void saveStoredCandles(symbol, tf, fresh); return fresh; }
+        if (oanda?.length) { cache.set(key, { time: Date.now(), data: oanda }); lastGood.set(key, oanda); return oanda; }
       }
       // 2. Binance for Crypto
       const binance = await getBinanceCandles(symbol, tf, wanted).catch(() => null);
-      if (binance?.length) { const retrievedAt = Date.now(); const fresh = binance.map(c => ({ ...c, _source: 'BINANCE', _retrievedAt: retrievedAt, _stale: false })); cache.set(key, { time: retrievedAt, data: fresh }); lastGood.set(key, fresh); void saveStoredCandles(symbol, tf, fresh); return fresh; }
+      if (binance?.length) { cache.set(key, { time: Date.now(), data: binance }); lastGood.set(key, binance); return binance; }
       // 3. NO YAHOO — return last-good so chart never goes blank
       // UPGRADED: last-good is now stamped — callers can tell it's stale if they check _stale.
-      if (lastGood.has(key)) return lastGood.get(key).map(c => ({ ...c, _stale: true }));
-      if (cached) return cached.data.map(c => ({ ...c, _stale: true }));
+      if (lastGood.has(key)) return lastGood.get(key);
+      if (cached) return cached.data;
       return [];
     } catch (e) {
-      if (lastGood.has(key)) return lastGood.get(key).map(c => ({ ...c, _stale: true }));
-      if (cached) return cached.data.map(c => ({ ...c, _stale: true }));
+      if (lastGood.has(key)) return lastGood.get(key);
+      if (cached) return cached.data;
       console.error(`getCandles ${symbol}:`, e.message);
       return [];
     } finally { inflight.delete(key); }

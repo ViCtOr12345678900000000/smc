@@ -41,11 +41,6 @@ function hexToRgb(hex) {
   return c;
 }
 
-export function getPrimaryZoneChartCandles(candles = {}) {
-  // Never substitute a lower timeframe for the primary 4H reaction-zone map.
-  return Array.isArray(candles?.['4H']) ? candles['4H'].slice(-100) : [];
-}
-
 export function renderChartImage({ candles, zones = [], srZones = [], symbol = '', tf = '', livePrice = null, entryLines = null }) {
   const W = 1200, H = 600, PAD_L = 70, PAD_R = 20, PAD_T = 40, PAD_B = 30;
   const rgb = new Uint8Array(W * H * 3);
@@ -83,19 +78,11 @@ export function renderChartImage({ candles, zones = [], srZones = [], symbol = '
   const isConfirmed = String(entryLines?.status || '').toUpperCase() === 'CONFIRMED';
   const tradeLines = isConfirmed ? entryLines : null;
 
-  // A fixed rolling window provides balanced structural context: enough 4H candles
-  // to show the preceding impulse and latest swing without compressing the chart.
   const data = (candles || []).slice(-100);
   if (!data.length) return encodePNG(W, H, rgb);
 
   let lo = Infinity, hi = -Infinity;
-  for (const c of data) { lo = Math.min(lo, Number(c.low)); hi = Math.max(hi, Number(c.high)); }
-  // Keep every supplied Engine location visible even when it sits outside the candle window.
-  for (const z of [...(Array.isArray(zones) ? zones : []), ...(Array.isArray(srZones) ? srZones : [])]) {
-    if (Number.isFinite(Number(z?.low))) lo = Math.min(lo, Number(z.low));
-    if (Number.isFinite(Number(z?.high))) hi = Math.max(hi, Number(z.high));
-    if (Number.isFinite(Number(z?.price))) { lo = Math.min(lo, Number(z.price)); hi = Math.max(hi, Number(z.price)); }
-  }
+  for (const c of data) { lo = Math.min(lo, c.low); hi = Math.max(hi, c.high); }
   const lastClose = livePrice ?? data[data.length - 1]?.close;
   if (lastClose) { lo = Math.min(lo, lastClose); hi = Math.max(hi, lastClose); }
   // Expand range to include Entry/SL/TP so they are never cut off — CONFIRMED only
@@ -110,24 +97,15 @@ export function renderChartImage({ candles, zones = [], srZones = [], symbol = '
 
   // Primary mapped reaction zones — separate from OB/BB confluence zones.
   for (const z of zones) {
-    if (!Number.isFinite(Number(z?.low)) || !Number.isFinite(Number(z?.high)) || Number(z.high) <= Number(z.low)) continue;
-    const descriptor = `${z.direction || ''} ${z.side || ''} ${z.type || ''}`.toUpperCase();
-    const bullish = /BULL|DEMAND|SUPPORT/.test(descriptor);
+    if (!z.low || !z.high) continue;
+    const bullish = String(z.direction || z.type || '').toLowerCase().includes('bull') || String(z.type || '').toUpperCase().includes('SUPPORT');
     const col = bullish ? '#D6E8D6' : '#F0D6D6';
-    fillRect(PAD_L, y(Number(z.high)), W - PAD_R, y(Number(z.low)), col);
-    hLine(y(Number(z.high)), PAD_L, W - PAD_R, bullish ? '#579657' : '#B96A6A', true, 2);
-    hLine(y(Number(z.low)), PAD_L, W - PAD_R, bullish ? '#579657' : '#B96A6A', true, 2);
+    fillRect(PAD_L, y(z.high), W - PAD_R, y(z.low), col);
   }
-  // Engine S/R lines and bands
+  // SR lines
   for (const z of srZones) {
-    const level = Number.isFinite(Number(z?.price)) ? Number(z.price) : null;
-    if (level !== null) hLine(y(level), PAD_L, W - PAD_R, /RESISTANCE/i.test(String(z.type)) ? '#C27A7A' : '#7AA87A', true, 2);
-    else if (Number.isFinite(Number(z?.low)) && Number.isFinite(Number(z?.high))) {
-      const resistance = /RESISTANCE|BEAR|SUPPLY/i.test(String(z.type || z.direction || ''));
-      fillRect(PAD_L, y(Number(z.high)), W - PAD_R, y(Number(z.low)), resistance ? '#F7E7E7' : '#E8F2E8');
-      hLine(y(Number(z.high)), PAD_L, W - PAD_R, resistance ? '#C27A7A' : '#7AA87A', true);
-      hLine(y(Number(z.low)), PAD_L, W - PAD_R, resistance ? '#C27A7A' : '#7AA87A', true);
-    }
+    if (!z.price) continue;
+    hLine(y(z.price), PAD_L, W - PAD_R, z.type === 'RESISTANCE' ? '#C27A7A' : '#7AA87A', true);
   }
   // Grid
   for (let g = 0; g <= 4; g++) hLine(PAD_T + g * ((H - PAD_T - PAD_B) / 4), PAD_L, W - PAD_R, '#E8E0D3');

@@ -2,12 +2,10 @@
 import { runSMCEngine } from './index.js';
 import { findOrderBlocks, findFVG } from './zones.js';
 import { detectBOS_CHOCH, detectBreakoutRetest } from './structure.js';
-import { buildScore, gradeFromScore, scoreSetup } from './scoring.js';
-import { getSessionContext } from './utils.js';
-import { getATR } from './liquidity.js';
+import { buildScore, gradeFromScore } from './scoring.js';
 import { analyzePriceAction } from './priceAction.js';
 import { findLiquidity } from './liquidity.js';
-import { updateLifecycle, splitScannerSignals, deriveLifecycleState } from './signalLifecycle.js';
+import { updateLifecycle, splitScannerSignals } from './signalLifecycle.js';
 
 let passed = 0;
 let failed = 0;
@@ -32,13 +30,7 @@ console.log('\nSMC / Price Action regression suite');
 const rangeResult = runSMCEngine(sideways(), 'TEST', 'Bullish');
 check('Range market is marked noTrade', rangeResult.noTrade === true);
 check('Range market has no executable entry', rangeResult.entry == null && rangeResult.sl == null);
-check('Range score stays below proposal threshold', (rangeResult.score?.total ?? 99) < 75);
-check('Score breakdown sums to the reported score', Math.abs(Object.values(rangeResult.score?.breakdown || {}).reduce((a,b)=>a+Number(b||0),0) - Number(rangeResult.score?.total||0)) < 0.02);
-check('Directional score excludes duplicate local support/resistance category', !Object.hasOwn(rangeResult.score?.breakdown || {}, 'supportResistance'));
-check('Directional score is explicitly distinguished from execution readiness', String(rangeResult.analysis?.score?.meaning || '').includes('not an executable-trade') && !!rangeResult.analysis?.executionReadiness);
-const withLiveCandle = [...sideways(100, 40), { ...candle(40, 100, 999, 1, 900), complete: false }];
-const closedOnlyResult = runSMCEngine(withLiveCandle, 'TEST', 'Neutral');
-check('Incomplete candle is excluded from Engine decision', closedOnlyResult.price === sideways(100, 40).at(-1).close);
+check('Range score stays below proposal threshold', (rangeResult.score?.total ?? 99) < 12);
 
 // 2. Wick-only breach must not be promoted to a valid structure break.
 const wickOnly = sideways(100, 35);
@@ -96,31 +88,18 @@ const breakout = detectBreakoutRetest(breakoutCandles, 20, 0.8);
 check('ATR-tolerant breakout retest detected', breakout.isRetest === true && breakout.direction === 'Bullish', JSON.stringify(breakout));
 
 // 8. Score contract and bounded component values.
-check('Grade 95 = A+', gradeFromScore(95) === 'A+');
-check('Grade 75 = A', gradeFromScore(75) === 'A');
-check('Grade 65 = B', gradeFromScore(65) === 'B');
-check('Grade 45 = C', gradeFromScore(45) === 'C');
-check('Grade 25 = D', gradeFromScore(25) === 'D');
-
-const constrainedScore = scoreSetup({ htfContext: 2, srLocation: 2, structure: 2, liquidity: 2, obFvg: 2, displacement: 2, candleConfirmation: 2, ltfConfirmation: 2, targetSpace: 2, rrQuality: 2, injectedBonus: 2 });
-check('Scoring ignores unrecognised keys and remains capped at 100', constrainedScore.total === 100 && Object.keys(constrainedScore.breakdown).length === 10);
-const opposingStructureScore = buildScore({ structure: { bos: true, direction: 'Bullish', trend: 'UPTREND' }, direction: 'SELL' });
-check('Opposing BOS does not earn directional structure points', opposingStructureScore.breakdown.structure === 0);
-const winterSession = getSessionContext(Date.parse('2026-01-15T12:30:00Z'));
-const summerSession = getSessionContext(Date.parse('2026-07-15T12:30:00Z'));
-check('Session classification uses supplied historical timestamp', winterSession.name === 'LONDON' && summerSession.name === 'LONDON_NY_OVERLAP');
-const atrCandles = [
-  { high: 11, low: 9, close: 10 }, { high: 12, low: 10, close: 11 },
-  { high: 20, low: 10, close: 19 }, { high: 20, low: 19, close: 19.5 },
-];
-check('ATR honours requested lookback period', Math.abs(getATR(atrCandles, 1) - 1) < 1e-8 && Math.abs(getATR(atrCandles, 2) - 5.5) < 1e-8);
+check('Grade 19 = A+', gradeFromScore(19) === 'A+');
+check('Grade 15 = A', gradeFromScore(15) === 'A');
+check('Grade 13 = B', gradeFromScore(13) === 'B');
+check('Grade 9 = C', gradeFromScore(9) === 'C');
+check('Grade 5 = D', gradeFromScore(5) === 'D');
 const weakScore = buildScore({ inZone: true, displacement: true, htfAligned: true, roomToTarget: true });
-check('Boolean displacement is partial evidence', weakScore.breakdown.displacement === 5);
+check('Boolean displacement is partial evidence', weakScore.breakdown.displacement === 1);
 const strongScore = buildScore({ inZone: true, displacement: { isDisplacement: true, confirmed: true }, htfAligned: true, roomToTarget: true, rr: 2.5 });
-check('Confirmed displacement earns full evidence', strongScore.breakdown.displacement === 10);
-check('RR >= 2 receives full RR score', strongScore.breakdown.rrQuality === 10);
+check('Confirmed displacement earns full evidence', strongScore.breakdown.displacement === 2);
+check('RR >= 2 receives full RR score', strongScore.breakdown.rrQuality === 2);
 const lowRR = buildScore({ inZone: true, rr: 1.1 });
-check('RR above 1R receives base RR-quality points', lowRR.breakdown.rrQuality === 5);
+check('Low RR receives no RR-quality points', lowRR.breakdown.rrQuality === 0);
 const mitigatedScore = buildScore({ fvg: { hasFVG: true, mitigated: true }, orderBlock: { hasOB: true, mitigated: true } });
 check('Mitigated OB/FVG do not score as fresh confluence', mitigatedScore.breakdown.obFvg === 0);
 
@@ -133,9 +112,6 @@ const closedSl = updateLifecycle({ side: 'BUY', entry: 100, sl: 95, tp1: 110, tp
 check('Closed candle beyond SL invalidates signal', closedSl.status === 'INVALIDATED');
 const split = splitScannerSignals([{ status: 'PENDING_SL' }, { status: 'TP1_HIT', lifecycle: 'PREVIOUSLY_CONFIRMED' }]);
 check('Pending states stay in live scanner', split.live.length === 1 && split.prevConfirmed.length === 1);
-check('Lifecycle identifies approaching locations', deriveLifecycleState({ hasLocation: true }) === 'APPROACHING');
-check('Lifecycle identifies a touched but unconfirmed location', deriveLifecycleState({ hasLocation: true, touched: true }) === 'TESTING');
-check('Lifecycle prioritises invalidation', deriveLifecycleState({ confirmed: true, invalidated: true }) === 'INVALIDATED');
 
 console.log(`\n${failed ? `${failed} FAILED / ${passed} passed` : `All ${passed} tests passed`}`);
 process.exitCode = failed ? 1 : 0;

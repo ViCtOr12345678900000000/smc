@@ -19,13 +19,40 @@ function alertKeyFor(sym, status, entry, sl) {
 }
 // UPGRADED: was flat 0.003/0.005 for entry distance. Now order-type aware, same as telegram.js calcProbability,
 // so alerts.js and telegram.js can no longer disagree on whether a BUY STOP is "too far".
-/**
- * No statistically calibrated outcome model is currently deployed.
- * Return null rather than manufacturing a win probability from a rule score.
- * Signal qualification must rely on explicit structural/execution checks.
- */
-export function calcProbability(_r) {
-  return null;
+export function calcProbability(r) {
+  const score = r.score20 ?? r.score?.total ?? 0;
+  let p = 0;
+  if (score >= 19) p = 74;
+  else if (score >= 18) p = 70;
+  else if (score >= 17) p = 66;
+  else if (score >= 16) p = 62;
+  else if (score >= 15) p = 58;
+  else if (score >= 12) p = 50;
+  else if (score >= 8) p = 42;
+  else p = 35;
+  const live = r.livePrice ?? r.currentPrice ?? r.price;
+  const zone = r.activeZone || r.entryZone || null;
+  if (zone && live && zone.low && zone.high && live >= Number(zone.low) && live <= Number(zone.high)) p += 4;
+  if (r.htfAligned) p += 3;
+  const pa = JSON.stringify(r.priceActionEvidence || r.reasoningFor || '');
+  if (r.displacement?.isDisplacement) p += 2;
+  if (/engulfing|displacement|rejection/i.test(pa)) p += 1;
+  if (r.entry && live) {
+    const distPct = Math.abs(Number(live) - Number(r.entry)) / Number(live);
+    const orderType = r.orderType || getOrderType(r.side || r.direction, r.entry, live);
+    const maxDist = maxEntryDistFor(orderType, r.symbol);
+    if (distPct > maxDist) p -= 8;
+    if (distPct > hardMaxEntryDistFor(r.symbol)) p -= 7;
+  }
+  if (r.brokerPrice && live) {
+    const gapPct = Math.abs(Number(r.brokerPrice) - Number(live)) / Number(live);
+    if (gapPct > 0.003) p -= 8;
+    else if (gapPct > 0.0015) p -= 4;
+  }
+  if (!r.closedCandleConfirmed && r.validatedStatus === 'CONFIRMED') p -= 2;
+  if ((r.rr || 0) >= 3) p += 2;
+  else if ((r.rr || 0) < 2) p -= 5;
+  return Math.max(35, Math.min(82, Math.round(p)));
 }
 export function buildEntryZone(r) {
   const supplied = r?.entryZone;
@@ -100,9 +127,9 @@ export async function checkAndAlert(engineResult, force = false, opts = {}) {
     return null;
   }
 
-  const score100 = engineResult.score100 ?? engineResult.score?.total ?? 0;
-  if (!force && engineResult.status === 'INVALIDATED' && score100 >= 60) {
-    console.log(`🔕 Alert blocked ${engineResult.symbol}: INVALIDATED but score ${score100}/100`);
+  const score20 = engineResult.score20 ?? engineResult.score?.total ?? 0;
+  if (!force && engineResult.status === 'INVALIDATED' && score20 >= 12) {
+    console.log(`🔕 Alert blocked ${engineResult.symbol}: INVALIDATED but score ${score20}/20`);
     return null;
   }
   const livePriceEarly = engineResult.livePrice ?? engineResult.currentPrice ?? engineResult.price;
@@ -168,7 +195,7 @@ export async function checkAndAlert(engineResult, force = false, opts = {}) {
     reasoningFor: engineResult.reasoningFor || null,
     activeZone: engineResult.activeZone || null, entryZone,
     signalType: engineResult.entryModel || engineResult.signalType || '',
-    score100, entry: engineResult.entry ?? null, sl: engineResult.sl ?? null,
+    score20, entry: engineResult.entry ?? null, sl: engineResult.sl ?? null,
     tp1: engineResult.tp1 ?? engineResult.tp ?? null, tp2: engineResult.tp2 ?? null,
     rr: engineResult.rr ?? null, price: livePrice, livePrice, currentPrice: livePrice,
     brokerPrice: engineResult.brokerPrice ?? null, priceGap: gap, distanceFromEntryPct: distPct,
@@ -181,7 +208,7 @@ export async function checkAndAlert(engineResult, force = false, opts = {}) {
     if (msg) {
       try {
         telegramOk = await sendTelegram(msg);
-        if (telegramOk) console.log(`📩 Telegram sent: ${engineResult.symbol} ${curr} • ${alertType} @ ${livePrice} • probability not calibrated`);
+        if (telegramOk) console.log(`📩 Telegram sent: ${engineResult.symbol} ${curr} • ${alertType} @ ${livePrice} • ${probability}%`);
         else telegramError = 'Telegram send returned false — check Bot Token / Chat ID';
       } catch (e) { telegramError = e.message; console.error('Telegram alert failed:', telegramError); }
     } else telegramError = 'formatWsAlert returned null (NO ALERT)';
@@ -189,13 +216,13 @@ export async function checkAndAlert(engineResult, force = false, opts = {}) {
 
   const emoji = curr === 'CONFIRMED' ? '🚨' : '❌';
   const textMsg = `${emoji} SMC Intelligence\n` +
-    `${engineResult.symbol} → ${curr} — Probability: not calibrated\n` +
+    `${engineResult.symbol} → ${curr} — ${probability}% Probability (model estimate, not backtested)\n` +
     `Dir: ${engineResult.side || engineResult.direction || '-'}\n` +
     `Live Price: ${livePrice}${engineResult.brokerPrice ? ` | Broker: ${engineResult.brokerPrice} | Gap: ${gap?.toFixed(2)}` : ''}\n` +
     `Entry Zone: ${entryZone ? `${entryZone.low?.toFixed(2)} - ${entryZone.high?.toFixed(2)} (mid ${entryZone.mid?.toFixed(2)})` : '-'}\n` +
     `Entry: ${engineResult.entry || '-'} | Dist: ${distPct != null ? distPct.toFixed(2) + '%' : '-'}\n` +
     `Zone: ${zone ? `${zone.low ?? zone.price}-${zone.high ?? zone.price} ${zone.name || ''}` : '-'}\n` +
-    `Score: ${alert.score100}/100 | RR: ${engineResult.rr || '-'}R\n` +
+    `Score: ${alert.score20}/20 | RR: ${engineResult.rr || '-'}R\n` +
     `SL: ${engineResult.sl || '-'} | TP1: ${engineResult.tp1 || engineResult.tp || '-'} | TP2: ${engineResult.tp2 || '-'}\n` +
     `${ageMin != null ? `Age: ${ageMin}m ago\n` : ''}` +
     `${finalReason}`;

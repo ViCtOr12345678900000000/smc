@@ -3,106 +3,82 @@ import { API_URL, WS_URL } from '../lib/api';
 
 const cache = new Map();
 const CACHE_TTL = 60 * 1000;
-const CHART_ANALYSIS_INTERVAL = 3 * 60 * 1000;
 
-export function useLiveAnalysis(symbol, tf = '4H') {
-  // Chart timeframe is view-only: keep Gemini analysis and the locked primary zone map on 4H across every chart selection.
-  const safeTf = '4H';
+export function useLiveAnalysis(symbol, tf = '30m') {
+  const safeTf = ['30m', '1H', '4H'].includes(tf) ? tf : '30m';
   const key = `${symbol}-${safeTf}`;
+
+  // INTEGRATED: Start from cache if fresh — instant first paint, no spinner
   const [data, setData] = useState(() => {
     const hit = cache.get(key);
     return hit && Date.now() - hit.time < CACHE_TTL ? hit.data : null;
   });
+  // INTEGRATED: loading = true only if NO data at all. Was: setLoading(true) on every symbol change,
+  // which made App.jsx blank the chart even when old data was still valid.
   const [loading, setLoading] = useState(() => {
     const hit = cache.get(key);
     return !(hit && Date.now() - hit.time < CACHE_TTL);
   });
   const [live, setLive] = useState(false);
-  const [refreshing, setRefreshing] = useState(false);
-  const [refreshError, setRefreshError] = useState('');
-  const manualRefreshRef = useRef(null);
   const wsRef = useRef(null);
   const retryRef = useRef(null);
-  const pollRef = useRef(null);
   const lastWsUpdate = useRef(0);
   const requestIdRef = useRef(0);
 
   useEffect(() => {
+    // INTEGRATED FIX: symbol === null means "don't load" (Signals / Overview page).
+    // Was: fetched /api/analysis/null → backend returned NO_TRADE 0/20 → overwrote real TESTING 14/20.
+    // Now: do nothing, keep last real data. App.jsx decides when to pass null.
     if (!symbol) {
       setLoading(false);
       return;
     }
 
     let mounted = true;
-    let requestInFlight = false;
-    let activeController = null;
     const thisKey = `${symbol}-${safeTf}`;
     const hit = cache.get(thisKey);
-    const hasFreshCache = !!(hit && Date.now() - hit.time < CACHE_TTL);
 
-    if (hasFreshCache) {
+    // INTEGRATED: Never setData(null). Keep old symbol's data visible while new one loads.
+    // Was: App + ChartPanel blanked because data went null on every select.
+    if (hit && Date.now() - hit.time < CACHE_TTL) {
       setData(hit.data);
       setLoading(false);
+    } else if (!hit) {
+      // No cache for this symbol — keep old data, but show loading state for first-ever load
+      // App.jsx only shows spinner when data === null, so this is safe.
+      setLoading(prev => prev);
     }
+    // If we have stale cache (>60s), keep it visible too, refetch in background below.
     setLive(false);
     lastWsUpdate.current = 0;
 
-    // Initial analysis runs immediately. Subsequent chart analyses run every three minutes
-    // while this chart is active; they bypass the backend response cache deliberately.
-    const refreshAnalysis = async (force = false, manual = false) => {
-      if (!mounted) return;
-      if (manual) { setRefreshing(true); setRefreshError(''); }
-      if (requestInFlight) {
-        if (!manual) return;
-        // A manual refresh takes priority over a background poll already in flight.
-        activeController?.abort();
-        for (let wait = 0; requestInFlight && wait < 50; wait++) {
-          await new Promise((resolve) => setTimeout(resolve, 10));
-        }
-        if (!mounted || requestInFlight) { if (manual) setRefreshing(false); return; }
-      }
-      if (typeof document !== 'undefined' && document.visibilityState === 'hidden' && !force) { if (manual) setRefreshing(false); return; }
-      requestInFlight = true;
-      const myRequestId = ++requestIdRef.current;
-      const controller = new AbortController();
-      activeController = controller;
-      try {
-        const refreshParam = force ? '&refresh=1' : '';
-        const response = await fetch(`${API_URL}/api/analysis/${symbol}?tf=${safeTf}${refreshParam}`, { signal: controller.signal });
-        if (!response.ok) {
-          let detail = '';
-          try { const body = await response.json(); detail = body?.error || body?.message || ''; } catch {}
-          throw new Error(detail || `Analysis request failed (${response.status})`);
-        }
-        const result = await response.json();
-        if (!mounted || myRequestId !== requestIdRef.current) return;
-        if (!result?.symbol || result.symbol === 'null' || result.symbol === 'undefined') return;
-        cache.set(thisKey, { data: result, time: Date.now() });
-        setData(result);
-        setLoading(false);
-        const geminiStatus = String(result?.geminiStatus || (result?.geminiError ? 'UNAVAILABLE' : '')).toUpperCase();
-        const geminiMessage = result?.geminiError || '';
-        if (manual && (geminiStatus.includes('503') || /\b503\b|unavailable|temporarily overloaded/i.test(String(geminiMessage)))) {
-          setRefreshError(String(geminiMessage || 'Gemini is temporarily unavailable. Please try again shortly.'));
-        }
-      } catch (error) {
-        if (error.name !== 'AbortError' && mounted && myRequestId === requestIdRef.current) {
-          // Preserve the last successful analysis during temporary API/network failures.
-          setLoading(false);
-          if (manual) setRefreshError(error.message || 'Unable to refresh analysis.');
-        }
-      } finally {
-        if (manual) setRefreshing(false);
-        requestInFlight = false;
-        if (activeController === controller) activeController = null;
-      }
-    };
+    const controller = new AbortController();
+    // INTEGRATED: Race guard — only latest symbol/tf fetch can write.
+    // Fast-clicking XAU -> BTC -> ETH used to let slow XAU response overwrite ETH.
+    const myRequestId = ++requestIdRef.current;
 
-    manualRefreshRef.current = () => refreshAnalysis(true, true);
-    // Returning to the same market within the cache TTL reuses its last result
-    // instead of immediately triggering another Gemini/engine analysis request.
-    if (!hasFreshCache) refreshAnalysis(false);
-    pollRef.current = setInterval(() => refreshAnalysis(true), CHART_ANALYSIS_INTERVAL);
+    fetch(`${API_URL}/api/analysis/${symbol}?tf=${safeTf}`, { signal: controller.signal })
+      .then(r => {
+        if (!r.ok) throw new Error(`Analysis ${r.status}`);
+        return r.json();
+      })
+      .then(d => {
+        if (!mounted) return;
+        if (myRequestId !== requestIdRef.current) return; // stale, ignore
+        // INTEGRATED FIX: Never accept a NO_TRADE 0/20 for a null/invalid symbol as real data.
+        if (!d?.symbol || d.symbol === 'null' || d.symbol === 'undefined') return;
+        cache.set(thisKey, { data: d, time: Date.now() });
+        setData(d);
+        setLoading(false);
+      })
+      .catch((err) => {
+        if (err.name === 'AbortError') return;
+        if (!mounted) return;
+        if (myRequestId !== requestIdRef.current) return;
+        // INTEGRATED: On error, keep old / cached data, just stop loading.
+        // Was: setLoading(false) with data=null = blank chart + error.
+        setLoading(false);
+      });
 
     const connect = () => {
       if (!mounted) return;
@@ -112,18 +88,18 @@ export function useLiveAnalysis(symbol, tf = '4H') {
         ws.send(JSON.stringify({ type: 'subscribe', symbol, tf: safeTf }));
         if (mounted) setLive(true);
       };
-      ws.onmessage = (event) => {
+      ws.onmessage = (e) => {
         try {
-          const msg = JSON.parse(event.data);
+          const msg = JSON.parse(e.data);
           if (msg.type === 'update' && msg.symbol === symbol) {
             const now = Date.now();
             if (now - lastWsUpdate.current < 1000) return;
             lastWsUpdate.current = now;
-            setData((previous) => {
-              if (!previous) return previous;
-              const next = { ...previous, price: msg.price ?? previous.price, candles: msg.candles ?? previous.candles, lastCandle: msg.candle ?? previous.lastCandle };
-              cache.set(thisKey, { data: next, time: cache.get(thisKey)?.time || Date.now() });
-              return next;
+            // INTEGRATED: Merge WS tick into current data, never replace full analysis.
+            // WS payload has no reactionZones / gemini fields — replacing would wipe Gemini zones.
+            setData(prev => {
+              if (!prev) return prev;
+              return { ...prev, price: msg.price ?? prev.price, candles: msg.candles ?? prev.candles, lastCandle: msg.candle ?? prev.lastCandle };
             });
           }
         } catch {}
@@ -138,19 +114,10 @@ export function useLiveAnalysis(symbol, tf = '4H') {
     };
     connect();
 
-    const onVisibilityChange = () => {
-      if (document.visibilityState === 'visible') refreshAnalysis(true);
-    };
-    document.addEventListener('visibilitychange', onVisibilityChange);
-
     return () => {
       mounted = false;
-      manualRefreshRef.current = null;
-      requestIdRef.current++;
-      if (activeController) activeController.abort();
-      clearInterval(pollRef.current);
+      controller.abort();
       clearTimeout(retryRef.current);
-      document.removeEventListener('visibilitychange', onVisibilityChange);
       if (wsRef.current) {
         try { wsRef.current.close(); } catch {}
         wsRef.current = null;
@@ -158,6 +125,5 @@ export function useLiveAnalysis(symbol, tf = '4H') {
     };
   }, [symbol, safeTf]);
 
-  const refresh = () => manualRefreshRef.current?.();
-  return { data, loading, live, refresh, refreshing, refreshError };
+  return { data, loading, live };
 }

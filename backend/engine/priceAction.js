@@ -12,9 +12,8 @@ function getVolume(c) { return c.volume ?? c.v ?? 0; }
 function getTime(c) { return c.time ?? c.timestamp ?? c.t ?? 0; }
 
 import { findFVG, findOrderBlocks, calcATR } from './zones.js';
-import { detectBOS_CHOCH, findSwings } from './structure.js';
-import { getSessionContext, toTimestampMs } from './utils.js';
 import { detectCandlestickPatterns } from '../services/candlestickPatterns.js';
+import { detectBOS_CHOCH, findSwings, getSession as getSessionFromStructure } from './structure.js';
 
 function getATR(candles, period = 14) {
   return calcATR(candles, period);
@@ -33,7 +32,22 @@ function atrSLTP(candles, entry, direction, atrMultSL = 1.5, atrMultTP1 = 1.5, a
 // INTEGRATED FIX: was London 8-13 / Overlap 13-17. App.jsx uses London 7-16 / Overlap 12-16.
 // Same candle got different sessions in different files, so ltfConfirmation flipped. Now aligned.
 function getSession(timestamp) {
-  return getSessionContext(toTimestampMs(timestamp) ?? Date.now());
+  let ts = timestamp;
+  if (!ts) ts = Date.now();
+  else {
+    const ms = typeof ts === 'number' && ts < 1e12 ? ts * 1000 : ts;
+    if (Date.now() - ms > 15 * 60 * 1000) ts = Date.now();
+    else ts = ms;
+  }
+  const date = new Date(ts);
+  const h = date.getUTCHours() + date.getUTCMinutes() / 60;
+  const inRange = (s, e) => s < e ? (h >= s && h < e) : (h >= s || h < e);
+  if (inRange(12, 16)) return { name: 'LONDON_NY_OVERLAP', weight: 1.0, isHighQuality: true };
+  if (inRange(7, 16)) return { name: 'LONDON', weight: 1.0, isHighQuality: true };
+  if (inRange(12, 21)) return { name: 'NEW_YORK', weight: 0.9, isHighQuality: true };
+  if (inRange(0, 9)) return { name: 'TOKYO', weight: 0.6, isHighQuality: false };
+  if (inRange(22, 7)) return { name: 'SYDNEY', weight: 0.5, isHighQuality: false };
+  return { name: 'OFF_HOURS', weight: 0.5, isHighQuality: false };
 }
 
 function sessionFilter(candles) {

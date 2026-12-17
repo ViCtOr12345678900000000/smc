@@ -15,20 +15,17 @@ const FILE = path.join(__dirname, '..', 'data', 'settings.json');
 // frontend Scanner/App have 8. Now backend, frontend, Scanner all agree on 8.
 const ALLOWED_SYMBOLS = ['XAUUSD', 'XAGUSD', 'BTCUSD', 'ETHUSD', 'EURUSD', 'GBPUSD', 'AUDUSD', 'USDJPY'];
 
-// Canonical release standard: Engine 75/100 and executable TP1 RR strictly >1R.
-// Hybrid approval separately uses a deterministic 0–100 score: Engine location quality + Gemini completed-candle confirmation.
-const FROZEN_MIN_SCORE = 75;
-const FROZEN_MIN_RR = 1;
-const RR_POLICY_VERSION = 3;
+// v4.7 INTEGRATED: Frozen standard is now 12 / 1.5, not 15 / 2.0.
+// Engine never reaches 15, so 15 = 0 trades. And 2.0 RR threw away valid 1.5R-1.9R setups.
+// Gemini still confirms at 15+ on its own score (17+ counter-trend) — freeze is the Engine gate.
+const FROZEN_MIN_SCORE = 12;
+const FROZEN_MIN_RR = 1.5;
 
 export const DEFAULT_SETTINGS = {
   mode: 'GOD',
   minScore: FROZEN_MIN_SCORE,
-  minScore100: FROZEN_MIN_SCORE,
+  minScore20: FROZEN_MIN_SCORE, // single source of truth — /20 everywhere. minScore is kept as legacy alias.
   minRR: FROZEN_MIN_RR,
-  rrPolicyVersion: RR_POLICY_VERSION,
-  minHybridScore: 60,
-  hybridEngineWeight: 0.6,
   maxTradesPerDay: 3,
   maxTradesPerZone: 1,
   requireSweep: false, // INTEGRATED: was true — too strict + displacement + HTF = 0 trades. Gemini checks sweep on chart.
@@ -38,44 +35,32 @@ export const DEFAULT_SETTINGS = {
   requireHTFZone: true,
   blockAsiaUnlessAPlus: true,
   blockNewsMinutes: 30,
-  diagnosticMode: false, // Temporary analysis-only mode; never authorizes execution.
   geminiEnabled: true, // default true. Only a saved false in settings.json turns it OFF.
   alertsEnabled: true,
-  contextualAlertsEnabled: true,
   alertTelegram: true,
   telegramChatId: '',
   telegramBotToken: '',
   telegramChannelId: '',
-  alertOnTesting: false,
+  alertOnTesting: true,
   alertOnConfirmed: true,
   alertOnInvalidated: true,
   alertOnPending: true,
   symbols: ['XAUUSD', 'BTCUSD', 'ETHUSD', 'EURUSD', 'GBPUSD', 'USDJPY'],
   rulesFrozen: true,
   frozenAt: null,
-  frozenRules: { minRR: FROZEN_MIN_RR, minScore: FROZEN_MIN_SCORE, minScore100: FROZEN_MIN_SCORE, minHybridScore: 60, hybridEngineWeight: 0.6, requireSweep: false, requireDisplacement: true, requireHTFAlignment: true, requireFreshZone: true },
+  frozenRules: { minRR: FROZEN_MIN_RR, minScore: FROZEN_MIN_SCORE, minScore20: FROZEN_MIN_SCORE, requireSweep: false, requireDisplacement: true, requireHTFAlignment: true, requireFreshZone: true },
 };
 
-export function cleanSettings(s) {
+function cleanSettings(s) {
   const out = { ...s };
-  // One-time migration from pre-v3 RR policy. Earlier defaults (1.5R/2R)
-  // accidentally acted as mandatory filters. The new universal floor is >1R.
-  if (Number(out.rrPolicyVersion || 0) < RR_POLICY_VERSION) {
-    out.minRR = FROZEN_MIN_RR;
-    out.frozenRules = { ...(out.frozenRules || {}), minRR: FROZEN_MIN_RR };
-  }
-  out.rrPolicyVersion = RR_POLICY_VERSION;
-  // Frozen snapshots are migrated to canonical /100 scoring and a strictly >1R default.
-  // Explicit later-version user RR settings remain respected.
+  // v4.7 INTEGRATED: NEVER hard-code 15 / 2.0 here. That was the bug — every save/load forced 15/2.0.
+  // If frozen, use frozenRules snapshot. If no snapshot, use saved values, else 12 / 1.5.
   if (out.rulesFrozen) {
-    const frozenRaw = Number(out.frozenRules?.minScore100 ?? out.frozenRules?.minScore ?? out.frozenRules?.minScore20 ?? out.minScore100 ?? out.minScore ?? out.minScore20 ?? FROZEN_MIN_SCORE);
-    const frozenScore = Math.max(FROZEN_MIN_SCORE, frozenRaw <= 20 ? frozenRaw * 5 : frozenRaw);
-    const frozenRR = Math.max(1, Number(out.frozenRules?.minRR ?? out.minRR ?? FROZEN_MIN_RR) || FROZEN_MIN_RR);
+    const frozenScore = Number(out.frozenRules?.minScore ?? out.frozenRules?.minScore20 ?? out.minScore ?? out.minScore20 ?? FROZEN_MIN_SCORE);
+    const frozenRR = Number(out.frozenRules?.minRR ?? out.minRR ?? FROZEN_MIN_RR);
     out.minScore = frozenScore;
-    out.minScore100 = frozenScore;
+    out.minScore20 = frozenScore;
     out.minRR = frozenRR;
-    out.minHybridScore = Number(out.frozenRules?.minHybridScore ?? out.minHybridScore ?? 60);
-    out.hybridEngineWeight = Number(out.frozenRules?.hybridEngineWeight ?? out.hybridEngineWeight ?? 0.6);
     out.maxTradesPerDay = Number(out.maxTradesPerDay ?? 3) || 3;
     // INTEGRATED: don't force requireSweep=true when frozen — respect frozenRules (false).
     // Forcing it + displacement + HTF was part of why you got 0 trades.
@@ -87,7 +72,7 @@ export function cleanSettings(s) {
     out.frozenRules = {
       ...(out.frozenRules || {}),
       minScore: frozenScore,
-      minScore100: frozenScore,
+      minScore20: frozenScore,
       minRR: frozenRR,
       requireSweep: out.requireSweep,
       requireDisplacement: true,
@@ -95,16 +80,12 @@ export function cleanSettings(s) {
       requireFreshZone: true,
     };
   }
-  // Canonical score settings use /100. Migrate legacy /20 settings once.
-  if (out.minScore100 == null) {
-    const legacy = Number(out.minScore20 ?? out.minScore);
-    out.minScore100 = Number.isFinite(legacy) ? Math.max(FROZEN_MIN_SCORE, legacy <= 20 ? legacy * 5 : legacy) : FROZEN_MIN_SCORE;
-  }
-  out.minScore = out.minScore100;
+  // Keep minScore / minScore20 in sync — frontend may send either one.
+  if (out.minScore20 == null && out.minScore != null) out.minScore20 = out.minScore;
+  if (out.minScore == null && out.minScore20 != null) out.minScore = out.minScore20;
   // Only Telegram is forced ON. Alert toggles are NEVER forced here.
   out.alertTelegram = true;
-  out.alertOnTesting = false;
-  for (const k of ['alertsEnabled', 'contextualAlertsEnabled', 'alertOnTesting', 'alertOnConfirmed', 'alertOnInvalidated', 'alertOnPending']) {
+  for (const k of ['alertsEnabled', 'alertOnTesting', 'alertOnConfirmed', 'alertOnInvalidated', 'alertOnPending']) {
     if (typeof out[k] !== 'boolean') out[k] = DEFAULT_SETTINGS[k];
   }
   if (Array.isArray(out.symbols)) {
@@ -115,13 +96,11 @@ export function cleanSettings(s) {
     out.symbols = [...DEFAULT_SETTINGS.symbols];
   }
   out.minRR = Math.min(5, Math.max(1, Number(out.minRR) || FROZEN_MIN_RR));
-  out.minHybridScore = Math.min(100, Math.max(0, Number.isFinite(Number(out.minHybridScore)) ? Number(out.minHybridScore) : 60));
-  out.hybridEngineWeight = Math.min(0.8, Math.max(0.5, Number.isFinite(Number(out.hybridEngineWeight)) ? Number(out.hybridEngineWeight) : 0.6));
-  // Engine score thresholds are canonical /100 with a 75-point minimum release bar.
-  out.minScore = Math.min(100, Math.max(FROZEN_MIN_SCORE, Number.isFinite(Number(out.minScore)) ? Number(out.minScore) : FROZEN_MIN_SCORE));
-  out.minScore100 = Math.min(100, Math.max(FROZEN_MIN_SCORE, Number.isFinite(Number(out.minScore100 ?? out.minScore)) ? Number(out.minScore100 ?? out.minScore) : FROZEN_MIN_SCORE));
+  // v4.7 FIX: was `|| 15` and max 16. Now `|| 12` and max 20, so 12 saves.
+  out.minScore = Math.min(20, Math.max(0, Number.isFinite(Number(out.minScore)) ? Number(out.minScore) : FROZEN_MIN_SCORE));
+  out.minScore20 = Math.min(20, Math.max(0, Number.isFinite(Number(out.minScore20 ?? out.minScore)) ? Number(out.minScore20 ?? out.minScore) : FROZEN_MIN_SCORE));
   out.maxTradesPerDay = Math.min(10, Math.max(1, Number(out.maxTradesPerDay) || 3));
-  for (const k of ['requireSweep', 'requireDisplacement', 'requireHTFAlignment', 'requireFreshZone', 'geminiEnabled', 'rulesFrozen', 'diagnosticMode']) {
+  for (const k of ['requireSweep', 'requireDisplacement', 'requireHTFAlignment', 'requireFreshZone', 'geminiEnabled', 'rulesFrozen']) {
     if (typeof out[k] !== 'boolean') out[k] = !!DEFAULT_SETTINGS[k];
   }
   // Never drop string settings on a partial save.
@@ -177,26 +156,21 @@ export async function saveSettings(patch) {
   // Only force Telegram ON. Testing / Confirmed / Invalidated / Pending pass through untouched.
   // geminiEnabled is NEVER forced here — if the user deliberately turned it OFF in Settings,
   // a random save must not silently turn it back ON. Use POST /api/settings/gemini-on for the explicit fix.
-  const safePatch = { ...patch, alertTelegram: true, alertOnTesting: false, rrPolicyVersion: RR_POLICY_VERSION };
-  // Canonical score configuration is /100; accept old clients only as a migration input.
-  if (safePatch.minScore100 == null && (safePatch.minScore != null || safePatch.minScore20 != null)) {
-    const incoming = Number(safePatch.minScore100 ?? safePatch.minScore20 ?? safePatch.minScore);
-    safePatch.minScore100 = Number.isFinite(incoming) ? (incoming <= 20 ? incoming * 5 : incoming) : FROZEN_MIN_SCORE;
-  }
-  if (safePatch.minScore100 != null) safePatch.minScore = safePatch.minScore100;
+  const safePatch = { ...patch, alertTelegram: true };
+  // Keep minScore / minScore20 in sync on patch too.
+  if (safePatch.minScore != null && safePatch.minScore20 == null) safePatch.minScore20 = safePatch.minScore;
+  if (safePatch.minScore20 != null && safePatch.minScore == null) safePatch.minScore = safePatch.minScore20;
   // v4.7 INTEGRATED: if freezing now, snapshot CURRENT score + RR into frozenRules.
   // Otherwise old frozenRules { minScore: 15, minRR: 2.0 } stays forever and reload brings back 15/2.0.
   if (safePatch.rulesFrozen) {
-    const fs_score = Number(safePatch.minScore100 ?? safePatch.minScore ?? cur.minScore100 ?? FROZEN_MIN_SCORE);
-    const fs_rr = Math.min(5, Math.max(1, Number(safePatch.minRR ?? cur.minRR ?? FROZEN_MIN_RR) || FROZEN_MIN_RR));
+    const fs_score = Number(safePatch.minScore ?? safePatch.minScore20 ?? cur.minScore ?? FROZEN_MIN_SCORE);
+    const fs_rr = Number(safePatch.minRR ?? cur.minRR ?? FROZEN_MIN_RR);
     safePatch.frozenRules = {
       ...(cur.frozenRules || {}),
       ...(safePatch.frozenRules || {}),
       minScore: fs_score,
-      minScore100: fs_score,
+      minScore20: fs_score,
       minRR: fs_rr,
-      minHybridScore: Number(safePatch.minHybridScore ?? cur.minHybridScore ?? 60),
-      hybridEngineWeight: Number(safePatch.hybridEngineWeight ?? cur.hybridEngineWeight ?? 0.6),
       requireSweep: safePatch.requireSweep ?? cur.requireSweep ?? false,
       requireDisplacement: safePatch.requireDisplacement ?? cur.requireDisplacement ?? true,
       requireHTFAlignment: safePatch.requireHTFAlignment ?? cur.requireHTFAlignment ?? true,

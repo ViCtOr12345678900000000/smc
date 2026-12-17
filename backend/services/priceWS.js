@@ -6,12 +6,12 @@
 import WebSocket from 'ws';
 import axios from 'axios';
 import { getSettings } from './settings.js';
-import { getOandaConfig } from './oandaConfig.js';
+
+const OANDA_BASE = 'https://api-fxpractice.oanda.com';
 
 function getOandaCreds() {
-  const config = getOandaConfig();
-  let token = config.token;
-  let account = config.accountId;
+  let token = process.env.OANDA_API_KEY || process.env.OANDA_TOKEN || '';
+  let account = process.env.OANDA_ACCOUNT_ID || '';
   try {
     const s = getSettings();
     if (!token) token = s.oandaApiKey || s.oandaToken || s.OANDA_API_KEY || '';
@@ -105,8 +105,7 @@ async function pollOandaOnce() {
   if (!symbols.length) return;
   const instruments = symbols.map(s => OANDA_MAP[s]).join(',');
   try {
-    const { baseUrl } = getOandaConfig();
-    const res = await axios.get(`${baseUrl}/v3/accounts/${account}/pricing`, {
+    const res = await axios.get(`${OANDA_BASE}/v3/accounts/${account}/pricing`, {
       params: { instruments }, headers: { Authorization: `Bearer ${token}` }, timeout: 8000,
     });
     const prices = res.data?.prices || [];

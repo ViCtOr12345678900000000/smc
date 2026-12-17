@@ -1,9 +1,6 @@
 import axios from 'axios';
 import { getSettings } from './settings.js';
 
-// Telegram delivery remains enabled. Status-specific settings control which alerts are sent.
-export const TELEGRAM_TRADE_ALERTS_ENABLED = true;
-
 // UPGRADED v4.4: was sync getSettings() on an async function — saved Telegram token in settings.json was ignored,
 // only .env token ever worked. Now async, settings.json wins, .env is fallback.
 async function getCreds(overrideToken, overrideChatId, overrideChannelId) {
@@ -83,16 +80,13 @@ export function pickReason(obj) {
   return obj?.aiExplanation || obj?.alertReason || obj?.reasoningFor || obj?.reason || '—';
 }
 // UPGRADED: was 15+ -> A+, 12+ -> A. Now matches SMC Engine / Gemini / settings: 18+=A+, 15+=A, 12+=B, 8+=C? No — 12+=B, else C.
-export function gradeFromScore100(score100) {
-  const s = Number(score100 ?? 0);
-  if (s >= 90) return 'A+';
-  if (s >= 75) return 'A';
-  if (s >= 60) return 'B';
-  if (s >= 40) return 'C';
-  return 'D';
+export function gradeFromScore20(score20) {
+  const s = Number(score20 ?? 0);
+  if (s >= 18) return 'A+';
+  if (s >= 15) return 'A';
+  if (s >= 12) return 'B';
+  return 'C';
 }
-// Backward-compatible export name; input is canonical /100, not /20.
-export const gradeFromScore20 = gradeFromScore100;
 export function isContradictoryConfirmed(obj) {
   const status = String(obj?.validatedStatus || obj?.status || '').toUpperCase();
   if (status !== 'CONFIRMED') return false;
@@ -152,13 +146,48 @@ export async function sendTelegram(message, overrideToken, overrideChatId, overr
   return anyOk;
 }
 
-// Statistical win probability is unavailable until a model is calibrated on resolved trades.
-export function calcProbability(_r) { return null; }
+export function calcProbability(r) {
+  const score = r.score20 ?? r.score?.total ?? 0;
+  let p = 0;
+  if (score >= 19) p = 74;
+  else if (score >= 18) p = 70;
+  else if (score >= 17) p = 66;
+  else if (score >= 16) p = 62;
+  else if (score >= 15) p = 58;
+  else if (score >= 12) p = 50;
+  else if (score >= 8) p = 42;
+  else p = 35;
+  const live = r.livePrice ?? r.currentPrice ?? r.price;
+  const zone = r.entryZone || r.activeZone || null;
+  if (zone && live && zone.low && zone.high && live >= Number(zone.low) && live <= Number(zone.high)) p += 4;
+  if (r.htfAligned) p += 3;
+  if (r.displacement?.isDisplacement) p += 2;
+  if (/engulfing|displacement|rejection/i.test(JSON.stringify(r.priceActionEvidence || r.reasoningFor || ''))) p += 1;
+  if (r.entry && live) {
+    const distPct = Math.abs(Number(live) - Number(r.entry)) / Number(live);
+    const orderType = r.orderType || getOrderType(r.side || r.direction, r.entry, live);
+    const maxDist = maxEntryDistFor(orderType, r.symbol);
+    if (distPct > maxDist) p -= 8;
+    if (distPct > hardMaxEntryDistFor(r.symbol)) p -= 7;
+  }
+  if (r.brokerPrice && live) {
+    const gapPct = Math.abs(Number(r.brokerPrice) - Number(live)) / Number(live);
+    if (gapPct > 0.003) p -= 8;
+    else if (gapPct > 0.0015) p -= 4;
+  }
+  if ((r.rr || 0) >= 3) p += 2;
+  else if ((r.rr || 0) < 2) p -= 5;
+  return Math.max(35, Math.min(82, Math.round(p)));
+}
 
 export function buildEntryZone(r) {
   if (r.entryZone?.low && r.entryZone?.high) return r.entryZone;
   const z = r.activeZone;
   if (z?.low && z?.high) return { low: Number(z.low), high: Number(z.high), mid: Number(r.entry ?? z.midpoint ?? (Number(z.low) + Number(z.high)) / 2) };
+  if (r.entry != null) {
+    const buf = Math.abs(Number(r.entry)) * 0.002;
+    return { low: Number(r.entry) - buf, high: Number(r.entry) + buf, mid: Number(r.entry) };
+  }
   return null;
 }
 
@@ -166,17 +195,16 @@ function sharedLines(a) {
   const sym = normalizeSymbol(a.symbol);
   const side = toSide(a.side || a.direction);
   const live = a.livePrice ?? a.currentPrice ?? a.price;
-  const prob = null; // persisted legacy percentages are uncalibrated and intentionally not displayed
+  const prob = a.probability ?? calcProbability({ ...a, symbol: sym, livePrice: live });
   const zone = buildEntryZone({ ...a, symbol: sym });
   const distPct = a.distanceFromEntryPct ?? (a.entry && live ? (Math.abs(Number(live) - Number(a.entry)) / Number(live) * 100) : null);
   const gap = a.priceGap ?? (a.brokerPrice && live ? Math.abs(Number(a.brokerPrice) - Number(live)) : null);
   const orderType = a.orderType || getOrderType(side, a.entry, live);
   const lines = [];
-  lines.push('<b>Probability:</b> Not statistically calibrated');
+  lines.push(`<b>Probability:</b> ${prob}% (model estimate, not backtested)`);
   lines.push(`<b>Dir:</b> ${side || '—'}`);
   lines.push(`<b>Order:</b> ${orderType}`);
-  const hybridTotal = a.hybridDecision?.scoring?.finalHybrid?.total ?? a.hybridSetupScore;
-  lines.push(`<b>Hybrid Setup Score:</b> ${hybridTotal == null ? 'UNRATED' : `${hybridTotal}/100`}`);
+  lines.push(`<b>Score:</b> ${a.score20 != null ? `${a.score20}/20` : `${a.score?.total ?? '—'}`}`);
   if (a.rr != null) lines.push(`<b>RR:</b> ${Number(a.rr).toFixed(2)}R`);
   if (zone) lines.push(`<b>Entry Zone:</b> ${fmt(sym, zone.low)} - ${fmt(sym, zone.high)} (mid ${fmt(sym, zone.mid ?? a.entry)})`);
   if (a.entry != null) lines.push(`<b>Entry:</b> ${fmt(sym, a.entry)}${distPct != null ? ` | Dist: ${distPct.toFixed(2)}%` : ''}`);
@@ -207,12 +235,8 @@ export function buildTelegramMessage(signal, kind = 'signal') {
       if (distPct > maxEntryDistFor(orderType, signal.symbol)) return null;
     }
   }
-  // Final publication gate is the unified deterministic validation, never an
-  // uncalibrated probability percentage. Manual execution remains user-owned.
-  if (signal.system === 'HYBRID' || signal.signalOrigin === 'HYBRID') {
-    if (signal.hybridDecision?.technicalValidation?.passed !== true) return false;
-    if (!signal.hybridDecision?.scoring?.selectedZoneId) return false;
-  }
+  const prob = signal.probability ?? calcProbability({ ...signal, symbol: normalizeSymbol(signal.symbol) });
+  // Confirmed setups are always delivered; low scores are labelled for manual selection.
   return formatSignalAlert(signal, signal.symbol);
 }
 
@@ -224,8 +248,8 @@ export function formatSiteAlert(a) {
   const sym = normalizeSymbol(a.symbol);
   const st = String(a.validatedStatus || a.status || '').toUpperCase();
   const emoji = /BUY|BULLISH/.test(t) ? '🟢' : /SELL|BEARISH/.test(t) ? '🔴' : /INVALIDATED|EXPIRED/.test(t) ? '⛔' : /TESTING/.test(st) ? '👀' : /APPROACHING|TESTED/.test(t) ? '👁️' : '🔔';
-  const { lines } = sharedLines(a);
-  return `<b>${emoji} ${sym} — ${t}</b>\n\n` +
+  const { lines, prob } = sharedLines(a);
+  return `<b>${emoji} ${sym} — ${t} — ${prob}% Probability</b>\n\n` +
     `<b>Status:</b> ${a.validatedStatus || a.status || '—'}</b>\n` +
     `<b>Zone:</b> ${escapeHtml(a.activeZone?.name || a.activeZone?.type || '—')}\n` +
     lines.join('\n') + `\n` +
@@ -239,21 +263,21 @@ export function formatWsAlert(a) {
   if (!t || t === 'NO ALERT') return null;
   const st = String(a.validatedStatus || a.status || '').toUpperCase();
   if (st === 'TESTING' || st === 'WAITING' || isPendingStatus(a)) return null;
-  if ((a.validatedStatus === 'INVALIDATED' || a.status === 'INVALIDATED') && (a.score100 ?? 0) >= 60) return null;
+  if ((a.validatedStatus === 'INVALIDATED' || a.status === 'INVALIDATED') && (a.score20 ?? 0) >= 12) return null;
   if (isContradictoryConfirmed(a)) return null;
   if (a.structuralFailures?.length) return null;
-  // Uncalibrated probability is never used as a publication gate.
+  if ((a.probability ?? calcProbability(a)) < 50) return null;
   const sym = normalizeSymbol(a.symbol);
   const emoji = /BUY|BULLISH/.test(t) ? '🟢' : /SELL|BEARISH/.test(t) ? '🔴' : /INVALIDATED|EXPIRED/.test(t) ? '⛔' : /APPROACHING|TESTED/.test(t) ? '👁️' : '🔔';
   if (a.validatedStatus === 'EXPIRED' || a.status === 'EXPIRED') {
-    const { lines } = sharedLines(a);
-    return `<b>${emoji} ${sym} — PRIOR EXPIRED</b>\n\n` +
+    const { lines, prob } = sharedLines(a);
+    return `<b>${emoji} ${sym} — PRIOR EXPIRED — ${prob}% Probability</b>\n\n` +
       lines.join('\n') + `\n` +
       `<b>Reason:</b> ${escapeHtml(pickReason(a))}\n\n` +
       `<i>SMC Intelligence • ${new Date().toLocaleString()}</i>`;
   }
-  const { lines } = sharedLines(a);
-  let out = `<b>${emoji} ${sym} — ${t}</b>\n\n` +
+  const { lines, prob } = sharedLines(a);
+  let out = `<b>${emoji} ${sym} — ${t} — ${prob}% Probability</b>\n\n` +
     `<b>Status:</b> ${a.validatedStatus || a.status || '—'}</b>\n` +
     `<b>Zone:</b> ${escapeHtml(a.activeZone?.name || a.activeZone?.type || '—')}\n` +
     lines.join('\n') + `\n` +
@@ -283,9 +307,6 @@ export function formatSignalAlert(signal, symbol) {
   const validated = signal.validatedStatus || signal.status;
   if (validated !== 'CONFIRMED') return null;
   if (signal.structuralFailures?.length) return null;
-  if (signal.system === 'HYBRID' || signal.signalOrigin === 'HYBRID') {
-    if (signal.hybridDecision?.technicalValidation?.passed !== true || !signal.hybridDecision?.scoring?.selectedZoneId) return null;
-  }
   if (signal.entry == null || signal.sl == null || signal.tp1 == null) return null;
   if (isContradictoryConfirmed(signal)) return null;
   const liveForOrder = signal.livePrice ?? signal.currentPrice ?? signal.price;
@@ -313,8 +334,8 @@ export function formatSignalAlert(signal, symbol) {
   }
   // UPGRADED: was getSettings()?.minRR — sync call on async fn, always fell back to 2.0. Now just use 2.0 directly (settings minRR is enforced in SMC Engine/Gemini, not here).
   if (!Number.isFinite(rr)) rr = 2.0;
-  const { lines } = sharedLines({ ...signal, symbol: sym, side, rr, orderType });
-  const grade = signal.hybridDecision?.scoring?.finalHybrid?.grade || (signal.hybridSetupScore == null ? 'UNRATED' : Number(signal.hybridSetupScore) >= 85 ? 'A' : Number(signal.hybridSetupScore) >= 75 ? 'B' : Number(signal.hybridSetupScore) >= 65 ? 'C' : 'D');
+  const { lines, prob } = sharedLines({ ...signal, symbol: sym, side, rr, orderType });
+  const grade = gradeFromScore20(signal.score20 ?? signal.score?.total);
   const alertType = signal.alertType && signal.alertType !== 'NO ALERT' ? signal.alertType : 'BUY SIGNAL';
   const isReconfirm = signal._staleConfirmed || signal._isReconfirm ? ' • STILL VALID — retest held' : '';
   const reasonText = escapeHtml(pickReason(signal));
@@ -323,45 +344,27 @@ export function formatSignalAlert(signal, symbol) {
     : orderType.includes('LIMIT')
     ? `Place ${orderType} at Entry — wait for pullback to entry, do NOT enter early`
     : `Price at entry — enter now`;
-  const originLabel = 'HYBRID SMC INTELLIGENCE';
-  const hybrid = signal.hybridDecision || {};
-  const scoring = hybrid.scoring || {};
-  const zoneQuality = scoring.engineZoneQuality?.total;
-  const paQuality = scoring.geminiConfirmation?.total;
-  const finalQuality = scoring.finalHybrid?.total;
-  const selectedZone = (hybrid.engine?.zones || []).find(z => String(z.id) === String(scoring.selectedZoneId))
-    || signal.entryZone || signal.activeZone;
-  const scoreLines = [
-    `<b>Engine Zone Quality:</b> ${zoneQuality == null ? 'UNRATED' : `${zoneQuality}/100`}`,
-    `<b>Gemini Price-Action Confirmation:</b> ${paQuality == null ? 'UNRATED' : `${paQuality}/100`}`,
-    `<b>Final Hybrid Setup Score:</b> ${finalQuality == null ? 'UNRATED' : `${finalQuality}/100`}`,
-  ];
-  const zoneLines = selectedZone ? [
-    `<b>Engine Location:</b> ${escapeHtml(selectedZone.type || selectedZone.name || 'Mapped location')} · ${fmt(sym, selectedZone.low)}–${fmt(sym, selectedZone.high)} (${escapeHtml(selectedZone.timeframe || selectedZone.tf || '4H')})`,
-    `<b>Zone ID:</b> ${escapeHtml(selectedZone.id || scoring.selectedZoneId || '—')}`,
-  ] : [];
-  const paReason = signal.priceAction?.summary || signal.confirmation?.summary || signal.aiExplanation || reasonText;
-  let out = `<b>${emoji} ${sym} — ${originLabel} • ${dirLabel} • ${escapeHtml(alertType)}${isReconfirm}</b>\n\n` +
-    `<b>Status:</b> ✅ CONFIRMED — MANUAL REVIEW REQUIRED • Grade ${grade}\n` +
+  const originLabel = signal.signalOrigin === 'ENGINE' ? 'ENGINE SIGNAL' : signal.signalOrigin === 'GEMINI' ? 'GEMINI SIGNAL' : 'GEMINI SIGNAL';
+  const score20 = Number(signal.score20 ?? signal.score?.total ?? 0);
+  const scoreWarning = score20 < 15 ? `\n<b>⚠️ QUALITY WARNING: ${score20}/20 — BELOW 15/20. Review carefully; manual selection recommended.</b>` : '';
+  let out = `<b>${emoji} ${sym} — ${originLabel} • ${dirLabel} • ${escapeHtml(alertType)} — ${prob}% Probability${isReconfirm}</b>\n\n` +
+    `<b>Status:</b> ✅ CONFIRMED — REVIEW SETUP • Grade ${grade}${scoreWarning}\n` +
     `<b>Bias:</b> ${biasEmoji} ${escapeHtml(signal.bias || side)}\n` +
-    scoreLines.join('\n') + `\n` + zoneLines.join('\n') + `\n` +
-    `<b>Gemini Price-Action Analysis:</b> ${escapeHtml(paReason)}\n` +
     lines.join('\n') + `\n` +
-    `<b>Validation:</b> PASSED — ${escapeHtml((hybrid.technicalValidation?.issues || []).join('; ') || 'Engine location, direction and trade geometry validated')}\n` +
     `<b>Reason:</b> ${reasonText}\n` +
-    `\n<b>👉 ACTION: ${actionLine}</b>\n` +
-    `<i>Price reaching the entry level does not confirm a fill. Execute manually in your own account; no order has been placed by this system.</i>\n\n` +
+    `\n<b>👉 ACTION: ${actionLine}</b>\n\n` +
     `<i>SMC Intelligence • ${new Date().toLocaleString()}</i>`;
   return out;
 }
 
 const _sentInvalidated = makeTtlSet();
 export async function sendInvalidatedAlert(signal) {
+  if (isPendingStatus(signal)) return false;
   const sym = normalizeSymbol(signal.symbol);
   const key = `${sym}-INVALIDATED-${signal.entry || ''}`;
   if (_sentInvalidated.has(key)) return false;
-  const { lines } = sharedLines({ ...signal, symbol: sym });
-  const msg = `<b>⛔ ${sym} — TRADE INVALIDATED</b>\n\n` +
+  const { lines, prob } = sharedLines({ ...signal, symbol: sym });
+  const msg = `<b>⛔ ${sym} — TRADE INVALIDATED — ${prob}% Probability</b>\n\n` +
     `<b>Status:</b> INVALIDATED — DO NOT ENTER\n` +
     lines.join('\n') + `\n` +
     `<b>Reason:</b> ${escapeHtml(pickReason(signal))}\n\n` +
@@ -373,12 +376,9 @@ export async function sendInvalidatedAlert(signal) {
 
 const _sentTrade = makeTtlSet();
 export async function sendTradeAlert(signal) {
-  if (!TELEGRAM_TRADE_ALERTS_ENABLED) {
-    console.log(`[Telegram] Trade-alert delivery disabled; ${signal?.symbol || 'unknown'} ${signal?.validatedStatus || signal?.status || 'UNKNOWN'} remains available in the system`);
-    return false;
-  }
   const sym = normalizeSymbol(signal.symbol);
   const status = String(signal.validatedStatus || signal.status || '').toUpperCase();
+  if (isPendingStatus(signal)) return false;
   if (status === 'CONFIRMED') {
     const key = `CONFIRMED:${signal.signalOrigin || 'GEMINI'}:${sym}:${signal.entry}`;
     if (_sentTrade.has(key)) return false;
@@ -388,36 +388,8 @@ export async function sendTradeAlert(signal) {
     if (ok) _sentTrade.add(key);
     return ok;
   }
-  if (status.startsWith('PENDING_') || signal.isPending) {
-    const key = `PENDING:${signal.signalOrigin || signal.system || 'SYSTEM'}:${sym}:${signal.entry ?? ''}:${signal.sl ?? ''}`;
-    if (_sentTrade.has(key)) return false;
-    const { lines } = sharedLines({ ...signal, symbol: sym });
-    const msg = `<b>⏳ ${sym} — SETUP PENDING</b>\n\n` +
-      `<b>Status:</b> PENDING\n` + lines.join('\n') + `\n` +
-      `<b>Reason:</b> ${escapeHtml(pickReason(signal))}\n\n` +
-      `<i>SMC Intelligence • ${new Date().toLocaleString()}</i>`;
-    const ok = await sendTelegram(msg);
-    if (ok) _sentTrade.add(key);
-    return ok;
-  }
-  if (status === 'TESTING' || status === 'INVALIDATED' || status === 'EXPIRED') {
-    const key = `${status}:${signal.signalOrigin || signal.system || 'SYSTEM'}:${sym}:${signal.entry ?? ''}:${signal.sl ?? ''}`;
-    if (_sentTrade.has(key)) return false;
-    const isInvalid = status === 'INVALIDATED' || status === 'EXPIRED';
-    const emoji = isInvalid ? '⛔' : '👀';
-    const title = status === 'EXPIRED' ? 'SETUP EXPIRED — STRUCTURE / CONDITIONS CHANGED' : isInvalid ? 'SETUP INVALIDATED — DO NOT ENTER' : 'SETUP UNDER TEST — WAIT FOR CONFIRMATION';
-    const { lines } = sharedLines({ ...signal, symbol: sym });
-    const msg = `<b>${emoji} ${sym} — ${title}</b>\n\n` +
-      `<b>Status:</b> ${status}\n` +
-      lines.join('\n') + `\n` +
-      `<b>Reason:</b> ${escapeHtml(pickReason(signal))}\n` +
-      `${signal.hybridDecision?.scoring?.selectedZoneId ? `<b>Engine zone ID:</b> ${escapeHtml(signal.hybridDecision.scoring.selectedZoneId)}\n` : ''}` +
-      `${signal.hybridDecision?.scoring?.finalHybrid?.total != null ? `<b>Final Hybrid Score:</b> ${signal.hybridDecision.scoring.finalHybrid.total}/100\n` : ''}` +
-      `<i>Structure/condition update only. No broker position is closed or modified by this system.\n` +
-      `SMC Intelligence • ${new Date().toLocaleString()}</i>`;
-    const ok = await sendTelegram(msg);
-    if (ok) _sentTrade.add(key);
-    return ok;
+  if (status === 'INVALIDATED' && signal._movedToInvalidated) {
+    return sendInvalidatedAlert(signal);
   }
   return false;
 }

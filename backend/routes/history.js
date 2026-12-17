@@ -1,50 +1,43 @@
 import { Router } from 'express';
-import { getHistory, addTrade, updateTradeResult, addPartialResult, moveTradeStopToBE, getStats, deleteTrade, deleteDuplicates, getTradesToday, updateTradeOutcome } from '../services/history.js';
+import { getHistory, addTrade, updateTradeResult, addPartialResult, moveTradeStopToBE, getStats, deleteTrade, deleteDuplicates, getTradesToday } from '../services/history.js';
 import { normalizeSymbol } from '../services/alerts.js';
 import { importLegacyHistory, migrateLocalHistoryFile } from '../services/history.js';
 const router = Router();
 
-function originOf(t = {}) {
-  if (String(t.signalOrigin || t.system || t.origin || '').trim().toUpperCase() === 'MANUAL' || t.isManual) return 'MANUAL';
-  if (t.isContextual || String(t.signalOrigin || t.system || t.origin || '').toUpperCase() === 'CONTEXTUAL' || String(t.id || '').toUpperCase().startsWith('CONTEXTUAL-')) return 'CONTEXTUAL';
-  const explicit = [t.signalOrigin,t.system,t.origin,t.signalSystem,t.aiSystem,t.strategy].map(v=>String(v||'').trim().toUpperCase());
-  const source = [t.source,t.provider,t.aiProvider,t.model,t.geminiModel,t._usedModel].map(v=>String(v||'').toUpperCase()).join(' ');
-  const id = String(t.id || '').toUpperCase();
-  if (explicit.some(v=>['ENGINE','SMC_ENGINE','SMC ENGINE','ENGINE_INDEPENDENT'].includes(v)) || source.includes('ENGINE_INDEPENDENT') || source.includes('SMC-ENGINE') || id.startsWith('ENGINE-')) return 'ENGINE';
-  if (explicit.some(v=>['GEMINI','GOOGLE_GEMINI'].includes(v)) || source.includes('GEMINI') || id.startsWith('GEMINI-') || t.geminiModel || t._usedModel) return 'GEMINI';
-  return 'UNKNOWN';
-}
 function normalizeTrade(t) {
-  const legacy20 = t.score20 != null ? Number(t.score20) * 5 : null;
-  const legacyScoreTotal = t.score?.total != null && (Number(t.score?.max) === 20 || (t.score?.max == null && Number(t.score.total) <= 20)) ? Number(t.score.total) * 5 : null;
-  const candidates = [t.score100, legacy20, legacyScoreTotal, t.score?.total, t.scoreTotal, t.validatedScore, typeof t.score === 'number' ? t.score : null].map(Number).filter(Number.isFinite);
+  const candidates = [t.score20, t.score?.total, t.scoreTotal, t.validatedScore, typeof t.score === 'number' ? t.score : null].map(Number).filter(Number.isFinite);
   const raw = candidates.find(v => v > 0) ?? candidates[0] ?? 0;
-  const score100 = Math.max(0, Math.min(100, Math.round(raw)));
-  return { ...t, signalOrigin: originOf(t), score100, score: { total: score100, max: 100, grade: t.grade || t.score?.grade || 'C', label: t.finalDecision || t.score?.label || '' } };
+  const score20 = Math.max(0, Math.min(20, Math.round(raw)));
+  return { ...t, score20, score: { total: score20, grade: t.grade || t.score?.grade || 'C', label: t.finalDecision || t.score?.label || '' } };
 }
 function calcStats(trades) {
-  const resultOf = t => String(t.result || t.status || 'OPEN').toUpperCase();
-  const closed = trades.filter(t => ['WIN','LOSS','BE'].includes(resultOf(t)));
-  const open = trades.filter(t => !['WIN','LOSS','BE','EXPIRED','CANCELLED'].includes(resultOf(t)));
-  const wins = closed.filter(t => resultOf(t) === 'WIN').length;
-  const losses = closed.filter(t => resultOf(t) === 'LOSS').length;
-  const totalRClosed = closed.reduce((a,t)=>a+(Number(t.pnlR)||0),0);
-  const bySystem = Object.fromEntries(['ENGINE','GEMINI','MANUAL'].map(system => {
-    const rows = trades.filter(t => originOf(t) === system);
-    const done = rows.filter(t => ['WIN','LOSS','BE'].includes(resultOf(t)));
-    const w = done.filter(t => resultOf(t)==='WIN');
-    const l = done.filter(t => resultOf(t)==='LOSS');
-    const gp = w.reduce((a,t)=>a+Math.max(0,Number(t.pnlR)||0),0);
-    const gl = Math.abs(l.reduce((a,t)=>a+Math.min(0,Number(t.pnlR)||0),0));
-    const net = done.reduce((a,t)=>a+(Number(t.pnlR)||0),0);
-    const decisive = w.length + l.length;
-    const ordered = [...done].sort((a,b)=>new Date(a.closedAt||a.updatedAt||a.createdAt||0)-new Date(b.closedAt||b.updatedAt||b.createdAt||0));
-    let equity=0, peak=0, maxDD=0;
-    for (const t of ordered) { equity += Number(t.pnlR)||0; peak=Math.max(peak,equity); maxDD=Math.max(maxDD,peak-equity); }
-    return [system,{signals:rows.length,closed:done.length,open:rows.filter(t=>!['WIN','LOSS','BE','EXPIRED','CANCELLED'].includes(resultOf(t))).length,wins:w.length,losses:l.length,be:done.filter(t=>resultOf(t)==='BE').length,winRate:decisive?+(w.length/decisive*100).toFixed(1):null,profitFactor:gl?+(gp/gl).toFixed(2):gp>0?null:null,expectancy:done.length?+(net/done.length).toFixed(3):null,totalR:+net.toFixed(3),maxDrawdownR:+maxDD.toFixed(3)}];
+  const closed = trades.filter(t => ['WIN', 'LOSS', 'BE'].includes(t.result));
+  const open = trades.filter(t => !t.result || t.result === 'OPEN');
+  const wins = closed.filter(t => t.result === 'WIN').length;
+  const losses = closed.filter(t => t.result === 'LOSS').length;
+  const totalRClosed = closed.reduce((a, t) => a + (Number(t.pnlR) || 0), 0);
+  const openPotentialR = open.reduce((a, t) => a + (Number(t.rr) || 0), 0);
+  const bySystem = Object.fromEntries(['ENGINE','GEMINI'].map(system => {
+    const rows = trades.filter(t => String(t.signalOrigin || (t.source === 'ENGINE_INDEPENDENT' ? 'ENGINE' : 'GEMINI')).toUpperCase() === system);
+    const done = rows.filter(t => ['WIN','LOSS','BE'].includes(String(t.result || '').toUpperCase()));
+    const winsForSystem = done.filter(t => t.result === 'WIN').length;
+    const grossWin = done.filter(t => Number(t.pnlR) > 0).reduce((a,t)=>a+Number(t.pnlR),0);
+    const grossLoss = Math.abs(done.filter(t => Number(t.pnlR) < 0).reduce((a,t)=>a+Number(t.pnlR),0));
+    const netR = done.reduce((a,t)=>a+Number(t.pnlR||0),0);
+    return [system,{signals:rows.length,closed:done.length,open:rows.filter(t=>!t.result||t.result==='OPEN').length,wins:winsForSystem,losses:done.filter(t=>t.result==='LOSS').length,winRate:done.length?+(winsForSystem/done.length*100).toFixed(1):null,profitFactor:grossLoss?+(grossWin/grossLoss).toFixed(2):grossWin?null:0,expectancy:done.length?+(netR/done.length).toFixed(3):null,totalR:+netR.toFixed(3)}];
   }));
-  const decisive = wins + losses;
-  return {bySystem,total:trades.length,open:open.length,closed:closed.length,wins,losses,breakevens:closed.filter(t=>resultOf(t)==='BE').length,winRate:decisive?+(wins/decisive*100).toFixed(1):null,winRateLabel:decisive?`${(wins/decisive*100).toFixed(1)}%`:'—',totalR:+totalRClosed.toFixed(3),expectancy:closed.length?+(totalRClosed/closed.length).toFixed(3):null};
+  return {
+    bySystem,
+    total: trades.length,
+    open: open.length,
+    closed: closed.length,
+    wins, losses,
+    winRate: closed.length ? Math.round((wins / closed.length) * 100) : null,
+    winRateLabel: closed.length ? `${((wins / closed.length) * 100).toFixed(1)}%` : '—',
+    totalR: totalRClosed,
+    openPotentialR,
+    avgRR: closed.length ? totalRClosed / closed.length : 0,
+  };
 }
 
 router.get('/', async (req, res) => {
@@ -83,21 +76,18 @@ router.post('/', async (req, res) => {
   try {
     const t = req.body;
     if (!t?.symbol || t?.entry == null) return res.status(400).json({ error: 'symbol + entry required' });
-    const origin = originOf(t);
-    const isManual = origin === 'MANUAL' || t.isManual === true;
-    if (!isManual && !['ENGINE','GEMINI'].includes(origin)) return res.status(400).json({ error: 'signalOrigin must be ENGINE, GEMINI or MANUAL' });
-    if (!isManual && (t.isGeminiPending || t.geminiError || String(t.validatedStatus || t.status || '').toUpperCase() !== 'CONFIRMED')) {
+    const origin = String(t.signalOrigin || (t.source === 'ENGINE_INDEPENDENT' ? 'ENGINE' : 'GEMINI')).toUpperCase();
+    if (!['ENGINE','GEMINI'].includes(origin)) return res.status(400).json({ error: 'signalOrigin must be ENGINE or GEMINI' });
+    if (t.isGeminiPending || t.geminiError || String(t.validatedStatus || t.status || '').toUpperCase() !== 'CONFIRMED') {
       return res.status(400).json({ error: 'Only independently CONFIRMED signals can be saved.' });
     }
     const saved = await addTrade({
       ...t,
-      id: t.id || `${isManual ? 'MANUAL' : t.symbol}-${t.symbol}-${t.entry}-${Date.now()}`,
-      signalOrigin: isManual ? 'MANUAL' : origin,
-      isManual,
-      status: isManual ? 'OPEN' : (t.status || 'CONFIRMED'),
-      validatedStatus: isManual ? 'MANUAL' : (t.validatedStatus || 'CONFIRMED'),
+      id: t.id || `${t.symbol}-${t.entry}-${Date.now()}`,
+      status: t.status || 'CONFIRMED',
+      validatedStatus: t.validatedStatus || 'CONFIRMED',
       timestamp: t.timestamp || new Date().toISOString(),
-      source: isManual ? 'manual-journal-entry' : (t.source || 'manual-telegram-restore'),
+      source: t.source || 'manual-telegram-restore',
     }, { force: true });
     if (!saved) return res.status(400).json({ error: 'Signal was not accepted into history.' });
     res.json({ ok: true, trade: normalizeTrade(saved) });
@@ -107,13 +97,6 @@ router.post('/', async (req, res) => {
   }
 });
 
-router.post('/:id/outcome', async (req, res) => {
-  try {
-    const trade = await updateTradeOutcome(req.params.id, req.body?.result, req.body?.pnlR);
-    if (!trade) return res.status(404).json({ error: 'Trade not found' });
-    return res.json(normalizeTrade(trade));
-  } catch (e) { return res.status(400).json({ error: e.message }); }
-});
 router.post('/:id/partial', async (req, res) => {
   try {
     const trade = await addPartialResult(req.params.id, req.body || {});
@@ -122,40 +105,13 @@ router.post('/:id/partial', async (req, res) => {
 });
 router.post('/:id/close', async (req, res) => {
   try {
-    const { exitPrice, pnlR, result } = req.body || {};
-    res.json(await updateTradeResult(req.params.id, result || null, exitPrice, pnlR) || { error: 'not found' });
+    const { exitPrice, pnlR } = req.body || {};
+    res.json(await updateTradeResult(req.params.id, null, exitPrice, pnlR) || { error: 'not found' });
   } catch (e) { res.status(400).json({ error: e.message }); }
 });
 router.post('/:id/be', async (req, res) => {
-  try {
-    const id = String(req.params.id);
-    let updated = await moveTradeStopToBE(id);
-
-    // A trade can be visible in the browser ledger before it has a matching Supabase row.
-    // In that case persist the exact selected trade under the same ID, then apply BE.
-    // Origin is metadata, not a reason to reject a valid tracker update.
-    if (!updated && req.body?.trade?.symbol && req.body?.trade?.entry != null) {
-      const t = req.body.trade;
-      const safeTrade = {
-        ...t,
-        id,
-        symbol: String(t.symbol).toUpperCase(),
-        signalOrigin: originOf(t),
-        status: t.status || t.validatedStatus || 'CONFIRMED',
-        validatedStatus: t.validatedStatus || t.status || 'CONFIRMED',
-        result: 'OPEN',
-        pnlR: null,
-        exitPrice: null,
-      };
-      await addTrade(safeTrade, { force: true });
-      updated = await moveTradeStopToBE(id);
-    }
-    if (!updated) return res.status(404).json({ error: 'Trade was not found and could not be restored. Refresh history and try again.' });
-    return res.json(normalizeTrade(updated));
-  } catch (e) {
-    console.error('History BE update failed:', e.message);
-    return res.status(500).json({ error: e.message || 'Could not persist break-even update.' });
-  }
+  try { res.json(await moveTradeStopToBE(req.params.id) || { error: 'not found' }); }
+  catch (e) { res.status(400).json({ error: e.message }); }
 });
 router.post('/:id/cancel', async (req, res) => {
   res.json(await updateTradeResult(req.params.id, 'CANCELLED', null, 0) || { error: 'not found' });

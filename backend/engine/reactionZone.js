@@ -2,7 +2,7 @@
 // Reaction-zone state is deliberately separate from trade-signal state.
 // INSIDE / APPROACHING / FAR describe price location only; they never mean BUY/SELL/CONFIRMED.
 
-const finite = (value) => value !== null && value !== undefined && value !== '' && Number.isFinite(Number(value));
+const finite = (value) => Number.isFinite(Number(value));
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 
 function zoneDirection(zone = {}) {
@@ -51,18 +51,12 @@ export function runReactionZoneEngine({ price, zones = [], atr = 0 } = {}) {
     const midpoint = finite(zone.midpoint ?? zone.mid) ? Number(zone.midpoint ?? zone.mid) : (zone.low + zone.high) / 2;
     const distance = zoneDistance(currentPrice, zone.low, zone.high);
     const distanceATR = validATR ? distance / validATR : null;
-    const direction = zoneDirection(zone);
-    // A zone that price has already crossed is not 'approaching'. This is a
-    // live-price location state only; completed-candle logic separately confirms breaks.
-    const crossed = direction === 'Bullish' ? currentPrice < zone.low : direction === 'Bearish' ? currentPrice > zone.high : false;
-    const status = distance === 0 ? 'INSIDE' : crossed
-      ? (direction === 'Bullish' ? 'BELOW_ZONE_UNCONFIRMED' : 'ABOVE_ZONE_UNCONFIRMED')
-      : (validATR && distanceATR <= 2 ? 'APPROACHING' : 'FAR');
+    const status = distance === 0 ? 'INSIDE' : (validATR && distanceATR <= 2 ? 'APPROACHING' : 'FAR');
     const touches = Math.max(0, Number(zone.touches ?? zone.reactions ?? 0) || 0);
     return {
       ...zone,
       midpoint,
-      direction,
+      direction: zoneDirection(zone),
       distanceToPrice: +distance.toFixed(6),
       distanceATR: distanceATR == null ? null : +distanceATR.toFixed(2),
       status,

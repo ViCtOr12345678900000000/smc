@@ -1,5 +1,3 @@
-import { getSessionContext, toTimestampMs } from './utils.js';
-
 // engine/structure.js
 
 export function findSwings(candles, lookback = 5) {
@@ -94,13 +92,16 @@ export function getEMAAlignment(candles) {
 
 // INTEGRATED FIX: was London 7-11 / NY 12-16 / Asia 0-7 — a 3rd session map.
 // Now matches priceAction.js + App.jsx: Overlap 12-16, London 7-16, NY 12-21, Tokyo 0-9, Sydney 22-7.
-export function getSession(timestamp = Date.now()) {
-  const session = getSessionContext(toTimestampMs(timestamp) ?? Date.now());
-  return {
-    name: session.name === 'LONDON_NY_OVERLAP' ? 'London+NY Overlap' : session.name.replaceAll('_', ' ').replace(/\b\w/g, c => c.toUpperCase()),
-    sessionAligned: session.isHighQuality,
-    isKillzone: session.isHighQuality,
-  };
+export function getSession() {
+  const d = new Date();
+  const h = d.getUTCHours() + d.getUTCMinutes() / 60;
+  const inRange = (s, e) => s < e ? (h >= s && h < e) : (h >= s || h < e);
+  if (inRange(12, 16)) return { name: 'London+NY Overlap', sessionAligned: true, isKillzone: true };
+  if (inRange(7, 16)) return { name: 'London', sessionAligned: true, isKillzone: true };
+  if (inRange(12, 21)) return { name: 'New York', sessionAligned: true, isKillzone: true };
+  if (inRange(0, 9)) return { name: 'Tokyo', sessionAligned: false, isKillzone: false };
+  if (inRange(22, 7)) return { name: 'Sydney', sessionAligned: false, isKillzone: false };
+  return { name: 'Off-hours', sessionAligned: false, isKillzone: false };
 }
 
 export function getTrend(candles) {

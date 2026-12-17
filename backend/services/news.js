@@ -1,14 +1,11 @@
 import { persistGet, persistSet } from './persist.js';
 
 const CALENDAR_URL = 'https://showmytrades.com/api/public/calendar/v1';
-const CACHE_KEY = 'smc:high-impact-news:v2';
-const CALENDAR_CACHE_KEY = 'smc:usd-calendar:v1';
+const CACHE_KEY = 'smc:high-impact-news:v1';
 const CACHE_MS = 15 * 60 * 1000;
-const CURRENCIES = 'USD';
+const CURRENCIES = 'USD,EUR,GBP,JPY,AUD,NZD,CAD,CHF,CNY';
 const INSTRUMENTS = ['XAUUSD','XAGUSD','BTCUSD','ETHUSD','EURUSD','GBPUSD','AUDUSD','USDJPY'];
 let memoryCache = null;
-let calendarMemoryCache = null;
-let calendarInflight = null;
 let inflight = null;
 
 function dateInLagos() {
@@ -44,10 +41,12 @@ async function fetchCalendar() {
 }
 
 async function analyzeWithGemini(calendar) {
-  const key = process.env.GEMINI_API_KEY_NEWS || process.env.GEMINI_API_KEY_ANALYSIS || process.env.GEMINI_API_KEY_SIGNALS || process.env.GEMINI_API_KEY;
+  const key = process.env.GEMINI_API_KEY_NEWS || process.env.GEMINI_API_KEY_SIGNALS || process.env.GEMINI_API_KEY_SCANNER || process.env.GEMINI_API_KEY;
   if (!key) throw new Error('Gemini news key missing. Set GEMINI_API_KEY_NEWS or reuse an existing Gemini key in Render.');
   const today = dateInLagos();
-  const prompt = `You are the macro-news analyst for an SMC trading terminal. Analyze ONLY the supplied verified high-impact economic calendar events for Lagos date ${today}. Do not invent headlines, results, forecasts, central-bank comments or market pricing. Return JSON only. For every instrument provide current bias BULLISH/BEARISH/MIXED/NEUTRAL, confidence LOW/MEDIUM/HIGH with an honest explanation, a plain-language baseCase, bullishIf and bearishIf conditional scenarios, instrument-specific drivers, and related event IDs. A scheduled event with no actual is not a known surprise: do NOT pretend the market direction is certain. Instead explain both sides conditionally (for example, hotter-than-forecast US inflation may support USD and weigh on gold/EURUSD, while softer inflation may do the reverse, subject to yields and risk sentiment). Do not use the same generic sentence for every instrument; apply each exposure guide. Distinguish direct USD sensitivity from indirect/risk-sensitive effects for crypto and commodities. When actual and forecast exist, compare them cautiously and explain the likely directional implication. Confidence measures conviction in the CURRENT directional bias, not confidence that a conditional scenario is possible; low confidence is appropriate when data is unreleased or drivers conflict, but do not default every instrument to LOW without explaining why. Include event IDs in relatedEventIds. Instruments and exposure guides: ${INSTRUMENTS.map(s=>`${s}: ${instrumentExposure(s)}`).join('\n')}\nCalendar timezone UTC; display event times to user in Africa/Lagos (WAT, UTC+1). Calendar payload: ${JSON.stringify(calendar.events)}\nReturn schema: {"date":"${today}","summary":"...","instrumentBias":[{"symbol":"XAUUSD","bias":"MIXED","confidence":"LOW","reason":"...","baseCase":"...","bullishIf":"...","bearishIf":"...","drivers":["..."],"relatedEventIds":[]}],"watchItems":["..."]}. Include all eight instruments exactly once. If no relevant high-impact catalyst is listed for an instrument, say so explicitly and give conditional scenarios only where a defensible macro link exists.`;
+  const prompt = `You are the macro-news analyst for an SMC trading terminal. Analyze ONLY the supplied verified high-impact economic calendar events for Lagos date ${today}. Do not invent headlines, results, forecasts, central-bank comments or market pricing. Return JSON only. For each instrument, state bias as BULLISH, BEARISH, MIXED or NEUTRAL, confidence LOW/MEDIUM/HIGH, and concise reasoning linked to specific events. A scheduled event with no actual is a risk/event watch, NOT a known bullish/bearish surprise. If actual and forecast exist, compare them cautiously and explain why the surprise may matter. Distinguish scheduled catalysts from released data. Mention competing drivers and uncertainty. Include event IDs in relatedEventIds. Instruments and exposure guides: ${INSTRUMENTS.map(s=>`${s}: ${instrumentExposure(s)}`).join('\n')}
+Calendar timezone UTC; display event times to user in Africa/Lagos (WAT, UTC+1). Calendar payload: ${JSON.stringify(calendar.events)}
+Return schema: {"date":"${today}","summary":"...","instrumentBias":[{"symbol":"XAUUSD","bias":"MIXED","confidence":"LOW","reason":"...","relatedEventIds":[]}],"watchItems":["..."]}. Include all eight instruments exactly once. If no relevant events for an instrument, mark NEUTRAL/LOW and say no direct high-impact catalyst is listed.`;
   const models = ['gemini-3.5-flash','gemini-3.5-flash-lite'];
   let lastError;
   for (const model of models) {
@@ -64,34 +63,13 @@ async function analyzeWithGemini(calendar) {
       parsed.instrumentBias = INSTRUMENTS.map(symbol => {
         const x = bySymbol.get(symbol) || {};
         const bias = ['BULLISH','BEARISH','MIXED','NEUTRAL'].includes(String(x.bias).toUpperCase()) ? String(x.bias).toUpperCase() : 'NEUTRAL';
-        return { symbol, bias, confidence: ['LOW','MEDIUM','HIGH'].includes(String(x.confidence).toUpperCase()) ? String(x.confidence).toUpperCase() : 'LOW', reason: String(x.reason || 'No supported instrument-specific assessment returned.'), baseCase: String(x.baseCase || x.reason || 'No defensible directional base case is available from the supplied events.'), bullishIf: String(x.bullishIf || 'A bullish reaction requires a supportive event surprise and confirmation from price/yields.'), bearishIf: String(x.bearishIf || 'A bearish reaction requires an adverse event surprise and confirmation from price/yields.'), drivers: Array.isArray(x.drivers) ? x.drivers.map(String) : [], relatedEventIds: Array.isArray(x.relatedEventIds) ? x.relatedEventIds : [] };
+        return { symbol, bias, confidence: ['LOW','MEDIUM','HIGH'].includes(String(x.confidence).toUpperCase()) ? String(x.confidence).toUpperCase() : 'LOW', reason: String(x.reason || 'No supported instrument-specific assessment returned.'), relatedEventIds: Array.isArray(x.relatedEventIds) ? x.relatedEventIds : [] };
       });
       parsed.model = model; parsed.analyzedAt = new Date().toISOString();
       return parsed;
     } catch (error) { lastError = error; }
   }
   throw lastError || new Error('All Gemini news models failed');
-}
-
-// Calendar retrieval is deliberately independent of Gemini. The lockdown must
-// still work when Gemini is rate-limited or temporarily unavailable.
-export async function getEconomicCalendar({ force = false } = {}) {
-  if (!force && calendarMemoryCache && Date.now() - calendarMemoryCache.cachedAt < CACHE_MS) return calendarMemoryCache.value;
-  if (!force && calendarInflight) return calendarInflight;
-  calendarInflight = (async () => {
-    try {
-      const value = await fetchCalendar();
-      const cachedAt = Date.now();
-      calendarMemoryCache = { value, cachedAt };
-      await persistSet(CALENDAR_CACHE_KEY, { value, cachedAt }).catch(e => console.error('[News] Calendar cache save failed:', e.message));
-      return value;
-    } catch (error) {
-      const old = await persistGet(CALENDAR_CACHE_KEY).catch(() => null);
-      if (old?.value) return { ...old.value, stale: true, fetchedAt: new Date(old.cachedAt || 0).toISOString(), refreshError: error.message };
-      throw error;
-    }
-  })().finally(() => { calendarInflight = null; });
-  return calendarInflight;
 }
 
 export async function getDailyNews({ force = false } = {}) {

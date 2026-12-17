@@ -1,4 +1,4 @@
-// V9.2 trader API: Engine supplies structural intelligence; Gemini owns 4H reaction zones, price-action analysis and final trade decisions.
+// V7 independent dual-system API: scanner and detail responses contain separate ENGINE and GEMINI results.
 // Single source for all frontend <-> backend calls
 // BACKGROUND ALERTS: site bell gets TESTING + CONFIRMED + INVALIDATED + EXPIRED + TP2_HIT.
 // Telegram stays CONFIRMED-only in backend telegram.js — frontend does NOT filter TESTING here.
@@ -19,16 +19,11 @@ async function fetchWithTimeout(url, opts = {}, ms = 15000) {
 }
 export function clearScannerCache() { scannerCache = null; scannerCacheTime = 0; }
 
-// Scanner — /api/scanner returns Gemini trader decisions with Engine structural intelligence and explicit Engine fallback status.
+// Scanner — /api/scanner is mounted to the V7 independent dual-system analysis router.
 export async function fetchScanner(force = false) {
   if (force) {
-    // A manual refresh requested during an automatic scan is queued behind it.
-    // This avoids duplicate Gemini calls while ensuring the click starts a fresh scan.
-    if (scannerInflight) {
-      try { await scannerInflight; } catch { /* allow the forced retry below */ }
-    }
-    scannerCache = null;
-    scannerCacheTime = 0;
+    scannerCache = null; scannerCacheTime = 0;
+    if (scannerInflight) return scannerInflight;
   }
   if (scannerCache && Date.now() - scannerCacheTime < SCANNER_CACHE_TTL) return scannerCache;
   if (scannerInflight) return scannerInflight;
@@ -45,7 +40,7 @@ export async function fetchScanner(force = false) {
 }
 
 export async function fetchAnalysis(symbol, tf = '1H') {
-  const safeTf = ['15m','30m','1H','2H','4H'].includes(tf) ? tf : '4H';
+  const safeTf = ['5m','15m','30m','1H','4H'].includes(tf) ? tf : '1H';
   const r = await fetchWithTimeout(`${BASE}/analysis/${symbol}?tf=${safeTf}`, {}, 90000);
   if (!r.ok) throw new Error(`Analysis ${r.status}`);
   return r.json();
@@ -65,32 +60,15 @@ export async function fetchHistory() {
   if (!r.ok) throw new Error(`History ${r.status}`);
   return r.json();
 }
-export async function addManualHistoryTrade(trade) {
-  const r = await fetchWithTimeout(`${BASE}/history`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...trade, signalOrigin: 'MANUAL', isManual: true }) }, 30000);
-  const payload = await r.json().catch(() => ({}));
-  if (!r.ok || payload?.error) throw new Error(payload.error || `Add trade ${r.status}`);
-  return payload;
-}
-export async function setHistoryTradeOutcome(id, result, pnlR) {
-  const r = await fetchWithTimeout(`${BASE}/history/${encodeURIComponent(id)}/outcome`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ result, pnlR }) }, 30000);
-  const payload = await r.json().catch(() => ({}));
-  if (!r.ok || payload?.error) throw new Error(payload.error || `Outcome update ${r.status}`);
-  return payload;
-}
 export async function closeHistoryTrade(id, body) {
   const r = await fetchWithTimeout(`${BASE}/history/${id}/close`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }, 30000);
   if (!r.ok) throw new Error(`Close ${r.status}`);
   return r.json().catch(() => ({}));
 }
-export async function beHistoryTrade(id, trade) {
-  const r = await fetchWithTimeout(`${BASE}/history/${encodeURIComponent(id)}/be`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ trade }),
-  }, 30000);
-  const payload = await r.json().catch(() => ({}));
-  if (!r.ok || payload?.error) throw new Error(payload.error || `BE update failed (${r.status})`);
-  return payload;
+export async function beHistoryTrade(id) {
+  const r = await fetchWithTimeout(`${BASE}/history/${id}/be`, { method: 'POST' }, 30000);
+  if (!r.ok) throw new Error(`BE ${r.status}`);
+  return r.json().catch(() => ({}));
 }
 export async function cancelHistoryTrade(id) {
   const r = await fetchWithTimeout(`${BASE}/history/${id}/cancel`, { method: 'POST' }, 30000);
@@ -119,7 +97,7 @@ export async function saveSettings(s) {
   return r.json();
 }
 export async function runBacktest(body = {}) {
-  const payload = { symbol: body.symbol || 'XAUUSD', tf: body.tf || '1H', limit: body.limit || 2000, minScore: body.minScore ?? 75, minRR: body.minRR ?? 1 };
+  const payload = { symbol: body.symbol || 'XAUUSD', tf: body.tf || '1H', limit: body.limit || 2000, minScore: body.minScore ?? 15, minRR: body.minRR ?? 2.5 };
   const r = await fetchWithTimeout(`${BASE}/backtest`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) }, 120000);
   if (!r.ok) { const txt = await r.text().catch(() => ''); throw new Error(`Backtest ${r.status}: ${txt.slice(0, 120)}`); }
   return r.json();
@@ -134,8 +112,7 @@ export async function fetchOptimization(body) {
 // Settings page calls POST /api/settings/sample-setup WITH token -> works.
 // Make Bell use the SAME endpoint + SAME payload as Settings.
 export async function fetchTestSetup(token, chatId) {
-  let local = {};
-  try { local = JSON.parse(localStorage.getItem('smc-settings-v1') || '{}'); } catch { local = {}; }
+  const local = JSON.parse(localStorage.getItem('smc-settings-v1') || '{}');
   const r = await fetchWithTimeout(`${BASE}/settings/sample-setup`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -144,9 +121,8 @@ export async function fetchTestSetup(token, chatId) {
       telegramChatId: chatId || local.telegramChatId || '',
     }),
   }, 30000);
-  const payload = await r.json().catch(() => ({}));
-  if (!r.ok || payload?.ok !== true) throw new Error(payload?.error || payload?.message || `Test-setup failed (${r.status})`);
-  return payload;
+  if (!r.ok) throw new Error(`Test-setup ${r.status}`);
+  return r.json();
 }
 
 export async function fetchTestTelegram(token, chatId) {
@@ -242,17 +218,4 @@ export async function fetchDailyNews(force = false) {
   const r = await fetchWithTimeout(`${BASE}/news/today${force ? '?refresh=true' : ''}`, {}, 60000);
   if (!r.ok) { const body = await r.json().catch(() => ({})); throw new Error(body.error || `News ${r.status}`); }
   return r.json();
-}
-
-
-// Dedicated conversational assistant endpoint. This is separate from the trading-analysis Gemini pipeline.
-export async function sendAssistantMessage(payload) {
-  const r = await fetchWithTimeout(`${BASE}/chat/message`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload || {}),
-  }, 90000);
-  const data = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(data.error || `AI chat ${r.status}`);
-  return data;
 }

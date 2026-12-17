@@ -1,24 +1,104 @@
-// Multi-timeframe market regime intelligence. Advisory only: never authorizes trades.
-const n = (c, key, alt) => Number(c?.[key] ?? c?.[alt] ?? NaN);
-const clean = rows => (Array.isArray(rows) ? rows : []).filter(c => c && c.complete !== false && c.closed !== false && c.isClosed !== false && c._stale !== true && [n(c,'open','o'),n(c,'high','h'),n(c,'low','l'),n(c,'close','c')].every(Number.isFinite));
-export function getATR(candles, period = 14) {
-  const rows = clean(candles); if (rows.length < 2) return 0;
-  const tr = rows.slice(1).map((c,i) => Math.max(n(c,'high','h')-n(c,'low','l'),Math.abs(n(c,'high','h')-n(rows[i],'close','c')),Math.abs(n(c,'low','l')-n(rows[i],'close','c'))));
-  const sample = tr.slice(-Math.max(1,period)); return sample.reduce((a,b)=>a+b,0)/sample.length;
+// backend/engine/regime.js
+// Market Regime - Advisor only
+// UPGRADED: ATR-normalized (not fixed %), swing trend (not first-vs-last), real ADX proxy, volatility state.
+
+function getATR(candles, period = 14) {
+  if (!candles || candles.length < 2) return 0;
+  let sum = 0;
+  for (let i = 1; i < candles.length; i++) {
+    const h = candles[i].high ?? candles[i].h ?? 0;
+    const l = candles[i].low ?? candles[i].l ?? 0;
+    const pc = candles[i - 1].close ?? candles[i - 1].c ?? 0;
+    sum += Math.max(h - l, Math.abs(h - pc), Math.abs(l - pc));
+  }
+  return sum / Math.max(1, candles.length - 1);
 }
-function adxProxy(rows, period=14) {
-  if(rows.length<period+2) return 0; let plus=0,minus=0,tr=0;
-  for(let i=rows.length-period;i<rows.length;i++){const up=n(rows[i],'high','h')-n(rows[i-1],'high','h'), down=n(rows[i-1],'low','l')-n(rows[i],'low','l'); if(up>down&&up>0)plus+=up;if(down>up&&down>0)minus+=down;tr+=Math.max(n(rows[i],'high','h')-n(rows[i],'low','l'),Math.abs(n(rows[i],'high','h')-n(rows[i-1],'close','c')),Math.abs(n(rows[i],'low','l')-n(rows[i-1],'close','c')));}
-  return tr>0?Math.abs(plus-minus)/tr*100:0;
+
+// ADX proxy: |+DM - -DM| / (+DM + -DM) smoothed. 0-100, same scale as real ADX.
+function adxProxy(candles, period = 14) {
+  if (!candles || candles.length < period + 2) return 0;
+  let plusDM = 0, minusDM = 0;
+  for (let i = candles.length - period; i < candles.length; i++) {
+    const up = (candles[i].high - candles[i - 1].high);
+    const down = (candles[i - 1].low - candles[i].low);
+    if (up > down && up > 0) plusDM += up;
+    if (down > up && down > 0) minusDM += down;
+  }
+  const total = plusDM + minusDM;
+  if (total === 0) return 0;
+  return Math.abs(plusDM - minusDM) / total * 100;
 }
-function swingTrend(rows){if(rows.length<20)return 'UNKNOWN';const hi=[],lo=[];for(let i=2;i<rows.length-2;i++){const h=n(rows[i],'high','h'),l=n(rows[i],'low','l');if(h>n(rows[i-1],'high','h')&&h>n(rows[i-2],'high','h')&&h>n(rows[i+1],'high','h')&&h>n(rows[i+2],'high','h'))hi.push(h);if(l<n(rows[i-1],'low','l')&&l<n(rows[i-2],'low','l')&&l<n(rows[i+1],'low','l')&&l<n(rows[i+2],'low','l'))lo.push(l);}if(hi.length<2||lo.length<2)return 'UNKNOWN';const hh=hi.at(-1)>hi.at(-2),hl=lo.at(-1)>lo.at(-2),ll=lo.at(-1)<lo.at(-2),lh=hi.at(-1)<hi.at(-2);return hh&&hl?'UPTREND':ll&&lh?'DOWNTREND':'RANGE';}
-function classify(rows){if(rows.length<30)return {regime:'UNKNOWN',trend:'UNKNOWN',adx:0,volatility:'UNKNOWN',atr:0,netMoveATR:0,efficiency:0};const closes=rows.map(c=>n(c,'close','c')),atr=getATR(rows),adx=adxProxy(rows),trend=swingTrend(rows),netMoveATR=atr?Math.abs(closes.at(-1)-closes[Math.max(0,closes.length-21)])/atr:0;const path=closes.slice(-21).slice(1).reduce((s,v,i)=>s+Math.abs(v-closes.slice(-21)[i]),0);const efficiency=path?Math.abs(closes.at(-1)-closes.at(-21))/path:0;const recent=getATR(rows.slice(-14)),prior=getATR(rows.slice(-28,-14)),volRatio=prior?recent/prior:1;const volatility=volRatio>=1.25?'EXPANDING':volRatio<=.8?'CONTRACTING':'NORMAL';let regime='RANGING';if(trend==='UPTREND'&&adx>=20&&netMoveATR>=2&&efficiency>=.35)regime='TRENDING_BULLISH';else if(trend==='DOWNTREND'&&adx>=20&&netMoveATR>=2&&efficiency>=.35)regime='TRENDING_BEARISH';else if(volatility==='EXPANDING'&&efficiency>=.45)regime=closes.at(-1)>=closes.at(-21)?'EXPANSION_BULLISH':'EXPANSION_BEARISH';else if(volatility==='CONTRACTING'&&adx<20&&efficiency<.3)regime='COMPRESSION';else if(adx<18&&efficiency<.25)regime='RANGING';return {regime,trend,adx:+adx.toFixed(1),volatility,atr:+atr.toFixed(6),netMoveATR:+netMoveATR.toFixed(2),efficiency:+efficiency.toFixed(2),volRatio:+volRatio.toFixed(2),bias:closes.at(-1)>closes.at(-21)?'BULLISH':'BEARISH'};}
-export function runRegimeEngine({candles1H=[],candles4H=[],candles1D=[]}={}){
- const h1=classify(clean(candles1H)),h4=classify(clean(candles4H)),d1=classify(clean(candles1D));
- const primary=h4.regime!=='UNKNOWN'?h4:h1; const dirs=[h1.bias,h4.bias,d1.bias].filter(Boolean);const bullish=dirs.filter(x=>x==='BULLISH').length,bearish=dirs.filter(x=>x==='BEARISH').length;const alignment=dirs.length?Math.max(bullish,bearish)/dirs.length:0;const consensus=bullish>bearish?'BULLISH':bearish>bullish?'BEARISH':'MIXED';
- const conflict=(h4.trend==='UPTREND'&&d1.trend==='DOWNTREND')||(h4.trend==='DOWNTREND'&&d1.trend==='UPTREND');
- const result={regime:primary.regime,bias:primary.bias||'NEUTRAL',trend:primary.trend,adx:primary.adx,atr:primary.atr,volatility:primary.volatility,volRatio:primary.volRatio,netMoveATR:primary.netMoveATR,efficiency:primary.efficiency,timeframes:{'1H':h1,'4H':h4,'1D':d1},directionalConsensus:consensus,alignment:+alignment.toFixed(2),higherTimeframeConflict:conflict,confidence:dirs.length>=2&&!conflict&&alignment>=.67?'HIGH':alignment>=.5?'MODERATE':'LOW'};
- result.playbook=primary.regime.includes('TRENDING')?{preferred:'TREND_CONTINUATION_AND_PULLBACKS',avoid:'COUNTERTREND_WITHOUT_SWEEP_AND_RECLAIM'}:primary.regime==='COMPRESSION'?{preferred:'WAIT_FOR_ACCEPTED_EXPANSION',avoid:'CHASING_MID_RANGE'}:primary.regime.includes('EXPANSION')?{preferred:'BREAKOUT_RETEST_OR_DISPLACEMENT_PULLBACK',avoid:'LATE_MARKET_ORDERS'}:{preferred:'RANGE_EXTREMES_AND_CONFIRMED_REVERSALS',avoid:'MID_RANGE_ENTRIES'};
- result.geminiHint=`4H regime=${result.regime}; 1H=${h1.regime}; 1D=${d1.regime}; directional consensus=${consensus} (${Math.round(alignment*100)}%); HTF conflict=${conflict}. Prefer ${result.playbook.preferred}; avoid ${result.playbook.avoid}. Regime is contextual evidence, not an entry trigger.`;
- result.summary=`${result.regime} | 1H ${h1.trend} | 4H ${h4.trend} | 1D ${d1.trend} | ${result.confidence} alignment`;return result;
+
+// Swing trend: HH/HL = up, LL/LH = down, else range. Same logic as structure.js.
+function swingTrend(candles) {
+  if (!candles || candles.length < 20) return 'RANGE';
+  const highs = [], lows = [];
+  for (let i = 2; i < candles.length - 2; i++) {
+    const h = candles[i].high, l = candles[i].low;
+    if (h > candles[i - 1].high && h > candles[i - 2].high && h > candles[i + 1].high && h > candles[i + 2].high) highs.push(h);
+    if (l < candles[i - 1].low && l < candles[i - 2].low && l < candles[i + 1].low && l < candles[i + 2].low) lows.push(l);
+  }
+  if (highs.length < 2 || lows.length < 2) return 'RANGE';
+  const hh = highs[highs.length - 1] > highs[highs.length - 2];
+  const hl = lows[lows.length - 1] > lows[lows.length - 2];
+  const ll = lows[lows.length - 1] < lows[lows.length - 2];
+  const lh = highs[highs.length - 1] < highs[highs.length - 2];
+  if (hh && hl) return 'UPTREND';
+  if (ll && lh) return 'DOWNTREND';
+  return 'RANGE';
+}
+
+export function runRegimeEngine({ candles1H = [], candles4H = [], candles1D = [] } = {}) {
+  const candles = candles4H.length >= 30 ? candles4H : candles1H;
+  if (!candles || candles.length < 30) return { regime: 'UNKNOWN', geminiHint: 'Regime unknown' };
+
+  const closes = candles.map(c => c.close);
+  const first = closes[0], last = closes[closes.length - 1];
+  const atr = getATR(candles, 14);
+  const adx = adxProxy(candles, 14);
+  const trend = swingTrend(candles);
+
+  // FIXED: was movePct > 0.04. Now move in ATRs — 4 ATRs of net move = real trend on any pair.
+  const netMoveATR = atr > 0 ? Math.abs(last - first) / atr : 0;
+  const movePct = first !== 0 ? Math.abs(last - first) / first : 0;
+
+  // Volatility: recent ATR vs older ATR. Expanding = breakout likely, contracting = chop likely.
+  const recentATR = getATR(candles.slice(-14), 14);
+  const olderATR = getATR(candles.slice(-30, -14), 14);
+  const volRatio = olderATR > 0 ? recentATR / olderATR : 1;
+  const volatility = volRatio > 1.2 ? 'EXPANDING' : volRatio < 0.8 ? 'CONTRACTING' : 'NORMAL';
+
+  const bias = last > first ? 'BULLISH' : 'BEARISH';
+
+  // FIXED: was first-vs-last only. Now ADX + swing trend + net ATR move must agree.
+  let regime = 'RANGING';
+  if (trend === 'UPTREND' && adx >= 20 && netMoveATR >= 2) regime = 'TRENDING_BULLISH';
+  else if (trend === 'DOWNTREND' && adx >= 20 && netMoveATR >= 2) regime = 'TRENDING_BEARISH';
+  else if (trend === 'RANGE' && adx < 20 && netMoveATR < 1) regime = 'CONSOLIDATING';
+  else if (volatility === 'EXPANDING' && adx >= 15) regime = 'EXPANSION_' + bias;
+  else if (trend === 'RANGE') regime = 'RANGING';
+
+  // Reversal: FIXED — was last 5 vs prior 20 closes. Now needs swing break AGAINST trend + ADX falling.
+  // A pullback in a trend is not a reversal.
+  const recent = closes.slice(-5), prior = closes.slice(-25, -5);
+  const recentDir = recent[recent.length - 1] > recent[0] ? 'BULLISH' : 'BEARISH';
+  const priorDir = prior[prior.length - 1] > prior[0] ? 'BULLISH' : 'BEARISH';
+  const trendDir = trend === 'UPTREND' ? 'BULLISH' : trend === 'DOWNTREND' ? 'BEARISH' : null;
+  if (trendDir && recentDir !== trendDir && recentDir !== priorDir && movePct > 0.015 && adx < 25) {
+    regime = 'REVERSAL_' + recentDir;
+  }
+
+  return {
+    regime,
+    bias,
+    trend,
+    adx: +adx.toFixed(1),
+    atr: +atr.toFixed(5),
+    volatility,
+    volRatio: +volRatio.toFixed(2),
+    netMoveATR: +netMoveATR.toFixed(2),
+    movePct: +movePct.toFixed(4),
+    summary: `Regime: ${regime} Bias: ${bias} ADX: ${adx.toFixed(0)} Vol: ${volatility}`,
+    geminiHint: `Regime=${regime} ADX=${adx.toFixed(0)} Vol=${volatility}. ${regime.includes('RANGING') || regime.includes('CONSOLIDATING') ? 'Do NOT take breakout, require extra confirmation.' : ''} ${regime.includes('TRENDING') ? 'Trend continuation favoured.' : ''} ${volatility === 'CONTRACTING' ? 'Volatility contracting — breakout coming, wait for confirmation.' : ''} ${volatility === 'EXPANDING' ? 'Volatility expanding — breakouts more reliable.' : ''}`,
+  };
 }

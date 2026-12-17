@@ -12,89 +12,24 @@ if (!ENABLED) console.error('⚠️ Supabase not configured — persistence is m
 
 const mem = new Map();
 
-// Keep Supabase writes bounded and ordered per key. This prevents overlapping
-// scanner/analysis writes from stampeding the same smc_kv row.
-const WRITE_CONCURRENCY = Math.max(1, Number(process.env.SMC_PERSIST_WRITE_CONCURRENCY || 3));
-const WRITE_RETRIES = Math.max(0, Math.min(3, Number(process.env.SMC_PERSIST_WRITE_RETRIES ?? 2)));
-const writeTails = new Map();
-let activeWrites = 0;
-const writeWaiters = [];
-
-function keyFromRequest(path, body) {
-  if (body?.key) return String(body.key);
-  const match = String(path || '').match(/[?&]key=eq\.([^&]+)/);
-  if (!match) return 'unknown';
-  try { return decodeURIComponent(match[1]); } catch { return match[1]; }
-}
-
-async function acquireWriteSlot() {
-  if (activeWrites < WRITE_CONCURRENCY) { activeWrites += 1; return; }
-  await new Promise(resolve => writeWaiters.push(resolve));
-  activeWrites += 1;
-}
-function releaseWriteSlot() {
-  activeWrites = Math.max(0, activeWrites - 1);
-  const next = writeWaiters.shift();
-  if (next) next();
-}
-function queueKeyWrite(key, operation) {
-  const previous = writeTails.get(key) || Promise.resolve();
-  const current = previous.catch(() => {}).then(async () => {
-    await acquireWriteSlot();
-    try { return await operation(); }
-    finally { releaseWriteSlot(); }
-  });
-  writeTails.set(key, current);
-  current.finally(() => { if (writeTails.get(key) === current) writeTails.delete(key); }).catch(() => {});
-  return current;
-}
-
-function isRetryable(error) {
-  const message = String(error?.message || error);
-  return /\b(57014|502|503|504|429)\b|timed? ?out|timeout|fetch failed|ECONNRESET|EAI_AGAIN/i.test(message);
-}
-
 async function supa(method, path, body) {
   if (!ENABLED) return null;
-  const keyLabel = keyFromRequest(path, body);
-  const payloadBytes = body ? Buffer.byteLength(JSON.stringify(body)) : 0;
-  const startedAt = Date.now();
-  const maxAttempts = ['POST', 'PATCH', 'DELETE'].includes(method.toUpperCase()) ? WRITE_RETRIES + 1 : 1;
-  let lastError;
-
-  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
-    try {
-      const res = await fetch(`${URL}/rest/v1/${path}`, {
-        method,
-        headers: {
-          'apikey': KEY,
-          'Authorization': `Bearer ${KEY}`,
-          'Content-Type': 'application/json',
-          'Prefer': 'return=representation,resolution=merge-duplicates',
-        },
-        body: body ? JSON.stringify(body) : undefined,
-        signal: AbortSignal.timeout(20000),
-      });
-      if (!res.ok) {
-        const detail = (await res.text()).slice(0, 500);
-        throw new Error(`Supabase ${method} smc_kv key=${keyLabel} failed (${res.status}): ${detail}`);
-      }
-      const txt = await res.text();
-      const result = txt ? JSON.parse(txt) : null;
-      if (method !== 'GET') {
-        console.log(`[S/R persistence] Supabase ${method} key=${keyLabel} succeeded in ${Date.now() - startedAt}ms${payloadBytes ? `; payload=${payloadBytes} bytes` : ''}${attempt > 1 ? `; attempt=${attempt}` : ''}`);
-      }
-      return result;
-    } catch (error) {
-      lastError = error;
-      if (attempt >= maxAttempts || !isRetryable(error)) break;
-      const delayMs = 300 * (2 ** (attempt - 1));
-      console.warn(`[S/R persistence] Supabase write retry key=${keyLabel}; attempt=${attempt}/${maxAttempts}; elapsed=${Date.now() - startedAt}ms; reason=${error.message}; retrying in ${delayMs}ms`);
-      await new Promise(resolve => setTimeout(resolve, delayMs));
-    }
-  }
-  console.error(`[S/R persistence] Supabase ${method} FAILED key=${keyLabel}; attempts=${maxAttempts}; duration=${Date.now() - startedAt}ms${payloadBytes ? `; payload=${payloadBytes} bytes` : ''}; error=${lastError?.message || lastError}`);
-  throw lastError;
+  try {
+    const res = await fetch(`${URL}/rest/v1/${path}`, {
+      method,
+      headers: {
+        'apikey': KEY,
+        'Authorization': `Bearer ${KEY}`,
+        'Content-Type': 'application/json',
+        'Prefer': 'return=representation,resolution=merge-duplicates',
+      },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    if (!res.ok) { const detail=(await res.text()).slice(0,500); throw new Error(`Supabase ${method} ${path} failed (${res.status}): ${detail}`); }
+    const txt = await res.text();
+    if (!txt) return null;
+    return JSON.parse(txt);
+  } catch (e) { console.error(`Supabase ${method} ${path} failed:`, e.message); throw e; }
 }
 
 export async function persistGet(key) {
@@ -107,23 +42,17 @@ export async function persistGet(key) {
 }
 
 export async function persistSet(key, value, ttlSeconds = 0) {
-  // TTL handled by callers checking timestamps (same as before) — Supabase stores value as-is.
+  // TTL handled by callers checking timestamps (same as before) — Supabase stores value as-is
   if (ENABLED) {
-    return queueKeyWrite(String(key), async () => {
-      const rows = await supa('POST', 'smc_kv?on_conflict=key', { key, value, updated_at: new Date().toISOString() });
-      if (!rows) throw new Error('Supabase did not confirm persistence for ' + key);
-      return true;
-    });
-  }
-  mem.set(key, value);
+    const rows = await supa('POST', 'smc_kv?on_conflict=key', { key, value, updated_at: new Date().toISOString() });
+    if (!rows) throw new Error('Supabase did not confirm persistence for ' + key);
+  } else { mem.set(key, value); }
   return true;
 }
 
 export async function persistDel(key) {
-  if (ENABLED) {
-    return queueKeyWrite(String(key), () => supa('DELETE', `smc_kv?key=eq.${encodeURIComponent(key)}`));
-  }
-  mem.delete(key);
+  if (ENABLED) await supa('DELETE', `smc_kv?key=eq.${encodeURIComponent(key)}`);
+  else mem.delete(key);
 }
 
 export async function saveConfirmed(symbol, signal) {
@@ -324,30 +253,6 @@ export async function loadScanner() {
   if (!data) return null;
   if (Date.now() - (data.timestamp || 0) > 300000) return null;
   return data;
-}
-
-
-// Clear only analytics/testing collections. Preserve trade journal, settings,
-// scanner configuration, market data, S/R and zone registries.
-export async function clearAnalyticsData() {
-  const [alerts, evaluations, alertState, scanner] = await Promise.all([
-    persistGet('smc:alerts'),
-    persistGet('smc:dual-system:evaluations:v1'),
-    persistGet('smc:server-alert-state:v1'),
-    persistGet('smc:scanner'),
-  ]);
-  await Promise.all([
-    persistDel('smc:alerts'),
-    persistDel('smc:dual-system:evaluations:v1'),
-    persistDel('smc:server-alert-state:v1'),
-    persistDel('smc:scanner'),
-  ]);
-  return {
-    alerts: Array.isArray(alerts) ? alerts.length : 0,
-    evaluations: Array.isArray(evaluations) ? evaluations.length : 0,
-    alertState: alertState ? 1 : 0,
-    scannerCache: scanner ? 1 : 0,
-  };
 }
 
 export default { persistGet, persistSet, persistDel, saveConfirmed, loadConfirmed, clearConfirmed, saveAlert, loadAlerts, clearAlerts, saveScanner, loadScanner, saveStaticSR, loadStaticSR, saveZoneSnapshot, loadZoneSnapshot, saveZoneRegistry, loadZoneRegistry, saveSignalSnapshot, loadSignalSnapshot, saveServerAlertState, loadServerAlertState };

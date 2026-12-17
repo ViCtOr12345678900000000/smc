@@ -1,31 +1,35 @@
 // backend/engine/scoring.js
-// Engine score is normalized to 0-100: ten equally weighted factors, each worth 0-10.
+// UPGRADED: 16 -> 20 point to match gemini.js / analysis.js / QualityScore.jsx
+// 10 categories x 2 = 20. Same keys as Gemini scoreBreakdown so frontend can compare.
+// Partial credit: weak / unconfirmed = 1, strong / confirmed = 2, none / mitigated = 0.
 
 export function gradeFromScore(total) {
   const n = Number(total ?? 0);
-  if (n >= 90) return 'A+';
-  if (n >= 75) return 'A';
-  if (n >= 60) return 'B';
-  if (n >= 40) return 'C';
+  // 20-point scale — matches gradeFromScore20() in analysis.js / gemini.js / QualityScore.jsx
+  if (n >= 18) return 'A+';
+  if (n >= 15) return 'A';
+  if (n >= 12) return 'B';
+  if (n >= 8) return 'C';
   return 'D';
 }
 
-// Legacy function name retained internally; values are now normalized to /100.
-export function gradeFromScore100(total) { return gradeFromScore(total); }
+// Alias — so callers can use either name
+export function gradeFromScore20(total) {
+  return gradeFromScore(total);
+}
 
 export function scoreSetup(scores) {
   // scores = { htfContext, srLocation, structure, liquidity, obFvg, displacement, candleConfirmation, ltfConfirmation, targetSpace, rrQuality }
   // Each 0-2. Clamp so a caller can't pass 5 and inflate to 25.
-  const allowedKeys = ['htfContext', 'srLocation', 'structure', 'liquidity', 'obFvg', 'displacement', 'candleConfirmation', 'ltfConfirmation', 'targetSpace', 'rrQuality'];
-  const clean = Object.fromEntries(allowedKeys.map(k => {
-    const value = Number(scores?.[k]);
-    return [k, Number.isFinite(value) ? Math.max(0, Math.min(2, value)) : 0];
-  }));
-  const breakdown = Object.fromEntries(Object.entries(clean).map(([key, value]) => [key, value * 5]));
-  const total = Object.values(breakdown).reduce((a, b) => a + b, 0);
+  const clean = {};
+  for (const [k, v] of Object.entries(scores || {})) {
+    clean[k] = Math.max(0, Math.min(2, Number(v) || 0));
+  }
+  const total = Object.values(clean).reduce((a, b) => a + b, 0);
   const grade = gradeFromScore(total);
-  const label = total >= 90 ? 'Exceptional' : total >= 75 ? 'Strong' : total >= 60 ? 'Moderate — needs more evidence' : total >= 40 ? 'Developing / Wait' : 'Weak / Avoid';
-  return { total, max: 100, label, grade, breakdown, isValid: total >= 75 };
+  const label = total >= 18 ? 'Exceptional' : total >= 15 ? 'Strong' : total >= 12 ? 'Moderate — needs more evidence' : total >= 8 ? 'Developing / Wait' : 'Weak / Avoid';
+  // isValid = Gemini minScore20 (15) AND no structural veto. RR is checked by caller / gate, not here.
+  return { total, label, grade, breakdown: clean, isValid: total >= 15 };
 }
 
 export function buildScore({
@@ -51,7 +55,6 @@ export function buildScore({
   // NEW: RR + target space — old file had no RR, so a 1.1R trade could score A+
   rr,
   tpBlocked,
-  direction,
 }) {
   const pa = priceAction || {};
   const paStruct = structure || pa.structure || null;
@@ -71,14 +74,8 @@ export function buildScore({
 
   // 3) Structure — NEW: 2 = real BOS/CHoCH in direction, 1 = trending but no break, 0 = RANGE / fights side
   let structureScore = 0;
-  const requestedDirection = String(direction || '').toLowerCase();
-  const structureDirection = String(paStruct?.direction || '').toLowerCase();
-  const directionMatches = !requestedDirection || !structureDirection ||
-    ((requestedDirection.includes('bull') || requestedDirection.includes('buy') || requestedDirection.includes('long')) && structureDirection.includes('bull')) ||
-    ((requestedDirection.includes('bear') || requestedDirection.includes('sell') || requestedDirection.includes('short')) && structureDirection.includes('bear'));
-  if (directionMatches && (paStruct?.bos || paStruct?.choch)) structureScore = 2;
-  else if (directionMatches && paStruct?.trend && paStruct.trend !== 'RANGE' && paStruct.trend !== 'UNKNOWN' &&
-    (!structureDirection || structureDirection === requestedDirection)) structureScore = 1;
+  if (paStruct?.bos || paStruct?.choch) structureScore = 2;
+  else if (paStruct?.trend && paStruct.trend !== 'RANGE' && paStruct.trend !== 'UNKNOWN') structureScore = 1;
 
   // 4) Liquidity — 2 = sweep + reversal, 1 = sweep alone, 0 = no sweep
   let liquidity = 0;
@@ -121,12 +118,12 @@ export function buildScore({
   if (roomToTarget && !tpBlocked) targetSpace = 2;
   else if (roomToTarget) targetSpace = 1;
 
-  // 10) RR Quality — any RR > 1 is eligible; higher RR earns stronger quality credit
+  // 10) RR Quality — NEW: old file had no RR. 2 = RR >= 2, 1 = RR 1.5-2, 0 = RR < 1.5 or missing
   let rrQuality = 0;
   const rrNum = Number(rr);
   if (Number.isFinite(rrNum)) {
     if (rrNum >= 2) rrQuality = 2;
-    else if (rrNum > 1) rrQuality = 1;
+    else if (rrNum >= 1.5) rrQuality = 1;
   }
 
   return scoreSetup({

@@ -5,32 +5,24 @@ import { WebSocketServer } from 'ws';
 import http from 'http';
 import fs from 'fs';
 import path from 'path';
-import analysisRouter, { runBackgroundScannerTick } from './routes/analysis.js';
+import analysisRouter from './routes/analysis.js';
 import backtestRouter from './routes/backtest.js';
 import historyRouter from './routes/history.js';
 import settingsRouter from './routes/settings.js';
 import optimizationRouter from './routes/optimization.js';
 import tradeReviewRouter from './routes/tradeReview.js';
-import chatRouter from './routes/chat.js';
 import { getCandles } from './services/marketData.js';
-import { loadStoredCandles, saveStoredCandles } from './services/candlePersistence.js';
 import * as EngineModule from './engine/index.js';
 const runSMCEngine = EngineModule.runSMCEngine || EngineModule.default || EngineModule.runEngine || EngineModule.runSMC || null;
 import { calcProbability, buildEntryZone, normalizeSymbol } from './services/alerts.js';
-import { sendTradeAlert, sendTelegram } from './services/telegram.js';
-import { createZoneTouchMonitor } from './services/zoneTouchAlerts.js';
-import { createHybridLifecycleMonitor } from './services/hybridLifecycleMonitor.js';
+import { sendTradeAlert } from './services/telegram.js';
 import { addTrade } from './services/history.js';
 import { startPriceWS, onPriceTick, getPriceFeedHealth } from './services/priceWS.js';
 import { getSettings } from './services/settings.js';
 import { renderChartImage } from './services/chartImage.js';
 import { getSystemEvaluations } from './services/evaluations.js';
 import { getDailyNews, getNewsSnapshot } from './services/news.js';
-import { getLockdownState, isWeekendCryptoException, requireUnlocked } from './services/lockdown.js';
-import { persistSet, loadServerAlertState, saveServerAlertState, loadScanner, isSupabaseConfigured } from './services/persist.js';
-import { registerAnalyticsRuntimeReset } from './services/analyticsReset.js';
-import { coalesceAnalysisRequest } from './services/analysisCoordinator.js';
-import { getGeminiRuntimeStatus } from './services/geminiRuntimeStatus.js';
+import { persistSet, loadServerAlertState, saveServerAlertState, isSupabaseConfigured } from './services/persist.js';
 
 const app = express();
 const ALLOWED_ORIGINS = [
@@ -45,7 +37,7 @@ app.use(cors({
   methods: ['GET','POST','PUT','PATCH','DELETE','OPTIONS'],
   allowedHeaders: ['Content-Type','Authorization'],
 }));
-app.use(express.json({ limit: '20mb' }));
+app.use(express.json({ limit: '10mb' }));
 
 const DATA_DIR = process.env.DATA_DIR || process.cwd();
 const ALERT_FILE = path.join(DATA_DIR, 'alertHistory.json');
@@ -82,16 +74,6 @@ const ALERT_COOLDOWN_MS = 15 * 60 * 1000;
 const lastAlertAt = new Map();
 const lastTelegramAt = new Map();
 
-registerAnalyticsRuntimeReset(async () => {
-  if (_persistTimer) { clearTimeout(_persistTimer); _persistTimer = null; }
-  alertHistory = [];
-  lastStatus.clear();
-  lastAlertAt.clear();
-  lastTelegramAt.clear();
-  try { if (fs.existsSync(ALERT_FILE)) fs.unlinkSync(ALERT_FILE); } catch (error) { console.warn('[Analytics reset] Could not remove local alert file:', error.message); }
-  if (isSupabaseConfigured) await saveServerAlertState({ history: [], lastStatus: {} });
-});
-
 function alertKeyFor(sym, status, entry, sl) {
   return `${sym}-${String(status || '').toUpperCase()}-${entry ?? ''}-${sl ?? ''}`;
 }
@@ -115,19 +97,16 @@ function pushAlert(alert) {
 }
 
 async function sendTelegramGuarded(decided, livePrice, brokerPrice) {
-  const lock = await getLockdownState().catch(() => ({ locked: true, reasons: ['LOCKDOWN_CHECK_FAILED'] }));
-  if (lock.locked && !isWeekendCryptoException(lock, decided?.symbol)) { console.log(`[Telegram] BLOCKED by lockdown: ${(lock.reasons || []).join(', ')}`); return null; }
   const st = String(decided?.validatedStatus || decided?.status || '').toUpperCase();
-  if (!['CONFIRMED', 'TESTING', 'INVALIDATED'].includes(st)) return null;
-  if (st === 'CONFIRMED' && isHalfSignal(decided)) {
+  if (st !== 'CONFIRMED') return null;
+  if (isHalfSignal(decided)) {
     console.log(`[Telegram] BLOCKED half-signal ${decided.symbol} CONFIRMED but entry/sl/tp1 missing — not sending`);
     return null;
   }
   try {
     const settings = await getSettings();
     if (!settings.alertsEnabled) { console.log(`[Telegram] BLOCKED ${decided.symbol} — alertsEnabled OFF`); return null; }
-    const toggle = st === 'CONFIRMED' ? 'alertOnConfirmed' : st === 'TESTING' ? 'alertOnTesting' : 'alertOnInvalidated';
-    if (settings[toggle] === false) { console.log(`[Telegram] BLOCKED ${decided.symbol} ${st} — ${toggle} OFF`); return null; }
+    if (settings.alertOnConfirmed === false) { console.log(`[Telegram] BLOCKED ${decided.symbol} — alertOnConfirmed OFF`); return null; }
   } catch {}
   const key = alertKeyFor(normalizeSymbol(decided.symbol), st, decided.entry, decided.sl);
   const last = lastTelegramAt.get(key) || 0;
@@ -257,7 +236,7 @@ async function handleStatusChange(decided, livePrice, brokerPrice) {
   try { await sendTelegramGuarded(decided, livePrice ?? decided.currentPrice, brokerPrice ?? null); } catch (e) { console.log('Telegram send failed:', e.message); }
 
   if (finalStatus === 'CONFIRMED' && decided.entry && !decided._staleConfirmed && !decided.isGeminiPending && !decided.geminiError) {
-    try { const scoreCandidates = [decided.score100, decided.score?.total, decided.scoreTotal, decided.validatedScore].map(Number).filter(Number.isFinite); const rawScore = scoreCandidates.find(v => v > 0) ?? scoreCandidates[0]; const score100 = rawScore != null ? Math.max(0, Math.min(100, Math.round(rawScore))) : null; await addTrade({ ...decided, ...(score100 == null ? {} : { score100, score: { ...(typeof decided.score === 'object' ? decided.score : {}), total: score100, max: 100, grade: decided.grade || decided.score?.grade || 'C' } }), id: `${sym}-${decided.entry}-${Date.now()}` }); } catch (e) { console.warn('[HISTORY] confirmed signal persistence failed:', e.message); }
+    try { const scoreCandidates = [decided.score20, decided.score?.total, decided.scoreTotal, decided.validatedScore].map(Number).filter(Number.isFinite); const rawScore = scoreCandidates.find(v => v > 0) ?? scoreCandidates[0]; const score20 = rawScore != null ? Math.max(0, Math.min(20, Math.round(rawScore))) : null; await addTrade({ ...decided, ...(score20 == null ? {} : { score20, score: { ...(typeof decided.score === 'object' ? decided.score : {}), total: score20, grade: decided.grade || decided.score?.grade || 'C' } }), id: `${sym}-${decided.entry}-${Date.now()}` }); } catch (e) { console.warn('[HISTORY] confirmed signal persistence failed:', e.message); }
   }
   return alert;
 }
@@ -285,72 +264,33 @@ function normalizeSide(d) {
 app.get('/', (req, res) => res.json({ status: 'ok', service: 'smc-backend', time: new Date().toISOString() }));
 app.get('/health', (req, res) => res.json({ status: 'ok', model: 'v7-independent-dual-system', time: new Date().toISOString(), priceFeed: getPriceFeedHealth() }));
 app.get('/api/health', (req, res) => res.json({ status: 'ok', model: 'v7-independent-dual-system', time: new Date().toISOString(), priceFeed: getPriceFeedHealth() }));
-app.get('/api/gemini/status', (req, res) => { res.set('Cache-Control', 'no-store'); res.json(getGeminiRuntimeStatus()); });
-app.get('/api/lockdown', async (req, res) => { try { res.set('Cache-Control', 'no-store'); res.json(await getLockdownState()); } catch (e) { res.status(503).json({ locked: true, canAnalyze: false, reasons: ['LOCKDOWN_CHECK_FAILED'], error: e.message }); } });
 
-const KEEP_CANDLE_LIMIT = (limit) => Math.min(1000, Math.max(1, Number(limit) || 1000));
-
-// Chart candle endpoint: serve the exact requested chart timeframe (15m / 30m / 1H / 2H / 4H).
+// Chart candle endpoint: serve the exact requested timeframe (30m / 1H / 4H).
 // The previous frontend called this path, but no route was registered, so ChartPanel
 // silently fell back to analysis.candles (normally 30m) for every selection.
 app.get('/api/candles/:symbol', async (req, res) => {
   const symbol = normalizeSymbol(req.params.symbol);
-  const requestedTf = String(req.query.tf || '4h').trim().toLowerCase();
-  const tfMap = { '15m': '15m', '30m': '30m', '1h': '1h', '2h': '2h', '4h': '4h' };
+  const requestedTf = String(req.query.tf || '30m').trim().toLowerCase();
+  const tfMap = { '30m': '30m', '1h': '1h', '4h': '4h' };
   const tf = tfMap[requestedTf];
-  if (!symbol || !tf) return res.status(400).json({ error: 'Unsupported symbol or timeframe', allowedTimeframes: ['15m', '30m', '1H', '2H', '4H'] });
+  if (!symbol || !tf) return res.status(400).json({ error: 'Unsupported symbol or timeframe', allowedTimeframes: ['30m', '1H', '4H'] });
   const rawLimit = Number(req.query.limit ?? req.query.count ?? 1000);
   const limit = Number.isFinite(rawLimit) ? Math.max(50, Math.min(Math.floor(rawLimit), 1000)) : 1000;
   try {
-    const sinceRaw = req.query.since;
-    const isIncremental = sinceRaw != null && sinceRaw !== '';
-    if (!isIncremental) {
-      // Restore durable candles immediately on instrument/timeframe switches.
-      const stored = await loadStoredCandles(symbol, tf, limit);
-      if (stored?.length >= limit) {
-        res.set('Cache-Control', 'no-store');
-        res.json(stored);
-        // Refresh from the market-data provider without delaying chart paint.
-        void getCandles(symbol, tf, Math.max(limit, 1000)).then(async rows => {
-          const saved = await saveStoredCandles(symbol, tf, rows);
-          if (!saved) console.warn(`[CandleStore] Background refresh did not persist ${symbol} ${tf}`);
-        }).catch(error => console.error(`[CandleStore] Background refresh failed for ${symbol} ${tf}:`, error.message));
-        return;
-      }
-    }
     const candles = await getCandles(symbol, tf, limit);
-    const providerCandles = Array.isArray(candles) ? candles : [];
-    const storedForMerge = !isIncremental ? (await loadStoredCandles(symbol, tf, KEEP_CANDLE_LIMIT(limit))) || [] : [];
-    const allCandles = [...new Map([...storedForMerge, ...providerCandles].map(c => [Number(c.time ?? c.timestamp ?? c.openTime), c])).values()]
-      .sort((a, b) => Number(a.time ?? a.timestamp ?? a.openTime) - Number(b.time ?? b.timestamp ?? b.openTime)).slice(-1000);
-    let responseCandles = allCandles;
-    if (isIncremental) {
-      const since = Number(sinceRaw);
-      if (!Number.isFinite(since) || since <= 0) return res.status(400).json({ error: 'Invalid since timestamp' });
-      const intervalMs = ({ '15m': 15, '30m': 30, '1h': 60, '2h': 120, '4h': 240 }[tf]) * 60 * 1000;
-      // Include the latest candle at/before the cursor so a still-forming bar
-      // can be updated, plus every newer bar in case the client missed a poll.
-      const overlapFrom = since - intervalMs;
-      responseCandles = allCandles.filter(c => Number(c.time ?? c.timestamp ?? c.openTime) >= overlapFrom);
-    }
-    // Persist provider/cache results before responding so Render logs confirm the write attempt.
-    // A Supabase outage must not block chart delivery; saveStoredCandles handles failures and returns false.
-    const saved = await saveStoredCandles(symbol, tf, allCandles);
-    if (!saved) console.warn(`[CandleStore] Chart response served without durable save: ${symbol} ${tf} (${allCandles.length} candles)`);
     res.set('Cache-Control', 'no-store');
-    res.json(responseCandles);
+    res.json(Array.isArray(candles) ? candles : []);
   } catch (error) {
     console.error(`[Candles] ${symbol} ${tf}:`, error.message);
     res.status(502).json({ error: 'Unable to load candles for requested timeframe', symbol, timeframe: tf });
   }
 });
 
-app.use('/api/chat', requireUnlocked, chatRouter);
-app.use('/api/optimization', requireUnlocked, optimizationRouter);
-app.use('/api/analysis', requireUnlocked, coalesceAnalysisRequest, analysisRouter);
+app.use('/api/optimization', optimizationRouter);
+app.use('/api/analysis', analysisRouter);
 // V7 scanner uses the same independent dual-system pipeline as single-symbol analysis.
-app.use('/api/scanner', requireUnlocked, analysisRouter);
-app.use('/api/backtest', requireUnlocked, backtestRouter);
+app.use('/api/scanner', analysisRouter);
+app.use('/api/backtest', backtestRouter);
 app.use('/api/history', historyRouter);
 
 app.get('/api/news/today', async (req, res) => {
@@ -384,11 +324,6 @@ app.get('/api/broker-price/:symbol', (req, res) => {
   const sym = normalizeSymbol(req.params.symbol);
   res.json({ symbol: sym, brokerPrice: brokerPrices.get(sym) ?? null, appPrice: livePrices.get(sym) ?? null });
 });
-app.get('/api/alerts/zone-touches', (req, res) => {
-  const filter = req.query.symbol ? normalizeSymbol(req.query.symbol) : null;
-  const list = filter ? zoneTouchHistory.filter(a => normalizeSymbol(a.symbol) === filter) : zoneTouchHistory;
-  res.json({ data: list.slice(0, 100), count: list.length });
-});
 app.get('/api/alerts/history', (req, res) => {
   const filter = req.query.symbol ? normalizeSymbol(req.query.symbol) : null;
   const list = filter ? alertHistory.filter(a => normalizeSymbol(a.symbol) === filter) : alertHistory;
@@ -396,13 +331,13 @@ app.get('/api/alerts/history', (req, res) => {
 });
 app.get('/api/test-setup', async (req, res) => {
   try {
-    const sampleReason = 'Sample hybrid setup: the Engine mapped a supply/demand location and Gemini confirmed completed-candle price action there. No broker order was placed.';
+    const sampleReason = 'Sample: Gemini analyzed trend + BOS + OB + Displacement + Sweep Reversal. Price tested Gemini supply zone and confirmed continuation.';
     const sample = {
       symbol: 'BTCUSD', timeframe: 'H1', status: 'CONFIRMED', validatedStatus: 'CONFIRMED',
       side: 'BUY', direction: 'Bullish', bias: 'Bullish', alertType: 'BUY SIGNAL',
       price: 97350, livePrice: 97350, currentPrice: 97350,
       entry: 97350, sl: 96800, tp1: 98500, tp2: 99200, rr: 2.1,
-      score100: 80, geminiScore100: 80, engineScore100: 0, score: { total: 80, max: 100, label: 'High-quality setup', grade: 'A' }, grade: 'A',
+      score20: 16, geminiScore20: 16, engineScore20: 0, score: { total: 16, label: 'High-quality setup', grade: 'A' }, grade: 'A',
       reason: sampleReason, aiExplanation: sampleReason, alertReason: sampleReason, reasoningFor: sampleReason,
       activeZone: { id: 'SAMPLE', name: 'Sample OB (Gemini)', low: 97200, high: 97500 },
       entryZone: { low: 97200, high: 97500, mid: 97350 },
@@ -417,56 +352,6 @@ app.get('/api/test-setup', async (req, res) => {
 const server = http.createServer(app);
 const wss = new WebSocketServer({ server, path: '/ws' });
 const clients = new Set();
-const zoneTouchHistory = [];
-const hybridLifecycleMonitor = createHybridLifecycleMonitor({
-  send: async message => zoneTouchSettingsEnabled ? sendTelegram(message) : false,
-  broadcast: event => {
-    for (const client of clients) {
-      if (client.ws.readyState !== 1) continue;
-      try { client.ws.send(JSON.stringify(event)); } catch {}
-    }
-  },
-});
-const broadcastZoneTouch = (event) => {
-  zoneTouchHistory.unshift(event);
-  if (zoneTouchHistory.length > 100) zoneTouchHistory.length = 100;
-  for (const c of clients) {
-    if (c.ws.readyState !== 1) continue;
-    try { c.ws.send(JSON.stringify({ ...event, type: 'zone-touch' })); } catch {}
-  }
-};
-const zoneTouchMonitor = createZoneTouchMonitor({
-  send: async (message, zone) => {
-    const event = { id: `ZONE-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, type: 'zone-touch', symbol: zone.symbol, system: zone.system, category: zone.category, zoneType: zone.type, low: zone.low, high: zone.high, timeframe: zone.tf, name: zone.name, livePrice: zone.currentPrice ?? null, time: new Date().toISOString(), telegramDelivery: 'PENDING', reason: message };
-    const telegramEnabled = zoneTouchSettingsEnabled;
-    if (!telegramEnabled) event.telegramDelivery = 'DISABLED';
-    broadcastZoneTouch(event);
-    if (!zoneTouchSettingsEnabled) {
-      console.warn(`[Zone touch Telegram] Blocked by settings: ${zone?.symbol || '—'} ${zone?.system || '—'}`);
-      return true; // The site alert was published; don't emit it again on every price tick.
-    }
-    const delivered = await sendTelegram(message);
-    event.telegramDelivery = delivered ? 'SENT' : 'FAILED';
-    // Refresh the in-memory copy so the site can show the actual Telegram outcome.
-    const saved = zoneTouchHistory.find(item => item.id === event.id);
-    if (saved) saved.telegramDelivery = event.telegramDelivery;
-    for (const c of clients) {
-      if (c.ws.readyState !== 1) continue;
-      try { c.ws.send(JSON.stringify({ ...event, type: 'zone-touch-update' })); } catch {}
-    }
-    console.info(`[Zone touch] Site alert published; Telegram=${event.telegramDelivery} for ${zone.symbol} ${zone.system}`);
-    return true;
-  },
-});
-let zoneTouchSettingsEnabled = true;
-async function refreshZoneTouchSettings() {
-  try {
-    const settings = await getSettings();
-    zoneTouchSettingsEnabled = settings.alertsEnabled !== false && settings.alertTelegram !== false && settings.zoneTouchAlertsEnabled !== false;
-    console.info(`[Zone touch monitor] Telegram touch alerts ${zoneTouchSettingsEnabled ? 'ENABLED' : 'DISABLED'} (alerts=${settings.alertsEnabled !== false}, telegram=${settings.alertTelegram !== false}, zoneTouch=${settings.zoneTouchAlertsEnabled !== false})`);
-  } catch { zoneTouchSettingsEnabled = true; }
-}
-
 wss.on('connection', (ws) => {
   const client = { ws, symbols: new Set(['XAUUSD']), tf: '15m', symbol: 'XAUUSD' };
   clients.add(client);
@@ -489,7 +374,7 @@ globalThis.__broadcastAlert = (msg) => {
   if (msg?.isGeminiPending || msg?.geminiError) return;
   const st = String(msg?.validatedStatus || msg?.newStatus || msg?.status || '').toUpperCase();
   if (st.startsWith('PENDING_')) {
-  } else if (!['TESTING', 'CONFIRMED', 'INVALIDATED', 'EXPIRED', 'TP2_HIT'].includes(st) && !(msg?.isContextual && ['CONTEXTUAL','WIN','LOSS','BE'].includes(st))) return;
+  } else if (!['TESTING', 'CONFIRMED', 'INVALIDATED', 'EXPIRED', 'TP2_HIT'].includes(st)) return;
   const out = { ...msg, type: 'alert', validatedStatus: st, status: st, alertType: msg.alertType || st, isGlobal: true, time: msg.time || new Date().toISOString() };
   for (const c of clients) {
     if (c.ws.readyState !== 1) continue;
@@ -498,8 +383,6 @@ globalThis.__broadcastAlert = (msg) => {
 };
 
 onPriceTick(({ symbol, price, source }) => {
-  zoneTouchMonitor.onPriceTick({ symbol, price, source }).catch(error => console.error('[Zone touch monitor] Price-tick handler failed:', error?.stack || error?.message || error));
-  hybridLifecycleMonitor.onPriceTick({ symbol, price }).catch(error => console.error('[Hybrid lifecycle] Price-tick handler failed:', error?.stack || error?.message || error));
   symbol = normalizeSymbol(symbol);
   livePrices.set(symbol, price);
   if (source) livePriceSources.set(symbol, source);
@@ -512,50 +395,6 @@ onPriceTick(({ symbol, price, source }) => {
 
 
 const PORT = process.env.PORT || 3001;
-const BACKGROUND_SCANNER_INTERVAL_MS = 10 * 60 * 1000; // fixed 10-minute SMC Engine cadence
-let backgroundScannerTimer = null;
-let backgroundScannerTickRunning = false;
-function startBackgroundScanner() {
-  if (String(process.env.BACKGROUND_SCANNER_ENABLED || 'true').toLowerCase() === 'false') {
-    console.log('[Background scanner] Disabled by BACKGROUND_SCANNER_ENABLED=false');
-    return;
-  }
-  if (backgroundScannerTimer) return;
-  const tick = async () => {
-    if (backgroundScannerTickRunning) return;
-    backgroundScannerTickRunning = true;
-    try {
-      const rows = await runBackgroundScannerTick({ getLockdownState });
-      if (Array.isArray(rows)) {
-        zoneTouchMonitor.setSnapshot(rows);
-        hybridLifecycleMonitor.setSnapshot(rows);
-        const d = zoneTouchMonitor.getDiagnostics();
-        console.info(`[Zone touch monitor] Snapshot refreshed: ${d.rows} rows, ${d.hybridZones} Engine-authoritative locations across ${d.symbols.length} symbols [${d.symbols.join(', ')}]`);
-      }
-      await refreshZoneTouchSettings();
-    } catch (error) { console.error('[Background scanner] Tick failed:', error.message); }
-    finally { backgroundScannerTickRunning = false; }
-  };
-  // Delay the first scan briefly so market-data/WebSocket services can initialise.
-  const startupTimer = setTimeout(tick, 15000);
-  startupTimer.unref?.();
-  backgroundScannerTimer = setInterval(tick, BACKGROUND_SCANNER_INTERVAL_MS);
-  backgroundScannerTimer.unref?.();
-  console.log(`[Background scanner] Started; interval=${BACKGROUND_SCANNER_INTERVAL_MS}ms; independent of browser sessions`);
-}
-async function bootstrapZoneTouchSnapshot() {
-  try {
-    const saved = await loadScanner();
-    if (saved?.data?.length) {
-      zoneTouchMonitor.setSnapshot(saved.data);
-      hybridLifecycleMonitor.setSnapshot(saved.data);
-      const d = zoneTouchMonitor.getDiagnostics();
-      console.info(`[Zone touch monitor] Restored snapshot: ${d.rows} rows, ${d.hybridZones} Engine-authoritative locations across ${d.symbols.length} symbols [${d.symbols.join(', ')}]`);
-    } else console.warn('[Zone touch monitor] No saved scanner snapshot found; touch alerts will wait for the first background scan.');
-  } catch (error) { console.warn('[Zone touch monitor] Snapshot restore failed:', error.message); }
-  await refreshZoneTouchSettings();
-}
-
 async function bootstrapPersistentState() {
   if (!isSupabaseConfigured) return;
   try {
@@ -576,7 +415,6 @@ async function bootstrapPersistentState() {
     console.error('[Persistence] Could not restore alert state from Supabase:', error.message);
   }
 }
-bootstrapPersistentState().finally(async () => {
-  await bootstrapZoneTouchSnapshot();
-  server.listen(PORT, () => { console.log(`✅ SMC Backend on http://localhost:${PORT} | Unified Engine-owned zones + Gemini price-action confirmation | Manual Exness outcome tracking`); startPriceWS(); startBackgroundScanner(); });
+bootstrapPersistentState().finally(() => {
+  server.listen(PORT, () => { console.log(`✅ SMC Backend on http://localhost:${PORT} | V7 independent SMC Engine + Gemini | Manual Exness outcome tracking`); startPriceWS(); });
 });

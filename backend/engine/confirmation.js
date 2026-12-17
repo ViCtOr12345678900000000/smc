@@ -1,5 +1,5 @@
 // backend/engine/confirmation.js
-// Mandatory: invalidation + RR > 1 + 1 entry model + score >= 75/100
+// Mandatory: invalidation + RR + 1 entry model + score >= 15/20
 // Confluence: everything else only adds score, never blocks alone
 export function determineStatus({ inZone, rejection, engulfing, displacement, score, invalidationPrice, currentPrice, direction, liquiditySwept, rr, entryModel, breakoutRetest, sweepReversal, srRejection }) {
   // FIXED: was currentPrice < invalidation. A wick below shouldn't invalidate — only a CLOSE.
@@ -15,13 +15,10 @@ export function determineStatus({ inZone, rejection, engulfing, displacement, sc
   const hasConfirmation = !!(rejection || engulfing || srRejection?.rejected || breakoutRetest?.isRetest || sweepReversal?.isReversal);
   if (!hasConfirmation) missing.push('Rejection / Engulfing / Retest / Sweep Reversal');
   if (!entryModel) missing.push('Entry model');
-  // RR is mandatory: missing/non-finite geometry must never pass confirmation.
-  if (typeof rr !== 'number' || !Number.isFinite(rr)) missing.push('Risk/reward unavailable — executable entry, SL and TP1 are required');
-  else if (rr <= 1) missing.push(`RR ${rr.toFixed(2)}R must be > 1R`);
-  // Engine quality threshold is 75/100.
+  if (typeof rr === 'number' && rr < 2) missing.push(`RR ${rr.toFixed(2)}R < 2R`);
+  // FIXED: was /16 < 11. Now /20 < 15 — matches scoring.js + gemini.js minScore20.
   const total = Number(score?.total ?? 0);
-  const minimumScore = 75;
-  if (total < minimumScore) missing.push(`Score ${total}/100 < ${minimumScore}`);
+  if (total < 15) missing.push(`Score ${total}/20 < 15`);
   // NOTE: displacement and liquiditySwept are NO LONGER mandatory. They are confluence only.
   if (missing.length > 0) return { status: 'TESTING', grade: score?.grade || 'B', reason: `In zone, waiting for: ${missing.join(', ')}`, missing };
   return { status: 'CONFIRMED', grade: score?.grade || 'A', reason: `All mandatory conditions met • Grade ${score?.grade || 'A'} • ${entryModel}`, missing: [] };
