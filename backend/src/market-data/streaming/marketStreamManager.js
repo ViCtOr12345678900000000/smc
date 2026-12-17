@@ -8,16 +8,18 @@ const toBinance = s => { const n = clean(s); return n.endsWith('USD') ? `${n.sli
 
 /** Native-WebSocket streaming adapter. No fabricated ticks or quotes; missing WebSocket support is surfaced as unavailable. */
 export class MarketStreamManager extends EventEmitter {
-  constructor({ instruments = [], timeframes = ['1m','5m','15m'], WebSocketImpl = globalThis.WebSocket, twelveDataApiKey = process.env.TWELVEDATA_API_KEY, reconnectMs = 1000, maxReconnectMs = 60000, heartbeatTimeoutMs = 45000, now = () => Date.now(), random = Math.random } = {}) {
-    super(); this.instruments = instruments; this.timeframes = timeframes; this.WebSocketImpl = WebSocketImpl; this.twelveDataApiKey = twelveDataApiKey; this.reconnectMs = reconnectMs; this.maxReconnectMs = maxReconnectMs; this.now = now; this.random = random; this.reconnectAttempts = new Map(); this.reliability = new FeedReliabilityMonitor({ heartbeatTimeoutMs, now }); this.lastReconnectAt = {}; this.heartbeatTimer = null;
+  constructor({ instruments = [], timeframes = ['1m','5m','15m'], WebSocketImpl = globalThis.WebSocket, twelveDataApiKey = process.env.TWELVEDATA_API_KEY, oandaProvider = null, reconnectMs = 1000, maxReconnectMs = 60000, heartbeatTimeoutMs = 45000, now = () => Date.now(), random = Math.random } = {}) {
+    super(); this.instruments = instruments; this.timeframes = timeframes; this.WebSocketImpl = WebSocketImpl; this.twelveDataApiKey = twelveDataApiKey; this.oandaProvider=oandaProvider; this.reconnectMs = reconnectMs; this.maxReconnectMs = maxReconnectMs; this.now = now; this.random = random; this.reconnectAttempts = new Map(); this.reliability = new FeedReliabilityMonitor({ heartbeatTimeoutMs, now }); this.lastReconnectAt = {}; this.heartbeatTimer = null;
     this.connections = new Map(); this.reconnectTimers = new Map(); this.started = false; this.lastMessageAt = {}; this.errors = [];
-    this.candleBuilder = new CandleBuilder({ timeframes, onClosed: (candle, timeframe) => this.emit('candle', { ...candle, timeframe }) });
+    this.candleBuilder = new CandleBuilder({ timeframes, onClosed: (candle, timeframe) => this.emit('candle', { ...candle, timeframe }), onUpdate: (candle,timeframe)=>this.emit('candle',{...candle,timeframe}) });
   }
   start() { if (this.started) return this.status(); this.started = true; this.heartbeatTimer = setInterval(() => this.checkHeartbeats(), Math.max(1000, Math.floor(this.reliability.heartbeatTimeoutMs / 3))); this.heartbeatTimer.unref?.();
     const crypto = this.instruments.filter(s => CRYPTO.test(clean(s)));
     const other = this.instruments.filter(s => !CRYPTO.test(clean(s)));
     if (crypto.length) this.connectBinance(crypto);
-    if (other.length) this.connectTwelveData(other);
+    if (other.length && this.oandaProvider?.apiKey && this.oandaProvider?.accountId) this.connectOanda(other);
+    else if (other.length && this.twelveDataApiKey) this.connectTwelveData(other);
+    else if (other.length) this.recordError('oanda','OANDA_STREAM_CREDENTIALS_NOT_CONFIGURED');
     return this.status();
   }
   connect(url, key, onMessage, provider) {
@@ -33,7 +35,26 @@ export class MarketStreamManager extends EventEmitter {
   connectBinance(symbols) {
     const streams = symbols.flatMap(s => this.timeframes.map(tf => `${toBinance(s).toLowerCase()}@kline_${tf}`));
     const url = `wss://stream.binance.com:9443/stream?streams=${streams.join('/')}`;
-    this.connect(url,'binance', msg => { const k=msg?.data?.k; if(!k) return; const candle={symbol:k.s,timeframe:k.i,time:Number(k.t),open:Number(k.o),high:Number(k.h),low:Number(k.l),close:Number(k.c),volume:Number(k.v),complete:Boolean(k.x),source:'binance_ws'}; if(candle.complete) this.emit('candle',candle); },'binance');
+    this.connect(url,'binance', msg => { const k=msg?.data?.k; if(!k) return; const candle={symbol:k.s,timeframe:k.i,time:Number(k.t),open:Number(k.o),high:Number(k.h),low:Number(k.l),close:Number(k.c),volume:Number(k.v),complete:Boolean(k.x),source:'binance_ws'}; this.emit('candle',candle); },'binance');
+  }
+  connectOanda(symbols) {
+    const provider=this.oandaProvider, key='oanda';
+    if(this.connections.has(key)) return;
+    const controller=new AbortController();
+    const connection={provider:key,status:'CONNECTING',connectedAt:null,abortController:controller,ws:{close:()=>controller.abort()}};
+    this.connections.set(key,connection);
+    const instruments=[...new Set(symbols.map(s=>provider.instrumentFor(s)))];
+    const run=async()=>{
+      try {
+        const url=`${provider.streamUrl}/v3/accounts/${encodeURIComponent(provider.accountId)}/pricing/stream?instruments=${encodeURIComponent(instruments.join(','))}`;
+        const response=await provider.fetchImpl(url,{signal:controller.signal,headers:{Authorization:`Bearer ${provider.apiKey}`,Accept:'application/octet-stream'}});
+        if(!response.ok) throw new Error(`OANDA_STREAM_HTTP_${response.status}`);
+        connection.status='CONNECTED'; connection.connectedAt=this.now(); this.reliability.connected('oanda'); this.emit('connection',{provider:'oanda',status:'CONNECTED'});
+        const reader=response.body.getReader(), decoder=new TextDecoder(); let buffer='';
+        while(this.started&&!controller.signal.aborted){const {value,done}=await reader.read();if(done)break;buffer+=decoder.decode(value,{stream:true});const lines=buffer.split('\n');buffer=lines.pop()||'';for(const line of lines){if(!line.trim())continue;let msg;try{msg=JSON.parse(line)}catch{continue}this.lastMessageAt.oanda=this.now();this.reliability.message('oanda');if(msg.type!=='PRICE')continue;for(const price of (msg.prices||[msg])){const bid=Math.max(...(price.bids||[]).map(x=>Number(x.price)).filter(Number.isFinite));const ask=Math.min(...(price.asks||[]).map(x=>Number(x.price)).filter(Number.isFinite));if(!Number.isFinite(bid)||!Number.isFinite(ask)||ask<bid)continue;const instrument=String(price.instrument||msg.instrument||'').replace('_','');const symbol=symbols.find(x=>String(x).toUpperCase().replace(/[^A-Z0-9]/g,'')===instrument)||instrument;const timestamp=Date.parse(price.time||msg.time)||this.now();this.emit('quote',{symbol,bid,ask,mid:(bid+ask)/2,timestamp,source:'oanda_stream'});this.candleBuilder.push({symbol,price:(bid+ask)/2,timestamp,source:'oanda_stream'});}}}
+      } catch(error){if(!controller.signal.aborted)this.recordError('oanda',error.message)} finally {this.connections.delete(key);this.reliability.disconnected('oanda');this.emit('connection',{provider:'oanda',status:'DISCONNECTED'});if(this.started&&!controller.signal.aborted)this.scheduleReconnect(key,()=>this.connectOanda(symbols));}
+    };
+    run();
   }
   connectTwelveData(symbols) {
     if(!this.twelveDataApiKey) { this.recordError('twelvedata','TWELVEDATA_API_KEY_NOT_CONFIGURED'); return; }

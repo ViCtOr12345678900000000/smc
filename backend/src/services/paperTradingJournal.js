@@ -37,6 +37,7 @@ export class PaperTradingJournal {
     };
     const result = this.queue.then(operation); this.queue = result.catch(() => {}); return result;
   }
+  async history() { await this.queue; await this.load(); return [...this.records].sort((a,b)=>Date.parse(b.resolvedAt)-Date.parse(a.resolvedAt)); }
   async summary(options = {}) {
     await this.queue; await this.load();
     const records = this.records.map(r => ({ ...r, timestamp:Date.parse(r.resolvedAt) }));

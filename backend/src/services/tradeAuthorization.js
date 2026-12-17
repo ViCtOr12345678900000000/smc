@@ -44,6 +44,7 @@ export function authorizeTrade(input, options = {}) {
   if (gemini?.ok !== true || gemini?.status !== 'COMPLETED' || !gemini?.analysis) pending.push('GEMINI_ANALYSIS_UNAVAILABLE');
   else {
     if (gemini.analysis.status === 'CONFLICT') pending.push('GEMINI_IDENTIFIED_UNRESOLVED_CONFLICT');
+    if (gemini.analysis.evidence_integrity?.assessment !== 'SUPPORTED' || (gemini.analysis.evidence_integrity?.unresolved_evidence_refs?.length ?? 0) > 0 || (gemini.analysis.evidence_integrity?.unsupported_claims?.length ?? 0) > 0) pending.push('GEMINI_EVIDENCE_AUDIT_NOT_CLEAN');
     if (gemini.analysis.status !== 'ANALYSED' && gemini.analysis.status !== 'CONFLICT' && gemini.analysis.status !== 'INSUFFICIENT_EVIDENCE') pending.push('GEMINI_STATUS_UNRECOGNIZED');
     if (gemini.analysis.status === 'INSUFFICIENT_EVIDENCE') pending.push('GEMINI_EVIDENCE_INSUFFICIENT');
     if (gemini.analysis.not_a_trade_authorization !== true) hardFailures.push('GEMINI_AUTHORITY_BOUNDARY_INVALID');

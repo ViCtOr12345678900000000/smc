@@ -2,8 +2,8 @@ const DURATIONS = { '1m':60_000, '5m':300_000, '15m':900_000, '30m':1_800_000, '
 
 /** Builds candles from observed trades/last-price ticks only. A candle is emitted only after its interval closes. */
 export class CandleBuilder {
-  constructor({ timeframes = ['1m','5m','15m'], onClosed = () => {} } = {}) {
-    this.timeframes = timeframes; this.onClosed = onClosed; this.current = new Map();
+  constructor({ timeframes = ['1m','5m','15m'], onClosed = () => {}, onUpdate = () => {} } = {}) {
+    this.timeframes = timeframes; this.onClosed = onClosed; this.onUpdate = onUpdate; this.current = new Map();
     for (const tf of timeframes) if (!DURATIONS[tf]) throw new Error(`UNSUPPORTED_STREAM_TIMEFRAME:${tf}`);
   }
   push({ symbol, price, timestamp = Date.now(), volume = null, source = 'stream' }) {
@@ -22,6 +22,7 @@ export class CandleBuilder {
       const active = this.current.get(key);
       if (!active) this.current.set(key, { symbol, timeframe, time: start, open: p, high: p, low: p, close: p, volume: volume == null ? null : Number(volume), tickCount: 1, source });
       else { active.high = Math.max(active.high, p); active.low = Math.min(active.low, p); active.close = p; active.tickCount += 1; if (volume != null) active.volume = (active.volume ?? 0) + Number(volume); }
+      this.onUpdate({ ...this.current.get(key), complete: false }, timeframe);
     }
     return closed;
   }

@@ -65,3 +65,18 @@ test('Gemini configuration exposes independent review role but no probability or
  assert.equal(status.probabilityAuthority,false);
  assert.equal(status.tradeAuthorization,false);
 });
+
+test('Gemini request includes supplied chart image as multimodal inline data', async () => {
+ let captured;
+ const fetchImpl = async (_url, options) => { captured = JSON.parse(options.body); return { ok:true, json:async()=>({candidates:[{content:{parts:[{text:JSON.stringify(valid)}]}}]}) }; };
+ const result = await analyseWithGemini({instrument:'XAUUSD', evidence:[], chartImageBase64:Buffer.from('chart-image').toString('base64'), chartMimeType:'image/png'}, {apiKey:'test-key', fetchImpl});
+ assert.equal(result.ok,true);
+ const parts = captured.contents[0].parts;
+ assert.equal(parts[1].inlineData.mimeType,'image/png');
+ assert.equal(parts[1].inlineData.data,Buffer.from('chart-image').toString('base64'));
+ assert.match(parts[0].text,/visualChartAttached/);
+});
+
+test('Gemini rejects malformed or oversized chart image payloads', async () => {
+ await assert.rejects(() => analyseWithGemini({instrument:'XAUUSD',chartImageBase64:'not valid!'}, {apiKey:'test-key',fetchImpl:async()=>{throw new Error('should not fetch')}}), /INVALID_OR_OVERSIZED_CHART_IMAGE/);
+});

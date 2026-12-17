@@ -1,5 +1,7 @@
 import { Router } from 'express';
 import { synchronizeTimeframes } from '../market-data/mtf/synchronization.js';
+import { analyzeMarketStructure } from '../core/structure.js';
+import { calculateATR } from '../core/candles.js';
 
 export function createMultiTimeframeRouter(marketDataService) {
   const router = Router();
@@ -13,7 +15,8 @@ export function createMultiTimeframeRouter(marketDataService) {
       const snapshots = {};
       for (const timeframe of timeframes) snapshots[timeframe] = await marketDataService.snapshot({ symbol, timeframe, limit: 500 });
       const result = synchronizeTimeframes(snapshots, { requiredTimeframes: required });
-      res.json({ symbol, ...result });
+      const frames=Object.fromEntries(Object.entries(snapshots).map(([timeframe,snapshot])=>[timeframe,{...result.timeframes[timeframe],structure:analyzeMarketStructure((snapshot.candles||[]).filter(c=>c.complete!==false),{calculateATR})}]));
+      res.json({ symbol, ...result, frames });
     } catch (error) { next(error); }
   });
   return router;
