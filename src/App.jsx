@@ -12,6 +12,7 @@ import TradeTracker from './pages/TradeTracker';
 import DualSystemDashboard from './pages/DualSystemDashboard';
 import BacktestPage from './pages/BacktestPage';
 import NewsPage from './pages/NewsPage';
+import OptimizationPage from './pages/OptimizationPage';
 import { useLiveAnalysis } from './hooks/useLiveAnalysis';
 import { fetchScanner, fetchHistory, connectLivePrices, fetchSettings } from './lib/api';
 
@@ -25,6 +26,7 @@ const NAV_INTELLIGENCE = [
   { id: 'dual-lab', label: 'Engine vs Gemini', icon: GitCompare },
   { id: 'news', label: 'Macro & News', icon: CalendarDays },
   { id: 'backtest', label: 'Strategy Replay', icon: FlaskConical },
+  { id: 'optimization', label: 'Optimization Lab', icon: TrendingUp },
 ];
 const NAV_MANAGE = [
   { id: 'history', label: 'Trade Journal', icon: History },
@@ -128,7 +130,7 @@ function SignalCard({ s, onOpen }) {
   );
 }
 
-const PAGE_PATHS = { overview: '/overview', scanner: '/scanner', live: '/workbench', signals: '/signals', 'dual-lab': '/dual-lab', news: '/news', backtest: '/backtest', history: '/history', tracker: '/tracker', analytics: '/analytics', settings: '/settings' };
+const PAGE_PATHS = { overview: '/overview', scanner: '/scanner', live: '/workbench', signals: '/signals', 'dual-lab': '/dual-lab', news: '/news', backtest: '/backtest', optimization: '/optimization', history: '/history', tracker: '/tracker', analytics: '/analytics', settings: '/settings' };
 // Keep legacy analysis URLs working while the canonical route remains /workbench.
 const PATH_PAGES = { ...Object.fromEntries(Object.entries(PAGE_PATHS).map(([page, path]) => [path, page])), '/analysis': 'live', '/live-analysis': 'live' };
 
@@ -470,6 +472,7 @@ export default function App() {
           {page === 'analytics' && <Analytics />}
           {page === 'dual-lab' && <DualSystemDashboard />}
           {page === 'backtest' && <BacktestPage />}
+          {page === 'optimization' && <OptimizationPage />}
           <p className="text-center text-[11px] text-zinc-400 pb-4">SMC V7 • Independent Engine + Gemini • Paper-analysis mode</p>
         </main>
       </div>

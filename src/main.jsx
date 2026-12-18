@@ -1,10 +1,10 @@
 import './index.css'
+import { applyTheme } from './theme.js'
+applyTheme()
 import React, { Component, StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { BrowserRouter } from 'react-router-dom'
 import App from './App.jsx'
-
-try { document.documentElement.dataset.smcTheme = localStorage.getItem('smc-v7-theme') || 'obsidian' } catch {}
 
 class AppErrorBoundary extends Component {
   constructor(props) { super(props); this.state = { error: null, componentStack: '' } }

@@ -21,28 +21,25 @@ const DEFAULTS = {
   frozenRules: { minRR: FROZEN_MIN_RR, minScore: FROZEN_MIN_SCORE, requireSweep: true, requireDisplacement: true, requireHTFAlignment: true, requireFreshZone: true },
 };
 
-const THEME_KEY = 'smc-v7-theme';
 const THEMES = [
-  { id: 'aurora', name: 'Aurora Gradient', desc: 'Original sapphire, cyan, jade and violet gradients', swatches: ['#EAF4FF','#2F6BFF','#16B8A6','#8067F2'] },
-  { id: 'ivory', name: 'Obsidian Gold', desc: 'Warm ivory, champagne and deep teal', swatches: ['#FBF7EF','#B8872E','#D95F45'] },
-  { id: 'arctic', name: 'Arctic Blue', desc: 'Sapphire, cyan and amber accents', swatches: ['#EFF6FF','#2457E6','#00A6C8','#F59E0B'] },
-  { id: 'sage', name: 'Midnight Emerald', desc: 'Emerald, mint and bronze accents', swatches: ['#0D1916','#187A61','#91A83B','#D58B36'] },
-  { id: 'rose', name: 'Rose Quartz', desc: 'Plum, violet and warm copper accents', swatches: ['#FFF3F5','#7356C8','#D88A45'] },
-  { id: 'classic-white', name: 'Classic White', desc: 'Traditional white canvas and black typography', swatches: ['#FFFFFF','#F3F4F6','#111827'] },
-  { id: 'classic-black', name: 'Classic Black', desc: 'Traditional black canvas and white typography', swatches: ['#050505','#171717','#FFFFFF'] },
+  ['aurora','Aurora Gradient',['#EAF4FF','#2F6BFF','#16B8A6','#8067F2']],['ivory','Obsidian Gold',['#FBF7EF','#B8872E','#D95F45']],['arctic','Arctic Blue',['#EFF6FF','#2457E6','#00A6C8','#F59E0B']],['sage','Midnight Emerald',['#0D1916','#187A61','#91A83B','#D58B36']],['rose','Rose Quartz',['#FFF3F5','#7356C8','#D88A45']],['classic-white','Classic Light',['#FFFFFF','#F3F4F6','#111827']],['classic-black','Classic Dark',['#050505','#171717','#FFFFFF']],['midnight','Midnight Blue',['#081426','#173B70','#48A6E8']],['amethyst','Royal Amethyst',['#1D142B','#67439A','#C3A4F5']],['ocean','Abyss Ocean',['#071C22','#087E83','#62D6C8']],['copper','Copper Luxe',['#211713','#A85C37','#E2B58C']],['graphite','Graphite Steel',['#15191F','#566575','#D5DEE8']],['sunset','Desert Sunset',['#281923','#B65345','#F0A36B']],['cyber','Cyber Mint',['#071511','#00A982','#42D9E8']]
 ];
-function ThemePalettePicker() {
-  const [theme, setTheme] = useState(() => { try { return localStorage.getItem(THEME_KEY) || 'aurora'; } catch { return 'aurora'; } });
-  useEffect(() => { document.documentElement.dataset.smcTheme = theme; try { localStorage.setItem(THEME_KEY, theme); } catch {} }, [theme]);
-  return <section className="theme-picker rounded-2xl border p-4 sm:p-5 space-y-3">
-    <div><h3 className="font-bold text-[15px]">Workspace appearance</h3><p className="text-[12px] opacity-70 mt-1">Choose a palette. Your selection is saved on this device.</p></div>
-    <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3">{THEMES.map(t => <button key={t.id} type="button" aria-pressed={theme===t.id} onClick={() => setTheme(t.id)} className={`theme-option flex items-center gap-3 text-left rounded-xl border p-3 transition ${theme===t.id?'is-selected':''}`}>
-      <span className="flex shrink-0 overflow-hidden rounded-lg border w-14 h-10">{t.swatches.map(c=><i key={c} className="flex-1" style={{background:c}} />)}</span>
-      <span className="min-w-0 flex-1"><b className="block text-[12px]">{t.name}</b><small className="block text-[10px] opacity-65 mt-0.5">{t.desc}</small></span><span className="text-xs font-bold">{theme===t.id?'✓':''}</span>
-    </button>)}</div>
-  </section>;
+function ThemePalettePicker(){
+ const [theme,setTheme]=useState(()=>document.documentElement.dataset.smcTheme||'aurora');
+ const [mode,setMode]=useState(()=>localStorage.getItem('smc-theme-mode')||'system');
+ const [gradient,setGradient]=useState(()=>localStorage.getItem('smc-gradient-preset')||'1');
+ useEffect(()=>{const sync=()=>{const d=document.documentElement.dataset.smcTheme;if(d)setTheme(d)};const timer=setInterval(sync,60000);return()=>clearInterval(timer)},[]);
+ const chooseMode=(value)=>{setMode(value);localStorage.setItem('smc-theme-mode',value);document.documentElement.dataset.smcMode=value;document.documentElement.classList.toggle('smc-dark',value==='dark'||(value==='system'&&matchMedia('(prefers-color-scheme: dark)').matches));};
+ const chooseGradient=(value)=>{setGradient(value);localStorage.setItem('smc-gradient-preset',value);document.documentElement.dataset.smcGradient=value;};
+ const active=THEMES.find(t=>t[0]===theme)||THEMES[0];
+ return <section className="theme-picker rounded-2xl border p-4 sm:p-5 space-y-4">
+  <div className="flex flex-wrap justify-between gap-3"><div><h3 className="font-bold text-base">Appearance & daily palette</h3><p className="text-sm mt-1 opacity-75">A fresh palette is randomly selected once per calendar day and stays consistent for the day.</p></div><span className="theme-lock-badge">DAILY AUTO-ROTATION</span></div>
+  <div className="theme-active-card"><span className="flex overflow-hidden rounded-lg border w-16 h-11">{active[2].map(c=><i key={c} className="flex-1" style={{background:c}}/>)}</span><span><b className="block">{active[1]}</b><small className="opacity-75">Today's selected palette</small></span><b className="ml-auto text-xs">TODAY</b></div>
+  <div><label className="block text-xs font-bold uppercase tracking-wider mb-2">Display mode</label><div className="grid grid-cols-2 sm:grid-cols-4 gap-2">{[['light','Light'],['dark','Dark'],['system','System'],['therese','Therese']].map(([v,l])=><button key={v} onClick={()=>chooseMode(v)} aria-pressed={mode===v} className={`theme-mode-button ${mode===v?'is-selected':''}`}>{l}</button>)}</div><p className="text-xs opacity-70 mt-2">Therese is the signature editorial preset; its palette can be customized through the --smc-* CSS variables.</p></div>
+  <div><label className="block text-xs font-bold uppercase tracking-wider mb-2">Active gradient accent</label><div className="grid grid-cols-7 gap-2">{Array.from({length:14},(_,i)=>String(i+1)).map(n=><button key={n} onClick={()=>chooseGradient(n)} aria-label={`Gradient ${n}`} aria-pressed={gradient===n} className={`gradient-swatch ${gradient===n?'is-selected':''}`} style={{background:`var(--gradient-${n})`}}/>)}</div></div>
+  <div><p className="text-xs font-bold uppercase tracking-wider mb-2">14-palette library</p><div className="theme-cycle-grid">{THEMES.map(t=><div key={t[0]} className={`theme-cycle-item ${theme===t[0]?'is-today':''}`}><span className="theme-mini-swatches">{t[2].map(c=><i key={c} style={{background:c}}/>)}</span><span>{t[1]}</span>{theme===t[0]&&<b>Today</b>}</div>)}</div></div>
+ </section>;
 }
-
 function loadLocal() { try { const raw = localStorage.getItem(LS_KEY); if (!raw) return null; return JSON.parse(raw); } catch { return null; } }
 
 export default function SettingsPage() {

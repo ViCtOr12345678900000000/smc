@@ -344,6 +344,10 @@ router.get('/:symbol', async (req,res)=>{
       livePrice,
       geminiKeyPurpose: 'signals',
       priorConfirmed,
+      // Gemini consumes the Engine-owned structural map; it does not generate a competing map.
+      engineZones: { ...(dataFeed.zoneRegistry || {}), SUPPORT_RESISTANCE: [...(dataFeed.zoneRegistry?.SUPPORT_RESISTANCE || []), ...(staticSR?.weekly || []).map(z=>({...z,category:'SUPPORT_RESISTANCE',owner:'ENGINE',tf:z.tf||'1W'})), ...(staticSR?.daily || []).map(z=>({...z,category:'SUPPORT_RESISTANCE',owner:'ENGINE',tf:z.tf||'1D'})), ...(staticSR?.h1 || []).map(z=>({...z,category:'SUPPORT_RESISTANCE',owner:'ENGINE',tf:z.tf||'1H'}))] },
+      engineZoneSource: 'ENGINE_ZONE_REGISTRY',
+      htfBias,
     };
     const geminiIndependentFeed = { symbol, tf:entryTf, entryTf, setupTf, setupLabel:dataFeed.setupLabel, price:livePrice, livePrice, system:'GEMINI', signalOrigin:'GEMINI' };
     const ai = await interpretWithGemini(geminiIndependentFeed, geminiOpts);
@@ -408,12 +412,12 @@ router.get('/:symbol', async (req,res)=>{
       invalidation:ai.sl??ai.invalidation??null,
       score20:ai.score20??0, score:{total:ai.score20??0, grade:ai.grade||gradeFromScore20(ai.score20), label:ai.finalDecision||''}, grade:ai.grade||gradeFromScore20(ai.score20),
       scoreBreakdown:ai.scoreBreakdown||null, reasoningFor:ai.reasoningFor||null, reasoningAgainst:ai.reasoningAgainst||null, missingConditions:warnings,
-      reactionZones:ai.reactionZones||[], activeZone:ai.activeZone||null, signalType:ai.signalType||null,
+      reactionZones:[], activeZone:ai.activeZone||null, signalType:ai.signalType||null,
       alertType: finalStatus === 'TESTING' && (ai.alertType === 'NO ALERT' || !ai.alertType) ? 'NO ALERT' : (ai.alertType||'NO ALERT'), alertReason:ai.alertReason||'',
       geminiMTF:ai.geminiMTF||null, geminiSMC:ai.geminiSMC||null, geminiSR:ai.geminiSR||null,
       brokerPrice:brokerPrice||null, staticSR, priceAction, reactionZone, regime, breakout,
       aiExplanation:ai.aiExplanation||'', finalDecision:ai.finalDecision||null, entryModel:ai.entryModel||null,
-      geminiEntryFar, geminiEntryDistPct, orderType, zoneSource:'GEMINI-TRADER',
+      geminiEntryFar, geminiEntryDistPct, orderType, zoneSource:'ENGINE-ZONE-REGISTRY',
       htfSRBlocked, htfSRBlockingZone, srWarning,
       probability:calcProbability({livePrice, brokerPrice:brokerPrice||null, side, entry:ai.entry, sl:ai.sl, tp1:ai.tp1}),
       priceGap:brokerPrice?Math.abs(brokerPrice-livePrice):null,
@@ -425,14 +429,14 @@ router.get('/:symbol', async (req,res)=>{
     };
     finalResult.setupCategory=ai.setupCategory||ai.entryModel||null;
     finalResult.triggerConfirmed=!!ai.triggerConfirmed;
-    finalResult.orderBlocks=ai.orderBlocks||ai.geminiSMC?.orderBlocks||[];
-    finalResult.fvgs=ai.fvgs||ai.geminiSMC?.fvgs||[];
+    finalResult.orderBlocks=dataFeed.zoneRegistry?.ORDER_BLOCK||[];
+    finalResult.fvgs=dataFeed.zoneRegistry?.FVG||[];
     try {
       const registry = await saveZoneRegistry(symbol, { timeframe: entryTf, candles, atr, categories: {
         SUPPORT_RESISTANCE: [...(staticSR?.weekly||[]), ...(staticSR?.daily||[]), ...(staticSR?.h4||[]), ...(staticSR?.h1||[])].map(z => ({ ...z, owner: 'ENGINE' })),
-        REACTION: [...(engineContext?.marketLocations?.reactionZones||[]).map(z => ({ ...z, owner: 'ENGINE' })), ...(ai.reactionZones||[]).map(z => ({ ...z, owner: 'GEMINI' }))],
-        ORDER_BLOCK: [...(engineContext?.orderBlocks||[]).map(z => ({ ...z, owner: 'ENGINE' })), ...finalResult.orderBlocks.map(z => ({ ...z, owner: 'GEMINI' }))],
-        FVG: [...(engineContext?.fvgs||[]).map(z => ({ ...z, owner: 'ENGINE' })), ...finalResult.fvgs.map(z => ({ ...z, owner: 'GEMINI' }))],
+        REACTION: [...(engineContext?.marketLocations?.reactionZones||[]).map(z => ({ ...z, owner: 'ENGINE' })), ...(institutionalZones?.zones||[]).map(z => ({ ...z, owner: 'ENGINE' }))],
+        ORDER_BLOCK: (engineContext?.orderBlocks||[]).map(z => ({ ...z, owner: 'ENGINE' })),
+        FVG: (engineContext?.fvgs||[]).map(z => ({ ...z, owner: 'ENGINE' })),
       }});
       finalResult.zoneRegistry=registry;
       finalResult.persistentZones=Object.values(registry).flat();
@@ -511,8 +515,19 @@ async function buildIndependentScannerResults() {
       if(!settings.geminiEnabled){
         const independentEngine=engineCandidate(eng,s,'1H',livePrice,null,staticSR,engHtf?.direction||'Neutral')||{system:'ENGINE',signalOrigin:'ENGINE',symbol:s,status:'WAITING',validatedStatus:'WAITING',direction:eng?.direction||'Neutral',score20:engScore20,entry:null,sl:null,tp1:null,tp2:null,rr:null}; list.push({symbol:s,price:livePrice,status:'WAITING',validatedStatus:'WAITING',lifecycle:'LIVE',systems:{engine:independentEngine,gemini:{system:'GEMINI',signalOrigin:'GEMINI',status:'OFF',validatedStatus:'OFF',score20:null}},systemResults:{ENGINE:independentEngine,GEMINI:{system:'GEMINI',signalOrigin:'GEMINI',status:'OFF',validatedStatus:'OFF',score20:null}},engineSignal:independentEngine,staticSR,priceAction,regime,breakout,source:'v7-independent-dual'});
       } else {
+        let scannerZoneRegistry = {};
+        try {
+          const scannerInstitutional = detectInstitutional4HReactionZones(h4, livePrice);
+          scannerZoneRegistry = await saveZoneRegistry(s, { timeframe:'4H', candles:h4, atr:calcATR(h4,14), categories:{
+            SUPPORT_RESISTANCE:(staticSR?.h4||[]).map(z=>({...z,owner:'ENGINE'})),
+            REACTION:[...(eng?.marketLocations?.reactionZones||eng?.reactionZones||[]),...(scannerInstitutional?.zones||[])].map(z=>({...z,owner:'ENGINE'})),
+            ORDER_BLOCK:(eng?.orderBlocks||[]).map(z=>({...z,owner:'ENGINE'})),
+            FVG:(eng?.fvgs||[]).map(z=>({...z,owner:'ENGINE'})),
+          }});
+        } catch (zoneError) { console.warn(`[Engine scanner zone registry] ${s}: ${zoneError.message}`); }
         const dataFeed={
-          symbol:s,price:livePrice,livePrice,tf:'1H',entryTf:'1H',setupTf:'4H',candles:h1,staticSR,priceAction,
+          symbol:s,price:livePrice,livePrice,tf:'1H',entryTf:'1H',setupTf:'4H',candles:h1,staticSR,priceAction,zoneRegistry:scannerZoneRegistry,
+          persistentZones:Object.values(scannerZoneRegistry).flat(),
           fvg: priceAction?.fvg || null,
           orderBlockPA: priceAction?.orderBlock || null,
           paStructure: priceAction?.structure || null,
@@ -528,6 +543,9 @@ async function buildIndependentScannerResults() {
           livePrice,
           geminiKeyPurpose: 'scanner',
           priorConfirmed: priorConfirmedScanner,
+          engineZones: { ...scannerZoneRegistry, SUPPORT_RESISTANCE: [...(scannerZoneRegistry.SUPPORT_RESISTANCE || []), ...(staticSR?.weekly || []).map(z=>({...z,category:'SUPPORT_RESISTANCE',owner:'ENGINE',tf:z.tf||'1W'})), ...(staticSR?.daily || []).map(z=>({...z,category:'SUPPORT_RESISTANCE',owner:'ENGINE',tf:z.tf||'1D'})), ...(staticSR?.h1 || []).map(z=>({...z,category:'SUPPORT_RESISTANCE',owner:'ENGINE',tf:z.tf||'1H'}))] },
+          engineZoneSource: 'ENGINE_ZONE_REGISTRY',
+          htfBias: engHtf?.direction || 'Neutral',
         };
         const ai = await interpretWithGemini({symbol:s,price:livePrice,livePrice,tf:'1H',entryTf:'1H',setupTf:'4H',setupLabel:'From 4H Entry on 1H',system:'GEMINI',signalOrigin:'GEMINI'}, geminiOptsScanner);
         if(!ai || ai.geminiError || ai.validatedStatus==='UNAVAILABLE'){
@@ -552,7 +570,7 @@ async function buildIndependentScannerResults() {
             entryModel:ai.entryModel||null,entry:ai.entry??null,sl:ai.sl??null,tp1:ai.tp1??null,tp2:ai.tp2??null,
             entryZone:buildEntryZone({...ai,entryZone:ai.entryZone||null,activeZone:ai.activeZone||null}),
             probability:calcProbability({livePrice,side,entry:ai.entry,sl:ai.sl,tp1:ai.tp1}),
-            reactionZones:ai.reactionZones||[],activeZone:ai.activeZone||null, zoneSource:'GEMINI-TRADER',
+            reactionZones:[],activeZone:ai.activeZone||null, zoneRegistry:scannerZoneRegistry, persistentZones:Object.values(scannerZoneRegistry).flat(), zoneSource:'ENGINE-ZONE-REGISTRY',
             signalType:ai.signalType||null,alertType:ai.alertType||'NO ALERT',alertReason:ai.alertReason||'',
             finalDecision:ai.finalDecision||null,aiExplanation:ai.aiExplanation||'',source:ai.source||'gemini-independent-v7',
             geminiMTF:ai.geminiMTF||null,geminiSMC:ai.geminiSMC||null,geminiSR:ai.geminiSR||null,mtf:ai.geminiMTF||null,

@@ -1,0 +1,16 @@
+export const SMC_THEMES = [
+  {id:'aurora',name:'Aurora'}, {id:'ivory',name:'Obsidian Gold'}, {id:'arctic',name:'Arctic'}, {id:'sage',name:'Midnight Emerald'}, {id:'rose',name:'Rose Quartz'}, {id:'classic-white',name:'Classic Light'}, {id:'classic-black',name:'Classic Dark'}, {id:'midnight',name:'Midnight Blue'}, {id:'amethyst',name:'Amethyst'}, {id:'ocean',name:'Abyss Ocean'}, {id:'copper',name:'Copper Luxe'}, {id:'graphite',name:'Graphite Steel'}, {id:'sunset',name:'Desert Sunset'}, {id:'cyber',name:'Cyber Mint'}
+];
+const dayKey = () => { const d=new Date(); return `${d.getFullYear()}-${d.getMonth()+1}-${d.getDate()}`; };
+const dailyIndex = (key) => { let h=2166136261; for(let i=0;i<key.length;i++){h^=key.charCodeAt(i);h=Math.imul(h,16777619);} return (h>>>0)%SMC_THEMES.length; };
+export function applyTheme(){
+  try {
+    const today=dayKey(); let savedDay=localStorage.getItem('smc-theme-day'); let theme=localStorage.getItem('smc-v7-theme');
+    if(savedDay!==today || !SMC_THEMES.some(t=>t.id===theme)){ theme=SMC_THEMES[dailyIndex(today)].id; localStorage.setItem('smc-v7-theme',theme);localStorage.setItem('smc-theme-day',today); }
+    const mode=localStorage.getItem('smc-theme-mode')||'system';
+    const gradient=localStorage.getItem('smc-gradient-preset')||String((dailyIndex(today)+1));
+    const root=document.documentElement; root.dataset.smcTheme=theme;root.dataset.smcMode=mode;root.dataset.smcGradient=gradient;
+    root.classList.toggle('smc-dark',mode==='dark'||(mode==='system'&&matchMedia('(prefers-color-scheme: dark)').matches));
+    if(mode==='system'){const mq=matchMedia('(prefers-color-scheme: dark)');mq.addEventListener?.('change',e=>root.classList.toggle('smc-dark',e.matches));}
+  } catch {}
+}

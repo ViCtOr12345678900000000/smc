@@ -189,6 +189,13 @@ export function detectInstitutional4HReactionZones(candles = [], currentPrice = 
         structureBreak: { type: direction === 'Bullish' ? 'BOS_UP' : 'BOS_DOWN', level: swing.price, pivotIndex: swing.index, candleIndex: bosIndex },
         fvg, hasAdjacentFvg: !!fvg, premiumDiscount, equilibrium, dealingRange: rangeAtBreak,
         departureATR: +departureATR.toFixed(2), atr: effectiveAtr,
+        // Rank already-detected candidates by independent confluence evidence.
+        // This is a display/selection score, not a prediction or trade signal.
+        confluenceScore: 3 + (fvg ? 2 : 0) + (departureATR >= 1.5 ? 2 : 1)
+          + (leg.efficiency >= 0.65 ? 1 : 0),
+        confluenceFactors: ['CLOSE_CONFIRMED_BOS', 'PREMIUM_DISCOUNT_ALIGNMENT', 'FRESH_UNMITIGATED_ORIGIN',
+          ...(fvg ? ['ADJACENT_FVG'] : []), ...(departureATR >= 1.5 ? ['STRONG_DISPLACEMENT'] : []),
+          ...(leg.efficiency >= 0.65 ? ['HIGH_DISPLACEMENT_EFFICIENCY'] : [])],
         strength: departureATR >= 1.5 ? 'STRONG' : 'MEDIUM', quality: 'INSTITUTIONAL_ORIGIN',
         freshness: 'UNMITIGATED_BY_4H_CLOSE', mitigationCount: 0, touches: 0, reactionTouches: 0, pivotTouches: 1,
         ageCandles: rows.length - 1 - originIndex,
@@ -199,12 +206,15 @@ export function detectInstitutional4HReactionZones(candles = [], currentPrice = 
     }
   }
 
-  // Keep the newest qualifying, still-fresh origin on each side. A more recent
-  // valid origin supersedes an older one; bullish and bearish zones coexist.
-  const zones = ['Bullish', 'Bearish'].map(direction => candidates
+  // Retain up to the two strongest qualifying origins on each side. Detection
+  // still evaluates the full scan window; only the published institutional-zone
+  // shortlist is capped. Confluence leads, with recency as a tie-breaker.
+  const zones = ['Bullish', 'Bearish'].flatMap(direction => candidates
     .filter(z => z.direction === direction)
-    .sort((a, b) => b.displacementIndex - a.displacementIndex || b.departureATR - a.departureATR)[0])
-    .filter(Boolean);
+    .sort((a, b) => b.confluenceScore - a.confluenceScore
+      || b.departureATR - a.departureATR
+      || b.displacementIndex - a.displacementIndex)
+    .slice(0, 2));
   const lastRange = dealingRange(rows, rows.length - 1, 50);
   const price = finite(currentPrice) ? Number(currentPrice) : n(rows.at(-1), 'close');
   return {
@@ -213,6 +223,7 @@ export function detectInstitutional4HReactionZones(candles = [], currentPrice = 
     diagnostics: {
       candles: rows.length, candidatesFound: candidates.length,
       validBullish: zones.some(z => z.direction === 'Bullish'), validBearish: zones.some(z => z.direction === 'Bearish'),
+      publishedBySide: { Bullish: zones.filter(z => z.direction === 'Bullish').length, Bearish: zones.filter(z => z.direction === 'Bearish').length },
       rejected, rejectedBySide,
       missingDirections: ['Bullish', 'Bearish'].filter(direction => !zones.some(z => z.direction === direction)),
       sideStatus: {
@@ -220,7 +231,7 @@ export function detectInstitutional4HReactionZones(candles = [], currentPrice = 
         Bearish: zones.some(z => z.direction === 'Bearish') ? 'ZONE_FOUND' : 'NO_QUALIFYING_FRESH_ZONE',
       },
       noZoneReason: zones.length ? null : 'NO_FRESH_ZONE_MET_ALL_STRUCTURE_DISPLACEMENT_PREMIUM_DISCOUNT_AND_MITIGATION_FILTERS',
-      methodology: '4H_MULTI_CANDLE_DISPLACEMENT_LOCAL_ATR_CLOSE_CONFIRMED_BOS_FINAL_OPPOSING_ORIGIN_ADJACENT_FVG_PREMIUM_DISCOUNT_CLOSE_BASED_FRESHNESS',
+      methodology: '4H_MULTI_CANDLE_DISPLACEMENT_LOCAL_ATR_CLOSE_CONFIRMED_BOS_FINAL_OPPOSING_ORIGIN_ADJACENT_FVG_PREMIUM_DISCOUNT_CLOSE_BASED_FRESHNESS_TOP_2_PER_SIDE_BY_CONFLUENCE',
     },
     currentPrice: price,
   };

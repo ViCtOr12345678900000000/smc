@@ -4,7 +4,25 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#f8fafc" />
+  <script>
+    (function(){try{var d=new Date(),k=d.getFullYear()+'-'+(d.getMonth()+1)+'-'+d.getDate(),h=2166136261;for(var i=0;i<k.length;i++){h^=k.charCodeAt(i);h=Math.imul(h,16777619)}var names=['aurora','ivory','arctic','sage','rose','classic-white','classic-black','midnight','amethyst','ocean','copper','graphite','sunset','cyber'];var t=localStorage.getItem('smc-v7-theme');if(localStorage.getItem('smc-theme-day')!==k||names.indexOf(t)<0){t=names[(h>>>0)%14];localStorage.setItem('smc-v7-theme',t);localStorage.setItem('smc-theme-day',k)}var m=localStorage.getItem('smc-theme-mode')||'system';document.documentElement.dataset.smcTheme=t;document.documentElement.dataset.smcMode=m;document.documentElement.dataset.smcGradient=localStorage.getItem('smc-gradient-preset')||String(((h>>>0)%14)+1);if(m==='dark'||(m==='system'&&matchMedia('(prefers-color-scheme: dark)').matches))document.documentElement.classList.add('smc-dark')}catch(e){}}
+    )();
+  </script>
   <title>SMC Intelligence</title>
+  <script>
+    // Surface fatal boot errors instead of leaving users with an unexplained white page.
+    (function () {
+      function showFatal(message) {
+        var root = document.getElementById('root');
+        if (!root || root.childElementCount) return;
+        root.innerHTML = '<main style="min-height:100vh;padding:24px;font:14px system-ui;background:#f8fafc;color:#172033"><section style="max-width:680px;margin:8vh auto;padding:24px;border:1px solid #fecaca;border-radius:18px;background:white"><h1 style="font-size:22px;margin:0 0 10px">SMC could not start</h1><p>The application encountered a startup error instead of loading the analysis page.</p><pre style="white-space:pre-wrap;overflow-wrap:anywhere;padding:12px;background:#f1f5f9;border-radius:10px;font-size:12px"></pre><button onclick="location.reload()" style="padding:10px 16px;border:0;border-radius:10px;background:#172033;color:white;font-weight:700">Reload application</button></section></main>';
+        root.querySelector('pre').textContent = String(message || 'Unknown startup error');
+      }
+      window.addEventListener('error', function (event) { showFatal(event.message || event.error); });
+      window.addEventListener('unhandledrejection', function (event) { showFatal(event.reason); });
+    })();
+  </script>
 </head>
 
 <body>
