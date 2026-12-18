@@ -32,12 +32,16 @@ function ThemePalettePicker(){
  const chooseMode=(value)=>{setMode(value);localStorage.setItem('smc-theme-mode',value);document.documentElement.dataset.smcMode=value;document.documentElement.classList.toggle('smc-dark',value==='dark'||(value==='system'&&matchMedia('(prefers-color-scheme: dark)').matches));};
  const chooseGradient=(value)=>{setGradient(value);localStorage.setItem('smc-gradient-preset',value);document.documentElement.dataset.smcGradient=value;};
  const active=THEMES.find(t=>t[0]===theme)||THEMES[0];
- return <section className="theme-picker rounded-2xl border p-4 sm:p-5 space-y-4">
-  <div className="flex flex-wrap justify-between gap-3"><div><h3 className="font-bold text-base">Appearance & daily palette</h3><p className="text-sm mt-1 opacity-75">A fresh palette is randomly selected once per calendar day and stays consistent for the day.</p></div><span className="theme-lock-badge">DAILY AUTO-ROTATION</span></div>
+ return <section className="theme-picker rounded-2xl border p-4 sm:p-5">
+  <details className="theme-disclosure" >
+  <summary className="flex flex-wrap justify-between items-center gap-3 cursor-pointer list-none"><span><h3 className="font-bold text-base">Appearance & daily palette</h3><span className="text-sm mt-1 block opacity-75">Daily randomized theme · tap to expand controls</span></span><span className="theme-lock-badge">DAILY AUTO-ROTATION　⌄</span></summary>
+  <div className="space-y-4 mt-4">
   <div className="theme-active-card"><span className="flex overflow-hidden rounded-lg border w-16 h-11">{active[2].map(c=><i key={c} className="flex-1" style={{background:c}}/>)}</span><span><b className="block">{active[1]}</b><small className="opacity-75">Today's selected palette</small></span><b className="ml-auto text-xs">TODAY</b></div>
   <div><label className="block text-xs font-bold uppercase tracking-wider mb-2">Display mode</label><div className="grid grid-cols-2 sm:grid-cols-4 gap-2">{[['light','Light'],['dark','Dark'],['system','System'],['therese','Therese']].map(([v,l])=><button key={v} onClick={()=>chooseMode(v)} aria-pressed={mode===v} className={`theme-mode-button ${mode===v?'is-selected':''}`}>{l}</button>)}</div><p className="text-xs opacity-70 mt-2">Therese is the signature editorial preset; its palette can be customized through the --smc-* CSS variables.</p></div>
   <div><label className="block text-xs font-bold uppercase tracking-wider mb-2">Active gradient accent</label><div className="grid grid-cols-7 gap-2">{Array.from({length:14},(_,i)=>String(i+1)).map(n=><button key={n} onClick={()=>chooseGradient(n)} aria-label={`Gradient ${n}`} aria-pressed={gradient===n} className={`gradient-swatch ${gradient===n?'is-selected':''}`} style={{background:`var(--gradient-${n})`}}/>)}</div></div>
   <div><p className="text-xs font-bold uppercase tracking-wider mb-2">14-palette library</p><div className="theme-cycle-grid">{THEMES.map(t=><div key={t[0]} className={`theme-cycle-item ${theme===t[0]?'is-today':''}`}><span className="theme-mini-swatches">{t[2].map(c=><i key={c} style={{background:c}}/>)}</span><span>{t[1]}</span>{theme===t[0]&&<b>Today</b>}</div>)}</div></div>
+  </div>
+  </details>
  </section>;
 }
 function loadLocal() { try { const raw = localStorage.getItem(LS_KEY); if (!raw) return null; return JSON.parse(raw); } catch { return null; } }
