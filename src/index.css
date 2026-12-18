@@ -204,3 +204,45 @@ html{font-family:var(--font-body);font-feature-settings:'ss01' on}body{font-fami
 #smc-terminal .smc-page-live .smc-page-content>div.grid>div{min-width:0;width:100%}
 #smc-terminal .smc-page-live .smc-page-content [class*="h-[460px]"]{height:460px!important;min-height:460px!important}
 @media(max-width:767px){#smc-terminal .smc-page-live .smc-page-content [class*="h-[460px]"]{height:420px!important;min-height:420px!important}}
+
+
+/* FINAL CONTRAST + CHART WIDTH CORRECTION (theme-token driven) */
+#smc-terminal>div.flex-1>header{
+  background:color-mix(in srgb,var(--smc-surface) 96%,transparent)!important;
+  color:var(--smc-text)!important;
+  border-bottom:1px solid var(--smc-border)!important;
+}
+#smc-terminal>div.flex-1>header button,
+#smc-terminal>div.flex-1>header button svg,
+#smc-terminal>div.flex-1>header a,
+#smc-terminal>div.flex-1>header a svg{
+  color:var(--smc-text)!important;
+}
+#smc-terminal>div.flex-1>header button{
+  background:var(--smc-surface)!important;
+  border-color:var(--smc-border)!important;
+}
+#smc-terminal>div.flex-1>header button:hover{background:var(--smc-soft)!important}
+:root.smc-dark #smc-terminal>div.flex-1>header button,
+:root[data-smc-theme="classic-black"] #smc-terminal>div.flex-1>header button{
+  color:#f7f9fc!important;
+  background:#202b3a!important;
+  border-color:#46556a!important;
+}
+:root.smc-dark #smc-terminal>div.flex-1>header button svg,
+:root[data-smc-theme="classic-black"] #smc-terminal>div.flex-1>header button svg{color:#f7f9fc!important;stroke:currentColor!important}
+:root:not(.smc-dark):not([data-smc-theme="classic-black"]) #smc-terminal>div.flex-1>header button svg{color:var(--smc-text)!important;stroke:currentColor!important}
+/* The chart component itself remains the original project file. Only its responsive
+   host sizing is corrected so Lightweight Charts receives the real mobile width. */
+#smc-terminal .smc-page-live,
+#smc-terminal .smc-page-live .smc-page-content,
+#smc-terminal .smc-page-live .smc-page-content>div,
+#smc-terminal .smc-page-live .smc-page-content>div>div{min-width:0!important;max-width:100%!important;width:100%}
+#smc-terminal .smc-page-live .smc-page-content [class*="rounded-[24px]"]{min-width:0!important;max-width:100%!important;width:100%!important}
+#smc-terminal .smc-page-live .smc-page-content [class*="h-[460px]"]{width:100%!important;max-width:100%!important;min-width:0!important;overflow:hidden!important}
+#smc-terminal .smc-page-live .smc-page-content [class*="h-[460px]"]>div{width:100%!important;max-width:100%!important;min-width:0!important}
+#smc-terminal .smc-page-live canvas{max-width:100%!important}
+@media(max-width:767px){
+  #smc-terminal .smc-page-live .smc-page-content{padding-inline:0!important}
+  #smc-terminal .smc-page-live .smc-page-content [class*="h-[460px]"]{height:460px!important;min-height:460px!important}
+}
