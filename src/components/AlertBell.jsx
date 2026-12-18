@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef, useMemo } from 'react';
 import { Bell, X, ChevronRight } from 'lucide-react';
+import { fetchTestSetup } from '../lib/api';
 
 // FIXED: Badge was 0 because bell only counted CONFIRMED from WS.
 // Now: TESTING + CONFIRMED + INVALIDATED from ALL 3 sources count for badge:
@@ -15,6 +16,8 @@ export default function AlertBell({ symbol, scannerRows = [], liveData, onOpenSi
   const [alerts, setAlerts] = useState([]);
   const [unread, setUnread] = useState(0);
   const [expanded, setExpanded] = useState(new Set());
+  const [sampleSending, setSampleSending] = useState(false);
+  const [sampleFeedback, setSampleFeedback] = useState(null);
   const lastStatusRef = useRef(new Map());
   const seenIdsRef = useRef(new Set());
 
@@ -167,16 +170,22 @@ export default function AlertBell({ symbol, scannerRows = [], liveData, onOpenSi
 
             <div className="p-3">
               <button
+                type="button"
+                disabled={sampleSending}
                 onClick={async () => {
+                  setSampleSending(true); setSampleFeedback(null);
                   try {
-                    const base = (import.meta.env.VITE_API_URL || 'http://localhost:3001').replace(/\/$/, '');
-                    await fetch(`${base}/api/test-setup`);
-                  } catch {}
+                    const result = await fetchTestSetup();
+                    setSampleFeedback({ ok: true, text: `Telegram accepted sample for ${result.sample?.symbol || 'your instrument'}.` });
+                  } catch (error) {
+                    setSampleFeedback({ ok: false, text: error.message || 'Telegram sample delivery failed.' });
+                  } finally { setSampleSending(false); }
                 }}
-                className="w-full py-2.5 rounded-full bg-gradient-to-r from-[#C9A227] to-[#E7C95C] text-white text-[12px] font-bold shadow"
+                className="w-full py-2.5 rounded-full bg-gradient-to-r from-[#C9A227] to-[#E7C95C] text-white text-[12px] font-bold shadow disabled:opacity-60"
               >
-                ✨ Send Sample Setup
+                {sampleSending ? 'Sending sample…' : '✨ Send Sample Setup'}
               </button>
+              {sampleFeedback && <p role="status" className={`mt-2 rounded-xl px-3 py-2 text-[11px] font-semibold ${sampleFeedback.ok ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-rose-50 text-rose-700 border border-rose-200'}`}>{sampleFeedback.text}</p>}
               <div className="flex gap-1.5 mt-3">
                 <span className="px-3 py-1.5 rounded-full bg-[#1A1815] text-white text-[11px] font-bold">ALL</span>
               </div>

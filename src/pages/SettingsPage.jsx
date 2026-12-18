@@ -1,13 +1,12 @@
 import { useEffect, useState } from 'react';
-import { fetchSettings, saveSettings } from '../lib/api';
+import { fetchSettings, saveSettings, fetchTestSetup } from '../lib/api';
 
 const ALLOWED_SYMBOLS = ['XAUUSD', 'XAGUSD', 'BTCUSD', 'ETHUSD', 'EURUSD', 'GBPUSD', 'AUDUSD', 'USDJPY'];
 const inputCls = "bg-[#FBF9F6] border border-[#EDE6D6] rounded-full px-4 py-2.5 text-[13px] outline-none focus:bg-white focus:border-[#C9A227] focus:ring-2 focus:ring-[#C9A227]/15 disabled:opacity-50 w-full transition text-[#1A1815] placeholder:text-zinc-400";
 const LS_KEY = 'smc-settings-v1';
 const API = import.meta.env.VITE_API_URL || 'http://localhost:3001';
-// v4.7 FIX: Frozen standard is now 12, not 15. 15 was Engine score, Engine never reaches 15.
-// Gemini still confirms at 15+ inside (17+ counter-trend) — freeze is the Engine gate.
-const FROZEN_MIN_SCORE = 12;
+// SMC-MAIN project constraint: keep the Engine minimum at 15/20.
+const FROZEN_MIN_SCORE = 15;
 const FROZEN_MIN_RR = 2.0;
 const DEFAULTS = {
   symbols: [...ALLOWED_SYMBOLS].slice(0, 6),
@@ -73,11 +72,10 @@ export default function SettingsPage() {
         blockNewsMinutes: data.blockNewsMinutes ?? local.blockNewsMinutes ?? DEFAULTS.blockNewsMinutes,
         maxTradesPerZone: data.maxTradesPerZone ?? local.maxTradesPerZone ?? DEFAULTS.maxTradesPerZone,
       };
-      // v4.7 FIX: Don't hard-code 15. If frozen, use frozenRules (which is now 12) or the saved values.
-      // Previously this line forced minScore back to 15 on every reload, even after you saved 12.
+      // Keep the configured Engine minimum at 15/20 after reload, even if older local settings contain 12.
       if (merged.rulesFrozen) {
         const fr = merged.frozenRules || {};
-        merged.minScore = fr.minScore ?? FROZEN_MIN_SCORE;
+        merged.minScore = Math.max(FROZEN_MIN_SCORE, Number(fr.minScore ?? FROZEN_MIN_SCORE));
         merged.minRR = fr.minRR ?? FROZEN_MIN_RR;
         merged.maxTradesPerDay = 2;
         merged.requireSweep = true; merged.requireDisplacement = true; merged.requireHTFAlignment = true; merged.requireFreshZone = true;
@@ -103,7 +101,7 @@ export default function SettingsPage() {
   };
   const save = async () => {
     setError('');
-    if (!Number.isFinite(Number(s.minScore)) || Number(s.minScore) < 0 || Number(s.minScore) > 20) return setError('Min Score must be 0-20');
+    if (!Number.isFinite(Number(s.minScore)) || Number(s.minScore) < 15 || Number(s.minScore) > 20) return setError('Min Score must be 15-20');
     if (!Number.isFinite(Number(s.minRR)) || Number(s.minRR) < 1 || Number(s.minRR) > 5) return setError('Min R:R must be 1-5');
     if (!Number.isInteger(Number(s.maxTradesPerDay)) || Number(s.maxTradesPerDay) < 1 || Number(s.maxTradesPerDay) > 10) return setError('Max Trades/Day must be 1-10');
     if (!Number.isInteger(Number(s.maxTradesPerZone)) || Number(s.maxTradesPerZone) < 1 || Number(s.maxTradesPerZone) > 5) return setError('Max Trades/Zone must be 1-5');
@@ -135,13 +133,10 @@ export default function SettingsPage() {
   };
   const sendSampleSetup = async () => {
     if (!s.telegramBotToken || !s.telegramChatId) return setError('Paste Bot Token + Chat ID first, then Save, then Send Sample');
-    setSendingSample(true);
+    setSendingSample(true); setError(''); setStatusNote('');
     try {
-      const response = await fetch(`${API}/api/settings/sample-setup`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ telegramBotToken: s.telegramBotToken, telegramChatId: s.telegramChatId, telegramChannelId: s.telegramChannelId || '' }) });
-      const r = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(r.error || `Sample send failed (${response.status})`);
-      if (r.error) throw new Error(r.error);
-      setError(''); alert(`✅ Sample sent! Entry ${r.sample.entry} • SL ${r.sample.sl} • TP1 ${r.sample.tp1} • RR ${r.sample.rr}R — check Telegram${s.telegramChannelId ? ' (chat + channel)' : ''}`);
+      const result = await fetchTestSetup(s.telegramBotToken, s.telegramChatId, s.telegramChannelId || '');
+      setStatusNote(`Telegram confirmed delivery request to ${result.sentTo?.join(' + ') || 'your configured destination'}. Sample: Entry ${result.sample?.entry} · SL ${result.sample?.sl} · TP1 ${result.sample?.tp1} · RR ${result.sample?.rr}R.`);
     } catch (e) { setError(e.message || 'Sample Telegram send failed.'); }
     finally { setSendingSample(false); }
   };
@@ -173,7 +168,7 @@ export default function SettingsPage() {
       </Field>
       <div className="grid sm:grid-cols-2 gap-4">
         <Field label="Minimum Risk : Reward" help="Signals with lower R:R are rejected, even if score is high." accent="bg-gradient-to-r from-sky-400 to-sky-300"><input type="number" step="0.5" min="1" max="5" value={s.minRR} onChange={e => update({ minRR: +e.target.value })} disabled={s.rulesFrozen} className={inputCls} style={{ width: 120 }} /></Field>
-        <Field label="Minimum Score (0-20) — ENGINE GATE = 12" help="Engine must score >= this to send to Gemini. Gemini then confirms at 15+ on its own score (17+ counter-trend). 12 = Engine gate, NOT Gemini gate." accent="bg-gradient-to-r from-violet-400 to-violet-300"><input type="number" min="0" max="20" value={s.minScore} onChange={e => update({ minScore: +e.target.value })} disabled={s.rulesFrozen} className={inputCls} style={{ width: 120 }} /></Field>
+        <Field label="Minimum Score (15-20) — ENGINE GATE = 15" help="Engine must score at least 15/20. Gemini retains its independent score and confirmation logic." accent="bg-gradient-to-r from-violet-400 to-violet-300"><input type="number" min="15" max="20" value={s.minScore} onChange={e => update({ minScore: +e.target.value })} disabled={s.rulesFrozen} className={inputCls} style={{ width: 120 }} /></Field>
       </div>
       <Field label="Strict Filter — Optimise for Better, Not More" help="Tightening reduces trades but increases quality." accent="bg-gradient-to-r from-[#C9A227] to-violet-400">
         <div className="space-y-3 text-[13px] text-[#1A1815]">

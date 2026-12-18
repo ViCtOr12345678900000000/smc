@@ -12,9 +12,9 @@ const TF_OPTIONS = [
 // Now we explicitly ask for 1000. Backend must honour ?limit= / ?count= — see marketData.js note below.
 const CANDLES_LIMIT = 1000;
 function normalizeTf(tf) {
-  const t = String(tf || '30m').toLowerCase();
+  const t = String(tf || '4H').toLowerCase();
   if (t === '30m') return '30m'; if (t === '1h') return '1H'; if (t === '4h') return '4H';
-  return '30m';
+  return '4H';
 }
 function fmt(symbol, price) { if (price === null || price === undefined || isNaN(Number(price))) return '—'; return Number(price).toFixed(DECIMALS[symbol] ?? 2); }
 function toSeconds(t) { const n = Number(t); if (!n) return 0; return n > 1e11 ? Math.floor(n / 1000) : Math.floor(n); }
@@ -25,7 +25,7 @@ function zoneColor(isBullish, strength, isActive) {
   if (strength === 'VERY STRONG') return '#FF0033'; if (strength === 'STRONG') return '#F43F5E'; if (strength === 'MEDIUM') return '#FB7185'; return '#FDA4AF';
 }
 function zoneWidth(strength, isActive) { if (isActive) return 3; if (strength === 'VERY STRONG') return 3; if (strength === 'STRONG') return 2; return 1; }
-export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis, onTfChange }) {
+export default function ChartPanel({ symbol = 'XAUUSD', tf = '4H', analysis, onTfChange, enabledSymbols = [], onSymbolChange }) {
   const containerRef = useRef(null); const chartRef = useRef(null); const seriesRef = useRef(null);
   const priceLinesRef = useRef([]); const lastLevelsKey = useRef(''); const lastCandleKey = useRef('');
   const fittedRef = useRef(false); const keptKeyRef = useRef('');
@@ -34,16 +34,21 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis, on
   const [showOverlayControls, setShowOverlayControls] = useState(false);
   // One chart source at a time: Gemini is the default; Engine is the deliberate fallback.
   const [chartSource, setChartSource] = useState('GEMINI');
-  const [overlayVisibility, setOverlayVisibility] = useState({ SUPPORT_RESISTANCE: true, REACTION: true, ORDER_BLOCK: true, FVG: true, ENTRY: true, STOP: true, TARGETS: true });
+  const overlayStorageKey = 'smc.chart.overlayVisibility.v2';
+  const [overlayVisibility, setOverlayVisibility] = useState(() => { const defaults = { SUPPORT_RESISTANCE: true, REACTION: true, ORDER_BLOCK: false, FVG: false, ENTRY: false, STOP: false, TARGETS: false }; try { const saved = JSON.parse(localStorage.getItem(overlayStorageKey) || 'null'); return saved && typeof saved === 'object' ? { ...defaults, ...saved, SUPPORT_RESISTANCE: saved.SUPPORT_RESISTANCE !== false, REACTION: saved.REACTION !== false } : defaults; } catch { return defaults; } });
+  useEffect(() => { try { localStorage.setItem(overlayStorageKey, JSON.stringify(overlayVisibility)); } catch {} }, [overlayVisibility]);
   const setOverlay = (key, value) => setOverlayVisibility(prev => ({ ...prev, [key]: value }));
   const [localTf, setLocalTf] = useState(null);
   // Controlled by App when onTfChange is supplied; local fallback keeps standalone use working.
-  const effectiveTf = normalizeTf(onTfChange ? tf : (localTf || tf || '30m'));
+  const effectiveTf = normalizeTf(onTfChange ? tf : (localTf || tf || '4H'));
   const setTf = (next) => { const n = normalizeTf(next); if (onTfChange) onTfChange(n); else setLocalTf(n); setPolledCandles([]); setKeptCandles([]); lastCandleKey.current = ''; lastLevelsKey.current = ''; fittedRef.current = false; };
   useEffect(() => { setPolledCandles([]); setKeptCandles([]); lastCandleKey.current = ''; fittedRef.current = false; }, [effectiveTf, symbol]);
   // INTEGRATED FIX: was analysis?.status only. /api/signal + scanner rows can carry status != validatedStatus.
   // Validated wins — a PENDING_SL with status CONFIRMED no longer draws ENTRY/SL/TP as a clean trade.
   const engineSignal = analysis?.systems?.engine || analysis?.engineSignal || null;
+  const engineZoneDiagnostics = analysis?.institutionalZones?.diagnostics || analysis?.institutionalReactionZones?.diagnostics || null;
+  const engineInstitutionalZones = analysis?.institutionalZones?.zones || analysis?.institutionalReactionZones?.zones || [];
+  const missingEngineDirections = Array.isArray(engineZoneDiagnostics?.missingDirections) ? engineZoneDiagnostics.missingDirections : [];
   const geminiSignal = analysis?.systems?.gemini || (analysis?.signalOrigin === 'GEMINI' ? analysis : null);
   const engineStatus = String(engineSignal?.validatedStatus || engineSignal?.status || '').toUpperCase();
   const geminiStatus = String(geminiSignal?.validatedStatus || geminiSignal?.status || '').toUpperCase();
@@ -71,15 +76,15 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis, on
   useEffect(() => {
     if (!containerRef.current) return;
     const chart = createChart(containerRef.current, {
-      layout: { background: { type: ColorType.Solid, color: '#0B0B0D' }, textColor: '#A1A1AA', fontFamily: 'Inter, system-ui' },
-      grid: { vertLines: { color: '#1A1A1D' }, horzLines: { color: '#1A1A1D' } },
+      layout: { background: { type: ColorType.Solid, color: '#FFFFFF' }, textColor: '#475569', fontFamily: 'Inter, system-ui' },
+      grid: { vertLines: { color: '#EEF1F5' }, horzLines: { color: '#EEF1F5' } },
       width: containerRef.current.clientWidth || 800, height: 460,
-      rightPriceScale: { borderColor: '#26262A', entireText: true, scaleMargins: { top: 0.1, bottom: 0.1 } },
+      rightPriceScale: { borderColor: '#D7DEE8', entireText: true, scaleMargins: { top: 0.1, bottom: 0.1 } },
       // v4.7 INTEGRATED — SCROLLBACK: was default (rightOffset 0, last candle glued to edge).
       // Now: 12 bars of empty space on right so last candle is never cut off, and barSpacing lets you scroll far left.
-      timeScale: { borderColor: '#26262A', timeVisible: true, secondsVisible: false, rightOffset: 12, barSpacing: 6, minBarSpacing: 2 },
+      timeScale: { borderColor: '#D7DEE8', timeVisible: true, secondsVisible: false, rightOffset: 12, barSpacing: 6, minBarSpacing: 2 },
     });
-    const series = chart.addCandlestickSeries({ upColor: '#10B981', downColor: '#F43F5E', wickUpColor: '#10B981', wickDownColor: '#F43F5E', borderVisible: false });
+    const series = chart.addCandlestickSeries({ upColor: '#16A34A', downColor: '#DC2626', wickUpColor: '#16A34A', wickDownColor: '#DC2626', borderVisible: false });
     chartRef.current = chart; seriesRef.current = series;
     const ro = new ResizeObserver(() => { if (containerRef.current && containerRef.current.clientWidth > 0) chart.applyOptions({ width: containerRef.current.clientWidth }); });
     ro.observe(containerRef.current);
@@ -116,9 +121,9 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis, on
       seriesRef.current.setData(formatted);
       if (!fittedRef.current) {
         fittedRef.current = true;
-        // v4.7 INTEGRATED: was fitContent() = shows ALL 1000 candles squashed into one screen.
-        // Now: show last 150 candles on load — TradingView-style. Scroll left for the other 850.
-        try { chartRef.current?.timeScale().setVisibleLogicalRange({ from: Math.max(0, formatted.length - 150), to: formatted.length + 12 }); } catch { chartRef.current?.timeScale().fitContent(); }
+        // On each instrument/timeframe load, fit the complete fetched history.
+        // This gives the default 4H chart the wide structural context requested.
+        try { chartRef.current?.timeScale().fitContent(); } catch {}
       }
     } catch {}
   }, [formatted, symbolTfKey]);
@@ -131,14 +136,34 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis, on
     const status = String(source?.validatedStatus || source?.status || '').toUpperCase();
     const signal = sourceAvailable ? source : analysis;
     const price = Number(displayPrice || analysis?.price || 0);
-    const geminiDailyPair = gem?.dailyGeminiMarketMap?.pair || analysis?.dailyGeminiMarketMap?.pair || {};
-    const geminiZones = [...(Array.isArray(gem?.reactionZones) ? gem.reactionZones : (Array.isArray(analysis?.reactionZones) ? analysis.reactionZones : [])), ...[geminiDailyPair.bullish, geminiDailyPair.bearish].filter(Boolean).map(z => ({ ...z, source: 'DAILY_GEMINI_MARKET_MAP', status: z.status || z.lifecycle || 'DAILY_LOCKED' }))];
+    const dailyMap = gem?.dailyGeminiMarketMap || analysis?.dailyGeminiMarketMap || null;
+    const geminiDailyPair = dailyMap?.pair || {};
+    const rawGeminiReactionZones = Array.isArray(gem?.reactionZones) ? gem.reactionZones : (Array.isArray(analysis?.reactionZones) ? analysis.reactionZones : []);
+    const is4HZone = z => String(z?.timeframe || z?.tf || '4H').toUpperCase() === '4H';
+    const isBullZone = z => /BULL|DEMAND|SUPPORT/i.test(String(z?.direction || z?.type || z?.currentType || ''));
+    const isBearZone = z => /BEAR|SUPPLY|RESISTANCE/i.test(String(z?.direction || z?.type || z?.currentType || ''));
+    const chooseZone = predicate => rawGeminiReactionZones.filter(z => is4HZone(z) && predicate(z) && !['BROKEN','INVALIDATED','EXPIRED'].includes(String(z?.lifecycle || z?.status || '').toUpperCase()))
+      .sort((a,b) => Number(b?.quality === 'HIGH') - Number(a?.quality === 'HIGH') || Number(a?.distanceToPrice ?? 1e9) - Number(b?.distanceToPrice ?? 1e9))[0] || null;
+    // If Supabase returned today's locked pair, display exactly that pair. Do not
+    // stack fresh intraday candidates or registry duplicates on top of it.
+    const geminiZones = dailyMap?.pair
+      ? [geminiDailyPair.bullish, geminiDailyPair.bearish].filter(Boolean).map(z => ({ ...z, source: 'DAILY_GEMINI_MARKET_MAP', status: z.status || z.lifecycle || 'DAILY_LOCKED' }))
+      : [chooseZone(isBullZone), chooseZone(isBearZone)].filter(Boolean);
     const geminiSRRaw = gem?.geminiSR ?? analysis?.geminiSR ?? [];
     const asLevels = (value) => Array.isArray(value) ? value : Array.isArray(value?.levels) ? value.levels : Array.isArray(value?.zones) ? value.zones : [];
     const geminiSR = asLevels(geminiSRRaw);
     const engineStaticSR = eng?.staticSR || analysis?.staticSR || analysis?.analysis?.staticSR || {};
-    const engineSR = [...asLevels(engineStaticSR.weekly), ...asLevels(engineStaticSR.daily), ...asLevels(engineStaticSR.h4), ...asLevels(engineStaticSR.h1), ...asLevels(eng?.srZones)].filter(z => Number.isFinite(Number(z?.price)));
-    const engineReaction = eng?.marketLocations?.reactionZones || eng?.reactionZones || [];
+    const persistentSR = Array.isArray(analysis?.zoneRegistry?.SUPPORT_RESISTANCE) ? analysis.zoneRegistry.SUPPORT_RESISTANCE : [];
+    // The API exposes persisted zones under zoneRegistry; older responses may only
+    // include the flattened persistentZones array. Never reference an undeclared
+    // registry variable here: this effect runs for every chart render/source.
+    const savedReactionRegistry = Array.isArray(analysis?.zoneRegistry?.REACTION)
+      ? analysis.zoneRegistry.REACTION
+      : (Array.isArray(analysis?.persistentZones)
+        ? analysis.persistentZones.filter(z => String(z?.category || '').toUpperCase() === 'REACTION')
+        : []);
+    const engineSR = [...asLevels(engineStaticSR.weekly), ...asLevels(engineStaticSR.daily), ...asLevels(engineStaticSR.h4), ...asLevels(engineStaticSR.h1), ...asLevels(eng?.srZones), ...persistentSR.filter(z => String(z.tf || z.timeframe || '').toUpperCase() === '4H')].filter(z => Number.isFinite(Number(z?.price)));
+    const engineReaction = [...(eng?.marketLocations?.reactionZones || eng?.reactionZones || []), ...savedReactionRegistry.filter(z => String(z?.owner || '').toUpperCase() === 'ENGINE' && String(z?.tf || z?.timeframe || '4H').toUpperCase() === '4H')];
     const institutionalZones = eng?.institutionalZones?.zones || analysis?.institutionalZones?.zones || analysis?.institutionalReactionZones?.zones || [];
     const engineOBs = asLevels(eng?.orderBlocks || eng?.smc?.orderBlocks || analysis?.orderBlocks);
     const engineFVGs = asLevels(eng?.fvgs || eng?.smc?.fvgs || analysis?.fvgs);
@@ -181,8 +206,11 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis, on
     };
     // Strict source isolation: only the selected provider is drawn. No mixed Gemini+Engine stack.
     if (chartSource === 'GEMINI') {
-      if (overlayVisibility.REACTION) drawZones(geminiZones, 'GEMINI REACTION', '#0F9D8A', 5);
-      if (overlayVisibility.SUPPORT_RESISTANCE) geminiSR.slice(0, 6).forEach(z => add(z.price, `GEMINI ${z.tf || ''} ${String(z.type || '').toUpperCase()}`, z.type === 'SUPPORT' ? '#38BDF8' : '#A78BFA', 2, 1));
+      if (overlayVisibility.REACTION) drawZones(geminiZones, 'GEMINI 4H REACTION', '#0F9D8A', 2);
+      if (overlayVisibility.SUPPORT_RESISTANCE) {
+        geminiSR.slice(0, 6).forEach(z => add(z.price, `GEMINI ${z.tf || z.timeframe || ''} ${String(z.type || '').toUpperCase()}`, z.type === 'SUPPORT' ? '#38BDF8' : '#A78BFA', 2, 1));
+        engineSR.filter(z => String(z.tf || z.timeframe || '').toUpperCase() === '4H').slice(0, 6).forEach(z => add(z.price, `ENGINE 4H ${String(z.type || 'S/R').toUpperCase()}`, z.type === 'SUPPORT' ? '#0D9488' : '#D97706', 2, 1));
+      }
       if (overlayVisibility.ORDER_BLOCK) drawZones(gemOBs, 'GEMINI OB', '#A78BFA', 4);
       if (overlayVisibility.FVG) drawZones(gemFVGs, 'GEMINI FVG', '#94A3B8', 4);
     } else {
@@ -224,6 +252,7 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis, on
       <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-b border-[#F3EEE2]">
         <div className="flex items-center gap-2 flex-wrap">
           <span className="font-bold text-[14px] text-[#1A1815]">{symbol}</span>
+          {enabledSymbols?.length > 0 && <label className="flex items-center gap-1.5 text-[11px] font-semibold text-zinc-500"><span>Instrument</span><select aria-label="Chart instrument" value={symbol} onChange={e => onSymbolChange?.(e.target.value)} className="border border-[#D7DEE8] rounded-lg bg-white text-[#1A1815] px-2 py-1.5 text-[12px] font-bold">{enabledSymbols.map(sym => <option key={sym} value={sym}>{sym}</option>)}</select></label>}
           <span className="text-[12px] text-zinc-500">{displayPrice ? fmt(symbol, displayPrice) : '—'} • {effectiveStatus || 'Loading...'}</span>
           <span className="text-[11px] px-2 py-0.5 rounded-full bg-sky-50 text-sky-700 border border-sky-200 font-bold">● LIVE</span>
           {isVision && <span className="text-[11px] px-2 py-0.5 rounded-full bg-violet-100 text-violet-700 border border-violet-200 font-bold">👁 Gemini Vision</span>}
@@ -243,13 +272,21 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis, on
         <div className="px-4 py-3 border-b border-violet-100 bg-gradient-to-r from-violet-50 via-white to-sky-50">
           <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
             <div><p className="text-[12px] font-extrabold text-zinc-800">Chart layer controls</p><p className="text-[10px] text-zinc-500">Choose one source at a time, then control each chart category independently.</p></div>
-            <div className="flex gap-1.5"><button type="button" onClick={() => setOverlayVisibility(Object.fromEntries(Object.keys(overlayVisibility).map(k => [k, true])))} className="px-2.5 py-1 rounded-lg border bg-white text-[10px] font-bold">Show all</button><button type="button" onClick={() => setOverlayVisibility(Object.fromEntries(Object.keys(overlayVisibility).map(k => [k, false])))} className="px-2.5 py-1 rounded-lg border bg-white text-[10px] font-bold">Hide all</button></div>
+            <div className="flex gap-1.5"><button type="button" onClick={() => setOverlayVisibility(Object.fromEntries(Object.keys(overlayVisibility).map(k => [k, true])))} className="px-2.5 py-1 rounded-lg border bg-white text-[10px] font-bold">Show all</button><button type="button" onClick={() => setOverlayVisibility(Object.fromEntries(Object.keys(overlayVisibility).map(k => [k, ['REACTION','SUPPORT_RESISTANCE'].includes(k)])))} className="px-2.5 py-1 rounded-lg border bg-white text-[10px] font-bold">Hide all</button></div>
           </div>
           <div className="flex flex-wrap gap-2 mb-3">
             <button type="button" onClick={() => setChartSource('GEMINI')} className={`px-3 py-2 rounded-lg border text-[11px] font-bold ${chartSource === 'GEMINI' ? 'bg-violet-600 text-white border-violet-600' : 'bg-white text-zinc-600 border-zinc-200'}`}>Gemini zones (default)</button>
             <button type="button" onClick={() => setChartSource('ENGINE')} className={`px-3 py-2 rounded-lg border text-[11px] font-bold ${chartSource === 'ENGINE' ? 'bg-amber-500 text-white border-amber-500' : 'bg-white text-zinc-600 border-zinc-200'}`}>Engine fallback</button>
             <span className="self-center text-[10px] text-zinc-500">Showing {chartSource === 'GEMINI' ? 'Gemini only' : 'Engine only'} — never both.</span>
           </div>
+          {chartSource === 'ENGINE' && (
+            <div className={`mb-3 rounded-xl border px-3 py-2 text-[11px] ${engineInstitutionalZones.length ? 'border-emerald-200 bg-emerald-50 text-emerald-800' : 'border-amber-200 bg-amber-50 text-amber-900'}`}>
+              <b>Engine 4H reaction zones:</b> {engineInstitutionalZones.length ? `${engineInstitutionalZones.length} qualifying zone(s) found` : 'No qualifying fresh zones in the current 4H candle history.'}
+              {missingEngineDirections.length > 0 && <span> Missing: {missingEngineDirections.join(' and ')}.</span>}
+              {engineZoneDiagnostics?.reason && <span> {String(engineZoneDiagnostics.reason).replaceAll('_', ' ').toLowerCase()}.</span>}
+              {engineZoneDiagnostics?.rejectedBySide && <span> Filters: {Object.entries(engineZoneDiagnostics.rejectedBySide).map(([side, counts]) => `${side.toLowerCase()} ${Object.entries(counts).filter(([,count]) => Number(count) > 0).map(([key,count]) => `${key.replaceAll(/([A-Z])/g, ' $1').toLowerCase()} ${count}`).join(', ') || 'none'}`).join(' · ')}.</span>}
+            </div>
+          )}
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2">
             {[
               ['SUPPORT_RESISTANCE','S/R lines'],['REACTION','Reaction zones'],['ORDER_BLOCK','Order blocks'],['FVG','Fair value gaps'],
@@ -272,9 +309,9 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis, on
           <button onClick={goToEntry} className="text-[11px] px-3 py-1.5 rounded-full bg-[#1A1815] text-white font-bold hover:bg-black transition">⌖ Go to Entry</button>
         </div>
       ) : (<div className="px-4 py-2.5 text-[12px] text-zinc-500 border-b border-[#F3EEE2]">{effectiveStatus === 'TESTING' ? `TESTING — idea only, zones shown, no trade yet. Waiting for CONFIRMED.` : `No CONFIRMED entry right now — ${effectiveStatus || 'WAITING'}. Don't place a trade, wait for the gold ENTRY line.`}</div>)}
-      <div className="relative w-full h-[460px] bg-[#0B0B0D]">
+      <div className="relative w-full h-[460px] bg-white">
         <div ref={containerRef} className="w-full h-[460px]" />
-        {isLoading && (<div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-[#0B0B0D]/80 pointer-events-none"><div className="w-6 h-6 border-2 border-zinc-700 border-t-[#C9A227] rounded-full animate-spin" /><span className="text-[12px] text-zinc-400">Loading {symbol} {effectiveTf} chart...</span></div>)}
+        {isLoading && (<div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-white/80 pointer-events-none"><div className="w-6 h-6 border-2 border-slate-200 border-t-[#C9A227] rounded-full animate-spin" /><span className="text-[12px] text-slate-500">Loading {symbol} {effectiveTf} chart...</span></div>)}
         {entry && (<div className="absolute top-3 left-3 pointer-events-none bg-gradient-to-r from-[#C9A227] to-[#E7C95C] text-white text-[12px] font-bold px-2.5 py-1.5 rounded-lg shadow-lg">★ ENTRY {direction} @ {fmt(symbol, entry)}</div>)}
       </div>
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-3 p-4 border-t border-[#F3EEE2] bg-white">
@@ -317,7 +354,7 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '30m', analysis, on
         <span><i className="text-sky-500 not-italic font-bold">■</i> — Gemini Support</span>
         <span><i className="text-violet-400 not-italic font-bold">■</i> — Gemini Resistance</span>
         <span>White = Active Zone</span>
-        <span className="ml-auto text-zinc-400">Chart TF is view-only — AI decides on 30m+</span>
+        <span className="ml-auto text-zinc-400">Chart timeframe is view-only; Gemini's zone map is anchored to 4H</span>
       </div>
     </div>
   );

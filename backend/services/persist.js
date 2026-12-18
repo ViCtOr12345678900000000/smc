@@ -140,7 +140,7 @@ export async function saveStaticSR(symbol, snapshot) {
   const savedAt = new Date().toISOString();
   // Persist each timeframe independently so weekly/daily/1H levels can be queried
   // and retained even when another timeframe is refreshed.
-  const frames = { WEEKLY: snapshot.weekly || [], DAILY: snapshot.daily || [], '1H': snapshot.h1 || snapshot.H1 || [] };
+  const frames = { WEEKLY: snapshot.weekly || [], DAILY: snapshot.daily || [], '4H': snapshot.h4 || snapshot.H4 || [], '1H': snapshot.h1 || snapshot.H1 || [] };
   for (const [timeframe, levels] of Object.entries(frames)) {
     await persistSet(`smc:static-sr:${sym}:${timeframe}`, { symbol: sym, timeframe, levels, snapshotAt: savedAt });
   }

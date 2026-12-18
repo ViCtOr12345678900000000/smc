@@ -77,3 +77,18 @@ test('daily map retains a broken zone and its opposite side across subsequent sa
   assert.equal(afterGeminiFailure.pair.bullish.lifecycle, 'BROKEN');
   assert.equal(afterGeminiFailure.pair.bearish.id, 'bear-live');
 });
+
+test('stale or unfinished 4H candles cannot invalidate a saved daily zone', async () => {
+  const staleDay = '2099-03-17';
+  const staleSymbol = 'TESTSTALEBREAKMAP';
+  await saveDailyGeminiMarketMap(staleSymbol, { pair: {
+    bullish: { id:'bull-stale', low:100, high:105, lifecycle:'ACTIVE', timeframe:'4H' },
+    bearish: { id:'bear-safe-stale', low:120, high:125, lifecycle:'ACTIVE', timeframe:'4H' },
+  } }, { day:staleDay });
+  const result = await detectDailyMapBreak(staleSymbol, [
+    { time:1, close:98, complete:true, _stale:true },
+    { time:2, close:97, complete:false },
+  ], 1, staleDay);
+  assert.deepEqual(result.invalidatedSides, []);
+  assert.equal(result.map.pair.bullish.lifecycle, 'ACTIVE');
+});

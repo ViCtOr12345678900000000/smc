@@ -111,18 +111,20 @@ export async function fetchOptimization(body) {
 // FIX: Bell was calling GET /api/test-setup with no token -> backend returned false.
 // Settings page calls POST /api/settings/sample-setup WITH token -> works.
 // Make Bell use the SAME endpoint + SAME payload as Settings.
-export async function fetchTestSetup(token, chatId) {
-  const local = JSON.parse(localStorage.getItem('smc-settings-v1') || '{}');
+export async function fetchTestSetup(token, chatId, channelId) {
+  let local = {};
+  try { local = JSON.parse(localStorage.getItem('smc-settings-v1') || '{}'); } catch { local = {}; }
   const r = await fetchWithTimeout(`${BASE}/settings/sample-setup`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       telegramBotToken: token || local.telegramBotToken || '',
       telegramChatId: chatId || local.telegramChatId || '',
+      telegramChannelId: channelId || local.telegramChannelId || '',
     }),
   }, 30000);
-  if (!r.ok) throw new Error(`Test-setup ${r.status}`);
-  return r.json();
+  const payload = await r.json().catch(() => ({}));
+  if (!r.ok || payload?.ok !== true) throw new Error(payload?.error || payload?.message || `Sample setup failed (${r.status})`);
+  return payload;
 }
 
 export async function fetchTestTelegram(token, chatId) {

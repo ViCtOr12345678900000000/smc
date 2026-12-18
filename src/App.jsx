@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { LayoutDashboard, ScanSearch, CandlestickChart, Zap, BarChart3, History, Settings, Search, CircleDot, Check, X, AlertTriangle, Menu, ChevronRight, ArrowUpRight, TrendingUp, Activity, FlaskConical, GitCompare, CalendarDays } from 'lucide-react';
 import Scanner from './components/Scanner';
 import ChartPanel from './components/ChartPanel';
@@ -12,7 +13,7 @@ import DualSystemDashboard from './pages/DualSystemDashboard';
 import BacktestPage from './pages/BacktestPage';
 import NewsPage from './pages/NewsPage';
 import { useLiveAnalysis } from './hooks/useLiveAnalysis';
-import { fetchScanner, fetchHistory, connectLivePrices } from './lib/api';
+import { fetchScanner, fetchHistory, connectLivePrices, fetchSettings } from './lib/api';
 
 const NAV_TRADE = [
   { id: 'overview', label: 'Command Center', icon: LayoutDashboard },
@@ -127,11 +128,20 @@ function SignalCard({ s, onOpen }) {
   );
 }
 
+const PAGE_PATHS = { overview: '/overview', scanner: '/scanner', live: '/workbench', signals: '/signals', 'dual-lab': '/dual-lab', news: '/news', backtest: '/backtest', history: '/history', tracker: '/tracker', analytics: '/analytics', settings: '/settings' };
+// Keep legacy analysis URLs working while the canonical route remains /workbench.
+const PATH_PAGES = { ...Object.fromEntries(Object.entries(PAGE_PATHS).map(([page, path]) => [path, page])), '/analysis': 'live', '/live-analysis': 'live' };
+
 export default function App() {
-  const [page, setPage] = useState('overview');
+  const navigate = useNavigate();
+  const location = useLocation();
+  const page = PATH_PAGES[location.pathname.replace(/\/$/, '')] || 'overview';
+  const setPage = (nextPage) => navigate(PAGE_PATHS[nextPage] || PAGE_PATHS.overview);
+  useEffect(() => { if (!PATH_PAGES[location.pathname.replace(/\/$/, '')]) navigate(PAGE_PATHS.overview, { replace: true }); }, [location.pathname, navigate]);
   const [menuOpen, setMenuOpen] = useState(false);
   const [selected, setSelected] = useState({ symbol: 'XAUUSD', price: 2648 });
-  const [tf, setTf] = useState('30m');
+  const [tf, setTf] = useState('4H');
+  const [enabledSymbols, setEnabledSymbols] = useState(FALLBACK_SYMBOLS);
   const [openSignal, setOpenSignal] = useState(null);
   // INTEGRATED FIX: was 'PREVIOUSLY_CONFIRMED' — you landed on history, not Live. Now Live is default, matching Scanner.
   const [signalsTab, setSignalsTab] = useState('LIVE');
@@ -140,7 +150,9 @@ export default function App() {
   useEffect(() => { const t = setInterval(() => setNow(new Date()), 60000); return () => clearInterval(t); }, []);
   const session = getSession(now);
   const shouldLoadLive = page === 'live';
-  const { data, loading, live } = useLiveAnalysis(shouldLoadLive ? selected.symbol : null, tf);
+  // Gemini's independent market-map scan remains anchored to 4H even while the chart is viewed on another timeframe.
+  const { data, loading, live } = useLiveAnalysis(shouldLoadLive ? selected.symbol : null, '4H');
+  useEffect(() => { let active = true; fetchSettings().then(s => { if (active && Array.isArray(s?.symbols) && s.symbols.length) { setEnabledSymbols(s.symbols); if (!s.symbols.includes(selected.symbol)) setSelected(cur => ({ ...cur, symbol: s.symbols[0] })); } }).catch(() => {}); return () => { active = false; }; }, []);
   const [scannerRows, setScannerRows] = useState([]);
   const [history, setHistory] = useState([]);
   const [historyStats, setHistoryStats] = useState({});
@@ -231,10 +243,10 @@ export default function App() {
     return stop;
   }, []);
   useEffect(() => {
-    const h = (e) => { const a = e.detail; if (!a?.symbol) return; setSelected({ symbol: a.symbol, price: a.entry || a.price || 0 }); setOpenSignal(null); setPage('live'); window.scrollTo({ top: 0 }); };
+    const h = (e) => { const a = e.detail; if (!a?.symbol) return; setSelected({ symbol: a.symbol, price: a.entry || a.price || 0 }); setTf('4H'); setOpenSignal(null); setPage('live'); window.scrollTo({ top: 0 }); };
     window.addEventListener('smc-open-signal', h); return () => window.removeEventListener('smc-open-signal', h);
   }, []);
-  const handleSelect = (m) => { const price = Number(m?.price) > 0 ? Number(m.price) : (selected.price || 0); setSelected({ symbol: m.symbol, price }); setPage('live'); };
+  const handleSelect = (m) => { if (!m?.symbol) return; const price = Number(m?.price) > 0 ? Number(m.price) : (selected.price || 0); setSelected({ symbol: m.symbol, price }); setTf('4H'); setPage('live'); };
   const go = (id) => { setPage(id); setMenuOpen(false); window.scrollTo({ top: 0 }); };
   const activeCount = scannerRows.reduce((n,r)=>n+['engine','gemini'].filter(k=>['CONFIRMED','TESTING'].includes(String(r.systems?.[k]?.validatedStatus||r.systems?.[k]?.status||'').toUpperCase())).length,0);
   const confirmedCount = scannerRows.reduce((n,r)=>n+['engine','gemini'].filter(k=>String(r.systems?.[k]?.validatedStatus||r.systems?.[k]?.status||'').toUpperCase()==='CONFIRMED').length,0);
@@ -363,11 +375,11 @@ export default function App() {
             <>
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div><h1 className="font-bold text-[22px] tracking-tight">Live Analysis — {selected.symbol}</h1><p className="font-mono text-[13px] text-zinc-500 mt-1 tabular">{fmt(selected.symbol, selected.price)}</p></div>
-                <div className="flex gap-1 bg-white border border-[#EDE6D6] rounded-full p-1 shadow-sm">{['30m','1H','4H'].map(t => <button key={t} onClick={() => setTf(t)} className={`px-4 py-1.5 text-[12px] font-bold rounded-full transition ${t === tf ? 'bg-[#1A1815] text-white shadow' : 'text-zinc-500 hover:text-black'}`}>{t}</button>)}</div>
+
               </div>
               <div className="grid lg:grid-cols-[1fr_320px] gap-4">
                 <div className="min-w-0">
-                  {!liveData && loading ? <div className="bg-white border border-[#EDE6D6] rounded-[24px] h-[360px] sm:h-[460px] flex items-center justify-center text-zinc-500 text-[13px] px-4 text-center">Loading live candles from {selected.symbol}...</div> : <ChartPanel symbol={selected.symbol} tf={tf} onTfChange={setTf} analysis={liveData} />}
+                  {!liveData && loading ? <div className="bg-white border border-[#EDE6D6] rounded-[24px] h-[360px] sm:h-[460px] flex items-center justify-center text-zinc-500 text-[13px] px-4 text-center">Loading live candles from {selected.symbol}...</div> : <ChartPanel symbol={selected.symbol} tf={tf} onTfChange={setTf} analysis={liveData} enabledSymbols={enabledSymbols} onSymbolChange={(symbol) => { const row = displayRows.find(r => r.symbol === symbol); handleSelect({ symbol, price: row?.price ?? row?.currentPrice ?? 0 }); }} />}
                   {liveData?.reactionZones?.length > 0 && (
                     <details className="bg-white border border-[#EDE6D6] rounded-[24px] p-5 mt-4 group shadow-sm" open>
                       <summary className="flex justify-between items-center cursor-pointer list-none"><span className="font-bold text-[15px] tracking-tight">Reaction Zones — Live</span>{liveData?.alertType && liveData.alertType !== 'NO ALERT' && <Badge tone={liveData.alertType.includes('BULLISH') || liveData.alertType === 'BUY SIGNAL' ? 'green' : 'amber'}>{liveData.alertType}</Badge>}</summary>

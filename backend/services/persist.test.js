@@ -2,11 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { saveStaticSR, loadStaticSR, saveZoneSnapshot, loadZoneSnapshot, saveSignalSnapshot, loadSignalSnapshot, saveServerAlertState, loadServerAlertState } from './persist.js';
 
-test('Static S/R persists independent weekly, daily and 1H snapshots', async () => {
-  const snapshot = { weekly: [{ id: 'w1', price: 100 }], daily: [{ id: 'd1', price: 95 }], h1: [{ id: 'h1', price: 98 }] };
+test('Static S/R persists independent weekly, daily, 4H and 1H snapshots', async () => {
+  const snapshot = { weekly: [{ id: 'w1', price: 100 }], daily: [{ id: 'd1', price: 95 }], h4: [{ id: 'h4', price: 97 }], h1: [{ id: 'h1', price: 98 }] };
   await saveStaticSR('XAUUSD', snapshot);
   assert.deepEqual((await loadStaticSR('XAUUSD', 'WEEKLY')).levels, snapshot.weekly);
   assert.deepEqual((await loadStaticSR('XAUUSD', 'DAILY')).levels, snapshot.daily);
+  assert.deepEqual((await loadStaticSR('XAUUSD', '4H')).levels, snapshot.h4);
   assert.deepEqual((await loadStaticSR('XAUUSD', '1H')).levels, snapshot.h1);
   assert.deepEqual((await loadStaticSR('XAUUSD')).snapshot, snapshot);
 });

@@ -16,6 +16,7 @@ import { runReactionZoneEngine } from '../engine/reactionZone.js';
 import { runRegimeEngine } from '../engine/regime.js';
 import { runBreakoutEngine } from '../engine/breakout.js';
 import { buildStaticSR } from '../engine/srLevels.js';
+import { detectInstitutional4HReactionZones } from '../engine/institutionalReactionZones.js';
 import { sendTradeAlert } from '../services/telegram.js';
 import { getLatestPrice } from '../services/priceWS.js';
 import { recordSystemEvaluation } from '../services/evaluations.js';
@@ -39,12 +40,12 @@ const priorKey = (symbol, tf) => `${symbol}:${tf}`;
 // Gemini outage and a Render restart. Persistence errors are logged but must
 // never prevent chart analysis from being returned.
 function hasSRLevels(sr) {
-  return !!sr && ['weekly', 'daily', 'h1'].some(k => Array.isArray(sr[k]) && sr[k].length > 0);
+  return !!sr && ['weekly', 'daily', 'h4', 'h1'].some(k => Array.isArray(sr[k]) && sr[k].length > 0);
 }
 
 function mergeSRWithSaved(current, saved) {
   const next = { ...(current || {}) };
-  for (const key of ['weekly', 'daily', 'h1']) {
+  for (const key of ['weekly', 'daily', 'h4', 'h1']) {
     if (!Array.isArray(next[key]) || next[key].length === 0) {
       const fallback = saved?.[key] ?? saved?.[key.toUpperCase()];
       if (Array.isArray(fallback) && fallback.length) next[key] = fallback;
@@ -54,7 +55,7 @@ function mergeSRWithSaved(current, saved) {
 }
 
 async function restoreAnalysisLocations(symbol, calculatedSR) {
-  const complete = ['weekly', 'daily', 'h1'].every(k => Array.isArray(calculatedSR?.[k]) && calculatedSR[k].length > 0);
+  const complete = ['weekly', 'daily', 'h4', 'h1'].every(k => Array.isArray(calculatedSR?.[k]) && calculatedSR[k].length > 0);
   if (complete) return calculatedSR;
   try {
     const [zoneRecord, latestSR] = await Promise.all([
@@ -89,9 +90,8 @@ async function persistAnalysisLocations(symbol, staticSR, source = 'analysis') {
 
 // Independent engine paper-trade ledger/dedupe. Gemini is never consulted here.
 const ENGINE_SENT = new Map();
-// Keep the route-level publication threshold aligned with the Engine's own 12/20
-// setup qualification. A stricter default here silently discarded valid Engine setups.
-const ENGINE_MIN_SCORE = Math.max(0, Math.min(20, Number(process.env.ENGINE_MIN_SCORE || 12)));
+// Keep the Engine publication threshold at the established 15/20 project setting.
+const ENGINE_MIN_SCORE = Math.max(15, Math.min(20, Number(process.env.ENGINE_MIN_SCORE || 15)));
 function engineCandidate(engine, symbol, tf, livePrice, brokerPrice, staticSR, htfBias) {
   const side = engine?.direction === 'Bullish' ? 'BUY' : engine?.direction === 'Bearish' ? 'SELL' : null;
   const entry = Number(engine?.entry), sl = Number(engine?.sl), tp1 = Number(engine?.tp1);
@@ -218,7 +218,7 @@ router.get('/:symbol', async (req,res)=>{
   let entryTf=req.query.tf||'1H';
   if(!ALLOWED_ENTRY_TFS.includes(entryTf)) entryTf='30m';
   const setupTf=SETUP_MAP[entryTf]||'4H';
-  const cacheKey=`${symbol}:${entryTf}:setup-${setupTf}:v7-independent-dual`; 
+  const cacheKey=`${symbol}:${entryTf}:setup-${setupTf}:v8-engine-4h-institutional-zones`; // invalidate older cached responses missing Engine 4H reaction zones 
   const cached=getCached(cacheKey);
   if(cached) {
     // A cache hit is still a response serving these levels. Re-save the
@@ -246,7 +246,7 @@ router.get('/:symbol', async (req,res)=>{
     const atr=calcATR(candles,14);
     let ema={emaAligned:false}; try{ ema=getEMAAlignment(candles); }catch{}
     const session=getSession();
-    let staticSR=null; try{ staticSR=buildStaticSR({weekly:weeklyCandles,daily:dailyCandles,h1:h1Candles,currentPrice:livePrice}); }catch(e){ console.warn(`[S/R calculation] ${symbol}: ${e.message}`); }
+    let staticSR=null; try{ staticSR=buildStaticSR({weekly:weeklyCandles,daily:dailyCandles,h4:h4Candles,h1:h1Candles,currentPrice:livePrice}); }catch(e){ console.warn(`[S/R calculation] ${symbol}: ${e.message}`); }
     // If fresh candles are unavailable/incomplete, recover the last valid S/R
     // snapshot instead of returning empty levels or overwriting good data.
     staticSR = await restoreAnalysisLocations(symbol, staticSR);
@@ -271,6 +271,9 @@ router.get('/:symbol', async (req,res)=>{
     if (engineSignal) await publishEngineSignal(engineSignal);
 
     let reactionZone=null, regime=null, breakout=null;
+    let institutionalZones={ zones: [], atr: 0, diagnostics: { reason: 'NOT_CALCULATED' } };
+    try { institutionalZones = detectInstitutional4HReactionZones(h4Candles, livePrice); }
+    catch (e) { institutionalZones = { zones: [], atr: 0, diagnostics: { error: e.message, reason: 'DETECTOR_ERROR' } }; console.warn(`[Engine 4H reaction zones] ${symbol}: ${e.message}`); }
     try{
       reactionZone=runReactionZoneEngine({price:livePrice,zones:[...(staticSR?.daily||[]),...(staticSR?.weekly||[]),...(staticSR?.h1||[])],atr});
       regime=runRegimeEngine({candles1H:h1Candles,candles4H:h4Candles,candles1D:dailyCandles});
@@ -289,6 +292,9 @@ router.get('/:symbol', async (req,res)=>{
       symbol, tf:entryTf, entryTf, confirmationTf, setupTf, setupLabel:`From ${setupTf} Entry on ${entryTf}`,
       price:livePrice, livePrice, atr, candles, setupCandles, ema, session, sessionAligned:session.sessionAligned,
       previousLevels:prev, staticSR, srDaily:staticSR?.daily||[], srWeekly:staticSR?.weekly||[], srPrevious,
+      // Engine-owned 4H institutional zones are computed from the actual H4 feed,
+      // independently of entry timeframe and Gemini output. Diagnostics explain absent sides.
+      institutionalZones, institutionalReactionZones: institutionalZones.zones || [],
       priceAction, confirmationTf, confirmationCandles,
       // These context modules are computed without the SMC engine's directional output.
       reactionZone:runReactionZoneEngine({price:livePrice,zones:[...(staticSR?.daily||[]),...(staticSR?.weekly||[]),...(staticSR?.h1||[])],atr}),
@@ -304,6 +310,25 @@ router.get('/:symbol', async (req,res)=>{
     };
     engineSystem.system='ENGINE'; engineSystem.signalOrigin='ENGINE';
     await recordSystemEvaluation('ENGINE', { ...engineSystem, symbol, tf:entryTf, livePrice });
+
+    // Persist the Engine-owned 4H map before any Gemini call/early return. This
+    // keeps Engine zones available even when Gemini is disabled or unavailable.
+    try {
+      const engineReactionZones = [
+        ...(engineContext?.marketLocations?.reactionZones || engineContext?.reactionZones || []),
+        ...(institutionalZones?.zones || []),
+      ];
+      const engineRegistry = await saveZoneRegistry(symbol, { timeframe: '4H', candles: h4Candles, atr: calcATR(h4Candles, 14), categories: {
+        SUPPORT_RESISTANCE: (staticSR?.h4 || []).map(z => ({ ...z, owner: 'ENGINE' })),
+        REACTION: engineReactionZones.map(z => ({ ...z, owner: 'ENGINE' })),
+        ORDER_BLOCK: (engineContext?.orderBlocks || []).map(z => ({ ...z, owner: 'ENGINE' })),
+        FVG: (engineContext?.fvgs || []).map(z => ({ ...z, owner: 'ENGINE' })),
+      }});
+      dataFeed.zoneRegistry = engineRegistry;
+      dataFeed.persistentZones = Object.values(engineRegistry).flat();
+      dataFeed.institutionalZones = { ...institutionalZones, zones: (engineRegistry.REACTION || []).filter(z => String(z.source || '').includes('4H_DISPLACEMENT_STRUCTURE_BREAK_ORIGIN') || String(z.id || '').startsWith('ENGINE-4H-')) };
+      dataFeed.institutionalReactionZones = dataFeed.institutionalZones.zones;
+    } catch (e) { console.warn(`[Engine zone registry] ${symbol}: ${e.message}`); }
 
     if(!settings.geminiEnabled){
       const geminiSystem={system:'GEMINI',signalOrigin:'GEMINI',symbol,tf:entryTf,status:'OFF',validatedStatus:'OFF',direction:'Neutral',score20:null,entry:null,sl:null,tp1:null,tp2:null,rr:null,reason:'Gemini is disabled in settings.',alertType:'NO ALERT'};
@@ -404,10 +429,10 @@ router.get('/:symbol', async (req,res)=>{
     finalResult.fvgs=ai.fvgs||ai.geminiSMC?.fvgs||[];
     try {
       const registry = await saveZoneRegistry(symbol, { timeframe: entryTf, candles, atr, categories: {
-        SUPPORT_RESISTANCE: [...(staticSR?.weekly||[]), ...(staticSR?.daily||[]), ...(staticSR?.h1||[])],
-        REACTION: [...(engineContext?.marketLocations?.reactionZones||[]), ...(ai.reactionZones||[])],
-        ORDER_BLOCK: [...(engineContext?.orderBlocks||[]), ...finalResult.orderBlocks],
-        FVG: [...(engineContext?.fvgs||[]), ...finalResult.fvgs],
+        SUPPORT_RESISTANCE: [...(staticSR?.weekly||[]), ...(staticSR?.daily||[]), ...(staticSR?.h4||[]), ...(staticSR?.h1||[])].map(z => ({ ...z, owner: 'ENGINE' })),
+        REACTION: [...(engineContext?.marketLocations?.reactionZones||[]).map(z => ({ ...z, owner: 'ENGINE' })), ...(ai.reactionZones||[]).map(z => ({ ...z, owner: 'GEMINI' }))],
+        ORDER_BLOCK: [...(engineContext?.orderBlocks||[]).map(z => ({ ...z, owner: 'ENGINE' })), ...finalResult.orderBlocks.map(z => ({ ...z, owner: 'GEMINI' }))],
+        FVG: [...(engineContext?.fvgs||[]).map(z => ({ ...z, owner: 'ENGINE' })), ...finalResult.fvgs.map(z => ({ ...z, owner: 'GEMINI' }))],
       }});
       finalResult.zoneRegistry=registry;
       finalResult.persistentZones=Object.values(registry).flat();
@@ -461,7 +486,7 @@ async function buildIndependentScannerResults() {
       const wsPrice=getLatestPrice(s);
       const livePrice=Number.isFinite(wsPrice?.price) && Date.now()-wsPrice.time < 120000 ? wsPrice.price : (Number.isFinite(candlePrice) && candlePrice > 0 ? candlePrice : null);
       const atr=calcATR(h1,14);
-      let staticSR=null; try{ staticSR=buildStaticSR({weekly:w1,daily:d1,h1:h1,currentPrice:livePrice}); }catch{}
+      let staticSR=null; try{ staticSR=buildStaticSR({weekly:w1,daily:d1,h4:h4,h1:h1,currentPrice:livePrice}); }catch{}
       staticSR = await restoreAnalysisLocations(s, staticSR);
       if (hasSRLevels(staticSR)) await persistAnalysisLocations(s, staticSR, 'scanner');
       const isForexList = !['BTCUSD','ETHUSD'].includes(s);

@@ -1189,16 +1189,26 @@ Rules:
       const day = new Date().toISOString().slice(0, 10);
       const priorDailyMap = await loadDailyGeminiMarketMap(symbol, day);
       const zones = Array.isArray(parsed.reactionZones) ? parsed.reactionZones : [];
-      const is4h = z => String(z?.timeframe || z?.tf || '').toUpperCase().replace('H','H') === '4H';
-      const choose = side => zones.filter(z => is4h(z) && String(z.direction || z.type || '').toUpperCase().includes(side))
-        .sort((a,b) => Number(b.quality === 'HIGH') - Number(a.quality === 'HIGH') || Number(a.distanceToPrice ?? 1e9)-Number(b.distanceToPrice ?? 1e9))[0] || null;
-      const bullish = choose('BULL'), bearish = choose('BEAR');
-      const pair = { bullish: bullish ? { ...bullish, direction:'Bullish', timeframe:'4H' } : priorDailyMap?.pair?.bullish || null,
-                     bearish: bearish ? { ...bearish, direction:'Bearish', timeframe:'4H' } : priorDailyMap?.pair?.bearish || null };
-      if (pair.bullish || pair.bearish) {
-        parsed.dailyGeminiMarketMap = await saveDailyGeminiMarketMap(symbol, { pair }, { day, source:'GEMINI_INDEPENDENT_4H_REACTION_ZONES', model:usedModel });
-      } else if (priorDailyMap) parsed.dailyGeminiMarketMap = priorDailyMap;
-      else parsed.dailyGeminiMarketMap = null;
+      const is4h = z => String(z?.timeframe || z?.tf || '').toUpperCase() === '4H';
+      const valid = z => z && !['BROKEN','INVALIDATED','EXPIRED'].includes(String(z.lifecycle || z.status || '').toUpperCase());
+      const savedBull = priorDailyMap?.pair?.bullish;
+      const savedBear = priorDailyMap?.pair?.bearish;
+      // A complete, still-valid Supabase pair is authoritative for this UTC day.
+      // Return it untouched; Gemini may continue its independent trade analysis,
+      // but it must not regenerate or rewrite the daily reaction map.
+      if (valid(savedBull) && valid(savedBear)) {
+        parsed.dailyGeminiMarketMap = priorDailyMap;
+      } else {
+        const choose = side => zones.filter(z => is4h(z) && String(z.direction || z.type || '').toUpperCase().includes(side) && valid(z))
+          .sort((a,b) => Number(b.quality === 'HIGH') - Number(a.quality === 'HIGH') || Number(a.distanceToPrice ?? 1e9)-Number(b.distanceToPrice ?? 1e9))[0] || null;
+        const bullish = valid(savedBull) ? savedBull : choose('BULL');
+        const bearish = valid(savedBear) ? savedBear : choose('BEAR');
+        const pair = { bullish: bullish ? { ...bullish, direction:'Bullish', timeframe:'4H' } : savedBull || null,
+                       bearish: bearish ? { ...bearish, direction:'Bearish', timeframe:'4H' } : savedBear || null };
+        if (pair.bullish || pair.bearish) {
+          parsed.dailyGeminiMarketMap = await saveDailyGeminiMarketMap(symbol, { pair }, { day, source:'GEMINI_INDEPENDENT_4H_REACTION_ZONES', model:usedModel });
+        } else parsed.dailyGeminiMarketMap = priorDailyMap || null;
+      }
     } catch (mapError) {
       console.warn('Daily Gemini market map unavailable; independent Gemini analysis continues:', mapError.message);
       parsed.dailyGeminiMarketMap = null;

@@ -11,6 +11,7 @@ import { buildMarketLocations } from '../engine/marketLocations.js';
 import { runRegimeEngine } from '../engine/regime.js';
 import { runBreakoutEngine } from '../engine/breakout.js';
 import { calcATR as calcATREngine } from '../engine/zones.js';
+import { detectDailyMapBreak } from './dailyGeminiMarketMap.js';
 import * as EngineModule from '../engine/index.js';
 const runSMCEngine = EngineModule.runSMCEngine || EngineModule.default || EngineModule.runEngine || EngineModule.runSMC || null;
 
@@ -216,6 +217,21 @@ async function _generateSignal(symbol, tf = '1H', opts = {}) {
     getCandles(sym, '30m', 1000), getCandles(sym, '1h', 800), getCandles(sym, '4h', 500), getCandles(sym, '1D', 300), getCandles(sym, '1W', 120),
   ]);
   if (!m30?.length || !h1?.length || !h4?.length) throw new Error(`No candles for ${sym}`);
+  // Check the saved daily Gemini 4H map on every analysis/scanner pass, before
+  // any early return (including an already-confirmed trade). A side is marked
+  // BROKEN only after two fresh completed 4H closes clear its far boundary.
+  // Gemini then gets the opportunity to replace that side on this scan; the
+  // opposite valid side remains locked by saveDailyGeminiMarketMap().
+  let dailyMapInvalidation = { map: null, invalidatedSides: [] };
+  try {
+    const h4Atr = calcATR(h4, 14);
+    dailyMapInvalidation = await detectDailyMapBreak(sym, h4, h4Atr);
+    if (dailyMapInvalidation.invalidatedSides.length) {
+      console.log(`[DailyGeminiMap] ${sym}: invalidated ${dailyMapInvalidation.invalidatedSides.join(', ')} after two completed 4H closes; replacement eligible on next Gemini analysis.`);
+    }
+  } catch (e) {
+    console.warn(`[DailyGeminiMap] ${sym}: invalidation check failed:`, e.message);
+  }
   const currentPrice = livePriceOverride ?? m30[m30.length - 1].close;
   const dec = decimalsFor(sym);
   // Entry candles = candles for entryTf. Setup candles = candles for setupTf. No more hardcoded h1.
@@ -223,7 +239,7 @@ async function _generateSignal(symbol, tf = '1H', opts = {}) {
   const entryCandles = candlesByTf[tfToCandlesKey(entryTf)] || h1;
   const setupCandles = candlesByTf[tfToCandlesKey(setupTf)] || h4;
   const confirmCandles = candlesByTf[tfToCandlesKey(confirmTf)] || m30;
-  if (priorConfirmed?.entry) {
+  if (priorConfirmed?.entry && !dailyMapInvalidation.invalidatedSides.length) {
     const lastClosedEntry = lastClosedCandle(entryCandles);
     const life = updateLifecycle(priorConfirmed, currentPrice, {
       candleClosed: !!lastClosedEntry,
@@ -280,6 +296,7 @@ async function _generateSignal(symbol, tf = '1H', opts = {}) {
     pwh: prevWeek?.high ?? null, pwl: prevWeek?.low ?? null,
     candles: entryCandles,
     staticSR, priceAction, reactionZone, marketLocations, regime, breakout, institutionalZones,
+    dailyGeminiMapInvalidation: dailyMapInvalidation.invalidatedSides,
     // Gemini receives location maps plus non-directional SMC evidence only.
     // It must independently decide whether a reaction at a location can produce a setup.
     marketLocations, institutionalReactionZones: institutionalZones,
@@ -309,7 +326,7 @@ async function _generateSignal(symbol, tf = '1H', opts = {}) {
   // v4.7 INTEGRATED: was ?? 2.0 / ?? 15 — old frozen standard. Now ?? 1.5 / ?? 12, matching settings.js frozenRules.
   // If settings loads late / null, this fallback must NOT snap back to 15 / 2.0 and kill 12 / 1.5 setups.
   const minRR = settings.minRR ?? 1.5;
-  const minScore20 = settings.minScore20 ?? settings.minScore ?? 12;
+  const minScore20 = settings.minScore20 ?? settings.minScore ?? 15;
   ai.orderType = ai.orderType || getOrderType(ai.side || ai.direction || ai.finalDecision, ai.entry, currentPrice);
   const numberFailures = validateGeminiNumbers(ai, currentPrice, sym, minRR);
   if (numberFailures.length) {

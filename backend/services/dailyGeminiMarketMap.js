@@ -57,7 +57,18 @@ export function dailyMapExpiryAt(day = utcDay()) { return new Date(new Date(`${d
 export async function detectDailyMapBreak(symbol, candles = [], atr = 0, day = utcDay()) {
   const saved = await loadDailyGeminiMarketMap(symbol, day);
   if (!saved?.pair || !Array.isArray(candles) || candles.length < 2) return { map:saved, invalidatedSides:[] };
-  const completed = candles.filter(c => c && c.complete !== false && c.isComplete !== false).slice(-2);
+  // Only fresh, completed 4H candles can invalidate a daily zone. Supabase/
+  // last-good fallback candles are deliberately excluded because they may be stale.
+  const byTime = new Map();
+  for (const candle of candles) {
+    if (!candle || candle.complete === false || candle.isComplete === false || candle._stale === true) continue;
+    const close = Number(candle.close);
+    if (!Number.isFinite(close)) continue;
+    const time = Number(candle.time);
+    const key = Number.isFinite(time) ? String(time) : `index:${byTime.size}`;
+    byTime.set(key, candle);
+  }
+  const completed = [...byTime.values()].sort((a, b) => Number(a.time || 0) - Number(b.time || 0)).slice(-2);
   if (completed.length < 2) return { map:saved, invalidatedSides:[] };
   const buffer = Math.max(Number(atr || 0) * 0.15, Math.abs(Number(completed.at(-1)?.close || 1)) * 0.00005);
   const invalidatedSides = [];
