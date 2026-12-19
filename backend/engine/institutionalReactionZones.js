@@ -1,3 +1,4 @@
+import { stableCandleIdentity, stableZoneId } from './zoneIdentity.js';
 const finite = value => value !== null && value !== undefined && value !== '' && Number.isFinite(Number(value));
 const n = (c, key) => Number(c?.[key]);
 const body = c => Math.abs(n(c, 'close') - n(c, 'open'));
@@ -119,7 +120,7 @@ function dealingRange(rows, endIndex, lookback = 50) {
  * 6) reject zones revisited by any later completed 4H close.
  * Wick-only revisits are deliberately not treated as close-based mitigation.
  */
-export function detectInstitutional4HReactionZones(candles = [], currentPrice = null) {
+export function detectInstitutional4HReactionZones(candles = [], currentPrice = null, { symbol = 'UNKNOWN' } = {}) {
   const rows = (candles || []).filter(c => c && c.complete !== false && c.isComplete !== false && c.closed !== false && c._stale !== true
     && ['open', 'high', 'low', 'close'].every(k => finite(c[k])));
   if (rows.length < 35) return { zones: [], atr: 0, dealingRange: null, diagnostics: { candles: rows.length, reason: 'INSUFFICIENT_4H_HISTORY' } };
@@ -175,7 +176,7 @@ export function detectInstitutional4HReactionZones(candles = [], currentPrice = 
       const effectiveAtr = localAtr || atr;
       const departureATR = leg.netMove / effectiveAtr;
       const zone = {
-        id: `ENGINE-4H-${direction.toUpperCase()}-ORIGIN-${originIndex}-BOS-${breakIndex}`,
+        id: stableZoneId({ symbol, timeframe: '4H', direction, zoneType: direction === 'Bullish' ? 'BULLISH_REACTION' : 'BEARISH_REACTION', originCandle, originContext: rows, originTime: originCandle.time ?? originCandle.timestamp ?? null, low, high, anchor: `BOS:${stableCandleIdentity(rows[bosIndex], rows) || 'NO_BOS_CANDLE'}:SWING:${Number(swing.price).toPrecision(14)}` }),
         type: direction === 'Bullish' ? 'BULLISH_REACTION' : 'BEARISH_REACTION',
         direction,
         name: `${direction} 4H institutional reaction zone`,

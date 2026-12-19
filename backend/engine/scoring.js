@@ -9,8 +9,7 @@ export function gradeFromScore(total) {
   if (n >= 18) return 'A+';
   if (n >= 15) return 'A';
   if (n >= 12) return 'B';
-  if (n >= 8) return 'C';
-  return 'D';
+  return 'C';
 }
 
 // Alias — so callers can use either name
@@ -138,4 +137,31 @@ export function buildScore({
     targetSpace,
     rrQuality,
   });
+}
+
+/** Institutional 20-point rubric used by the deterministic engine. Weighted categories
+ * intentionally total 20 and expose the reason for every point. */
+export function scoreInstitutionalSetup({
+  htfAligned = false, htfKnown = false, regime = {}, direction = 'Neutral',
+  structureAligned = false, structurePresent = false, sweep = false, sweepReversal = false,
+  breaker = false, orderBlock = false, fvg = false, displacement = false,
+  entryConfirmed = false, targetSpace = false, rr = 0,
+} = {}) {
+  const regimeDirection = String(regime.directionalBias || regime.bias || '').toUpperCase();
+  const side = String(direction).toUpperCase();
+  const regimeMatches = (side === 'BULLISH' && regimeDirection === 'BULLISH') || (side === 'BEARISH' && regimeDirection === 'BEARISH');
+  const breakdown = {
+    htfAlignment: htfAligned ? 3 : 0,
+    regimeSuitability: regimeMatches && String(regime.regime || '').startsWith('TRENDING_') ? 2 : String(regime.regime || '').startsWith('EXPANSION_') && regimeMatches ? 1 : 0,
+    structure: structureAligned ? 2 : structurePresent ? 1 : 0,
+    liquiditySweep: sweepReversal ? 2 : sweep ? 1 : 0,
+    zoneQuality: breaker || orderBlock ? 2 : fvg ? 1 : 0,
+    fvgConfluence: fvg ? 2 : 0,
+    displacement: displacement ? 2 : 0,
+    entryConfirmation: entryConfirmed ? 2 : 0,
+    targetSpace: targetSpace ? 1 : 0,
+    riskReward: Number(rr) >= 2 ? 2 : Number(rr) >= 1.5 ? 1 : 0,
+  };
+  const total = Object.values(breakdown).reduce((sum, value) => sum + value, 0);
+  return { total, grade: gradeFromScore(total), breakdown, isValid: total >= 15, label: total >= 18 ? 'Exceptional' : total >= 15 ? 'Strong' : total >= 12 ? 'Moderate — needs more evidence' : 'Weak / avoid' };
 }

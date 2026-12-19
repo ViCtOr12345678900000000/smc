@@ -174,6 +174,25 @@ export function auditGeminiCandidates(candidates) {
   });
 }
 
+// Confirmation must consume Gemini's own candle-derived structured output.
+// Gemini V2 reports sweep/rejection under priceAction; older aliases remain
+// supported for backward-compatible model responses.
+export function hasGeminiCompletedCandleTrigger(parsed, category = '') {
+  const pa = parsed?.priceAction || {};
+  const liquidity = pa.liquidity || parsed?.liquidity || {};
+  const sweep = !!(liquidity.isSweep || liquidity.sweep || parsed?.liquiditySweep?.isSweep);
+  const reversal = !!(pa.sweepReversal?.isReversal || parsed?.liquidity?.sweepReversal?.isReversal || parsed?.sweepReversal?.confirmed);
+  const rejection = !!(pa.rejection?.type || pa.engulfing?.type);
+  const acceptedBreak = !!(pa.breakout?.genuine || parsed?.breakoutConfirmation?.confirmed);
+  const followThrough = !!pa.followThrough?.confirmed;
+  const model = String(category || parsed?.setupCategory || parsed?.entryModel || '').toUpperCase();
+
+  if (model.includes('SWEEP')) return sweep && (reversal || rejection);
+  if (model.includes('OB')) return !!parsed?.triggerConfirmed && (parsed?.orderBlocks || parsed?.geminiSMC?.orderBlocks || []).length > 0 && (rejection || acceptedBreak || followThrough || reversal);
+  if (model.includes('FVG')) return !!parsed?.triggerConfirmed && (parsed?.fvgs || parsed?.geminiSMC?.fvgs || []).length > 0 && (rejection || acceptedBreak || followThrough || reversal);
+  return !!(parsed?.reactionConfirmed || rejection || reversal || acceptedBreak || followThrough);
+}
+
 export function auditGeminiPrimary(parsed) {
   const evidence = cleanEvidence(parsed?.independentEvidence);
   const smcEvidence = cleanEvidence(parsed?.smcEvidence);
@@ -1269,9 +1288,8 @@ Rules:
     }
     const locationReactionConfirmed = parsed.reactionConfirmed === true || ['REJECTED','REACTION DETECTED','CONFIRMED','BREAKOUT RETEST CONFIRMED'].includes(activeLocationStatus);
     const category = String(parsed.setupCategory || parsed.entryModel || '').toUpperCase();
-    const categoryEvidence = category.includes('OB') ? !!(parsed.triggerConfirmed && (parsed.orderBlocks || parsed.geminiSMC?.orderBlocks || []).length) :
-      category.includes('FVG') ? !!(parsed.triggerConfirmed && (parsed.fvgs || parsed.geminiSMC?.fvgs || []).length) :
-      category.includes('SWEEP') ? !!(parsed.triggerConfirmed && (parsed.liquidity?.sweepReversal?.isReversal || parsed.sweepReversal?.confirmed)) : locationReactionConfirmed;
+    const categoryEvidence = hasGeminiCompletedCandleTrigger(parsed, category) ||
+      (!category && locationReactionConfirmed);
     if (parsed.validatedStatus === 'CONFIRMED' && !categoryEvidence) {
       parsed.validatedStatus = 'TESTING';
       parsed.alertType = 'NO ALERT';

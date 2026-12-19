@@ -1,3 +1,4 @@
+import { stableZoneId } from './zoneIdentity.js';
 // Evidence-weighted structural support/resistance from confirmed swing pivots.
 // Levels are zones (ATR-bounded), not single-tick predictions. A wick alone never breaks a level.
 const n = (v) => Number(v);
@@ -58,7 +59,7 @@ function countDistinctReactions(rows, side, midpoint, band, pivotIndices) {
   return touches;
 }
 
-function buildFrame(candles, tf, currentPrice) {
+function buildFrame(candles, tf, currentPrice, symbol = 'UNKNOWN') {
   const rows = (candles || []).filter(c => c?.complete !== false && Number.isFinite(high(c)) && Number.isFinite(low(c)) && Number.isFinite(close(c)));
   if (rows.length < 30) return [];
   const atr = getATR(rows,14);
@@ -107,7 +108,10 @@ function buildFrame(candles, tf, currentPrice) {
     const status=retestHeld?'FLIPPED':broken?'BROKEN':'ACTIVE';
     const type=status==='FLIPPED'?(g.type==='RESISTANCE'?'SUPPORT':'RESISTANCE'):g.type;
     const major=score>=7 && departureATR>=1.0 && (totalTouches>=2 || g.pivots.length>=2);
-    return {id:`SR-${tf}-${g.type}-${i}`,price:g.price,midpoint:g.price,type,originalType:g.type,tf,timeframe:tf,touches:totalTouches,pivotTouches:g.pivots.length,reactionTouches:distinctTouches,ageCandles:age,departureATR:+departureATR.toFixed(2),score,strength:score>=8?'VERY_STRONG':score>=6?'STRONG':score>=4?'MEDIUM':'WEAK',classification:major?'MAJOR':'MINOR',low:g.price-band,high:g.price+band,band,status,broken,statusReason:retestHeld?'Break accepted and retest held; level role flipped':broken?'Two completed closes beyond level; awaiting/failed retest':'No accepted break',source:'CONFIRMED_SWING_CLUSTER',evidence:{pivotIndices:indices,pivotTouches:g.pivots.length,departureATR:+departureATR.toFixed(2),recencyCandles:age,distinctReactionTouches:distinctTouches,totalTouches,clusterAnchor:g.anchorPrice}};
+    const anchorPivot = g.pivots.reduce((best, pivot) => !best || pivot.idx < best.idx ? pivot : best, null);
+    const direction = g.type === 'RESISTANCE' ? 'Bearish' : 'Bullish';
+    const id = stableZoneId({ symbol, timeframe: tf, direction, zoneType: g.type, originCandle: rows[anchorPivot?.idx], originContext: rows, anchor: `CLUSTER_ANCHOR:${Number(g.anchorPrice).toPrecision(14)}` });
+    return {id,price:g.price,midpoint:g.price,type,originalType:g.type,tf,timeframe:tf,originTime:rows[anchorPivot?.idx]?.time ?? rows[anchorPivot?.idx]?.timestamp ?? null,touches:totalTouches,pivotTouches:g.pivots.length,reactionTouches:distinctTouches,ageCandles:age,departureATR:+departureATR.toFixed(2),score,strength:score>=8?'VERY_STRONG':score>=6?'STRONG':score>=4?'MEDIUM':'WEAK',classification:major?'MAJOR':'MINOR',low:g.price-band,high:g.price+band,band,status,broken,statusReason:retestHeld?'Break accepted and retest held; level role flipped':broken?'Two completed closes beyond level; awaiting/failed retest':'No accepted break',source:'CONFIRMED_SWING_CLUSTER',evidence:{pivotIndices:indices,pivotTouches:g.pivots.length,departureATR:+departureATR.toFixed(2),recencyCandles:age,distinctReactionTouches:distinctTouches,totalTouches,clusterAnchor:g.anchorPrice}};
   }).filter(z=>z.departureATR>=0.55)
     .sort((a,b)=>b.score-a.score || a.ageCandles-b.ageCandles).slice(0,10);
   return result;
@@ -124,12 +128,12 @@ export function checkBreak(level,candles,atr=null){
   return level.originalType==='RESISTANCE'||level.type==='RESISTANCE' ? a>level.price+buffer&&b>level.price+buffer : a<level.price-buffer&&b<level.price-buffer;
 }
 
-export function buildStaticSR({weekly=[],daily=[],h4=[],fourH=[],h1=[],currentPrice}={}) {
+export function buildStaticSR({weekly=[],daily=[],h4=[],fourH=[],h1=[],currentPrice,symbol='UNKNOWN'}={}) {
   const fourHour=h4.length?h4:fourH;
-  const weeklyLevels=buildFrame(weekly,'1W',currentPrice);
-  const dailyLevels=buildFrame(daily,'1D',currentPrice);
-  const h4Levels=buildFrame(fourHour,'4H',currentPrice);
-  const h1Levels=buildFrame(h1,'1H',currentPrice);
+  const weeklyLevels=buildFrame(weekly,'1W',currentPrice,symbol);
+  const dailyLevels=buildFrame(daily,'1D',currentPrice,symbol);
+  const h4Levels=buildFrame(fourHour,'4H',currentPrice,symbol);
+  const h1Levels=buildFrame(h1,'1H',currentPrice,symbol);
   const all=[...weeklyLevels,...dailyLevels,...h4Levels,...h1Levels];
   const active=all.filter(z=>z.status==='ACTIVE'||z.status==='FLIPPED');
   const pick=(tf,side)=>active.filter(z=>z.tf===tf&&z.type===side).sort((a,b)=>Math.abs(a.price-currentPrice)-Math.abs(b.price-currentPrice))[0]||null;

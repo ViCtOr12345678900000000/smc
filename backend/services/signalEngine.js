@@ -271,15 +271,16 @@ async function _generateSignal(symbol, tf = '1H', opts = {}) {
       // Was: eng = runSMCEngine(entryCandles, sym, 'Neutral', entryTf) — HTF bias always Neutral, HTF +3 never fired.
       // Now: compute HTF first, pass its real direction. Gemini still decides.
       engHTF = runSMCEngine(setupCandles, sym, 'Neutral', setupTf);
-      eng = runSMCEngine(entryCandles, sym, engHTF?.direction || 'Neutral', entryTf);
+      const engineHtfBias = (engHTF?.direction && engHTF.direction !== 'Neutral') ? engHTF.direction : (engHTF?.marketRegime?.directionalBias || engHTF?.trend || 'Neutral');
+      eng = runSMCEngine(entryCandles, sym, engineHtfBias, entryTf, { candles4H: setupCandles, candles1D: d1, previousLevels: { pdh: prevDay?.high, pdl: prevDay?.low, pwh: prevWeek?.high, pwl: prevWeek?.low } });
     }
   } catch (e) { console.log('SMC context fallback:', e.message); }
-  try { staticSR = buildStaticSR({ weekly: w1, daily: d1, h4: setupTf === '4H' ? setupCandles : (candles['4H'] || candles['4h'] || []), h1: entryCandles, currentPrice }); } catch {}
-  try { institutionalZones = detectInstitutional4HReactionZones(setupTf === '4H' ? setupCandles : (candles['4H'] || candles['4h'] || []), currentPrice); } catch (e) { institutionalZones = { zones: [], diagnostics: { error: e.message } }; }
+  try { staticSR = buildStaticSR({ weekly: w1, daily: d1, h4: setupTf === '4H' ? setupCandles : (candles['4H'] || candles['4h'] || []), h1: entryCandles, currentPrice, symbol }); } catch {}
+  try { institutionalZones = detectInstitutional4HReactionZones(setupTf === '4H' ? setupCandles : (candles['4H'] || candles['4h'] || []), currentPrice, { symbol }); } catch (e) { institutionalZones = { zones: [], diagnostics: { error: e.message } }; }
   try { priceAction = analyzePriceAction(entryCandles, { symbol: sym }); } catch {}
   try {
-    marketLocations = buildMarketLocations(entryCandles, { price: currentPrice, tf: entryTf, atr });
-    reactionZone = runReactionZoneEngine({ price: currentPrice, zones: [...(staticSR?.daily || []), ...(staticSR?.weekly || []), ...(staticSR?.h1 || [])], atr });
+    marketLocations = buildMarketLocations(entryCandles, { symbol, price: currentPrice, tf: entryTf, atr });
+    reactionZone = runReactionZoneEngine({ price: currentPrice, zones: [...(staticSR?.daily || []), ...(staticSR?.weekly || []), ...(staticSR?.h1 || [])], atr, symbol, tf: entryTf });
     regime = runRegimeEngine({ candles1H: entryCandles, candles4H: setupCandles, candles1D: d1 });
     breakout = runBreakoutEngine({ candles: entryCandles, srZonesHTF: [...(staticSR?.weekly || []), ...(staticSR?.daily || [])] });
   } catch {}

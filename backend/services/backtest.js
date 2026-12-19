@@ -2,6 +2,12 @@
 import { getCandles, normalizeSymbol } from './marketData.js';
 import { getSettings } from './settings.js';
 import { runSMCEngine } from '../engine/index.js';
+import { summarizeTrades, groupStats, calculateRecoveryFactor } from '../engine/performanceMetrics.js';
+import { simulateTradeOutcome, inferEntryOrderType } from '../engine/backtestSimulation.js';
+import { buildHistoricalLiquidityContexts, completedHigherTimeframeCandles } from '../engine/historicalLiquidity.js';
+
+
+
 
 function gradeFromScore20(s) {
   if (s >= 18) return 'A+';
@@ -10,7 +16,7 @@ function gradeFromScore20(s) {
   return 'C';
 }
 
-export async function runBacktest({ symbol, tf = '1H', limit = 2000, minScore, minRR }) {
+export async function runBacktest({ symbol, tf = '1H', limit = 2000, minScore, minRR, costs = {} }) {
   symbol = normalizeSymbol(symbol);
 
   // OPTION A: Only valid setup TFs allowed. 5m/15m/30m are not entry TFs.
@@ -31,6 +37,8 @@ export async function runBacktest({ symbol, tf = '1H', limit = 2000, minScore, m
   const useMinScore = settings.rulesFrozen ? (settings.frozenRules?.minScore ?? settings.minScore ?? 15) : (minScore ?? settings.minScore ?? 15);
   const useMinRR = settings.rulesFrozen ? (settings.frozenRules?.minRR ?? settings.minRR ?? 2) : (minRR ?? settings.minRR ?? 2);
 
+  const costAssumptions = { spreadR: Math.max(0, Number(costs.spreadR ?? 0.03)), slippageR: Math.max(0, Number(costs.slippageR ?? 0.02)), commissionR: Math.max(0, Number(costs.commissionR ?? 0)) };
+  const totalCostR = costAssumptions.spreadR + costAssumptions.slippageR + costAssumptions.commissionR;
   const candles = await getCandles(symbol, tf, limit);
   if (!candles || candles.length < 50) {
     return { symbol, tf, totalTrades: 0, winRate: 0, netR: 0, finalEquity: 5000, maxDrawdown: 0, equityCurve: [], trades: [], settingsUsed: { minScore: useMinScore, minRR: useMinRR, frozen: !!settings.rulesFrozen }, error: 'Not enough candles' };
@@ -39,27 +47,35 @@ export async function runBacktest({ symbol, tf = '1H', limit = 2000, minScore, m
   let equity = 5000;
   let peak = 5000;
   let maxDD = 0;
+  let maxDDCash = 0;
   const trades = [];
   const equityCurve = [{ day: candles[0]?.time || 0, equity: 5000 }];
+  const historicalLiquidity = buildHistoricalLiquidityContexts(candles);
 
   // Replay: engine only sees candles up to i, never future candles
   for (let i = 50; i < candles.length; i++) {
     const slice = candles.slice(0, i + 1);
     let engine;
     try {
-      engine = runSMCEngine(slice, symbol, 'Neutral', tf);
+      const higherTf = tf === '1H' ? '4H' : tf === '4H' ? '1D' : tf === '1D' ? '1W' : null;
+      const higherCandles = higherTf ? completedHigherTimeframeCandles(candles, tf, higherTf, i) : [];
+      let htfBias = 'Neutral';
+      if (higherCandles.length >= 30) {
+        const htfEngine = runSMCEngine(higherCandles, symbol, 'Neutral', higherTf);
+        htfBias = (htfEngine?.direction && htfEngine.direction !== 'Neutral') ? htfEngine.direction : (htfEngine?.marketRegime?.directionalBias || htfEngine?.trend || 'Neutral');
+      }
+      const candles4H = tf === '1H' ? higherCandles : tf === '4H' ? slice : [];
+      const candles1D = tf === '4H' ? higherCandles : tf === '1D' ? slice : [];
+      engine = runSMCEngine(slice, symbol, htfBias, tf, { previousLevels: historicalLiquidity[i] || {}, candles4H, candles1D });
     } catch { continue; }
     if (!engine?.entry || !engine?.sl || !engine?.tp1 || !engine?.tp2) continue;
 
-    // FIX #1: Engine score is 0-16, useMinScore is 0-20. Convert before comparing.
-    // Before: score 15/16 required for Min Score 15/20 -> 0 trades.
-    const score16 = engine.score?.total ?? 0;
-    const score = engine.score20 ?? Math.round((score16 / 16) * 20);
+    // Engine now emits the calibrated 20-point institutional score directly.
+    const score = Number(engine.score20 ?? engine.score?.total ?? 0);
     const grade = gradeFromScore20(score);
     if (score < useMinScore) continue;
 
-    // FIX #2: Engine rr is now TP1 RR (1.5). Filter on TP2 RR, pay out on TP1 RR.
-    // Before: WIN paid +2.5R for hitting TP1 at 1.5R. After my engine fix, rr=1.5 < MinRR 2 would filter everything.
+    // Filter on the actual TP1 reward/risk because TP1 is the simulated exit.
     const entry = Number(engine.entry);
     const sl = Number(engine.sl);
     const tp1 = Number(engine.tp1);
@@ -67,67 +83,75 @@ export async function runBacktest({ symbol, tf = '1H', limit = 2000, minScore, m
     const isBuy = String(engine.direction || '').toLowerCase().includes('bull') || String(engine.direction || '').toLowerCase().includes('buy');
     const risk = Math.abs(entry - sl);
     if (!risk) continue;
-    const rrTP1 = Math.abs(tp1 - entry) / risk; // ~1.5, what you actually get paid
-    const rrTP2 = Math.abs(tp2 - entry) / risk; // ~2.5, what Min RR filter means
-    if (rrTP2 < useMinRR) continue;
+    const rrTP1 = Math.abs(tp1 - entry) / risk; // actual TP1 reward/risk
+    if (rrTP1 < useMinRR) continue;
     const rr = rrTP1;
 
-    // Simulate outcome on FUTURE candles only (i+1 onwards) — no lookahead in decision
-    // FIX #3: Must actually fill at entry first. Before: assumed instant fill at OB mid
-    // even if price never returned there -> fake 88% WR.
-    let outcome = null;
-    let exitPrice = null;
-    let filled = false;
-    for (let j = i + 1; j < candles.length; j++) {
-      const c = candles[j];
-      if (!filled) {
-        // Check invalidation before fill: if SL hit before price ever touches entry, trade is dead
-        if (isBuy && c.low <= sl) break;
-        if (!isBuy && c.high >= sl) break;
-        // Fill check: price must touch entry
-        if (isBuy && c.low <= entry) filled = true;
-        else if (!isBuy && c.high >= entry) filled = true;
-        else continue;
-        // Same candle as fill: don't count TP/SL on the fill candle itself, start next candle
-        continue;
-      }
-      if (isBuy) {
-        if (c.low <= sl) { outcome = 'LOSS'; exitPrice = sl; break; }
-        if (c.high >= tp1) { outcome = 'WIN'; exitPrice = tp1; break; }
-      } else {
-        if (c.high >= sl) { outcome = 'LOSS'; exitPrice = sl; break; }
-        if (c.low <= tp1) { outcome = 'WIN'; exitPrice = tp1; break; }
-      }
-    }
-    if (!filled) continue; // price never came back to entry — no trade, not a win
-    if (!outcome) continue; // still open at end of data — don't count
+    // Replay future candles only. Ambiguous same-candle stop/target touches are
+    // resolved conservatively by the simulation helper (stop first).
+    const orderType = inferEntryOrderType({ side: isBuy ? 'BUY' : 'SELL', entry, signalClose: Number(candles[i]?.close), explicitType: engine.orderType });
+    const simulated = simulateTradeOutcome(candles, i, { entry, sl, tp1, isBuy, orderType });
+    const { outcome, exitPrice } = simulated;
+    const filled = simulated.filled;
+    if (!filled) continue; // price never returned to the entry
+    if (!outcome) continue; // still open at end of data
 
-    const pnlR = outcome === 'WIN' ? rr : -1;
+    const actualRisk = Math.abs(Number(simulated.fillPrice) - sl);
+    if (!(actualRisk > 0)) continue;
+    const grossPnlR = isBuy ? (Number(exitPrice) - Number(simulated.fillPrice)) / actualRisk : (Number(simulated.fillPrice) - Number(exitPrice)) / actualRisk;
+    const pnlR = grossPnlR - totalCostR;
+    const netOutcome = pnlR > 0 ? 'WIN' : pnlR < 0 ? 'LOSS' : 'FLAT';
     const riskDollars = 50; // $50 risk per trade, same as live text
     equity += pnlR * riskDollars;
     if (equity > peak) peak = equity;
     const dd = peak > 0 ? ((peak - equity) / peak) * 100 : 0;
     if (dd > maxDD) maxDD = dd;
+    const ddCash = peak - equity;
+    if (ddCash > maxDDCash) maxDDCash = ddCash;
 
     trades.push({
       id: `${symbol}-${entry}-${i}`,
       symbol,
       direction: isBuy ? 'BUY' : 'SELL',
-      entry, sl, tp1,
+      entry, sl, tp1, exitPrice, fillPrice: simulated.fillPrice, fillIndex: simulated.fillIndex, orderType, exitTime: candles[simulated.exitIndex]?.time || null,
       rr: Number(rr.toFixed(2)),
       score,
       grade,
-      outcome,
-      pnlR: Number(pnlR.toFixed(2)),
+      legacyHeuristicScore: Number(engine.legacyHeuristicScore ?? 0),
+      legacyHeuristicGrade: engine.legacyHeuristicGrade || 'C',
+      grossOutcome: outcome,
+      outcome: netOutcome,
+      pnlR: Number(pnlR.toFixed(3)),
+      grossPnlR: Number(grossPnlR.toFixed(3)),
+      netPnlR: Number(pnlR.toFixed(3)),
+      costR: Number(totalCostR.toFixed(3)),
+      setup: engine.setupCategory || engine.entryModel || 'UNKNOWN',
+      regime: engine.marketRegime?.regime || 'UNKNOWN',
       time: candles[i]?.time || null,
+      barIndex: i,
     });
     equityCurve.push({ day: candles[i]?.time || i, equity: Number(equity.toFixed(2)) });
     i += 5; // skip ahead so one zone doesn't produce 20 duplicate trades
   }
 
-  const wins = trades.filter(t => t.outcome === 'WIN').length;
-  const winRate = trades.length ? Math.round((wins / trades.length) * 100) : 0;
-  const netR = Number(trades.reduce((a, t) => a + t.pnlR, 0).toFixed(2));
+  const summary = summarizeTrades(trades);
+  const winRate = summary.winRate;
+  const netR = summary.netR;
+  const trainingCutoff = Math.floor(candles.length * 0.7);
+  const inSample = trades.filter(t => t.barIndex < trainingCutoff);
+  const outOfSample = trades.filter(t => t.barIndex >= trainingCutoff);
+  const inSampleStats = summarizeTrades(inSample);
+  const outOfSampleStats = summarizeTrades(outOfSample);
+  const walkForwardFolds = [0,1,2].map(fold => {
+    const start = Math.floor(candles.length * (0.50 + fold * 0.15));
+    const end = Math.min(candles.length, Math.floor(candles.length * (0.65 + fold * 0.15)));
+    const train = trades.filter(t => t.barIndex < start);
+    const test = trades.filter(t => t.barIndex >= start && t.barIndex < end);
+    return { fold: fold + 1, trainBars: start, testStartBar: start, testEndBar: end, training: summarizeTrades(train), test: summarizeTrades(test) };
+  });
+  const netProfitCash = equity - 5000;
+  // Recovery factor uses net monetary profit divided by maximum monetary drawdown.
+  const recoveryFactor = calculateRecoveryFactor(netProfitCash, maxDDCash);
 
   return {
     symbol, tf, limit,
@@ -136,6 +160,22 @@ export async function runBacktest({ symbol, tf = '1H', limit = 2000, minScore, m
     netR,
     finalEquity: Number(equity.toFixed(2)),
     maxDrawdown: Number(maxDD.toFixed(2)),
+    maxDrawdownCash: Number(maxDDCash.toFixed(2)),
+    netProfit: Number(netProfitCash.toFixed(2)),
+    profitFactor: summary.profitFactor,
+    expectancyR: summary.expectancyR,
+    averageWinR: summary.averageWinR,
+    averageLossR: summary.averageLossR,
+    maxWinStreak: summary.maxWinStreak,
+    maxLossStreak: summary.maxLossStreak,
+    recoveryFactor,
+    bySetup: groupStats(trades, 'setup'),
+    byLegacyGrade: groupStats(trades, 'legacyHeuristicGrade'),
+    byRegime: groupStats(trades, 'regime'),
+    byInstrument: { [symbol]: summary },
+    byTimeframe: { [tf]: summary },
+    validation: { method: 'chronological 70/30 holdout plus three expanding-window walk-forward test folds', training: inSampleStats, outOfSample: outOfSampleStats, outOfSampleTradeCount: outOfSample.length, walkForward: walkForwardFolds, ambiguousCandlePolicy: 'If SL and TP are both touched in the same candle, SL is counted first (conservative).', warning: 'Walk-forward folds are descriptive replay windows; no parameter optimization is performed on the test folds.' },
+    costAssumptions: { ...costAssumptions, totalCostR },
     equityCurve,
     trades,
     settingsUsed: { minScore: useMinScore, minRR: useMinRR, frozen: !!settings.rulesFrozen },

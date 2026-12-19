@@ -8,7 +8,7 @@ const BASE = `${API_URL}/api`;
 
 let scannerCache = null;
 let scannerCacheTime = 0;
-const SCANNER_CACHE_TTL = 300000;
+const SCANNER_CACHE_TTL = 60000;
 let scannerInflight = null;
 
 async function fetchWithTimeout(url, opts = {}, ms = 15000) {
@@ -21,19 +21,24 @@ export function clearScannerCache() { scannerCache = null; scannerCacheTime = 0;
 
 // Scanner — /api/scanner is mounted to the V7 independent dual-system analysis router.
 export async function fetchScanner(force = false) {
-  if (force) {
-    scannerCache = null; scannerCacheTime = 0;
-    if (scannerInflight) return scannerInflight;
+  const now = Date.now();
+  if (!force && scannerCache && now - scannerCacheTime < SCANNER_CACHE_TTL) {
+    return { data: Array.isArray(scannerCache) ? scannerCache : scannerCache.data || [], stale: false, cached: true, generatedAt: scannerCacheTime };
   }
-  if (scannerCache && Date.now() - scannerCacheTime < SCANNER_CACHE_TTL) return scannerCache;
+  // Never launch duplicate browser requests. A forced refresh joins the active request.
   if (scannerInflight) return scannerInflight;
+  const previous = scannerCache;
   scannerInflight = (async () => {
     try {
-      const r = await fetchWithTimeout(`${BASE}/scanner${force ? '?force=true' : ''}`, {}, 90000);
+      const r = await fetchWithTimeout(`${BASE}/scanner${force ? '?force=true' : ''}`, {}, 180000);
       if (!r.ok) { const txt = await r.text().catch(() => ''); throw new Error(`Scanner ${r.status}: ${txt.slice(0, 120)}`); }
-      const data = await r.json();
-      scannerCache = data; scannerCacheTime = Date.now();
-      return data;
+      const payload = await r.json();
+      const data = Array.isArray(payload) ? payload : (payload?.data || []);
+      if (data.length) { scannerCache = data; scannerCacheTime = Date.now(); }
+      return { data, stale: false, cached: !!payload?.cached, generatedAt: payload?.generatedAt || scannerCacheTime };
+    } catch (error) {
+      if (previous) return { data: Array.isArray(previous) ? previous : previous.data || [], stale: true, cached: true, generatedAt: scannerCacheTime, refreshError: error.message };
+      throw error;
     } finally { scannerInflight = null; }
   })();
   return scannerInflight;

@@ -4,6 +4,7 @@ import { getCached, setCached } from '../services/cache.js';
 import * as EngineModule from '../engine/index.js';
 const runSMCEngine = EngineModule.runSMCEngine || EngineModule.default || EngineModule.runEngine || EngineModule.runSMC || null;
 import { calcATR } from '../engine/zones.js';
+import { hasAllowedIndependentTrigger, qualifyGeminiPublication } from '../engine/publicationQualification.js';
 import { getEMAAlignment, getSession } from '../engine/structure.js';
 import { interpretWithGemini } from '../services/gemini.js';
 import { addTrade } from '../services/history.js';
@@ -20,9 +21,12 @@ import { detectInstitutional4HReactionZones } from '../engine/institutionalReact
 import { sendTradeAlert } from '../services/telegram.js';
 import { getLatestPrice } from '../services/priceWS.js';
 import { recordSystemEvaluation } from '../services/evaluations.js';
-import { saveStaticSR, saveZoneSnapshot, saveZoneRegistry, loadZoneRegistry, saveScanner, loadStaticSR, loadZoneSnapshot, loadScanner } from '../services/persist.js';
-// V7: SMC ENGINE and GEMINI are independent traders. Each owns its own signal, lifecycle and ledger.
-// TELEGRAM: confirmed system signals are tagged with their origin before publication.
+import { publishQualifiedSignal, retryFailedDeliveries } from '../services/signalPublisher.js';
+import { publishConfirmedGeminiSignal } from './confirmedPublication.js';
+import { normalizeDirection, isDirectionAligned } from '../engine/direction.js';
+import { saveStaticSR, saveZoneSnapshot, saveZoneRegistry, loadZoneRegistry, saveScanner, loadStaticSR, loadZoneSnapshot, loadScanner, claimSignalPublication, updateSignalPublication, loadRecoverablePublications, claimSignalDelivery, claimPublicationRecovery, stableOpportunityId } from '../services/persist.js';
+// Gemini remains the AI signal/confirmation source, while the deterministic SMC Engine is the mandatory publication and risk gate.
+// Telegram/history records retain their originating system label; no confirmed Gemini signal bypasses Engine qualification.
 
 const router = Router();
 // INTEGRATED FIX: was missing USDJPY. Frontend Quick Pick + FALLBACK_SYMBOLS already had it, backend scanner didn't.
@@ -34,6 +38,10 @@ const SETUP_MAP = { '30m': '1H', '1H': '4H', '4H': '1D' };
 // This is what gemini.js draws on the chart image. Without this, prior was always null in gemini.js.
 const PRIOR_CONFIRMED = new Map();
 const priorKey = (symbol, tf) => `${symbol}:${tf}`;
+const broadcastWebsiteAlert = value => {
+  if (typeof globalThis.__broadcastAlert !== 'function') throw new Error('Website alert broadcaster is unavailable');
+  return globalThis.__broadcastAlert(value);
+};
 
 // Persist the exact Static S/R snapshot used by the analysis response. This is
 // deliberately independent of Gemini availability: Engine S/R must survive a
@@ -89,7 +97,7 @@ async function persistAnalysisLocations(symbol, staticSR, source = 'analysis') {
 }
 
 // Independent engine paper-trade ledger/dedupe. Gemini is never consulted here.
-const ENGINE_SENT = new Map();
+const ENGINE_SENT = new Map(); // local fast-path; durable claim below is authoritative
 // Keep the Engine publication threshold at the established 15/20 project setting.
 const ENGINE_MIN_SCORE = Math.max(15, Math.min(20, Number(process.env.ENGINE_MIN_SCORE || 15)));
 function engineCandidate(engine, symbol, tf, livePrice, brokerPrice, staticSR, htfBias) {
@@ -99,27 +107,87 @@ function engineCandidate(engine, symbol, tf, livePrice, brokerPrice, staticSR, h
   const rr = risk > 0 ? reward / risk : 0;
   const model = String(engine?.entryModel || '').toUpperCase();
   const locationReactionOK = engine?.reactionConfirmed === true && ['REACTION_CONFIRMED','BREAKOUT_RETEST_CONFIRMED'].includes(engine?.reactionEvent?.status) && !!engine?.activeZone;
-  const independentTriggerOK = !!engine?.triggerConfirmed && ['OB_REACTION','FVG_RETRACEMENT','LIQUIDITY_SWEEP_REVERSAL'].includes(String(engine?.setupCategory || '').toUpperCase());
+  const independentTriggerOK = hasAllowedIndependentTrigger(engine);
   const setupEvidenceOK = locationReactionOK || independentTriggerOK;
-  const aligned = htfBias === 'Neutral' || (side === 'BUY' && htfBias === 'Bullish') || (side === 'SELL' && htfBias === 'Bearish');
-  const counterTrendQualified = !aligned && Number(engine?.score?.total || 0) >= 17 && (!!engine?.displacement?.isDisplacement || !!engine?.liquidity?.sweepReversal?.isReversal);
-  const valid = !!side && setupEvidenceOK && Number.isFinite(entry) && Number.isFinite(sl) && Number.isFinite(tp1) && risk > 0 && reward > 0 && rr >= 2 && (aligned || counterTrendQualified) && Number(engine?.score?.total || 0) >= ENGINE_MIN_SCORE;
+  const regimeName = String(engine?.marketRegime?.regime || 'UNKNOWN').toUpperCase();
+  const regimeOK = !['RANGING','CONSOLIDATING','UNKNOWN'].includes(regimeName);
+  const reversalRegime = regimeName.startsWith('REVERSAL_');
+  const continuation = engine?.continuationContext || {};
+  const directionalContextOK = !continuation.directionGate && !continuation.higherTimeframeLocationGate && !continuation.pullbackLocationGate && (!continuation.counterTrend || (continuation.reversalEvidence && reversalRegime));
+  const normalizedHTF = normalizeDirection(htfBias);
+  const aligned = normalizedHTF === 'NEUTRAL' || isDirectionAligned(side, normalizedHTF);
+  const counterTrendQualified = normalizedHTF !== 'UNKNOWN' && normalizedHTF !== 'NEUTRAL' && !aligned && Number(engine?.score?.total || 0) >= 17 && (!!engine?.displacement?.isDisplacement || !!engine?.liquidity?.sweepReversal?.isReversal);
+  const valid = !!side && setupEvidenceOK && Number.isFinite(entry) && Number.isFinite(sl) && Number.isFinite(tp1) && risk > 0 && reward > 0 && rr >= 2 && (aligned || counterTrendQualified) && regimeOK && directionalContextOK && Number(engine?.score?.total || 0) >= ENGINE_MIN_SCORE;
   if (!valid) return null;
   // Avoid stale/chasing entries: entry must be within 0.8% of live price for FX/metals, 1.5% crypto.
   const maxDist = ['BTCUSD','ETHUSD'].includes(symbol) ? 1.5 : 0.8;
   const distance = Math.abs(livePrice-entry)/livePrice*100;
   if (!livePrice || distance > maxDist) return null;
-  const key = `${symbol}:${tf}:${side}:${entry.toFixed(5)}:${sl.toFixed(5)}`;
-  return { id:`ENGINE-${key}`, source:'ENGINE_INDEPENDENT', signalOrigin:'ENGINE', symbol, tf, entryTf:tf, side, direction:side, bias:engine.direction, status:'CONFIRMED', validatedStatus:'CONFIRMED', entry, sl, tp1, tp2:engine.tp2 ?? null, rr:+rr.toFixed(2), score20:Number(engine.score.total), score:{total:Number(engine.score.total),grade:engine.grade,breakdown:engine.score.breakdown}, grade:engine.grade, entryModel:engine.entryModel, setupCategory:engine.setupCategory||null, triggerEvidence:engine.triggerEvidence||null, triggerConfirmed:!!engine.triggerConfirmed, activeZone:engine.activeZone, reactionEvent:engine.reactionEvent, reactionZones:engine.reactionZones, marketLocations:engine.marketLocations, orderBlocks:engine.orderBlocks, liquidity:engine.liquidity, structure:engine.structure, displacement:engine.displacement, livePrice, brokerPrice:brokerPrice||null, distanceFromEntryPct:+distance.toFixed(3), probability:null, alertType:`ENGINE ${side} SIGNAL`, reason:`Independent SMC engine: ${engine.reason}`, aiExplanation:`Independent SMC engine: ${engine.reason}`, confirmedAt:new Date().toISOString(), lifecycle:'LIVE', engineMinScore:ENGINE_MIN_SCORE, counterTrendQualified, candidateModels:engine.candidateModels||[], rejectionDiagnostics:engine.rejectionDiagnostics||null, staticSR };
+  const eventStamp = engine?.triggerEvidence?.candleTime ?? engine?.triggerEvidence?.timestamp ?? engine?.activeZone?.originTime ?? engine?.activeZone?.time ?? null;
+  const opportunityEvent = eventStamp == null ? null : String(eventStamp);
+  const opportunityId = stableOpportunityId({
+    symbol, tf, side, setupCategory: engine?.setupCategory || engine?.entryModel,
+    activeZone: engine?.activeZone, triggerEvidence: engine?.triggerEvidence,
+    reactionEvent: engine?.reactionEvent,
+  });
+  const key = `${symbol}:${tf}:${side}:${opportunityId}`;
+  return { id:`ENGINE-${key}`, opportunityId, opportunityEvent, source:'ENGINE_INDEPENDENT', signalOrigin:'ENGINE', symbol, tf, entryTf:tf, side, direction:side, bias:engine.direction, status:'CONFIRMED', validatedStatus:'CONFIRMED', entry, sl, tp1, tp2:engine.tp2 ?? null, rr:+rr.toFixed(2), score20:Number(engine.score.total), score:{total:Number(engine.score.total),grade:engine.grade,breakdown:engine.score.breakdown}, grade:engine.grade, entryModel:engine.entryModel, setupCategory:engine.setupCategory||null, triggerEvidence:engine.triggerEvidence||null, triggerConfirmed:!!engine.triggerConfirmed, activeZone:engine.activeZone, reactionEvent:engine.reactionEvent, reactionZones:engine.reactionZones, marketLocations:engine.marketLocations, orderBlocks:engine.orderBlocks, liquidity:engine.liquidity, structure:engine.structure, displacement:engine.displacement, livePrice, brokerPrice:brokerPrice||null, distanceFromEntryPct:+distance.toFixed(3), probability:null, alertType:`ENGINE ${side} SIGNAL`, reason:`Independent SMC engine: ${engine.reason}`, aiExplanation:`Independent SMC engine: ${engine.reason}`, confirmedAt:new Date().toISOString(), lifecycle:'LIVE', engineMinScore:ENGINE_MIN_SCORE, counterTrendQualified, candidateModels:engine.candidateModels||[], rejectionDiagnostics:engine.rejectionDiagnostics||null, continuationContext:engine.continuationContext||{}, marketRegime:engine.marketRegime||null, staticSR };
 }
 async function publishEngineSignal(signal) {
-  if (!signal) return;
-  const key=signal.id; if (ENGINE_SENT.has(key)) return;
-  ENGINE_SENT.set(key,Date.now()); if(ENGINE_SENT.size>1000) ENGINE_SENT.delete(ENGINE_SENT.keys().next().value);
-  try { await addTrade(signal,{force:true}); } catch(e) { console.warn('[ENGINE HISTORY]',e.message); }
-  try { await sendTradeAlert(signal); } catch(e) { console.warn('[ENGINE TELEGRAM]',e.message); }
-  try { globalThis.__broadcastAlert?.({...signal,type:'alert',newStatus:'CONFIRMED',prevStatus:'FIRST_SEEN',time:Date.now()}); } catch {}
+  if (!signal) return false;
+  const key = signal.id;
+  if (ENGINE_SENT.has(key)) return false;
+  const published = await publishQualifiedSignal(signal, {
+    origin: 'ENGINE',
+    claimPublication: claimSignalPublication,
+    updatePublication: updateSignalPublication,
+    claimDeliveryAttempt: claimSignalDelivery,
+    recordTrade: (value, options) => addTrade(value, options),
+    sendTelegram: sendTradeAlert,
+    broadcast: broadcastWebsiteAlert,
+    forceHistory: true,
+  });
+  if (published) {
+    ENGINE_SENT.set(key, Date.now());
+    if (ENGINE_SENT.size > 1000) ENGINE_SENT.delete(ENGINE_SENT.keys().next().value);
+  }
+  return published;
 }
+async function publishGeminiSignal(signal) {
+  if (!signal?.id) return false;
+  return publishQualifiedSignal(signal, {
+    origin: 'GEMINI',
+    claimPublication: claimSignalPublication,
+    updatePublication: updateSignalPublication,
+    claimDeliveryAttempt: claimSignalDelivery,
+    recordTrade: value => addTrade(value),
+    sendTelegram: sendTradeAlert,
+    broadcast: broadcastWebsiteAlert,
+  });
+}
+
+
+// Durable recovery worker retries only channels that did not complete before a restart.
+let recoveryRunning = false;
+const publicationRecoveryTimer = setInterval(async () => {
+  if (recoveryRunning) return;
+  recoveryRunning = true;
+  try {
+    const rows = await loadRecoverablePublications(100);
+    if (rows.length) await retryFailedDeliveries(rows, {
+      sendTelegram: sendTradeAlert,
+      broadcast: broadcastWebsiteAlert,
+      updatePublication: updateSignalPublication,
+      claimDeliveryAttempt: claimSignalDelivery,
+      claimPublicationRecovery,
+      recordTrade: (value) => addTrade(value, { force: true }),
+      logger: console,
+    });
+  } catch (error) { console.error(`[PUBLICATION RECOVERY] ${error.message}`); }
+  finally { recoveryRunning = false; }
+}, 30000);
+publicationRecoveryTimer.unref?.();
+
 function setPriorConfirmed(symbol, tf, result) {
   if (!symbol || !tf || !result?.entry) return;
   PRIOR_CONFIRMED.set(priorKey(symbol, tf), {
@@ -246,7 +314,7 @@ router.get('/:symbol', async (req,res)=>{
     const atr=calcATR(candles,14);
     let ema={emaAligned:false}; try{ ema=getEMAAlignment(candles); }catch{}
     const session=getSession();
-    let staticSR=null; try{ staticSR=buildStaticSR({weekly:weeklyCandles,daily:dailyCandles,h4:h4Candles,h1:h1Candles,currentPrice:livePrice}); }catch(e){ console.warn(`[S/R calculation] ${symbol}: ${e.message}`); }
+    let staticSR=null; try{ staticSR=buildStaticSR({weekly:weeklyCandles,daily:dailyCandles,h4:h4Candles,h1:h1Candles,currentPrice:livePrice,symbol}); }catch(e){ console.warn(`[S/R calculation] ${symbol}: ${e.message}`); }
     // If fresh candles are unavailable/incomplete, recover the last valid S/R
     // snapshot instead of returning empty levels or overwriting good data.
     staticSR = await restoreAnalysisLocations(symbol, staticSR);
@@ -256,26 +324,27 @@ router.get('/:symbol', async (req,res)=>{
     let priceAction=null; try{ priceAction=analyzePriceAction(confirmationCandles,{isForex, timeframe:confirmationTf}); }catch{}
 
     let setupResult=null, htfResult=null, engineContext=null;
+    let institutionalZones={ zones: [], atr: 0, diagnostics: { reason: 'NOT_CALCULATED' } };
+    try { institutionalZones = detectInstitutional4HReactionZones(h4Candles, livePrice, { symbol }); }
+    catch (e) { institutionalZones = { zones: [], atr: 0, diagnostics: { error: e.message, reason: 'DETECTOR_ERROR' } }; console.warn(`[Engine 4H reaction zones] ${symbol}: ${e.message}`); }
     try{
       if(typeof runSMCEngine === 'function'){
         setupResult=runSMCEngine(setupCandles,symbol,'Neutral',setupTf);
         htfResult=runSMCEngine(mtf['4H'],symbol,'Neutral','4H');
-        engineContext=runSMCEngine(candles,symbol,htfResult?.direction||'Neutral',entryTf);
+        const engineHtfBias = (htfResult?.direction && htfResult.direction !== 'Neutral') ? htfResult.direction : (htfResult?.marketRegime?.directionalBias || htfResult?.trend || 'Neutral');
+        engineContext=runSMCEngine(candles,symbol,engineHtfBias,entryTf,{candles4H:h4Candles,candles1D:dailyCandles,previousLevels:prev,institutionalZones});
       }
     }catch(e){ console.log('Engine context fallback:',e.message); }
     const htfZone=setupResult?.orderBlocks?.[0]||null;
     const htfDirection=setupResult?.direction||htfResult?.direction||'Neutral';
-    const htfBias=htfResult?.direction||'Neutral';
+    const htfBias=(htfResult?.direction && htfResult.direction !== 'Neutral') ? htfResult.direction : (htfResult?.marketRegime?.directionalBias || htfResult?.trend || 'Neutral');
     // Independent engine decision: no Gemini response or confidence is used.
     const engineSignal = engineCandidate(engineContext, symbol, entryTf, livePrice, brokerPrice, staticSR, htfBias);
     if (engineSignal) await publishEngineSignal(engineSignal);
 
     let reactionZone=null, regime=null, breakout=null;
-    let institutionalZones={ zones: [], atr: 0, diagnostics: { reason: 'NOT_CALCULATED' } };
-    try { institutionalZones = detectInstitutional4HReactionZones(h4Candles, livePrice); }
-    catch (e) { institutionalZones = { zones: [], atr: 0, diagnostics: { error: e.message, reason: 'DETECTOR_ERROR' } }; console.warn(`[Engine 4H reaction zones] ${symbol}: ${e.message}`); }
     try{
-      reactionZone=runReactionZoneEngine({price:livePrice,zones:[...(staticSR?.daily||[]),...(staticSR?.weekly||[]),...(staticSR?.h1||[])],atr});
+      reactionZone=runReactionZoneEngine({price:livePrice,zones:[...(staticSR?.daily||[]),...(staticSR?.weekly||[]),...(staticSR?.h1||[])],atr,symbol,tf:entryTf});
       regime=runRegimeEngine({candles1H:h1Candles,candles4H:h4Candles,candles1D:dailyCandles});
       breakout=runBreakoutEngine({candles:h1Candles,srZonesHTF:[...(staticSR?.weekly||[]),...(staticSR?.daily||[])]});
     }catch{}
@@ -297,7 +366,7 @@ router.get('/:symbol', async (req,res)=>{
       institutionalZones, institutionalReactionZones: institutionalZones.zones || [],
       priceAction, confirmationTf, confirmationCandles,
       // These context modules are computed without the SMC engine's directional output.
-      reactionZone:runReactionZoneEngine({price:livePrice,zones:[...(staticSR?.daily||[]),...(staticSR?.weekly||[]),...(staticSR?.h1||[])],atr}),
+      reactionZone:runReactionZoneEngine({price:livePrice,zones:[...(staticSR?.daily||[]),...(staticSR?.weekly||[]),...(staticSR?.h1||[])],atr,symbol,tf:entryTf}),
       regime, breakout, fvg:priceAction?.fvg||null, orderBlockPA:priceAction?.orderBlock||null,
       paStructure:priceAction?.structure||null, paDisplacement:priceAction?.displacement||null,
       paSweepReversal:priceAction?.sweepReversal||null,
@@ -371,7 +440,20 @@ router.get('/:symbol', async (req,res)=>{
       ai.missingConditions=[...(ai.missingConditions||[]),`No confirmed trigger for setup category ${setupCategory||'UNSPECIFIED'}`];
       ai.alertType='NO ALERT';
     }
-    const farCheck = entryFarCheck(side, ai.entry, livePrice, symbol);
+    // Gemini remains the AI confirmation/trading signal source, but it cannot publish
+    // unless the independent deterministic engine has qualified the same direction.
+    const geminiGate = qualifyGeminiPublication({ ai: { ...ai, side }, engineSignal, engineContext, minScore: ENGINE_MIN_SCORE });
+    const deterministicLevels = geminiGate.levels;
+    const geminiDistanceCheck = entryFarCheck(side, deterministicLevels?.entry, livePrice, symbol);
+    const geminiDeterministicGate = geminiGate.pass && !!deterministicLevels && !geminiDistanceCheck.far;
+    if (finalStatus === 'CONFIRMED' && !geminiDeterministicGate) {
+      finalStatus = 'TESTING';
+      ai.missingConditions = [...(ai.missingConditions || []), !geminiGate.pass
+        ? 'Deterministic SMC engine did not qualify a same-direction setup.'
+        : 'Deterministic institutional score, regime, direction or risk qualification failed.'];
+      ai.alertType = 'NO ALERT';
+    }
+    const farCheck = geminiDistanceCheck;
     let geminiEntryFar=farCheck.far, geminiEntryDistPct=farCheck.distPct;
     const orderType = farCheck.orderType;
     const warnings=[...(ai.missingConditions||[])];
@@ -384,12 +466,12 @@ router.get('/:symbol', async (req,res)=>{
     let htfSRBlocked=false, htfSRBlockingZone=null, srWarning=null;
     try{
       const srZonesHTF=Array.isArray(ai.geminiSR)?ai.geminiSR:[];
-      if(ai.entry&&ai.tp1&&side){
+      if(deterministicLevels?.entry && deterministicLevels?.tp1 && side){
         for(const z of srZonesHTF){
           const zLow = z.low ?? z.price, zHigh = z.high ?? z.price;
           const blocks = side==='BUY'
-            ? z.type==='RESISTANCE' && zLow < ai.tp1 && zHigh > ai.entry
-            : z.type==='SUPPORT' && zHigh > ai.tp1 && zLow < ai.entry;
+            ? z.type==='RESISTANCE' && zLow < deterministicLevels.tp1 && zHigh > deterministicLevels.entry
+            : z.type==='SUPPORT' && zHigh > deterministicLevels.tp1 && zLow < deterministicLevels.entry;
           if(blocks){ htfSRBlockingZone=z; break; }
         }
         htfSRBlocked=!!htfSRBlockingZone;
@@ -401,17 +483,17 @@ router.get('/:symbol', async (req,res)=>{
       warnings.push(srWarning || 'Opposing HTF support/resistance blocks TP1 — wait for a revised target or a clear break.');
     }
 
-    if (finalStatus === 'CONFIRMED' && isHalfSignal({ validatedStatus: finalStatus, entry: ai.entry, sl: ai.sl, tp1: ai.tp1 })) {
+    if (finalStatus === 'CONFIRMED' && isHalfSignal({ validatedStatus: finalStatus, entry: deterministicLevels?.entry, sl: deterministicLevels?.sl, tp1: deterministicLevels?.tp1 })) {
       console.log(`[Analysis] Half-signal downgraded ${symbol} CONFIRMED -> TESTING (entry/sl/tp1 missing)`);
       finalStatus = 'TESTING';
     }
 
     const finalResult={
-      ...dataFeed, signalOrigin:'GEMINI', system:'GEMINI', status:finalStatus, validatedStatus:finalStatus, side, direction:side,
-      entry:ai.entry??null, sl:ai.sl??null, tp1:ai.tp1??null, tp2:ai.tp2??null, rr:ai.rr??null,
-      invalidation:ai.sl??ai.invalidation??null,
-      score20:ai.score20??0, score:{total:ai.score20??0, grade:ai.grade||gradeFromScore20(ai.score20), label:ai.finalDecision||''}, grade:ai.grade||gradeFromScore20(ai.score20),
-      scoreBreakdown:ai.scoreBreakdown||null, reasoningFor:ai.reasoningFor||null, reasoningAgainst:ai.reasoningAgainst||null, missingConditions:warnings,
+      ...dataFeed, opportunityId:engineSignal?.opportunityId||null, signalOrigin:'GEMINI', system:'GEMINI', status:finalStatus, validatedStatus:finalStatus, side, direction:side,
+      entry:deterministicLevels?.entry??null, sl:deterministicLevels?.sl??null, tp1:deterministicLevels?.tp1??null, tp2:deterministicLevels?.tp2??null, rr:deterministicLevels?.rr??null,
+      invalidation:deterministicLevels?.sl??null,
+      score20:Number(engineSignal?.score20??0), geminiScore20:ai.score20??null, score:{total:Number(engineSignal?.score20??0), grade:engineSignal?.grade||gradeFromScore20(engineSignal?.score20), label:ai.finalDecision||''}, grade:engineSignal?.grade||gradeFromScore20(engineSignal?.score20),
+      scoreBreakdown:engineSignal?.score?.breakdown||null, reasoningFor:ai.reasoningFor||null, reasoningAgainst:ai.reasoningAgainst||null, missingConditions:warnings,
       reactionZones:[], activeZone:ai.activeZone||null, signalType:ai.signalType||null,
       alertType: finalStatus === 'TESTING' && (ai.alertType === 'NO ALERT' || !ai.alertType) ? 'NO ALERT' : (ai.alertType||'NO ALERT'), alertReason:ai.alertReason||'',
       geminiMTF:ai.geminiMTF||null, geminiSMC:ai.geminiSMC||null, geminiSR:ai.geminiSR||null,
@@ -419,9 +501,9 @@ router.get('/:symbol', async (req,res)=>{
       aiExplanation:ai.aiExplanation||'', finalDecision:ai.finalDecision||null, entryModel:ai.entryModel||null,
       geminiEntryFar, geminiEntryDistPct, orderType, zoneSource:'ENGINE-ZONE-REGISTRY',
       htfSRBlocked, htfSRBlockingZone, srWarning,
-      probability:calcProbability({livePrice, brokerPrice:brokerPrice||null, side, entry:ai.entry, sl:ai.sl, tp1:ai.tp1}),
+      probability:calcProbability({livePrice, brokerPrice:brokerPrice||null, side, entry:deterministicLevels?.entry, sl:deterministicLevels?.sl, tp1:deterministicLevels?.tp1}),
       priceGap:brokerPrice?Math.abs(brokerPrice-livePrice):null,
-      distanceFromEntryPct:ai.entry?(Math.abs(livePrice-ai.entry)/livePrice*100):null,
+      distanceFromEntryPct:deterministicLevels?.entry?(Math.abs(livePrice-deterministicLevels.entry)/livePrice*100):null,
       confirmedAt:finalStatus==='CONFIRMED'?new Date().toISOString():null,
       lifecycle:'LIVE',
       source:ai.source||'gemini-independent-v7', geminiError:ai.geminiError||null, geminiModel:ai._usedModel||null,
@@ -449,10 +531,10 @@ router.get('/:symbol', async (req,res)=>{
     if(finalResult.status==='CONFIRMED') setPriorConfirmed(symbol, entryTf, finalResult);
     else if(finalResult.status==='INVALIDATED'||finalResult.status==='EXPIRED') clearPriorConfirmed(symbol, entryTf);
     if(finalResult.status==='CONFIRMED') {
-      await addTrade({...geminiOnly,id:`GEMINI-${symbol}-${finalResult.entry}-${Date.now()}`,signalOrigin:'GEMINI',rulesSnapshot:settings.rulesFrozen?settings.frozenRules:{minRR:settings.minRR,minScore:settings.minScore},mode:settings.mode});
-      try { await sendTradeAlert({...geminiOnly,signalOrigin:'GEMINI',livePrice}); } catch(e) { console.warn('[GEMINI TELEGRAM]',e.message); }
+      await publishConfirmedGeminiSignal({...geminiOnly,id:`GEMINI-${symbol}-${entryTf}-${side}-${Number(finalResult.entry).toFixed(6)}-${Number(finalResult.sl).toFixed(6)}-${engineSignal?.id || 'NO_ENGINE_EVENT'}`,signalOrigin:'GEMINI',livePrice,rulesSnapshot:settings.rulesFrozen?settings.frozenRules:{minRR:settings.minRR,minScore:settings.minScore},mode:settings.mode}, publishGeminiSignal);
     }
-    broadcastAlert(finalResult,symbol);
+    // Confirmed trade alerts are emitted only by publishGeminiSignal/publishEngineSignal
+    // through the shared durable publisher. No secondary direct website broadcast.
 
     const geminiSystem={...geminiOnly,system:'GEMINI',signalOrigin:'GEMINI'};
     const out={
@@ -490,21 +572,24 @@ async function buildIndependentScannerResults() {
       const wsPrice=getLatestPrice(s);
       const livePrice=Number.isFinite(wsPrice?.price) && Date.now()-wsPrice.time < 120000 ? wsPrice.price : (Number.isFinite(candlePrice) && candlePrice > 0 ? candlePrice : null);
       const atr=calcATR(h1,14);
-      let staticSR=null; try{ staticSR=buildStaticSR({weekly:w1,daily:d1,h4:h4,h1:h1,currentPrice:livePrice}); }catch{}
+      let staticSR=null; try{ staticSR=buildStaticSR({weekly:w1,daily:d1,h4:h4,h1:h1,currentPrice:livePrice,symbol:s}); }catch{}
       staticSR = await restoreAnalysisLocations(s, staticSR);
       if (hasSRLevels(staticSR)) await persistAnalysisLocations(s, staticSR, 'scanner');
       const isForexList = !['BTCUSD','ETHUSD'].includes(s);
       let priceAction=null; try{ priceAction=analyzePriceAction(m30,{isForex: isForexList, timeframe:'30m'}); }catch{}
-      let eng=null, engReaction=null, regime=null, breakout=null;
+      let eng=null, engReaction=null, regime=null, breakout=null, engHtf=null;
+      try { engHtf = runSMCEngine(h4, s, 'Neutral', '4H'); } catch {}
+      const scannerHtfBias = engHtf?.direction && engHtf.direction !== 'Neutral' ? engHtf.direction : (engHtf?.marketRegime?.directionalBias || 'Neutral');
+      const previousLevels = { pdh:d1?.at(-2)?.high??null, pdl:d1?.at(-2)?.low??null, pwh:w1?.at(-2)?.high??null, pwl:w1?.at(-2)?.low??null };
+      let scannerInstitutional = { zones: [], diagnostics: { reason: 'NOT_CALCULATED' } };
+      try { scannerInstitutional = detectInstitutional4HReactionZones(h4, livePrice, { symbol:s }); } catch (zoneError) { console.warn(`[Engine scanner 4H reaction zones] ${s}: ${zoneError.message}`); }
       try{
-        if(typeof runSMCEngine==='function') eng=runSMCEngine(h1,s,'Neutral','1H');
-        if(eng) engReaction=runReactionZoneEngine({price:livePrice,zones:[...(staticSR?.daily||[]),...(staticSR?.weekly||[]),...(staticSR?.h1||[])],atr});
+        if(typeof runSMCEngine==='function') eng=runSMCEngine(h1,s,scannerHtfBias,'1H',{candles4H:h4,candles1D:d1,previousLevels,institutionalZones:scannerInstitutional});
+        if(eng) engReaction=runReactionZoneEngine({price:livePrice,zones:[...(staticSR?.daily||[]),...(staticSR?.weekly||[]),...(staticSR?.h1||[])],atr,symbol:s,tf:'1H'});
         regime=runRegimeEngine({candles1H:h1,candles4H:h4,candles1D:d1});
         breakout=runBreakoutEngine({candles:h1,srZonesHTF:[...(staticSR?.weekly||[]),...(staticSR?.daily||[]),...(staticSR?.h1||[])]});
       }catch{}
       const engScore20 = Number(eng?.score?.total ?? 0);
-      let engHtf = null;
-      try { engHtf = runSMCEngine(h4, s, 'Neutral', '4H'); } catch {}
       // Scanner independently evaluates and publishes the engine's own trade candidate.
       try {
         const engSignal = engineCandidate(eng, s, '1H', livePrice, null, staticSR, engHtf?.direction || 'Neutral');
@@ -517,7 +602,6 @@ async function buildIndependentScannerResults() {
       } else {
         let scannerZoneRegistry = {};
         try {
-          const scannerInstitutional = detectInstitutional4HReactionZones(h4, livePrice);
           scannerZoneRegistry = await saveZoneRegistry(s, { timeframe:'4H', candles:h4, atr:calcATR(h4,14), categories:{
             SUPPORT_RESISTANCE:(staticSR?.h4||[]).map(z=>({...z,owner:'ENGINE'})),
             REACTION:[...(eng?.marketLocations?.reactionZones||eng?.reactionZones||[]),...(scannerInstitutional?.zones||[])].map(z=>({...z,owner:'ENGINE'})),
@@ -533,7 +617,7 @@ async function buildIndependentScannerResults() {
           paStructure: priceAction?.structure || null,
           paDisplacement: priceAction?.displacement || null,
           paSweepReversal: priceAction?.sweepReversal || null,
-          reactionZone:runReactionZoneEngine({price:livePrice,zones:[...(staticSR?.daily||[]),...(staticSR?.weekly||[]),...(staticSR?.h1||[])],atr}), regime, breakout,
+          reactionZone:runReactionZoneEngine({price:livePrice,zones:[...(staticSR?.daily||[]),...(staticSR?.weekly||[]),...(staticSR?.h1||[])],atr,symbol:s,tf:'1H'}), regime, breakout,
         };
         // INTEGRATED FIX: scanner also passes priorConfirmed (key s:1H), so its chart image can draw PRIOR_CONFIRMED too.
         const priorConfirmedScanner = PRIOR_CONFIRMED.get(priorKey(s, '1H')) || null;
@@ -554,34 +638,36 @@ async function buildIndependentScannerResults() {
           const side=toSide(ai.side||ai.direction);
           const activeStatus=String(ai.activeZone?.status||'').toUpperCase();
           const hasLocationReaction=ai.reactionConfirmed===true || ['REJECTED','REACTION DETECTED','CONFIRMED','BREAKOUT RETEST CONFIRMED'].includes(activeStatus);
-          const aiStatus = (ai.validatedStatus === 'CONFIRMED' && (!hasLocationReaction || isHalfSignal({ validatedStatus: 'CONFIRMED', entry: ai.entry, sl: ai.sl, tp1: ai.tp1 }))) ? 'TESTING' : ai.validatedStatus;
-          await recordSystemEvaluation('GEMINI', { ...ai, symbol:s, tf:'1H', livePrice, status:aiStatus, validatedStatus:aiStatus });
-          const farList = entryFarCheck(side, ai.entry, livePrice, s);
+          const aiStatus = ai.validatedStatus === 'CONFIRMED' && !hasLocationReaction ? 'TESTING' : ai.validatedStatus;
+          const scannerGate = qualifyGeminiPublication({ ai: { ...ai, side }, engineSignal: scannerEngineSignal, engineContext: eng, minScore: ENGINE_MIN_SCORE });
+          const scannerLevels = scannerGate.levels;
+          const farList = entryFarCheck(side, scannerLevels?.entry, livePrice, s);
+          const deterministicGeminiGate = scannerGate.pass && !!scannerLevels && !farList.far;
+          const gatedAiStatus = aiStatus === 'CONFIRMED' && !deterministicGeminiGate ? 'TESTING' : aiStatus;
+          await recordSystemEvaluation('GEMINI', { ...ai, symbol:s, tf:'1H', livePrice, status:gatedAiStatus, validatedStatus:gatedAiStatus });
           // INTEGRATED FIX: scanner keeps PRIOR_CONFIRMED in sync too.
-          if (aiStatus === 'CONFIRMED') setPriorConfirmed(s, '1H', { ...ai, side, direction: side, status: 'CONFIRMED', validatedStatus: 'CONFIRMED' });
+          if (gatedAiStatus === 'CONFIRMED') setPriorConfirmed(s, '1H', { ...ai, side, direction: side, status: 'CONFIRMED', validatedStatus: 'CONFIRMED' });
           else if (aiStatus === 'INVALIDATED' || aiStatus === 'EXPIRED') clearPriorConfirmed(s, '1H');
           list.push({
-            symbol:s,price:livePrice,livePrice,status:aiStatus,validatedStatus:aiStatus,
+            symbol:s,price:livePrice,livePrice,status:gatedAiStatus,validatedStatus:gatedAiStatus,
             lifecycle:'LIVE',
-            score20:ai.score20??0,scoreBreakdown:ai.scoreBreakdown||null,
-            score:{total:ai.score20??0,grade:ai.grade||'C',label:ai.finalDecision||''},
-            grade:ai.grade||'C',direction:side,side,
-            rr:ai.rr??null,
-            entryModel:ai.entryModel||null,entry:ai.entry??null,sl:ai.sl??null,tp1:ai.tp1??null,tp2:ai.tp2??null,
-            entryZone:buildEntryZone({...ai,entryZone:ai.entryZone||null,activeZone:ai.activeZone||null}),
-            probability:calcProbability({livePrice,side,entry:ai.entry,sl:ai.sl,tp1:ai.tp1}),
+            score20:Number(scannerEngineSignal?.score20??0),geminiScore20:ai.score20??null,scoreBreakdown:scannerEngineSignal?.score?.breakdown||null,
+            score:{total:Number(scannerEngineSignal?.score20??0),grade:scannerEngineSignal?.grade||'C',label:ai.finalDecision||''},
+            grade:scannerEngineSignal?.grade||'C',direction:side,side,
+            rr:scannerLevels?.rr??null,
+            entryModel:ai.entryModel||null,entry:scannerLevels?.entry??null,sl:scannerLevels?.sl??null,tp1:scannerLevels?.tp1??null,tp2:scannerLevels?.tp2??null,
+            entryZone:buildEntryZone({...ai,entry:scannerLevels?.entry,sl:scannerLevels?.sl,tp1:scannerLevels?.tp1,entryZone:ai.entryZone||null,activeZone:ai.activeZone||null}),
+            probability:calcProbability({livePrice,side,entry:scannerLevels?.entry,sl:scannerLevels?.sl,tp1:scannerLevels?.tp1}),
             reactionZones:[],activeZone:ai.activeZone||null, zoneRegistry:scannerZoneRegistry, persistentZones:Object.values(scannerZoneRegistry).flat(), zoneSource:'ENGINE-ZONE-REGISTRY',
             signalType:ai.signalType||null,alertType:ai.alertType||'NO ALERT',alertReason:ai.alertReason||'',
             finalDecision:ai.finalDecision||null,aiExplanation:ai.aiExplanation||'',source:ai.source||'gemini-independent-v7',
             geminiMTF:ai.geminiMTF||null,geminiSMC:ai.geminiSMC||null,geminiSR:ai.geminiSR||null,mtf:ai.geminiMTF||null,
-            staticSR,priceAction,system:'GEMINI',signalOrigin:'GEMINI',systems:{engine:scannerEngineSignal,gemini:{system:'GEMINI',signalOrigin:'GEMINI',status:aiStatus,validatedStatus:aiStatus,side,entry:ai.entry??null,sl:ai.sl??null,tp1:ai.tp1??null,tp2:ai.tp2??null,rr:ai.rr??null,score20:ai.score20??0,reason:ai.aiExplanation||''}},systemResults:{ENGINE:scannerEngineSignal,GEMINI:{system:'GEMINI',signalOrigin:'GEMINI',status:aiStatus,validatedStatus:aiStatus,side,entry:ai.entry??null,sl:ai.sl??null,tp1:ai.tp1??null,tp2:ai.tp2??null,rr:ai.rr??null,score20:ai.score20??0,reason:ai.aiExplanation||''}},engineSignal:scannerEngineSignal,
+            staticSR,priceAction,system:'GEMINI',signalOrigin:'GEMINI',systems:{engine:scannerEngineSignal,gemini:{system:'GEMINI',signalOrigin:'GEMINI',status:gatedAiStatus,validatedStatus:gatedAiStatus,side,entry:scannerLevels?.entry??null,sl:scannerLevels?.sl??null,tp1:scannerLevels?.tp1??null,tp2:scannerLevels?.tp2??null,rr:scannerLevels?.rr??null,score20:Number(scannerEngineSignal?.score20??0),geminiScore20:ai.score20??null,reason:ai.aiExplanation||''}},systemResults:{ENGINE:scannerEngineSignal,GEMINI:{system:'GEMINI',signalOrigin:'GEMINI',status:gatedAiStatus,validatedStatus:gatedAiStatus,side,entry:scannerLevels?.entry??null,sl:scannerLevels?.sl??null,tp1:scannerLevels?.tp1??null,tp2:scannerLevels?.tp2??null,rr:scannerLevels?.rr??null,score20:Number(scannerEngineSignal?.score20??0),geminiScore20:ai.score20??null,reason:ai.aiExplanation||''}},engineSignal:scannerEngineSignal,
             orderType: farList.orderType, geminiEntryFar: farList.far, geminiEntryDistPct: farList.distPct,
           });
-          if (aiStatus === 'CONFIRMED') {
-            const geminiTrade = { ...ai, id:`GEMINI-${s}-${ai.entry}-${Date.now()}`, symbol:s, tf:'1H', entryTf:'1H', side, direction:side, status:'CONFIRMED', validatedStatus:'CONFIRMED', signalOrigin:'GEMINI', system:'GEMINI', livePrice, price:livePrice };
-            try { await addTrade(geminiTrade); } catch(e) { console.warn('[GEMINI SCANNER HISTORY]',e.message); }
-            try { await sendTradeAlert(geminiTrade); } catch(e) { console.warn('[GEMINI SCANNER TELEGRAM]',e.message); }
-            try { globalThis.__broadcastAlert?.({...geminiTrade,type:'alert',newStatus:'CONFIRMED',prevStatus:'FIRST_SEEN',time:Date.now()}); } catch {}
+          if (gatedAiStatus === 'CONFIRMED') {
+            const geminiTrade = { ...ai, ...scannerLevels, opportunityId:scannerEngineSignal?.opportunityId||null, score20:Number(scannerEngineSignal?.score20??0), geminiScore20:ai.score20??null, grade:scannerEngineSignal?.grade||'C', score:scannerEngineSignal?.score||null, id:`GEMINI-${s}-1H-${side}-${Number(scannerLevels.entry).toFixed(6)}-${Number(scannerLevels.sl).toFixed(6)}-${scannerEngineSignal?.id || 'NO_ENGINE_EVENT'}`, symbol:s, tf:'1H', entryTf:'1H', side, direction:side, status:'CONFIRMED', validatedStatus:'CONFIRMED', signalOrigin:'GEMINI', system:'GEMINI', livePrice, price:livePrice };
+            await publishGeminiSignal(geminiTrade);
           }
         }
       }
@@ -606,12 +692,30 @@ router.get('/', async (req,res)=>{
       }
     } catch (error) { console.warn('[Scanner cache] Restore failed:', error.message); }
   }
-  if (!force && scannerCache && Date.now()-scannerCacheAt < SCANNER_CACHE_TTL) return res.json(scannerCache);
-  if (scannerInFlight) { try { return res.json(await scannerInFlight); } catch {} }
-  const job = buildIndependentScannerResults();
-  scannerInFlight = job;
-  try { const result = await job; scannerCache=result; scannerCacheAt=Date.now(); try { await saveScanner({ data: result, timestamp: scannerCacheAt }); } catch (persistError) { console.error('[Scanner persistence]', persistError.message); } return res.json(result); }
-  catch(e) { console.error('[V7 SCANNER]',e); return res.status(500).json({error:e.message}); }
+  const cacheAge = scannerCache ? Date.now() - scannerCacheAt : Infinity;
+  if (!force && scannerCache && cacheAge < 60000 && !scannerInFlight) {
+    return res.json({ data: scannerCache, cached: true, stale: false, generatedAt: scannerCacheAt });
+  }
+  // Stale-while-revalidate: immediately serve the last good scan while a single
+  // background refresh runs. Cached signals are explicitly marked and never
+  // promoted to new alerts by this route.
+  if (scannerCache && (force || cacheAge >= 60000)) {
+    if (!scannerInFlight) {
+      const job = buildIndependentScannerResults(); scannerInFlight = job;
+      job.then(async result => { scannerCache=result; scannerCacheAt=Date.now(); try { await saveScanner({data:result,timestamp:scannerCacheAt}); } catch(e) { console.error('[Scanner persistence]',e.message); } })
+        .catch(e => console.error('[V7 SCANNER background refresh]',e.message))
+        .finally(() => { if (scannerInFlight === job) scannerInFlight=null; });
+    }
+    return res.json({ data: scannerCache, cached: true, stale: cacheAge >= 120000, refreshing: true, generatedAt: scannerCacheAt });
+  }
+  if (scannerInFlight) {
+    // No cache exists yet; wait for the first scan, but do not start another one.
+    try { const result = await scannerInFlight; return res.json({data:result,cached:false,stale:false,generatedAt:Date.now()}); }
+    catch(e) { return res.status(502).json({error:e.message || 'Scanner refresh failed'}); }
+  }
+  const job = buildIndependentScannerResults(); scannerInFlight = job;
+  try { const result = await job; scannerCache=result; scannerCacheAt=Date.now(); try { await saveScanner({ data: result, timestamp: scannerCacheAt }); } catch (persistError) { console.error('[Scanner persistence]', persistError.message); } return res.json({data:result,cached:false,stale:false,generatedAt:scannerCacheAt}); }
+  catch(e) { console.error('[V7 SCANNER]',e); return res.status(502).json({error:e.message}); }
   finally { if (scannerInFlight === job) scannerInFlight=null; }
 });
 export default router;

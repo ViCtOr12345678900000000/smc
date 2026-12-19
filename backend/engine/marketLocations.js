@@ -1,3 +1,4 @@
+import { stableZoneId } from './zoneIdentity.js';
 // Market-location framework: support/resistance and directional reaction zones are
 // derived independently from OB/BB/FVG. A location is never a signal by itself.
 const num = (v) => Number.isFinite(Number(v));
@@ -26,7 +27,7 @@ function pivotAt(rows, i, side, wing = 3) {
   return true;
 }
 
-function clusterLevels(rows, side, atr, tf) {
+function clusterLevels(rows, side, atr, tf, symbol = 'UNKNOWN') {
   const start = Math.max(3, rows.length - 220);
   const tol = Math.max(atr * 0.35, Math.abs(candle(rows.at(-1), 'close')) * 0.00015);
   const clusters = [];
@@ -34,7 +35,7 @@ function clusterLevels(rows, side, atr, tf) {
     if (!pivotAt(rows, i, side, 3)) continue;
     const price = candle(rows[i], side);
     let group = clusters.find(g => Math.abs(g.price - price) <= tol);
-    if (!group) { group = { price, touches: 0, indices: [], source: side === 'high' ? 'SWING_HIGH_CLUSTER' : 'SWING_LOW_CLUSTER' }; clusters.push(group); }
+    if (!group) { group = { price, touches: 0, indices: [], anchorIndex: i, anchorPrice: price, source: side === 'high' ? 'SWING_HIGH_CLUSTER' : 'SWING_LOW_CLUSTER' }; clusters.push(group); }
     group.touches++;
     group.price += (price - group.price) / group.touches;
     group.indices.push(i);
@@ -42,7 +43,9 @@ function clusterLevels(rows, side, atr, tf) {
   return clusters.map((g, i) => {
     const band = Math.max(atr * 0.22, Math.abs(g.price) * 0.00008);
     const type = side === 'high' ? 'RESISTANCE' : 'SUPPORT';
-    return { id: `${tf}-${type}-${i}`, type, direction: side === 'high' ? 'Bearish' : 'Bullish', low: g.price - band, high: g.price + band, price: g.price, midpoint: g.price, touches: g.touches, tf, source: g.source, strength: g.touches >= 4 ? 'STRONG' : g.touches >= 3 ? 'MEDIUM' : 'WEAK' };
+    const direction = side === 'high' ? 'Bearish' : 'Bullish';
+    const id = stableZoneId({ symbol, timeframe: tf, direction, zoneType: type, originCandle: rows[g.anchorIndex], originContext: rows, anchor: `PIVOT:${Number(g.anchorPrice).toPrecision(14)}` });
+    return { id, type, direction, low: g.price - band, high: g.price + band, price: g.price, midpoint: g.price, touches: g.touches, tf, source: g.source, anchorPrice: g.anchorPrice, originTime: rows[g.anchorIndex]?.time ?? rows[g.anchorIndex]?.timestamp ?? null, strength: g.touches >= 4 ? 'STRONG' : g.touches >= 3 ? 'MEDIUM' : 'WEAK' };
   });
 }
 
@@ -61,7 +64,7 @@ function rejectionFor(zone, rows) {
   return { rejected: !!(bullFollow || bearFollow), direction: bullFollow ? 'Bullish' : bearFollow ? 'Bearish' : 'Neutral', reason: bullFollow ? 'Closed bullish rejection at zone with lower-wick recovery and follow-through' : bearFollow ? 'Closed bearish rejection at zone with upper-wick rejection and follow-through' : intersects ? 'Zone tested but no qualifying directional rejection yet' : 'No current zone interaction', candleTime: c.time ?? c.timestamp ?? null };
 }
 
-function buildReactionOriginZones(rows, atr, tf) {
+function buildReactionOriginZones(rows, atr, tf, symbol) {
   const zones=[]; const start=Math.max(3,rows.length-220);
   for(let i=start;i<rows.length-4;i++){
     const c=rows[i], o=candle(c,'open'), h=candle(c,'high'), l=candle(c,'low'), cl=candle(c,'close');
@@ -70,7 +73,9 @@ function buildReactionOriginZones(rows, atr, tf) {
       const follow=rows.slice(i+1,Math.min(rows.length,i+6));
       const lift=follow.length?Math.max(...follow.map(x=>candle(x,'close')))-l:0;
       if(lift>=atr*0.5){
-        const zone={id:`${tf}-BULL-RZ-${i}`,type:'BULLISH_REACTION',direction:'Bullish',name:'Bullish reaction zone',low:l,high:Math.min(o,cl),midpoint:(l+Math.min(o,cl))/2,tf,source:'WICK_REJECTION_ORIGIN',originIndex:i,touches:0,strength:lift>=atr? 'STRONG':'MEDIUM'};
+        const zoneLow=l, zoneHigh=Math.min(o,cl);
+        const originTime=c.time ?? c.timestamp ?? c.datetime ?? null;
+        const zone={id:stableZoneId({symbol,timeframe:tf,direction:'Bullish',zoneType:'BULLISH_REACTION',originCandle:c,originContext:rows,originTime,low:zoneLow,high:zoneHigh}),type:'BULLISH_REACTION',direction:'Bullish',name:'Bullish reaction zone',low:zoneLow,high:zoneHigh,midpoint:(zoneLow+zoneHigh)/2,tf,source:'WICK_REJECTION_ORIGIN',originIndex:i,originTime,touches:0,strength:lift>=atr? 'STRONG':'MEDIUM'};
         zones.push(zone);
       }
     }
@@ -78,7 +83,9 @@ function buildReactionOriginZones(rows, atr, tf) {
       const follow=rows.slice(i+1,Math.min(rows.length,i+6));
       const drop=follow.length?h-Math.min(...follow.map(x=>candle(x,'close'))):0;
       if(drop>=atr*0.5){
-        const zone={id:`${tf}-BEAR-RZ-${i}`,type:'BEARISH_REACTION',direction:'Bearish',name:'Bearish reaction zone',low:Math.max(o,cl),high:h,midpoint:(Math.max(o,cl)+h)/2,tf,source:'WICK_REJECTION_ORIGIN',originIndex:i,touches:0,strength:drop>=atr?'STRONG':'MEDIUM'};
+        const zoneLow=Math.max(o,cl), zoneHigh=h;
+        const originTime=c.time ?? c.timestamp ?? c.datetime ?? null;
+        const zone={id:stableZoneId({symbol,timeframe:tf,direction:'Bearish',zoneType:'BEARISH_REACTION',originCandle:c,originContext:rows,originTime,low:zoneLow,high:zoneHigh}),type:'BEARISH_REACTION',direction:'Bearish',name:'Bearish reaction zone',low:zoneLow,high:zoneHigh,midpoint:(zoneLow+zoneHigh)/2,tf,source:'WICK_REJECTION_ORIGIN',originIndex:i,originTime,touches:0,strength:drop>=atr?'STRONG':'MEDIUM'};
         zones.push(zone);
       }
     }
@@ -87,7 +94,7 @@ function buildReactionOriginZones(rows, atr, tf) {
   const out=[];
   for(const z of zones.reverse()){
     const overlap=out.find(x=>x.direction===z.direction && z.low<=x.high && z.high>=x.low);
-    if(!overlap) out.push(z);
+    if(!overlap && z.id) out.push(z);
   }
   return out.slice(0,12);
 }
@@ -113,17 +120,17 @@ function evaluateZone(zone, rows, price, atr) {
   return { ...zone, status, lifecycle: status, distanceToPrice: +d.toFixed(6), distanceATR: atr ? +(d/atr).toFixed(2) : null, rejection, breakoutDirection: bullishRetest || brokenUp ? 'Bullish' : bearishRetest || brokenDown ? 'Bearish' : null, breakoutRetestConfirmed: !!(bullishRetest || bearishRetest), isTradeSignal: false };
 }
 
-export function buildMarketLocations(candles = [], { price, tf = '1H', atr: suppliedATR } = {}) {
+export function buildMarketLocations(candles = [], { symbol = 'UNKNOWN', price, tf = '1H', atr: suppliedATR } = {}) {
   const rows = (candles || []).filter(c => num(c?.open) && num(c?.high) && num(c?.low) && num(c?.close));
   const current = num(price) ? Number(price) : (rows.length ? candle(rows.at(-1),'close') : NaN);
   if (rows.length < 12 || !num(current)) return { supportResistance: [], reactionZones: [], zones: [], activeZone: null, interaction: { status:'WAITING', direction:'Neutral', confirmed:false }, summary:'Insufficient candles to map market locations' };
   const atr = num(suppliedATR) && Number(suppliedATR)>0 ? Number(suppliedATR) : calculateATR(rows);
-  const sr = [...clusterLevels(rows,'low',atr,tf), ...clusterLevels(rows,'high',atr,tf)]
+  const sr = [...clusterLevels(rows,'low',atr,tf,symbol), ...clusterLevels(rows,'high',atr,tf,symbol)]
     .map(z => evaluateZone(z, rows, current, atr))
     .sort((a,b)=>a.distanceToPrice-b.distanceToPrice);
   // Reaction zones are independent price-action locations derived from repeated swing
   // reactions. They are NOT populated from order blocks, breakers or FVGs.
-  const reactionZones = buildReactionOriginZones(rows, atr, tf).map(z => evaluateZone(z, rows, current, atr));
+  const reactionZones = buildReactionOriginZones(rows, atr, tf, symbol).map(z => evaluateZone(z, rows, current, atr));
   const candidates = [...reactionZones, ...sr].sort((a,b)=>a.distanceToPrice-b.distanceToPrice);
   const activeZone = candidates.find(z => z.status==='REJECTED' || z.status==='BREAKOUT_RETEST_CONFIRMED' || z.status==='TESTING') || candidates.find(z=>z.status==='APPROACHING') || null;
   const interaction = activeZone?.status === 'REJECTED'
