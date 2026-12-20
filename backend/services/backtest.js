@@ -2,7 +2,7 @@
 import { getCandles, normalizeSymbol } from './marketData.js';
 import { getSettings } from './settings.js';
 import { runSMCEngine } from '../engine/index.js';
-import { summarizeTrades, groupStats, calculateRecoveryFactor } from '../engine/performanceMetrics.js';
+import { summarizeTrades, groupStats, groupStatsByScore, stressTestCosts, assessBacktestRobustness, calculateRecoveryFactor } from '../engine/performanceMetrics.js';
 import { simulateTradeOutcome, inferEntryOrderType } from '../engine/backtestSimulation.js';
 import { buildHistoricalLiquidityContexts, completedHigherTimeframeCandles } from '../engine/historicalLiquidity.js';
 
@@ -152,6 +152,12 @@ export async function runBacktest({ symbol, tf = '1H', limit = 2000, minScore, m
   const netProfitCash = equity - 5000;
   // Recovery factor uses net monetary profit divided by maximum monetary drawdown.
   const recoveryFactor = calculateRecoveryFactor(netProfitCash, maxDDCash);
+  const stressScenarios = stressTestCosts(trades, [
+    { name: 'baseline_costs', spreadR: costAssumptions.spreadR, slippageR: costAssumptions.slippageR, commissionR: costAssumptions.commissionR },
+    { name: 'moderate_execution_stress', spreadR: costAssumptions.spreadR + 0.03, slippageR: costAssumptions.slippageR + 0.03, commissionR: costAssumptions.commissionR },
+    { name: 'severe_execution_stress', spreadR: costAssumptions.spreadR + 0.08, slippageR: costAssumptions.slippageR + 0.08, commissionR: costAssumptions.commissionR + 0.02 },
+  ]);
+  const robustness = assessBacktestRobustness({ outOfSample: outOfSampleStats, stress: stressScenarios.slice(1) });
 
   return {
     symbol, tf, limit,
@@ -170,11 +176,12 @@ export async function runBacktest({ symbol, tf = '1H', limit = 2000, minScore, m
     maxLossStreak: summary.maxLossStreak,
     recoveryFactor,
     bySetup: groupStats(trades, 'setup'),
+    byScoreGrade: groupStatsByScore(trades),
     byLegacyGrade: groupStats(trades, 'legacyHeuristicGrade'),
     byRegime: groupStats(trades, 'regime'),
     byInstrument: { [symbol]: summary },
     byTimeframe: { [tf]: summary },
-    validation: { method: 'chronological 70/30 holdout plus three expanding-window walk-forward test folds', training: inSampleStats, outOfSample: outOfSampleStats, outOfSampleTradeCount: outOfSample.length, walkForward: walkForwardFolds, ambiguousCandlePolicy: 'If SL and TP are both touched in the same candle, SL is counted first (conservative).', warning: 'Walk-forward folds are descriptive replay windows; no parameter optimization is performed on the test folds.' },
+    validation: { method: 'chronological 70/30 holdout plus three expanding-window walk-forward test folds', training: inSampleStats, outOfSample: outOfSampleStats, outOfSampleTradeCount: outOfSample.length, walkForward: walkForwardFolds, stressScenarios, robustness, ambiguousCandlePolicy: 'If SL and TP are both touched in the same candle, SL is counted first (conservative).', warning: 'Walk-forward folds are descriptive replay windows; no parameter optimization is performed on the test folds.' },
     costAssumptions: { ...costAssumptions, totalCostR },
     equityCurve,
     trades,

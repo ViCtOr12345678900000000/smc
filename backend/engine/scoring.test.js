@@ -86,3 +86,40 @@ test('invalidated or mitigated structure receives no structure points', () => {
   assert.equal(scoreMarketContext({regime:{regime:'TRENDING_BULLISH',directionalBias:'BULLISH'},structureType:'BOS_UP',htfBias:'BULLISH',structureInvalidated:true}).breakdown.marketStructure,0);
   assert.equal(scoreMarketContext({regime:{regime:'TRENDING_BULLISH',directionalBias:'BULLISH'},structureType:'BOS_UP',htfBias:'BULLISH',structureMitigated:true}).breakdown.marketStructure,0);
 });
+
+test('Gemini and Engine share the same weighted 20-point category maxima', async () => {
+  const { normalizeInstitutionalScoreBreakdown, INSTITUTIONAL_SCORE_MAXIMA } = await import('./scoring.js');
+  assert.deepEqual(INSTITUTIONAL_SCORE_MAXIMA, {
+    htfAlignment:3, regimeSuitability:2, structure:2, liquiditySweep:2,
+    zoneQuality:2, fvgConfluence:2, displacement:2, entryConfirmation:2,
+    targetSpace:1, riskReward:2,
+  });
+  const result = normalizeInstitutionalScoreBreakdown({
+    htfAlignment:9, regimeSuitability:2, structure:2, liquiditySweep:2,
+    zoneQuality:2, fvgConfluence:2, displacement:2, entryConfirmation:2,
+    targetSpace:9, riskReward:2,
+  });
+  assert.equal(result.total,20);
+  assert.equal(result.breakdown.htfAlignment,3);
+  assert.equal(result.breakdown.targetSpace,1);
+  assert.equal(result.isValid,true);
+});
+
+test('FVG-only zone scores once in fvgConfluence and zero in zoneQuality (no double-count)', () => {
+  const result = scoreInstitutionalSetup({
+    htfAligned:false, htfKnown:true, regime:{regime:'RANGING',directionalBias:'NEUTRAL'}, direction:'Bullish',
+    structurePresent:false, sweep:false, breaker:false, orderBlock:false, fvg:true,
+    displacement:false, entryConfirmed:false, targetSpace:false, rr:0,
+  });
+  assert.equal(result.breakdown.fvgConfluence, 2);
+  assert.equal(result.breakdown.zoneQuality, 0);
+});
+
+test('breaker or order block still earns zoneQuality points', () => {
+  const result = scoreInstitutionalSetup({
+    htfAligned:false, htfKnown:true, regime:{}, direction:'Bullish',
+    structurePresent:false, sweep:false, breaker:true, orderBlock:false, fvg:false,
+    displacement:false, entryConfirmed:false, targetSpace:false, rr:0,
+  });
+  assert.equal(result.breakdown.zoneQuality, 2);
+});

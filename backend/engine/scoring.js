@@ -1,7 +1,6 @@
 // backend/engine/scoring.js
-// Legacy 20-point rubric retained for compatibility with scoreSetup() callers.
-// The deterministic institutional Engine uses scoreInstitutionalSetup() below,
-// whose weighted categories and maxima intentionally differ from Gemini.
+// Legacy equal-weight scoreSetup() remains for older callers.
+// New Engine and Gemini decisions share scoreInstitutionalSetup() and its weighted 20-point rubric.
 
 export function gradeFromScore(total) {
   const n = Number(total ?? 0);
@@ -139,6 +138,33 @@ export function buildScore({
   });
 }
 
+
+export const INSTITUTIONAL_SCORE_MAXIMA = Object.freeze({
+  htfAlignment: 3,
+  regimeSuitability: 2,
+  structure: 2,
+  liquiditySweep: 2,
+  zoneQuality: 2,
+  fvgConfluence: 2,
+  displacement: 2,
+  entryConfirmation: 2,
+  targetSpace: 1,
+  riskReward: 2,
+});
+
+/** Normalize model-provided evidence points to the exact Engine 20-point rubric.
+ * Values are clamped per category; the returned total is always derived from the
+ * breakdown rather than trusting a model-supplied headline score. */
+export function normalizeInstitutionalScoreBreakdown(breakdown = {}) {
+  const clean = Object.fromEntries(Object.entries(INSTITUTIONAL_SCORE_MAXIMA).map(([key, max]) => {
+    const raw = Number(breakdown?.[key]);
+    return [key, Number.isFinite(raw) ? Math.max(0, Math.min(max, Math.round(raw))) : 0];
+  }));
+  const total = Object.values(clean).reduce((sum, value) => sum + value, 0);
+  return { total, maxScore: 20, grade: gradeFromScore(total), breakdown: clean, isValid: total >= 15,
+    label: total >= 18 ? 'Exceptional' : total >= 15 ? 'Strong' : total >= 12 ? 'Moderate — needs more evidence' : 'Weak / avoid' };
+}
+
 /** Institutional 20-point rubric used by the deterministic engine. Weighted categories
  * intentionally total 20 and expose the reason for every point. */
 export function scoreInstitutionalSetup({
@@ -155,7 +181,8 @@ export function scoreInstitutionalSetup({
     regimeSuitability: regimeMatches && String(regime.regime || '').startsWith('TRENDING_') ? 2 : String(regime.regime || '').startsWith('EXPANSION_') && regimeMatches ? 1 : 0,
     structure: structureAligned ? 2 : structurePresent ? 1 : 0,
     liquiditySweep: sweepReversal ? 2 : sweep ? 1 : 0,
-    zoneQuality: breaker || orderBlock ? 2 : fvg ? 1 : 0,
+    // FVG evidence is scored only in fvgConfluence (no double-count).
+    zoneQuality: breaker || orderBlock ? 2 : 0,
     fvgConfluence: fvg ? 2 : 0,
     displacement: displacement ? 2 : 0,
     entryConfirmation: entryConfirmed ? 2 : 0,
