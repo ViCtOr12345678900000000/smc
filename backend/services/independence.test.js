@@ -25,9 +25,11 @@ test('scanner Gemini publication also uses deterministic Engine levels', async (
   assert.match(text, /entry:scannerLevels\?\.entry/);
 });
 
-test('Gemini cannot qualify without an exact Engine zone reference', () => {
+test('Gemini cannot qualify without deterministic engine risk geometry', () => {
   const result = qualifyGeminiPublication({
-    ai: { side:'BUY', entry:100, sl:98, tp1:104 },
+    ai: { side:'BUY' },
+    engineSignal: { side:'BUY', status:'CONFIRMED', score20:20, entry:100, sl:98, tp1:104 },
+    engineContext: { marketRegime:{regime:'TRENDING_BULLISH'}, continuationContext:{higherTimeframeLocationGate:true} },
   });
   assert.equal(result.pass, false);
 });
@@ -44,10 +46,9 @@ test('Supabase migration defines atomic publication identity and service-role-on
 });
 
 
-test('Only Gemini is the final publication authority using the shared deduplicated alert publisher', async () => {
+test('Engine and Gemini final publication use the shared deduplicated alert publisher', async () => {
   const text = await source('routes/analysis.js');
   assert.match(text, /publishQualifiedSignal\(signal, \{/);
-  assert.doesNotMatch(text, /publishEngineSignal/);
   assert.match(text, /sendTelegram: sendTradeAlert/);
   assert.match(text, /broadcast: broadcastWebsiteAlert/);
   assert.match(text, /Website alert broadcaster is unavailable/);

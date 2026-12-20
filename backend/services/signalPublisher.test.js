@@ -1,106 +1,196 @@
+import { qualifyGeminiPublication } from '../engine/publicationQualification.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createHmac } from 'node:crypto';
-import { publicationApprovalPayload, isGeminiPublicationEligible } from '../engine/publicationQualification.js';
 import { publishQualifiedSignal, retryFailedDeliveries } from './signalPublisher.js';
-import { stableOpportunityId } from './persist.js';
-process.env.SMC_PUBLICATION_AUTHORITY_SECRET='unit-test-only-authority-secret-32-bytes-minimum';
-const logger={warn(){},error(){}};
-const riskChecks=['TRADE_GEOMETRY','MINIMUM_RR','ENTRY_DISTANCE','DAILY_TRADE_LIMIT','OPEN_POSITION_LIMIT','DAILY_LOSS_LIMIT'];
-function makeSignal(overrides={}) {
- const signal={id:'GEMINI-XAUUSD-1H-BUY-100-98',symbol:'XAUUSD',tf:'1H',entryTf:'1H',side:'BUY',direction:'BUY',entry:100,sl:98,tp1:104,tp2:108,rr:2,livePrice:100,price:100,distanceFromEntryPct:0,orderType:'MARKET',setupCategory:'OB_MITIGATION',entryModel:'OB_MITIGATION',activeZone:{id:'ZONE-1',owner:'ENGINE',category:'ORDER_BLOCK',type:'ORDER_BLOCK',low:98,high:102,tf:'4H',lifecycle:'ACTIVE',originTime:'2026-12-20T00:00:00Z'},selectedEngineZoneId:'ZONE-1',selectedEngineZoneCategory:'ORDER_BLOCK',triggerEvidence:{completedCandle:true,candleTime:'2026-12-20T07:00:00Z'},invalidation:{price:98,reason:'SL'},signalOrigin:'GEMINI',system:'GEMINI',status:'CONFIRMED',validatedStatus:'CONFIRMED',...overrides};
- signal.opportunityId=stableOpportunityId({...signal,opportunityId:null});
- const approvedAt=new Date().toISOString(), expiresAt=new Date(Date.now()+60000).toISOString();
- const approval={version:2,authority:'GEMINI',opportunityId:signal.opportunityId,approvedAt,expiresAt,minRR:2,riskChecks:[...riskChecks],riskSnapshot:{tradesToday:0,openPositions:0,realizedLossR:0},riskLimits:{maxTradesPerDay:2,maxOpenPositions:3,maxDailyLossR:3}};
- approval.signature=createHmac('sha256',process.env.SMC_PUBLICATION_AUTHORITY_SECRET).update(publicationApprovalPayload(signal,approval)).digest('hex');
- signal.publicationApproval=approval;
- return signal;
-}
-function harness(){
- const opportunities=new Map(),history=[],telegram=[],website=[],reservations=new Map();
- const deps={claimPublication:async(o,id,s,oid)=>{if(opportunities.has(oid))return false;opportunities.set(oid,{origin:o,id,signal:s});return {lease_owner:'test',lease_token:1};},updatePublication:async()=>true,claimDeliveryAttempt:async()=>({lease_owner:'test',lease_token:1}),recordTrade:async s=>history.push(s),sendTelegram:async s=>{telegram.push(s);return true;},broadcast:async s=>{website.push(s);return true;},reserveCapacity:async oid=>{if(reservations.has(oid))return false;const r={reservationId:`R-${oid}`};reservations.set(oid,r);return r;},releaseCapacity:async id=>{for(const [k,v] of reservations)if(v.reservationId===id)reservations.delete(k);return true;},logger};
- return {deps,opportunities,history,telegram,website,reservations};
+
+const logger = { error(){}, warn(){} };
+const baseSignal = (overrides = {}) => {
+  const id = overrides.id || 'ENGINE-XAUUSD-1';
+  return {
+    id, symbol: 'XAUUSD', tf: '1H', entryTf: '1H', side: 'SELL',
+    entry: 200, sl: 202, tp1: 196, rr: 2, status: 'CONFIRMED',
+    activeZone: { id: `ZONE-${id}`, originTime: '2026-12-19T10:00:00Z', low: 199, high: 201, type: 'ORDER_BLOCK' },
+    setupCategory: 'ORDER_BLOCK_RETEST', ...overrides,
+  };
+};
+
+function claimStore() {
+  const byOpportunity = new Map();
+  return {
+    byOpportunity,
+    claim: async (origin, id, signal, opportunityId) => {
+      if (byOpportunity.has(opportunityId)) return false;
+      byOpportunity.set(opportunityId, { signal, origin, id, publication_state: 'CLAIMED', telegram_state: 'PENDING', website_state: 'PENDING' });
+      return true;
+    },
+    update: async (opportunityId, patch) => { Object.assign(byOpportunity.get(opportunityId), patch); return true; },
+    claimDelivery: async (opportunityId, channel) => { const row=byOpportunity.get(opportunityId); const key=`${channel}_state`; if (!row || !['PENDING','FAILED'].includes(row[key])) return false; row[key]='SENDING'; return true; },
+  };
 }
 
-test('complete signed approval is accepted and shared publisher delivers exact levels',async()=>{
- const h=harness(), signal=makeSignal();
- assert.equal(isGeminiPublicationEligible(signal),true);
- assert.equal(await publishQualifiedSignal(signal,{...h.deps,origin:'GEMINI'}),true);
- assert.equal(h.history.length,1); assert.equal(h.telegram[0].entry,100); assert.equal(h.website[0].tp1,104);
+test('qualified Engine signal flows once to history, Telegram and website broadcast', async () => {
+  const store = claimStore(); const events = [];
+  const signal = baseSignal();
+  const deps = { origin:'ENGINE', claimPublication:store.claim, updatePublication:store.update, claimDeliveryAttempt:store.claimDelivery,
+    recordTrade:async () => events.push('history'), sendTelegram:async () => { events.push('telegram'); return true; },
+    broadcast:() => { events.push('website'); }, logger, forceHistory:true };
+  assert.equal(await publishQualifiedSignal(signal,deps),true);
+  assert.equal(await publishQualifiedSignal(signal,deps),false);
+  assert.deepEqual(events,['history','telegram','website']);
+  const row = [...store.byOpportunity.values()][0];
+  assert.equal(row.publication_state,'DELIVERY_COMPLETE');
+  assert.equal(row.telegram_state,'DELIVERED');
+  assert.equal(row.website_state,'DISPATCHED');
 });
-test('caller-supplied authority metadata without HMAC is rejected at shared publisher',async()=>{
- const h=harness(), signal={...makeSignal(),publicationApproval:{authority:'GEMINI',riskApproved:true,qualificationPassed:true}};
- assert.equal(await publishQualifiedSignal(signal,{...h.deps,origin:'GEMINI'}),false); assert.equal(h.history.length,0);
+
+test('ENGINE publication prevents the same opportunity being published by GEMINI', async () => {
+  const store = claimStore(); const events = [];
+  const engine = baseSignal({id:'ENGINE-event-a'});
+  const gemini = baseSignal({id:'GEMINI-event-b', signalOrigin:'GEMINI', system:'GEMINI', activeZone:engine.activeZone});
+  const common = { claimPublication:store.claim, updatePublication:store.update, recordTrade:async s=>events.push(`history:${s.signalOrigin||'ENGINE'}`), sendTelegram:async()=>{events.push('telegram');return true;}, broadcast:()=>events.push('website'), logger };
+  assert.equal(await publishQualifiedSignal(engine,{...common,origin:'ENGINE'}),true);
+  assert.equal(await publishQualifiedSignal(gemini,{...common,origin:'GEMINI'}),false);
+  assert.equal(store.byOpportunity.size,1);
+  assert.deepEqual(events,['history:ENGINE','telegram','website']);
 });
-test('Engine-originated signal cannot reuse Gemini approval',async()=>{
- const h=harness(), signal=makeSignal({signalOrigin:'ENGINE',system:'ENGINE'});
- assert.equal(isGeminiPublicationEligible(signal),false);
- assert.equal(await publishQualifiedSignal(signal,{...h.deps,origin:'GEMINI'}),false);
+
+test('genuinely different opportunity can publish and concurrent attempts are atomic', async () => {
+  const store = claimStore(); const events = [];
+  const first = baseSignal();
+  const different = baseSignal({id:'ENGINE-event-c',entry:201,sl:203,activeZone:{id:'ZONE-XAU-2',originTime:'2026-12-19T11:00:00Z',low:201,high:203,type:'ORDER_BLOCK'}});
+  const deps = {claimPublication:store.claim,updatePublication:store.update,claimDeliveryAttempt:store.claimDelivery,recordTrade:async()=>events.push('history'),sendTelegram:async()=>true,broadcast:()=>{},logger};
+  const results = await Promise.all(Array.from({length:12},(_,i)=>publishQualifiedSignal(first,{...deps,origin:i%2?'GEMINI':'ENGINE'})));
+  assert.equal(results.filter(Boolean).length,1);
+  assert.equal(await publishQualifiedSignal(different,{...deps,origin:'ENGINE'}),true);
+  assert.equal(store.byOpportunity.size,2);
+  assert.equal(events.length,2);
 });
-test('WAIT and unconfirmed Gemini signals are rejected even with a copied approval',()=>{
- const confirmed=makeSignal();
- assert.equal(isGeminiPublicationEligible({...confirmed,status:'WAITING',validatedStatus:'WAITING'}),false);
- assert.equal(isGeminiPublicationEligible({...confirmed,validatedStatus:'TESTING'}),false);
+
+test('Gemini publication is suppressed when durable duplicate claim fails', async () => {
+  const events = [];
+  const published = await publishQualifiedSignal(baseSignal({id:'GEMINI-XAUUSD-1'}), {
+    origin:'GEMINI', claimPublication:async () => { throw new Error('database unavailable'); },
+    recordTrade:async () => events.push('history'), sendTelegram:async () => true,
+    broadcast:() => events.push('website'), logger,
+  });
+  assert.equal(published,false); assert.deepEqual(events,[]);
 });
-test('every security-relevant signed field is tamper evident',()=>{
- const original=makeSignal();
- const mutations=[
-  s=>s.entry++,s=>s.sl++,s=>s.tp1++,s=>s.tp2++,s=>s.rr+=0.1,
-  s=>s.setupCategory='FVG_RETRACEMENT',s=>s.activeZone.id='OTHER',s=>s.activeZone.category='FVG',
-  s=>s.activeZone.low-=0.1,s=>s.activeZone.high+=0.1,s=>s.activeZone.tf='1D',s=>s.selectedEngineZoneCategory='FVG',
-  s=>s.triggerEvidence.completedCandle=false,s=>s.confirmationEvidence={completed:false},s=>s.invalidationConditions={condition:'changed'},
-  s=>s.geminiPriceAction={structure:{direction:'SELL'}},s=>s.invalidation.reason='changed',
-  s=>s.opportunityId='OPP-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',s=>s.signalOrigin='ENGINE',s=>s.system='ENGINE',
-  s=>s.tf='4H',s=>s.entryTf='4H',s=>s.livePrice+=1,s=>s.distanceFromEntryPct=1,s=>s.orderType='LIMIT',s=>s.validatedStatus='WAITING',
- ];
- for(const mutate of mutations){const copy=structuredClone(original);mutate(copy);assert.equal(isGeminiPublicationEligible(copy),false);}
+
+test('Telegram failure is persisted and can be retried after simulated process restart', async () => {
+  const store = claimStore(); const signal = baseSignal({id:'ENGINE-retry'}); let attempts = 0; const events=[];
+  await publishQualifiedSignal(signal,{claimPublication:store.claim,updatePublication:store.update,claimDeliveryAttempt:store.claimDelivery,recordTrade:async()=>events.push('history'),sendTelegram:async()=>{attempts++;throw new Error('Telegram offline');},broadcast:()=>events.push('website'),logger});
+  const [row] = [...store.byOpportunity.values()];
+  assert.equal(row.telegram_state,'FAILED'); assert.equal(row.website_state,'DISPATCHED');
+  const outcomes = await retryFailedDeliveries([{...row,opportunity_id:[...store.byOpportunity.keys()][0],payload:signal}],{
+    sendTelegram:async()=>{attempts++;return true;},broadcast:()=>{throw new Error('should not resend website');},updatePublication:store.update,claimDeliveryAttempt:store.claimDelivery,logger,
+  });
+  assert.equal(attempts,2); assert.equal(outcomes[0].telegram.state,'DELIVERED');
+  assert.equal(store.byOpportunity.get([...store.byOpportunity.keys()][0]).telegram_state,'DELIVERED');
+  assert.deepEqual(events,['history','website']);
 });
-test('expired, malformed and missing signatures are rejected',()=>{
- const signal=makeSignal();
- assert.equal(isGeminiPublicationEligible(signal,{now:Date.now()+120000}),false);
- assert.equal(isGeminiPublicationEligible({...signal,publicationApproval:{...signal.publicationApproval,signature:'xyz'}}),false);
- assert.equal(isGeminiPublicationEligible({...signal,publicationApproval:{...signal.publicationApproval,signature:undefined}}),false);
+
+test('website broadcast failure is retried without repeating Telegram or history', async () => {
+  const store = claimStore(); const signal = baseSignal({id:'ENGINE-web-retry'}); let tg=0, web=0, history=0;
+  await publishQualifiedSignal(signal,{claimPublication:store.claim,updatePublication:store.update,claimDeliveryAttempt:store.claimDelivery,recordTrade:async()=>history++,sendTelegram:async()=>{tg++;return true;},broadcast:()=>{web++;throw new Error('websocket dispatch failed');},logger});
+  const [row] = [...store.byOpportunity.values()]; const opp=[...store.byOpportunity.keys()][0];
+  await retryFailedDeliveries([{...row,opportunity_id:opp,payload:signal}],{sendTelegram:async()=>{tg++;return true;},broadcast:()=>{web++;},updatePublication:store.update,claimDeliveryAttempt:store.claimDelivery,logger});
+  assert.equal(history,1); assert.equal(tg,1); assert.equal(web,2);
+  assert.equal(store.byOpportunity.get(opp).website_state,'DISPATCHED');
 });
-test('missing dedicated signing secret fails closed',()=>{
- const signal=makeSignal(), secret=process.env.SMC_PUBLICATION_AUTHORITY_SECRET;
- delete process.env.SMC_PUBLICATION_AUTHORITY_SECRET;
- try { assert.equal(isGeminiPublicationEligible(signal),false); } finally { process.env.SMC_PUBLICATION_AUTHORITY_SECRET=secret; }
+
+test('Gemini confirmation is published with deterministic Engine risk levels', async () => {
+  const gate = qualifyGeminiPublication({
+    ai:{side:'SELL',entry:205,sl:206,tp1:203},
+    engineSignal:{side:'SELL',status:'CONFIRMED',score20:18,entry:200,sl:202,tp1:196,tp2:194},
+    engineContext:{marketRegime:{regime:'TRENDING_BEARISH'},continuationContext:{}},
+  });
+  assert.equal(gate.pass,true);
+  const store=claimStore(); const published=[];
+  const signal=baseSignal({id:'GEMINI-QUALIFIED-1',...gate.levels});
+  await publishQualifiedSignal(signal,{origin:'GEMINI',claimPublication:store.claim,updatePublication:store.update,claimDeliveryAttempt:store.claimDelivery,recordTrade:async value=>published.push(value),sendTelegram:async()=>true,broadcast:()=>{},logger});
+  assert.equal(published[0].entry,200); assert.equal(published[0].sl,202); assert.equal(published[0].tp1,196); assert.equal(published[0].rr,2);
 });
-test('publisher requires atomic reservation and fails closed if reservation is unavailable',async()=>{
- const h=harness(), signal=makeSignal();
- assert.equal(await publishQualifiedSignal(signal,{...h.deps,reserveCapacity:undefined}),false);
- assert.equal(h.history.length,0);
+
+
+test('stale SENDING state is recovered after a simulated process restart', async () => {
+  const store=claimStore(); const signal=baseSignal({id:'ENGINE-crash-recovery'});
+  const opportunityId=(await import('./persist.js')).stableOpportunityId(signal);
+  store.byOpportunity.set(opportunityId,{signal,publication_state:'PUBLISHED',telegram_state:'SENDING',website_state:'DISPATCHED'});
+  let telegram=0;
+  const outcomes=await retryFailedDeliveries([{opportunity_id:opportunityId,payload:signal,publication_state:'PUBLISHED',history_state:'RECORDED',telegram_state:'SENDING',website_state:'DISPATCHED'}],{
+    sendTelegram:async()=>{telegram++;return true;},broadcast:()=>{},updatePublication:store.update,
+    claimDeliveryAttempt:async()=>true,logger,
+  });
+  assert.equal(telegram,1); assert.equal(outcomes[0].telegram.state,'DELIVERED');
 });
-test('duplicate concurrent requests cannot publish the same opportunity twice',async()=>{
- const h=harness(), signal=makeSignal();
- const results=await Promise.all(Array.from({length:10},()=>publishQualifiedSignal(signal,{...h.deps})));
- assert.equal(results.filter(Boolean).length,1); assert.equal(h.history.length,1);
+
+test('recovery workers cannot both acquire the same delivery attempt', async () => {
+  const store=claimStore(); const signal=baseSignal({id:'ENGINE-concurrent-recovery'});
+  await store.claim('ENGINE',signal.id,signal,(await import('./persist.js')).stableOpportunityId(signal));
+  const opportunityId=(await import('./persist.js')).stableOpportunityId(signal); let sends=0;
+  const attempt=()=>store.claimDelivery(opportunityId,'telegram');
+  const results=await Promise.all([attempt(),attempt()]);
+  assert.equal(results.filter(Boolean).length,1);
+  if(results.some(Boolean)) sends++;
+  assert.equal(sends,1);
 });
-test('failed publication claim releases the atomic reservation',async()=>{
- const h=harness(), signal=makeSignal();
- const result=await publishQualifiedSignal(signal,{...h.deps,claimPublication:async()=>false});
- assert.equal(result,false); assert.equal(h.reservations.size,0);
+
+
+test('CLAIMED crash is recovered and records history exactly once using stable trade identity', async () => {
+  const signal = baseSignal({ id:'ENGINE-claimed-crash' });
+  const opportunityId = (await import('./persist.js')).stableOpportunityId(signal);
+  const row = { opportunity_id:opportunityId, payload:signal, publication_state:'CLAIMED', history_state:'PENDING', telegram_state:'PENDING', website_state:'PENDING' };
+  let historyWrites = 0, telegram = 0, website = 0;
+  const updates=[];
+  const result = await retryFailedDeliveries([row], {
+    claimPublicationRecovery:async()=>({ lease_owner:'worker-2', lease_token:2 }),
+    recordTrade:async trade=>{ historyWrites++; assert.equal(trade.id, opportunityId); },
+    updatePublication:async(id,patch)=>{updates.push(patch);return true;},
+    claimDeliveryAttempt:async()=>({lease_owner:'delivery-worker',lease_token:1}),
+    sendTelegram:async()=>{telegram++;return true;}, broadcast:()=>{website++;}, logger,
+  });
+  assert.equal(historyWrites,1); assert.equal(telegram,1); assert.equal(website,1);
+  assert.equal(result.length,1); assert.ok(updates.some(x=>x.history_state==='RECORDED'));
 });
-test('recovery rejects legacy Engine, missing-origin and missing-signature records',async()=>{
- const h=harness();
- const rows=[
-  {opportunity_id:'LEGACY-1',signal_origin:'ENGINE',payload:{...makeSignal(),signalOrigin:'ENGINE',system:'ENGINE'}},
-  {opportunity_id:'LEGACY-2',payload:makeSignal()},
-  {opportunity_id:'LEGACY-3',signal_origin:'GEMINI',payload:{...makeSignal(),publicationApproval:null}},
- ];
- const result=await retryFailedDeliveries(rows,{...h.deps,claimPublicationRecovery:async()=>({lease_owner:'r',lease_token:1})});
- assert.equal(result.length,3); assert.equal(result.every(x=>x.rejected),true); assert.equal(h.telegram.length,0);
+
+test('HISTORY_FAILED recovery retries idempotent history before any external delivery', async () => {
+  const signal=baseSignal({id:'ENGINE-history-failed'}); const opportunityId=(await import('./persist.js')).stableOpportunityId(signal);
+  let history=0, telegram=0, website=0;
+  await retryFailedDeliveries([{opportunity_id:opportunityId,payload:signal,publication_state:'HISTORY_FAILED',history_state:'HISTORY_FAILED',telegram_state:'PENDING',website_state:'PENDING'}],{
+    claimPublicationRecovery:async()=>({lease_owner:'recover',lease_token:3}), recordTrade:async()=>history++,
+    updatePublication:async()=>true, claimDeliveryAttempt:async()=>({lease_owner:'delivery',lease_token:1}),
+    sendTelegram:async()=>{telegram++;return true;},broadcast:()=>{website++;},logger,
+  });
+  assert.equal(history,1); assert.equal(telegram,1); assert.equal(website,1);
 });
-test('recovery recognizes a history write completed before a crash and does not reserve or duplicate it',async()=>{
- const h=harness(), signal=makeSignal();
- const row={opportunity_id:signal.opportunityId,signal_origin:'GEMINI',payload:signal,publication_state:'HISTORY_FAILED',history_state:'PENDING',telegram_state:'PENDING',website_state:'PENDING'};
- let reserveCalls=0;
- const result=await retryFailedDeliveries([row],{...h.deps,claimPublicationRecovery:async()=>({lease_owner:'r',lease_token:1}),getRiskSnapshot:async()=>({tradesToday:1,openPositions:1,realizedLossR:0,trades:[{id:signal.opportunityId,opportunityId:signal.opportunityId}]}),reserveRecoveryCapacity:async()=>{reserveCalls++;return false;}});
- assert.equal(reserveCalls,0); assert.equal(result.length,1); assert.equal(h.history.length,0); assert.equal(h.telegram.length,1);
+
+test('crash after history write but before publication-state update does not duplicate history', async () => {
+  const signal=baseSignal({id:'ENGINE-history-written'}); const opportunityId=(await import('./persist.js')).stableOpportunityId(signal);
+  let history=0;
+  await retryFailedDeliveries([{opportunity_id:opportunityId,payload:signal,publication_state:'CLAIMED',history_state:'RECORDED',telegram_state:'DELIVERED',website_state:'DISPATCHED'}],{
+    claimPublicationRecovery:async()=>({lease_owner:'recover',lease_token:4}), recordTrade:async()=>history++,
+    updatePublication:async()=>true, claimDeliveryAttempt:async()=>false, sendTelegram:async()=>true,broadcast:()=>{},logger,
+  });
+  assert.equal(history,0);
 });
-test('recovery preserves a valid signed payload and retries delivery without re-signing',async()=>{
- const h=harness(), signal=makeSignal();
- const row={opportunity_id:signal.opportunityId,signal_origin:'GEMINI',payload:signal,publication_state:'PUBLISHED',history_state:'RECORDED',telegram_state:'PENDING',website_state:'PENDING'};
- const result=await retryFailedDeliveries([row],{...h.deps,claimPublicationRecovery:async()=>({lease_owner:'r',lease_token:1})});
- assert.equal(result.length,1); assert.equal(h.telegram.length,1); assert.equal(h.website.length,1);
+
+test('delivery recovery does not resend a channel already marked complete', async () => {
+  const signal=baseSignal({id:'ENGINE-one-channel-done'}); const opportunityId=(await import('./persist.js')).stableOpportunityId(signal);
+  let telegram=0, website=0;
+  await retryFailedDeliveries([{opportunity_id:opportunityId,payload:signal,publication_state:'DELIVERY_PENDING',history_state:'RECORDED',telegram_state:'DELIVERED',website_state:'FAILED'}],{
+    claimPublicationRecovery:async()=>({lease_owner:'recover',lease_token:5}), updatePublication:async()=>true,
+    claimDeliveryAttempt:async()=>({lease_owner:'delivery',lease_token:1}), sendTelegram:async()=>{telegram++;return true;},broadcast:()=>{website++;},logger,
+  });
+  assert.equal(telegram,0); assert.equal(website,1);
+});
+
+test('fencing token prevents a stale worker from overwriting newer publication ownership', async () => {
+  const { updateSignalPublication } = await import('./persist.js');
+  const signal=baseSignal({id:'ENGINE-fence',activeZone:{id:'ZONE-FENCE-ONLY',originTime:'2026-12-19T15:00:00Z',low:199,high:201,type:'ORDER_BLOCK'}}); const opportunityId=(await import('./persist.js')).stableOpportunityId(signal);
+  const { claimSignalPublication } = await import('./persist.js');
+  const lease=await claimSignalPublication('ENGINE',signal.id,signal,opportunityId);
+  if (lease && typeof lease==='object') {
+    const stale={lease_owner:lease.lease_owner,lease_token:lease.lease_token-1};
+    assert.equal(await updateSignalPublication(opportunityId,{publication_state:'PUBLISHED'},stale),false);
+  }
 });

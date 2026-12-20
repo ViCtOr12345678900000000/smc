@@ -146,34 +146,6 @@ export function stableOpportunityId(signal = {}) {
   return `OPP-${createHash('sha256').update(canonical).digest('hex').slice(0, 32)}`;
 }
 
-export async function reserveTradeCapacity(opportunityId, snapshot, limits) {
-  if (!ENABLED) throw new Error('Atomic trade-capacity reservation requires durable Supabase; fail closed');
-  if (!opportunityId || !snapshot || !limits) throw new Error('Risk snapshot, limits and opportunity identity are required');
-  const rows = await supa('POST','rpc/reserve_smc_trade_capacity',{
-    p_opportunity_id:opportunityId, p_trades_today:Number(snapshot.tradesToday),
-    p_open_positions:Number(snapshot.openPositions), p_realized_loss_r:Number(snapshot.realizedLossR),
-    p_max_daily_trades:Number(limits.maxTradesPerDay), p_max_open_positions:Number(limits.maxOpenPositions),
-    p_max_daily_loss_r:Number(limits.maxDailyLossR), p_lease_seconds:180,
-  });
-  const row=Array.isArray(rows)?rows[0]:rows;
-  return row?.reservation_id ? { reservationId:row.reservation_id } : false;
-}
-export async function recoverTradeCapacity(opportunityId, snapshot, limits) {
-  if (!ENABLED) throw new Error('Atomic recovery reservation requires durable Supabase; fail closed');
-  const rows=await supa('POST','rpc/reserve_smc_trade_recovery_capacity',{
-    p_opportunity_id:opportunityId,p_trades_today:Number(snapshot.tradesToday),p_open_positions:Number(snapshot.openPositions),
-    p_realized_loss_r:Number(snapshot.realizedLossR),p_max_daily_trades:Number(limits.maxTradesPerDay),
-    p_max_open_positions:Number(limits.maxOpenPositions),p_max_daily_loss_r:Number(limits.maxDailyLossR),p_lease_seconds:180,
-  });
-  const row=Array.isArray(rows)?rows[0]:rows;
-  return row?.reservation_id?{reservationId:row.reservation_id}:false;
-}
-export async function releaseTradeCapacity(reservationId) {
-  if (!ENABLED || !reservationId) return false;
-  const rows=await supa('POST','rpc/release_smc_trade_capacity',{p_reservation_id:reservationId});
-  return Array.isArray(rows)?rows[0]===true:rows===true;
-}
-
 export async function claimSignalPublication(origin, id, signal = {}, opportunityId = null) {
   const normalizedOrigin = String(origin || 'UNKNOWN').toUpperCase();
   const normalizedId = String(id || '').trim();
@@ -459,4 +431,4 @@ export async function loadScanner() {
   return data;
 }
 
-export default { getPersistenceStatus, persistGet, persistSet, persistDel, saveConfirmed, loadConfirmed, clearConfirmed, saveAlert, loadAlerts, clearAlerts, saveScanner, loadScanner, saveStaticSR, loadStaticSR, saveZoneSnapshot, loadZoneSnapshot, saveZoneRegistry, loadZoneRegistry, saveSignalSnapshot, loadSignalSnapshot, saveServerAlertState, loadServerAlertState, claimSignalPublication, stableOpportunityId, updateSignalPublication, loadRecoverablePublications, claimSignalDelivery, claimPublicationRecovery, reserveTradeCapacity, recoverTradeCapacity, releaseTradeCapacity, verifyPersistenceConnection };
+export default { getPersistenceStatus, persistGet, persistSet, persistDel, saveConfirmed, loadConfirmed, clearConfirmed, saveAlert, loadAlerts, clearAlerts, saveScanner, loadScanner, saveStaticSR, loadStaticSR, saveZoneSnapshot, loadZoneSnapshot, saveZoneRegistry, loadZoneRegistry, saveSignalSnapshot, loadSignalSnapshot, saveServerAlertState, loadServerAlertState, claimSignalPublication, stableOpportunityId, updateSignalPublication, loadRecoverablePublications, claimSignalDelivery, claimPublicationRecovery, verifyPersistenceConnection };

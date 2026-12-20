@@ -26,15 +26,3 @@ test('flipped Engine zones retain current direction for retest interpretation', 
   assert.equal(map.REACTION[0].direction, 'Bearish');
   assert.equal(map.REACTION[0].lifecycle, 'FLIPPED');
 });
-
-test('Gemini zone map excludes fully mitigated zones even when lifecycle says ACTIVE', () => {
-  const map = compactEngineZoneMap({
-    ORDER_BLOCK: [
-      { id:'fresh-ob', low:100, high:102, lifecycle:'ACTIVE', mitigationStatus:'UNMITIGATED' },
-      { id:'used-ob', low:98, high:99, lifecycle:'ACTIVE', mitigationStatus:'FULLY_MITIGATED' },
-    ],
-    FVG: [{ id:'mitigated-fvg', low:103, high:105, status:'ACTIVE', mitigation:'MITIGATED' }],
-  });
-  assert.deepEqual(map.ORDER_BLOCK.map(z=>z.id), ['fresh-ob']);
-  assert.deepEqual(map.FVG, []);
-});
