@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { RefreshCw, Search, Activity, Bot, Cpu, Clock3, FlaskConical, BadgeCheck } from 'lucide-react';
 import { fetchScanner, connectLivePrices } from '../lib/api';
+import { selectSystemScore } from '../lib/scoreSelection';
 
 const fmt = (v, d=2) => v == null || !Number.isFinite(Number(v)) ? '—' : Number(v).toFixed(d);
 const dec = s => ({BTCUSD:0,EURUSD:5,GBPUSD:5,USDJPY:3,ETHUSD:2}[s] ?? 2);
@@ -11,7 +12,7 @@ function SystemCard({name, data, symbol}) {
   const engine = name === 'SMC ENGINE';
   const status = statusOf(data);
   const side = String(data?.side || data?.direction || '—').toUpperCase();
-  const score = data?.score20 ?? data?.score?.total;
+  const score = selectSystemScore(data, engine ? 'ENGINE' : 'GEMINI');
   const lowScore = status === 'CONFIRMED' && Number(score ?? 0) < 15;
   const statusTone = status === 'CONFIRMED' ? 'text-emerald-700 bg-emerald-50' : status === 'TESTING' ? 'text-amber-800 bg-amber-50' : ['UNAVAILABLE','OFF'].includes(status) ? 'text-rose-700 bg-rose-50' : 'text-zinc-600 bg-zinc-100';
   return <div className={`rounded-xl border p-3 ${engine?'border-violet-200 bg-violet-50/30':'border-amber-200 bg-amber-50/30'}`}>

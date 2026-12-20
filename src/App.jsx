@@ -17,6 +17,7 @@ import NewsPage from './pages/NewsPage';
 import OptimizationPage from './pages/OptimizationPage';
 import { useLiveAnalysis } from './hooks/useLiveAnalysis';
 import { fetchScanner, fetchHistory, connectLivePrices, fetchSettings } from './lib/api';
+import { selectSystemScore, identifyScoreSystem } from './lib/scoreSelection';
 
 const NAV_TRADE = [
   { id: 'overview', label: 'Command Center', icon: LayoutDashboard },
@@ -57,10 +58,8 @@ function Badge({ children, tone }) {
   }[tone || 'gray'];
   return <span className={`px-2.5 py-1 text-[11px] font-bold border rounded-full whitespace-nowrap ${c}`}>{children}</span>;
 }
-// INTEGRATED PATCH — ONLY CHANGE IN THIS FILE: scoreLabel() is now split-aware.
-// Was: score20 first -> showed Engine score as if Gemini when pending (geminiDownSignal sets score20 = Engine).
-// Now: if pending -> Gemini is —, never Engine disguised as Gemini. If not pending -> prefer geminiScore20, fall back to score20 for old backend rows.
-function scoreLabel(d) { if (d?.score20 != null) return `${d.score20}/20`; if (d?.score?.total != null) return `${d.score.total}/20`; return '—'; }
+// Resolve score ownership before rendering; never treat an Engine score as Gemini.
+function scoreLabel(d) { const system = identifyScoreSystem(d); if (!system) return '—'; const score = selectSystemScore(d, system); return score == null ? '—' : `${score}/20`; }
 function geminiStatus(r) { return r?.validatedStatus || r?.status || 'WAITING'; }
 function isPendingStatus(v) { return String(v?.validatedStatus || v?.status || v || '').toUpperCase().startsWith('PENDING_'); }
 function isConfirmedStatus(v) { return String(v?.validatedStatus || v?.status || '').toUpperCase() === 'CONFIRMED'; }
@@ -204,7 +203,9 @@ export default function App() {
   const smcData = liveData?.geminiSMC || null;
   const isGeminiSMC = !!liveData?.geminiSMC?.length;
   const isVision = !!isGeminiMTF || !!isGeminiSR || !!isGeminiSMC;
-  const showTesting = liveData && (String(liveData.validatedStatus || liveData.status || '').toUpperCase() === 'TESTING' || (String(liveData.validatedStatus || liveData.status || '').toUpperCase() === 'WAITING' && (liveData.score20 ?? liveData.score?.total ?? 0) >= 12));
+  const liveScoreSystem = identifyScoreSystem(liveData);
+  const liveOwnedScore = liveScoreSystem ? selectSystemScore(liveData, liveScoreSystem) : null;
+  const showTesting = liveData && (String(liveData.validatedStatus || liveData.status || '').toUpperCase() === 'TESTING' || (String(liveData.validatedStatus || liveData.status || '').toUpperCase() === 'WAITING' && liveOwnedScore !== null && liveOwnedScore >= 12));
   useEffect(() => {
     const load = async () => {
       try { const res = await fetchScanner(); const rows = Array.isArray(res) ? res : res?.data || []; if (rows.length) setScannerRows(rows); } catch {}
@@ -276,7 +277,7 @@ export default function App() {
     ['Sentiment', sentiment, `${bullCount} Bull / ${bearCount} Bear`, 'scanner', CircleDot, 'from-sky-400 to-violet-400'],
   ];
   const filteredScanner = search ? displayRows.filter(r => r.symbol.includes(search.toUpperCase())) : displayRows;
-  const topScanner = [...filteredScanner].sort((a,b) => Math.max(Number(b.systems?.engine?.score20)||0,Number(b.systems?.gemini?.score20)||0)-Math.max(Number(a.systems?.engine?.score20)||0,Number(a.systems?.gemini?.score20)||0)).slice(0, 3);
+  const topScanner = [...filteredScanner].sort((a,b) => Math.max(selectSystemScore(b,'ENGINE') ?? 0, selectSystemScore(b,'GEMINI') ?? 0)-Math.max(selectSystemScore(a,'ENGINE') ?? 0, selectSystemScore(a,'GEMINI') ?? 0)).slice(0, 3);
   // Top signal is selected from the independent ENGINE and GEMINI records.
   const topSignal = signalsLive.find(s => isConfirmedStatus(s)) || signalsPrev[0] || null;
   const NavGroup = ({ title, items }) => (
@@ -357,7 +358,7 @@ export default function App() {
                 <section className="overview-focus-card overview-scanner-focus">
                   <div className="overview-card-heading"><div><span className="overview-card-index">02 / MARKET RADAR</span><h3>Top opportunities</h3></div><button onClick={() => go('scanner')}>Full scanner <ArrowUpRight size={14}/></button></div>
                   <div className="overview-radar-list">{topScanner.map((r,i)=>(
-                    <button key={r.symbol} onClick={() => handleSelect({symbol:r.symbol,price:r.price??r.currentPrice})} className="overview-radar-row"><span className="overview-radar-rank">0{i+1}</span><span className="overview-radar-symbol">{r.symbol}<small>{fmt(r.symbol,r.price??r.currentPrice)}</small></span><span className="overview-radar-systems"><Badge tone={r.systems?.engine?.status==='CONFIRMED'?'green':'violet'}>ENG {r.systems?.engine?.validatedStatus||r.systems?.engine?.status||'WAIT'}</Badge><Badge tone={r.systems?.gemini?.status==='CONFIRMED'?'green':'gold'}>GEM {r.systems?.gemini?.validatedStatus||r.systems?.gemini?.status||'WAIT'}</Badge></span><strong>{Math.max(Number(r.systems?.engine?.score20)||0,Number(r.systems?.gemini?.score20)||0)}<small>/20</small></strong><ChevronRight size={16}/></button>
+                    <button key={r.symbol} onClick={() => handleSelect({symbol:r.symbol,price:r.price??r.currentPrice})} className="overview-radar-row"><span className="overview-radar-rank">0{i+1}</span><span className="overview-radar-symbol">{r.symbol}<small>{fmt(r.symbol,r.price??r.currentPrice)}</small></span><span className="overview-radar-systems"><Badge tone={r.systems?.engine?.status==='CONFIRMED'?'green':'violet'}>ENG {r.systems?.engine?.validatedStatus||r.systems?.engine?.status||'WAIT'}</Badge><Badge tone={r.systems?.gemini?.status==='CONFIRMED'?'green':'gold'}>GEM {r.systems?.gemini?.validatedStatus||r.systems?.gemini?.status||'WAIT'}</Badge></span><strong>{[selectSystemScore(r, 'ENGINE'), selectSystemScore(r, 'GEMINI')].filter(v => v !== null).length ? Math.max(...[selectSystemScore(r, 'ENGINE'), selectSystemScore(r, 'GEMINI')].filter(v => v !== null)) : '—'}<small>/20</small></strong><ChevronRight size={16}/></button>
                   ))}{!topScanner.length&&<div className="overview-empty compact"><p>Market radar is waiting for scanner data.</p></div>}</div>
                   <button onClick={() => handleSelect(selected)} className="overview-workbench-cta">Open workbench · {selected.symbol}<ArrowUpRight size={16}/></button>
                 </section>

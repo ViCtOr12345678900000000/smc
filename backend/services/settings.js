@@ -26,6 +26,8 @@ export const DEFAULT_SETTINGS = {
   minRR: FROZEN_MIN_RR,
   maxTradesPerDay: 3,
   maxTradesPerZone: 1,
+  maxOpenPositions: 3,
+  maxDailyLossR: 3,
   requireSweep: false, // INTEGRATED: was true — too strict + displacement + HTF = 0 trades. Gemini checks sweep on chart.
   requireDisplacement: true,
   requireHTFAlignment: true,
@@ -98,6 +100,8 @@ function cleanSettings(s) {
   out.minScore = Math.min(20, Math.max(FROZEN_MIN_SCORE, Number.isFinite(Number(out.minScore)) ? Math.max(FROZEN_MIN_SCORE, Number(out.minScore)) : FROZEN_MIN_SCORE));
   out.minScore20 = Math.min(20, Math.max(FROZEN_MIN_SCORE, Number.isFinite(Number(out.minScore20 ?? out.minScore)) ? Math.max(FROZEN_MIN_SCORE, Number(out.minScore20 ?? out.minScore)) : FROZEN_MIN_SCORE));
   out.maxTradesPerDay = Math.min(10, Math.max(1, Number(out.maxTradesPerDay) || 3));
+  out.maxOpenPositions = Math.min(20, Math.max(1, Number(out.maxOpenPositions) || DEFAULT_SETTINGS.maxOpenPositions));
+  out.maxDailyLossR = Math.min(20, Math.max(0.5, Number(out.maxDailyLossR) || DEFAULT_SETTINGS.maxDailyLossR));
   for (const k of ['requireSweep', 'requireDisplacement', 'requireHTFAlignment', 'requireFreshZone', 'geminiEnabled', 'rulesFrozen']) {
     if (typeof out[k] !== 'boolean') out[k] = !!DEFAULT_SETTINGS[k];
   }

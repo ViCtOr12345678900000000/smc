@@ -1,7 +1,7 @@
 import { buildMarketLocations } from './marketLocations.js';
 import { runRegimeEngine } from './regime.js';
 import { buildAdvancedLiquidity, detectBreakerBlocks } from './institutionalIntelligence.js';
-import { scoreInstitutionalSetup } from './scoring.js';
+import { scoreInstitutionalSetup, scoreMarketContext } from './scoring.js';
 import { normalizeDirection, isDirectionAligned } from './direction.js';
 // V7 deterministic SMC trader. Its own signal qualification is evaluated independently from Gemini.
 // Engine now SCORES (0-20) + proposes entry/SL/TP + entryModel. It can NEVER send CONFIRMED.
@@ -328,6 +328,8 @@ export function runSMCEngine(candles = [], symbol = 'XAUUSD', htfBias = 'Neutral
     entryGeometryValid: !!(entry != null && sl != null && tp1 != null && rr >= 2),
     rejectedAt: entry == null ? (directionGate ? 'COUNTERTREND_WITHOUT_HTF_INSTITUTIONAL_REACTION' : pullbackLocationGate ? 'PULLBACK_WAITING_FOR_HTF_INSTITUTIONAL_REACTION' : regimeGate ? 'REGIME_NOT_TRADEABLE' : setupCategory && score < 15 ? 'SCORE_BELOW_THRESHOLD' : !activeZone && !setupCategory ? 'NO_QUALIFYING_SETUP_LOCATION_OR_TRIGGER' : !interaction.confirmed && !setupCategory ? 'WAITING_FOR_LOCATION_REACTION_OR_INDEPENDENT_TRIGGER' : 'RISK_REWARD_OR_GEOMETRY') : null,
   };
+  const marketContextScore = scoreMarketContext({ regime, structureType, htfBias });
+
   const reason = entry != null && score >= 12
     ? `SMC candidate: ${regime.regime}; ${structureType} ${direction}; ${entryModel}; score ${score}/20; ${liquidityTarget ? `next liquidity ${liquidityTarget.price.toFixed(2)}` : 'no mapped opposing liquidity target'}.`
     : `Engine: ${regime.regime}; ${structureType} ${direction}; score ${score}/20; ${candidateCount} setup model(s) observed; ${rejectionDiagnostics.rejectedAt || 'WAITING_FOR_CONFIRMATION'}.`;
@@ -359,7 +361,7 @@ export function runSMCEngine(candles = [], symbol = 'XAUUSD', htfBias = 'Neutral
     ],
     entry, sl, tp1, tp2, rr, invalidation: sl,
     score: { total: score, grade, label: `Institutional score ${score}/20`, breakdown: weightedScore.breakdown }, grade,
-    score20: score, scoreBreakdown: weightedScore.breakdown,
+    score20: score, scoreBreakdown: weightedScore.breakdown, marketContextScore,
     legacyHeuristicScore, legacyHeuristicGrade,
     candidateModels, rejectionDiagnostics,
     reason, explanation: reason,

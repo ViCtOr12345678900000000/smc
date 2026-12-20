@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { scoreInstitutionalSetup, gradeFromScore } from './scoring.js';
+import { scoreInstitutionalSetup, gradeFromScore, scoreMarketContext } from './scoring.js';
 
 test('institutional score is weighted to exactly twenty points for a complete aligned setup', () => {
   const result = scoreInstitutionalSetup({
@@ -30,4 +30,59 @@ test('unknown higher-timeframe alignment receives zero points and grades below 8
   });
   assert.equal(unknown.breakdown.htfAlignment, 0);
   assert.equal(gradeFromScore(7), 'C');
+});
+
+
+test('market context is scored independently from executable setup qualification', () => {
+  const context = scoreMarketContext({
+    regime: { regime: 'TRENDING_BULLISH', directionalBias: 'BULLISH' },
+    structureType: 'BOS_UP',
+    htfBias: 'BULLISH',
+  });
+  assert.deepEqual(context, {
+    total: 7, maxScore: 7, max: 7,
+    breakdown: { marketRegime: 2, marketStructure: 2, higherTimeframeContext: 3 },
+  });
+  const noTradeContext = scoreMarketContext({
+    regime: { regime: 'TRENDING_BULLISH', directionalBias: 'BULLISH' },
+    structureType: 'RANGE', htfBias: 'Neutral',
+  });
+  assert.equal(noTradeContext.total, 2);
+  assert.equal(noTradeContext.max, 7);
+});
+
+
+test('market context awards aligned bullish evidence without qualifying a trade', () => {
+  const r = scoreMarketContext({regime:{regime:'TRENDING_BULLISH',directionalBias:'BULLISH'},structureType:'BOS_UP',htfBias:'BULLISH'});
+  assert.equal(r.total,7); assert.equal(r.breakdown.marketRegime,2); assert.equal(r.breakdown.marketStructure,2); assert.equal(r.breakdown.higherTimeframeContext,3);
+});
+test('market context awards aligned bearish evidence', () => {
+  const r = scoreMarketContext({regime:{regime:'TRENDING_BEARISH',directionalBias:'BEARISH'},structureType:'BOS_DOWN',htfBias:'BEARISH'});
+  assert.equal(r.total,7);
+});
+test('neutral market receives no invented directional alignment', () => {
+  const r = scoreMarketContext({regime:{regime:'NEUTRAL',directionalBias:'NEUTRAL'},structureType:'RANGE',htfBias:'UNKNOWN'});
+  assert.equal(r.total,0); assert.equal(r.breakdown.higherTimeframeContext,0);
+});
+test('conflicting regime and HTF receive no HTF alignment points', () => {
+  const r = scoreMarketContext({regime:{regime:'TRENDING_BULLISH',directionalBias:'BULLISH'},structureType:'BOS_UP',htfBias:'BEARISH'});
+  assert.equal(r.breakdown.marketRegime,2); assert.equal(r.breakdown.higherTimeframeContext,0);
+});
+test('unknown HTF does not remove independently earned regime points', () => {
+  const r = scoreMarketContext({regime:{regime:'TRENDING_BULLISH',directionalBias:'BULLISH'},structureType:'RANGE',htfBias:'UNKNOWN'});
+  assert.equal(r.breakdown.marketRegime,2); assert.equal(r.breakdown.higherTimeframeContext,0);
+});
+test('market context remains calculable with no executable setup', () => {
+  const r = scoreMarketContext({regime:{regime:'TRENDING_BULLISH',directionalBias:'BULLISH'},structureType:'BULLISH',htfBias:'BULLISH'});
+  const setup = scoreInstitutionalSetup({direction:'Neutral'});
+  assert.equal(r.total,6); assert.equal(setup.total,0); assert.equal(setup.isValid,false);
+});
+test('7/7 market context cannot qualify a 0/20 executable setup', () => {
+  const context = scoreMarketContext({regime:{regime:'TRENDING_BULLISH',directionalBias:'BULLISH'},structureType:'BOS_UP',htfBias:'BULLISH'});
+  const setup = scoreInstitutionalSetup({direction:'Neutral'});
+  assert.equal(context.total,7); assert.equal(setup.total,0); assert.equal(setup.isValid,false); assert.equal(setup.total >= 15,false);
+});
+test('invalidated or mitigated structure receives no structure points', () => {
+  assert.equal(scoreMarketContext({regime:{regime:'TRENDING_BULLISH',directionalBias:'BULLISH'},structureType:'BOS_UP',htfBias:'BULLISH',structureInvalidated:true}).breakdown.marketStructure,0);
+  assert.equal(scoreMarketContext({regime:{regime:'TRENDING_BULLISH',directionalBias:'BULLISH'},structureType:'BOS_UP',htfBias:'BULLISH',structureMitigated:true}).breakdown.marketStructure,0);
 });

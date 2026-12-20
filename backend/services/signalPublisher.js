@@ -1,4 +1,5 @@
 import { stableOpportunityId } from './persist.js';
+import { isGeminiPublicationEligible } from '../engine/publicationQualification.js';
 
 async function writeState(updatePublication, opportunityId, patch, lease = null, leaseKind = 'publication') {
   if (typeof updatePublication !== 'function') throw new Error('Durable publication state updater is unavailable');
@@ -57,29 +58,58 @@ async function deliverOutstanding(signal, opportunityId, deps, publicationLease 
 export async function publishQualifiedSignal(signal, {
   origin = signal?.signalOrigin || signal?.system || 'UNKNOWN',
   claimPublication, updatePublication, claimDeliveryAttempt, recordTrade,
-  sendTelegram, broadcast, logger = console, forceHistory = false,
+  sendTelegram, broadcast, logger = console, forceHistory = false, reserveCapacity, releaseCapacity,
 } = {}) {
   if (!signal?.id || typeof claimPublication !== 'function' || typeof updatePublication !== 'function' || typeof recordTrade !== 'function') return false;
   const normalizedOrigin = String(origin || 'UNKNOWN').toUpperCase();
+  // Snapshot the exact approved object before any await; callers cannot mutate
+  // trade levels or evidence while publication is in flight.
+  try { signal = structuredClone(signal); } catch { return false; }
+  const freezeDeep = value => { if (value && typeof value === 'object' && !Object.isFrozen(value)) { Object.freeze(value); for (const child of Object.values(value)) freezeDeep(child); } return value; };
+  freezeDeep(signal);
+  // Enforce the authority boundary at the shared publication choke point.
+  if (normalizedOrigin !== 'GEMINI' || !isGeminiPublicationEligible(signal)) {
+    logger.warn?.('[PUBLICATION] Rejected non-Gemini or unqualified signal');
+    return false;
+  }
   let opportunityId;
   try { opportunityId = stableOpportunityId(signal); }
   catch (error) { logger.error?.(`[${normalizedOrigin} DEDUPE] ${error.message}; signal suppressed`); return false; }
+  const approval=signal.publicationApproval;
+  if (typeof reserveCapacity !== 'function' || typeof releaseCapacity !== 'function' || !approval?.riskSnapshot || !approval?.riskLimits) {
+    logger.warn?.('[PUBLICATION] Atomic risk reservation unavailable; publication suppressed'); return false;
+  }
+  let capacityReservation;
+  try { capacityReservation=await reserveCapacity(opportunityId,approval.riskSnapshot,approval.riskLimits); }
+  catch(error) { logger.warn?.(`[PUBLICATION] Atomic risk reservation failed closed: ${error.message}`); return false; }
+  if (!capacityReservation) return false;
+  if (!isGeminiPublicationEligible(signal)) { await releaseCapacity(capacityReservation.reservationId); return false; }
   let publicationLease;
   try {
     const claimed = await claimPublication(normalizedOrigin, signal.id, signal, opportunityId);
-    if (!claimed) return false;
+    if (!claimed) { await releaseCapacity(capacityReservation.reservationId); return false; }
     if (typeof claimed === 'object') publicationLease = claimed;
   } catch (error) {
     logger.error?.(`[${normalizedOrigin} DEDUPE] Publication claim failed; signal suppressed: ${error.message}`);
+    try { await releaseCapacity(capacityReservation.reservationId); } catch {}
     return false;
   }
 
+  if (!isGeminiPublicationEligible(signal)) {
+    try { await releaseCapacity(capacityReservation.reservationId); } catch {}
+    try { await writeState(updatePublication, opportunityId, { publication_state:'REJECTED', history_state:'REJECTED', last_error:'Gemini approval expired before history commit' }, publicationLease); } catch {}
+    return false;
+  }
   const historySignal = { ...signal, id: opportunityId, opportunityId };
+  let historyRecorded=false;
   try {
     await recordTrade(historySignal, { force: true, ...(forceHistory ? { sourceForce: true } : {}) });
+    historyRecorded=true;
     await writeState(updatePublication, opportunityId, { history_state: 'RECORDED', publication_state: 'PUBLISHED', published_at: new Date().toISOString(), last_error: null }, publicationLease);
+    await releaseCapacity(capacityReservation.reservationId);
   } catch (error) {
     logger.error?.(`[${normalizedOrigin} HISTORY] ${error.message}`);
+    if (!historyRecorded) { try { await releaseCapacity(capacityReservation.reservationId); } catch {} }
     try { await writeState(updatePublication, opportunityId, { history_state: 'HISTORY_FAILED', publication_state: 'HISTORY_FAILED', last_error: `history: ${error.message}` }, publicationLease); } catch (stateError) { logger.error?.(`[PUBLICATION STATE] ${stateError.message}`); }
     return true;
   }
@@ -90,7 +120,7 @@ export async function publishQualifiedSignal(signal, {
 /** Recover claimed/history-failed publications and independently retry channel delivery. */
 export async function retryFailedDeliveries(rows = [], {
   sendTelegram, broadcast, updatePublication, claimDeliveryAttempt,
-  claimPublicationRecovery, recordTrade, logger = console,
+  claimPublicationRecovery, recordTrade, reserveCapacity, reserveRecoveryCapacity, releaseCapacity, getRiskSnapshot, logger = console,
 } = {}) {
   const outcomes = [];
   for (const row of rows) {
@@ -106,15 +136,39 @@ export async function retryFailedDeliveries(rows = [], {
         publicationLease = acquired;
       } catch (error) { logger.error?.(`[PUBLICATION RECOVERY] ${opportunityId}: ${error.message}`); continue; }
     }
-    const signal = { ...recovered.payload, id: opportunityId, opportunityId, publicationId: opportunityId };
+    let signal; try { signal = structuredClone({ ...recovered.payload, id: opportunityId, opportunityId, publicationId: opportunityId }); } catch { continue; }
+    const freezeRecovery = value => { if (value && typeof value === 'object' && !Object.isFrozen(value)) { Object.freeze(value); for (const child of Object.values(value)) freezeRecovery(child); } return value; };
+    freezeRecovery(signal);
+    // Never let legacy/Engine/unqualified rows enter history or external delivery.
+    const persistedOrigin=String(recovered.signal_origin || recovered.origin || '').toUpperCase();
+    if (persistedOrigin !== 'GEMINI' || !isGeminiPublicationEligible(signal)) {
+      logger.warn?.(`[PUBLICATION RECOVERY] Rejected ineligible payload ${opportunityId}`);
+      try { await writeState(updatePublication, opportunityId, { publication_state: 'REJECTED', history_state: 'REJECTED', telegram_state: 'REJECTED', website_state: 'REJECTED', last_error: 'Recovery rejected: not a qualified Gemini publication' }, publicationLease); } catch {}
+      outcomes.push({ opportunityId, rejected: true, reason: 'INELIGIBLE_GEMINI_PUBLICATION' });
+      continue;
+    }
     const state = String(recovered.publication_state || '').toUpperCase();
     if (String(recovered.history_state || '').toUpperCase() !== 'RECORDED') {
+      let recoveryReservation=null;
+      let recoveryHistoryWritten=false;
       try {
         if (typeof recordTrade !== 'function') throw new Error('Trade-history recovery handler is unavailable');
-        await recordTrade(signal, { force: true });
+        if (typeof reserveRecoveryCapacity !== 'function' || typeof releaseCapacity !== 'function' || typeof getRiskSnapshot !== 'function') throw new Error('Atomic recovery risk reservation is unavailable');
+        const snapshot=await getRiskSnapshot();
+        const alreadyInHistory=Array.isArray(snapshot?.trades) && snapshot.trades.some(t=>String(t.opportunityId||t.id||'')===String(opportunityId));
+        const limits=signal.publicationApproval?.riskLimits;
+        if (!limits) throw new Error('Original signed risk limits are missing');
+        if (!alreadyInHistory) {
+          recoveryReservation=await reserveRecoveryCapacity(opportunityId,snapshot,limits);
+          if (!recoveryReservation) throw new Error('Recovery trade capacity reservation was denied');
+          await recordTrade(signal, { force: true });
+          recoveryHistoryWritten=true;
+        }
         await writeState(updatePublication, opportunityId, { history_state: 'RECORDED', publication_state: 'PUBLISHED', published_at: recovered.published_at || new Date().toISOString(), last_error: null }, publicationLease);
+        if (recoveryReservation?.reservationId) await releaseCapacity(recoveryReservation.reservationId);
         recovered.history_state = 'RECORDED';
       } catch (error) {
+        if (recoveryReservation?.reservationId && !recoveryHistoryWritten) { try { await releaseCapacity(recoveryReservation.reservationId); } catch {} }
         logger.error?.(`[PUBLICATION HISTORY RECOVERY] ${opportunityId}: ${error.message}`);
         try { await writeState(updatePublication, opportunityId, { history_state: 'HISTORY_FAILED', publication_state: 'HISTORY_FAILED', last_error: `history recovery: ${error.message}` }, publicationLease); } catch {}
         outcomes.push({ opportunityId, history: 'FAILED', error: error.message });

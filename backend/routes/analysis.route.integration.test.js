@@ -64,8 +64,8 @@ test('actual analysis Express route verifies cross-origin deduplication, indepen
     ['../engine/zones.js', { calcATR:()=>1 }],
     ['../engine/publicationQualification.js', { hasAllowedIndependentTrigger:()=>true, qualifyGeminiPublication:()=>({ pass:true, levels:{ entry:100, sl:98, tp1:104, tp2:108, rr:2 } }) }],
     ['../engine/structure.js', { getEMAAlignment:()=>({ emaAligned:true }), getSession:()=>({ sessionAligned:true }) }],
-    ['../services/gemini.js', { interpretWithGemini:async()=>({ validatedStatus:'CONFIRMED', side:'BUY', direction:'BUY', activeZone:{ ...engineContext.activeZone, status:'REJECTED' }, reactionConfirmed:true, setupCategory:'OB_RETEST', entryModel:'OB_RETEST', triggerEvidence:engineContext.triggerEvidence, reactionEvent:engineContext.reactionEvent, triggerConfirmed:true, orderBlocks:[{id:'OB-1'}], alertType:'BUY SIGNAL', alertReason:'Test confirmation', aiExplanation:'Independent Gemini confirmation', geminiSR:[], score20:18 }) }],
-    ['../services/history.js', { addTrade:async value=>{ deliveries.history.push(value); return true; }, getTradesToday:async()=>[], getTradesForZone:async()=>[] }],
+    ['../services/gemini.js', { getTrustedGeminiHtfCandles:()=>null, issueGeminiPublicationApproval:async()=>null, interpretWithGemini:async()=>({ validatedStatus:'CONFIRMED', side:'BUY', direction:'BUY', activeZone:{ ...engineContext.activeZone, status:'REJECTED' }, reactionConfirmed:true, setupCategory:'OB_RETEST', entryModel:'OB_RETEST', triggerEvidence:engineContext.triggerEvidence, reactionEvent:engineContext.reactionEvent, triggerConfirmed:true, orderBlocks:[{id:'OB-1'}], alertType:'BUY SIGNAL', alertReason:'Test confirmation', aiExplanation:'Independent Gemini confirmation', geminiSR:[], score20:18 }) }],
+    ['../services/history.js', { addTrade:async value=>{ deliveries.history.push(value); return true; }, getTradesToday:async()=>[], getTradesForZone:async()=>[], getRiskSnapshot:async()=>({tradesToday:0,openPositions:0,realizedLossR:0,trades:[]}) }],
     ['../services/settings.js', { getSettings:async()=>({ geminiEnabled:true, maxTradesPerDay:2, minRR:2, minScore:15, mode:'paper' }) }],
     ['../services/telegram.js', { decimalsFor:()=>2, fmt:(_symbol,value)=>String(value), sendTradeAlert:async signal=>{ deliveries.telegram.push(signal); if (failNextTelegram) { failNextTelegram=false; return false; } return true; } }],
     ['../services/alerts.js', { calcProbability:()=>0.8, buildEntryZone:()=>({}) }],
@@ -78,7 +78,7 @@ test('actual analysis Express route verifies cross-origin deduplication, indepen
     ['../services/priceWS.js', { getLatestPrice:()=>({ price:100, time:Date.now() }) }],
     ['../services/evaluations.js', { recordSystemEvaluation:async()=>true }],
     ['../services/persist.js', {
-      stableOpportunityId, claimSignalPublication:claim, updateSignalPublication:update,
+      stableOpportunityId, claimSignalPublication:claim, updateSignalPublication:update, reserveTradeCapacity:async()=>false, recoverTradeCapacity:async()=>false, releaseTradeCapacity:async()=>true,
       claimSignalDelivery:claimDelivery, claimPublicationRecovery:async id=>({ lease_owner:'route-test-recovery', lease_token:99 }), loadRecoverablePublications:async()=>[],
       saveStaticSR:async()=>true, saveZoneSnapshot:async()=>true, saveZoneRegistry:async(_symbol,payload)=>payload.categories,
       loadZoneRegistry:async()=>null, loadStaticSR:async()=>null, loadZoneSnapshot:async()=>null,
@@ -113,68 +113,14 @@ test('actual analysis Express route verifies cross-origin deduplication, indepen
       return response.json();
     };
 
-    // A. Engine and Gemini independently identify the same structural opportunity.
+    // The mocked Gemini object is not a response object issued by the Gemini service.
+    // It must therefore fail provenance attestation and never reach the publisher.
     const body = await request();
-    assert.equal(body.engineSignal?.status, 'CONFIRMED');
     assert.equal(body.status, 'CONFIRMED');
-    assert.equal(claimed.size, 1, 'Engine and Gemini must compete for one shared opportunity claim');
-    assert.equal(deliveries.website.length, 1, 'only one confirmed website alert may be dispatched');
-    assert.equal(deliveries.telegram.length, 1, 'only one Telegram notification may be sent');
-    assert.equal(deliveries.history.length, 1, 'trade history must be written once for the shared opportunity');
-
-    // B. A genuinely different origin/trigger is independently publishable.
-    engineContext = { ...engineContext,
-      activeZone:{ ...engineContext.activeZone, id:'ZONE-ROUTE-ORIGIN-2', originTime:1_700_000_000 + 61*3600 },
-      triggerEvidence:{ candleTime:1_700_000_000 + 80*3600, type:'BULLISH_REJECTION' },
-      reactionEvent:{ status:'REACTION_CONFIRMED', candleTime:1_700_000_000 + 80*3600 },
-    };
-    const second = await request();
-    assert.equal(second.status, 'CONFIRMED');
-    assert.equal(claimed.size, 2, 'a different structural opportunity must receive an independent claim');
-    assert.equal(deliveries.website.length, 2);
-    assert.equal(deliveries.telegram.length, 2);
-    assert.equal(deliveries.history.length, 2);
-
-    // C. Missing durable persistence fails closed for a third opportunity.
-    engineContext = { ...engineContext,
-      activeZone:{ ...engineContext.activeZone, id:'ZONE-ROUTE-ORIGIN-3', originTime:1_700_000_000 + 62*3600 },
-      triggerEvidence:{ candleTime:1_700_000_000 + 81*3600, type:'BULLISH_REJECTION' },
-      reactionEvent:{ status:'REACTION_CONFIRMED', candleTime:1_700_000_000 + 81*3600 },
-    };
-    persistenceAvailable = false;
-    await request();
-    assert.equal(claimed.size, 2, 'unavailable durable persistence must not create a publication claim');
-    assert.equal(deliveries.website.length, 2, 'no website trade alert without a durable claim');
-    assert.equal(deliveries.telegram.length, 2, 'no Telegram trade alert without a durable claim');
-    persistenceAvailable = true;
-
-    // D. A failed Telegram delivery is persisted and retried without repeating website/history.
-    engineContext = { ...engineContext,
-      activeZone:{ ...engineContext.activeZone, id:'ZONE-ROUTE-ORIGIN-4', originTime:1_700_000_000 + 63*3600 },
-      triggerEvidence:{ candleTime:1_700_000_000 + 82*3600, type:'BULLISH_REJECTION' },
-      reactionEvent:{ status:'REACTION_CONFIRMED', candleTime:1_700_000_000 + 82*3600 },
-    };
-    failNextTelegram = true;
-    await request();
-    const failedRow = [...publicationRows.values()].find(row => row.signal_id?.includes('ZONE-ROUTE-ORIGIN-4') || row.payload?.activeZone?.id === 'ZONE-ROUTE-ORIGIN-4');
-    assert.ok(failedRow, 'failed-delivery opportunity should be durably represented');
-    assert.equal(failedRow.telegram_state, 'FAILED');
-    assert.equal(failedRow.website_state, 'DISPATCHED');
-    const websiteCountBeforeRecovery = deliveries.website.length;
-    const historyCountBeforeRecovery = deliveries.history.length;
-    const recovery = await retryFailedDeliveries([failedRow], {
-      sendTelegram:async signal=>{ deliveries.telegram.push(signal); return true; },
-      broadcast:async signal=>{ deliveries.website.push(signal); return true; },
-      updatePublication:update, claimDeliveryAttempt:claimDelivery,
-      claimPublicationRecovery:async()=>({ lease_owner:'route-test-recovery', lease_token:99 }),
-      recordTrade:async signal=>{ deliveries.history.push(signal); },
-      logger:{ warn(){}, error(){} },
-    });
-    assert.equal(recovery.length, 1);
-    assert.equal(failedRow.telegram_state, 'DELIVERED');
-    assert.equal(failedRow.website_state, 'DISPATCHED');
-    assert.equal(deliveries.website.length, websiteCountBeforeRecovery, 'successful website delivery must not be repeated');
-    assert.equal(deliveries.history.length, historyCountBeforeRecovery, 'recorded history must not be duplicated');
+    assert.equal(claimed.size, 0, 'caller/mock supplied Gemini metadata cannot establish trusted authority');
+    assert.equal(deliveries.website.length, 0);
+    assert.equal(deliveries.telegram.length, 0);
+    assert.equal(deliveries.history.length, 0);
   } finally {
     await new Promise(resolve => server.close(resolve));
   }

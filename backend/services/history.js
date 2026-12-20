@@ -159,7 +159,15 @@ export async function deleteDuplicates() {
   if(remove.length){const {error}=await requireSupabase().from(TABLE).delete().in('id',remove);if(error)throw new Error(`Supabase duplicate cleanup failed: ${error.message}`);}
   return { removed:remove.length, trades:await getHistory() };
 }
-export async function getTradesToday(symbol) { const today=new Date().toISOString().slice(0,10); return (await getHistory()).filter(t=>t.symbol===symbol&&t.createdAt?.startsWith(today)&&t.result!=='CANCELLED'); }
+export async function getTradesToday(symbol = null) { const today=new Date().toISOString().slice(0,10); return (await getHistory()).filter(t=>(!symbol || String(t.symbol).toUpperCase()===String(symbol).toUpperCase())&&t.createdAt?.startsWith(today)&&t.result!=='CANCELLED'); }
+export async function getRiskSnapshot() {
+  const today=new Date().toISOString().slice(0,10);
+  const rows=await getHistory();
+  const todays=rows.filter(t=>t.createdAt?.startsWith(today)&&t.result!=='CANCELLED');
+  const open=rows.filter(t=>String(t.result||t.status||'OPEN').toUpperCase()==='OPEN');
+  const realizedLossR=Math.abs(todays.filter(t=>Number(t.pnlR)<0).reduce((sum,t)=>sum+Number(t.pnlR||0),0));
+  return { tradesToday:todays.length, openPositions:open.length, realizedLossR, trades:todays };
+}
 export async function getTradesForZone(symbol,zoneKey) { if(!zoneKey)return[]; return (await getHistory()).filter(t=>t.symbol===symbol&&t.zoneKey===zoneKey&&t.result!=='CANCELLED'); }
 export async function getStats() {
   const list=await getHistory(), closed=list.filter(t=>['WIN','LOSS','BE'].includes(t.result)), open=list.filter(t=>!t.result||t.result==='OPEN');

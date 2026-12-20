@@ -1,7 +1,7 @@
 // backend/engine/scoring.js
-// UPGRADED: 16 -> 20 point to match gemini.js / analysis.js / QualityScore.jsx
-// 10 categories x 2 = 20. Same keys as Gemini scoreBreakdown so frontend can compare.
-// Partial credit: weak / unconfirmed = 1, strong / confirmed = 2, none / mitigated = 0.
+// Legacy 20-point rubric retained for compatibility with scoreSetup() callers.
+// The deterministic institutional Engine uses scoreInstitutionalSetup() below,
+// whose weighted categories and maxima intentionally differ from Gemini.
 
 export function gradeFromScore(total) {
   const n = Number(total ?? 0);
@@ -164,4 +164,22 @@ export function scoreInstitutionalSetup({
   };
   const total = Object.values(breakdown).reduce((sum, value) => sum + value, 0);
   return { total, grade: gradeFromScore(total), breakdown, isValid: total >= 15, label: total >= 18 ? 'Exceptional' : total >= 15 ? 'Strong' : total >= 12 ? 'Moderate — needs more evidence' : 'Weak / avoid' };
+}
+
+
+/** Market-context evidence is deliberately separate from the 20-point executable
+ * setup score. It describes the backdrop even when no directional entry exists. */
+export function scoreMarketContext({ regime = {}, structureType = 'RANGE', htfBias = 'Neutral', structureInvalidated = false, structureMitigated = false } = {}) {
+  const regimeName = String(regime.regime || '').toUpperCase();
+  const regimeBias = String(regime.directionalBias || regime.bias || '').toUpperCase();
+  const structure = String(structureType || 'RANGE').toUpperCase();
+  const htf = String(htfBias || 'NEUTRAL').toUpperCase();
+  const regimeScore = regimeName.startsWith('TRENDING_') && ['BULLISH','BEARISH'].includes(regimeBias)
+    ? 2 : /EXPANSION|RANGING|CONSOLIDAT/.test(regimeName) ? 1 : 0;
+  const strongStructure = ['BOS_UP','BOS_DOWN','CHOCH_UP','CHOCH_DOWN'].includes(structure);
+  const directionalStructure = ['BULLISH','BEARISH','TRENDING_BULLISH','TRENDING_BEARISH','UPTREND','DOWNTREND'].includes(structure);
+  const structureScore = structureInvalidated || structureMitigated ? 0 : strongStructure ? 2 : directionalStructure ? 1 : 0;
+  const htfScore = ['BULLISH','BEARISH'].includes(htf) && htf === regimeBias ? 3 : 0;
+  const breakdown = { marketRegime: regimeScore, marketStructure: structureScore, higherTimeframeContext: htfScore };
+  return { total: Object.values(breakdown).reduce((a, b) => a + b, 0), maxScore: 7, max: 7, breakdown };
 }

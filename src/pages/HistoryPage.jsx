@@ -8,6 +8,7 @@ import {
   fetchHistory, closeHistoryTrade, beHistoryTrade, cancelHistoryTrade,
   deleteHistoryTrade, cleanHistoryDuplicates,
 } from '../lib/api';
+import { selectSystemScore, identifyScoreSystem } from '../lib/scoreSelection';
 
 const DECIMALS = { XAUUSD: 2, XAGUSD: 2, BTCUSD: 0, ETHUSD: 2, EURUSD: 5, GBPUSD: 5, USDJPY: 3 };
 const money = (symbol, value) => {
@@ -105,8 +106,8 @@ export default function HistoryPage() {
       isPending: pendingOf(t),
       status: statusOf(t),
       side: sideOf(t),
-      scoreTotal: t.score20 ?? scoreObj?.total ?? (Number(t.score) || Number(t.scoreTotal) || 0),
-      scoreMax: t.score20 != null ? 20 : 16,
+      scoreTotal: (() => { const system = identifyScoreSystem(t); return system ? selectSystemScore(t, system) : null; })(),
+      scoreMax: 20,
       grade: scoreObj?.grade || t.grade || '',
       date: dateOf(t),
     };

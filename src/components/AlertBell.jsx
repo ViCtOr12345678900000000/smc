@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef, useMemo } from 'react';
 import { Bell, X, ChevronRight } from 'lucide-react';
 import { fetchTestSetup } from '../lib/api';
+import { selectSystemScore, identifyScoreSystem } from '../lib/scoreSelection';
 
 // FIXED: Badge was 0 because bell only counted CONFIRMED from WS.
 // Now: TESTING + CONFIRMED + INVALIDATED from ALL 3 sources count for badge:
@@ -42,7 +43,7 @@ export default function AlertBell({ symbol, scannerRows = [], liveData, onOpenSi
       tp1: a.tp1 ?? null,
       tp2: a.tp2 ?? null,
       side: a.side || a.direction || '',
-      score20: a.score20 ?? a.score?.total ?? null,
+      score20: (() => { const system = identifyScoreSystem(a); return system ? selectSystemScore(a, system) : null; })(),
       reason: a.aiExplanation || a.reasoningFor || a.reason || a.alertReason || a.explanation || '',
       time: a.time || new Date().toISOString(),
       livePrice: a.livePrice ?? a.currentPrice ?? a.price ?? null,
@@ -77,7 +78,7 @@ export default function AlertBell({ symbol, scannerRows = [], liveData, onOpenSi
             tp1: a.tp1 ?? null,
             tp2: a.tp2 ?? null,
             side: a.side || a.direction || '',
-            score20: a.score20 ?? null,
+            score20: (() => { const system = identifyScoreSystem(a); return system ? selectSystemScore(a, system) : null; })(),
             reason: a.reasoningFor || a.reason || a.aiExplanation || a.alertReason || '',
             time: a.time || new Date().toISOString(),
             livePrice: a.livePrice ?? a.currentPrice ?? null,
@@ -201,7 +202,7 @@ export default function AlertBell({ symbol, scannerRows = [], liveData, onOpenSi
                       {liveData?.reason || 'Executing institutional Liquidity Sweep Reversal utilizing 30m OB mitigation and 1H setup context...'}
                     </p>
                     <p className="text-[11px] text-zinc-400 mt-2 tabular">
-                      Status: {liveData?.validatedStatus || liveData?.status || 'TESTING'} • Score: {liveData?.score20 ?? '—'}/20 • {liveData?.finalDecision || 'WAIT FOR CONFIRMATION'}
+                      Status: {liveData?.validatedStatus || liveData?.status || 'TESTING'} • Score: {(() => { const owner = identifyScoreSystem(liveData); return owner ? (selectSystemScore(liveData, owner) ?? '—') : '—'; })()}/20 • {liveData?.finalDecision || 'WAIT FOR CONFIRMATION'}
                     </p>
                   </div>
                 </div>
