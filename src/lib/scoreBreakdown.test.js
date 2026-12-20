@@ -51,11 +51,16 @@ test('malformed evidence is rejected rather than coerced or clamped', () => {
   assert.equal(getScoreBreakdownView(institutional({ targetSpace: 2 }), 'ENGINE'), null);
 });
 
-test('Gemini legacy breakdown retains its independent ten-category 20-point rubric', () => {
+test('Gemini legacy breakdown is rejected, not displayed under the old rubric', () => {
   const breakdown = { htfContext:2, srLocation:1, structure:1, liquidity:1, obFvg:2, displacement:1, candleConfirmation:1, ltfConfirmation:1, targetSpace:1, rrQuality:2 };
-  const view = getScoreBreakdownView(breakdown, 'GEMINI');
-  assert.equal(view.total, 13);
+  assert.equal(getScoreBreakdownView(breakdown, 'GEMINI'), null);
+});
+
+test('Gemini uses the shared institutional labels and maxima', () => {
+  const view = getScoreBreakdownView(institutional({ structure: 1, displacement: 1 }), 'GEMINI');
+  assert.equal(view.total, 6); // htfAlignment 3 + targetSpace 1 + structure 1 + displacement 1
   assert.equal(view.max, 20);
+  assert.equal(view.rows.find(row => row.key === 'htfAlignment').label, 'HTF alignment');
 });
 
 test('legacy Engine breakdown remains supported', () => {

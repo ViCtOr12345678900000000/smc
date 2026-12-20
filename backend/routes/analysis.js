@@ -24,6 +24,7 @@ import { recordSystemEvaluation } from '../services/evaluations.js';
 import { publishQualifiedSignal, retryFailedDeliveries } from '../services/signalPublisher.js';
 import { publishConfirmedGeminiSignal } from './confirmedPublication.js';
 import { normalizeDirection, isDirectionAligned } from '../engine/direction.js';
+import { canonicalGeminiScore } from '../engine/scoring.js';
 import { saveStaticSR, saveZoneSnapshot, saveZoneRegistry, loadZoneRegistry, saveScanner, loadStaticSR, loadZoneSnapshot, loadScanner, claimSignalPublication, updateSignalPublication, loadRecoverablePublications, claimSignalDelivery, claimPublicationRecovery, stableOpportunityId } from '../services/persist.js';
 // Gemini remains the AI signal/confirmation source, while the deterministic SMC Engine is the mandatory publication and risk gate.
 // Telegram/history records retain their originating system label; no confirmed Gemini signal bypasses Engine qualification.
@@ -421,6 +422,7 @@ router.get('/:symbol', async (req,res)=>{
     };
     const geminiIndependentFeed = { symbol, tf:entryTf, entryTf, setupTf, setupLabel:dataFeed.setupLabel, price:livePrice, livePrice, system:'GEMINI', signalOrigin:'GEMINI' };
     const ai = await interpretWithGemini(geminiIndependentFeed, geminiOpts);
+    Object.assign(ai, canonicalGeminiScore(ai)); // headline and breakdown come from the same shared rubric
 
     if(!ai || ai.geminiError || ai.validatedStatus==='UNAVAILABLE'){
       const geminiSystem={system:'GEMINI',signalOrigin:'GEMINI',symbol,tf:entryTf,status:'UNAVAILABLE',validatedStatus:'UNAVAILABLE',direction:'Neutral',score20:null,entry:null,sl:null,tp1:null,tp2:null,rr:null,reason:ai?.geminiError||'Gemini request failed.',error:ai?.geminiError||'Gemini request failed.',alertType:'NO ALERT'};
@@ -634,6 +636,7 @@ async function buildIndependentScannerResults() {
           htfBias: engHtf?.direction || 'Neutral',
         };
         const ai = await interpretWithGemini({symbol:s,price:livePrice,livePrice,tf:'1H',entryTf:'1H',setupTf:'4H',setupLabel:'From 4H Entry on 1H',system:'GEMINI',signalOrigin:'GEMINI'}, geminiOptsScanner);
+        Object.assign(ai, canonicalGeminiScore(ai)); // headline and breakdown come from the same shared rubric
         if(!ai || ai.geminiError || ai.validatedStatus==='UNAVAILABLE'){
           const geminiUnavailable={system:'GEMINI',signalOrigin:'GEMINI',status:'UNAVAILABLE',validatedStatus:'UNAVAILABLE',score20:null,reason:ai?.geminiError||'Gemini unavailable'}; await recordSystemEvaluation('GEMINI',{...geminiUnavailable,symbol:s,tf:'1H',livePrice}); list.push({symbol:s,price:livePrice,status:'WAITING',validatedStatus:'WAITING',lifecycle:'LIVE',systems:{engine:scannerEngineSignal,gemini:geminiUnavailable},systemResults:{ENGINE:scannerEngineSignal,GEMINI:geminiUnavailable},engineSignal:scannerEngineSignal,marketContextScore:scannerEngineSignal.marketContextScore||null,staticSR,priceAction,regime,breakout,source:'v7-independent-dual',geminiError:ai?.geminiError});
         } else {

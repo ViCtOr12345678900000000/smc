@@ -36,7 +36,10 @@ const LEGACY_ONLY_KEYS = [
 const owns = (object, key) => Object.prototype.hasOwnProperty.call(object, key);
 
 function selectDefinitions(breakdown, owner) {
-  if (owner === 'GEMINI') return LEGACY;
+  if (owner === 'GEMINI') {
+    // Gemini uses the same shared institutional rubric as the Engine. Legacy keys are rejected, never displayed.
+    return LEGACY_ONLY_KEYS.some(key => owns(breakdown, key)) ? null : ENGINE_INSTITUTIONAL;
+  }
   // A unique legacy key is authoritative. Otherwise, an Engine payload containing
   // shared keys only (structure/displacement/targetSpace) is treated as a partial
   // institutional payload, not silently rendered with legacy maxima.

@@ -210,3 +210,21 @@ export function scoreMarketContext({ regime = {}, structureType = 'RANGE', htfBi
   const breakdown = { marketRegime: regimeScore, marketStructure: structureScore, higherTimeframeContext: htfScore };
   return { total: Object.values(breakdown).reduce((a, b) => a + b, 0), maxScore: 7, max: 7, breakdown };
 }
+
+// Legacy equal-weight Gemini keys. A breakdown that contains any of these is rejected.
+const LEGACY_GEMINI_KEYS = Object.freeze(['htfContext','srLocation','liquidity','obFvg','candleConfirmation','ltfConfirmation','rrQuality']);
+
+/** Derives the Gemini headline score and breakdown from the shared institutional rubric only.
+ * The model's own headline number is ignored, so the headline cannot disagree with its evidence.
+ * Breakdowns with legacy or unknown keys, or with no evidence at all, yield null. */
+export function canonicalGeminiScore(ai = {}) {
+  const raw = ai?.scoreBreakdown ?? ai?.geminiScoreBreakdown ?? null;
+  const none = { score20: null, scoreBreakdown: null };
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return none;
+  const keys = Object.keys(raw);
+  if (keys.length === 0) return none;
+  const foreign = keys.some(key => LEGACY_GEMINI_KEYS.includes(key) || !Object.prototype.hasOwnProperty.call(INSTITUTIONAL_SCORE_MAXIMA, key));
+  if (foreign) return none;
+  const normalized = normalizeInstitutionalScoreBreakdown(raw);
+  return { score20: normalized.total, scoreBreakdown: normalized.breakdown };
+}

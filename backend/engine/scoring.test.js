@@ -123,3 +123,18 @@ test('breaker or order block still earns zoneQuality points', () => {
   });
   assert.equal(result.breakdown.zoneQuality, 2);
 });
+
+test('canonical Gemini score ignores the model headline and sums the shared breakdown', async () => {
+  const { canonicalGeminiScore } = await import('./scoring.js');
+  const result = canonicalGeminiScore({ score20: 13, scoreBreakdown: { htfAlignment:0, regimeSuitability:0, structure:1, liquiditySweep:0, zoneQuality:0, fvgConfluence:0, displacement:1, entryConfirmation:0, targetSpace:1, riskReward:0 } });
+  assert.equal(result.score20, 3);
+  assert.equal(result.scoreBreakdown.structure, 1);
+});
+
+test('canonical Gemini score rejects legacy-keyed, unknown-keyed, and empty breakdowns', async () => {
+  const { canonicalGeminiScore } = await import('./scoring.js');
+  assert.deepEqual(canonicalGeminiScore({ score20: 13, scoreBreakdown: { htfContext:2, srLocation:2, structure:1 } }), { score20: null, scoreBreakdown: null });
+  assert.deepEqual(canonicalGeminiScore({ score20: 13, scoreBreakdown: { htfAlignment:2, madeUpKey:3 } }), { score20: null, scoreBreakdown: null });
+  assert.deepEqual(canonicalGeminiScore({ score20: 13, scoreBreakdown: {} }), { score20: null, scoreBreakdown: null });
+  assert.deepEqual(canonicalGeminiScore({ score20: 13 }), { score20: null, scoreBreakdown: null });
+});

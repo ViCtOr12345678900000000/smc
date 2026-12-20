@@ -58,3 +58,15 @@ Not executed: `npm ci`, `routes/analysis.route.integration.test.js` (needs Expre
 2. **Terminal candidates were deleted immediately.** Terminal states dropped `lastCheckedAt`, so the monitor read the timestamp as 0 and pruned at once. The lifecycle now keeps the timestamp on terminal states, and the monitor records its own `lastSeenAt` on every poll and prunes on that. Tests: a NO_TRADE candidate survives the first drop and at 23 hours, and is pruned after 24 hours.
 
 Open point (not changed): Gemini score normalization accepts any non-empty `zoneQuality` evidence text without checking that it refers to an order block or breaker. The prompt is corrected; server-side validation of that evidence is a recommended follow-up.
+
+## Round 7.2 corrections (scoring display and headline consistency)
+
+Reported symptom: Gemini card showed headline 13/20 while its breakdown rows summed to 3/20, and displayed the legacy ten-category rubric (HTF context, S/R location, Candle confirmation, LTF confirmation).
+
+1. **One source for the Gemini headline.** `canonicalGeminiScore()` in `backend/engine/scoring.js` derives the Gemini score and breakdown from the shared institutional rubric only. The model's own headline number is ignored. Breakdowns containing legacy or unknown keys, or no evidence, yield null. `backend/routes/analysis.js` applies it at both Gemini call sites, so `geminiScore20`, `score20`, and `systems.gemini` agree with the breakdown.
+2. **Gemini displays the shared rubric.** `src/lib/scoreBreakdown.js`: Gemini uses the institutional labels and maxima. Legacy Gemini keys are rejected, not displayed.
+3. **Integrity warning runs for Gemini.** `src/components/QualityScore.jsx`: the mismatch check no longer requires `engine`. It also no longer crashes when a breakdown is absent; it reports that a valid evidence breakdown is missing.
+
+Tests: `canonicalGeminiScore` (sums breakdown, ignores headline, rejects legacy/unknown/empty); Gemini legacy breakdown rejected; Gemini shared labels and maxima. Affected backend suites (17 scoring, 6 performance metrics, 8 monitor, 6 lifecycle, 6 adaptive, 10 quality, 12 zone identity, 6 backtest simulation, 2 backtest, 12 persist, 14 signal publisher, 4 publication flow, 2 confirmed publication, 6 independence, 1 engine test) pass. Frontend `scoreBreakdown` and `scoreSelection` tests pass (33/33).
+
+Not verified: `QualityScore.jsx` has not been compiled (JSX needs the Vite build, which cannot run in this environment). Its edit is a two-line change and should be covered by `npm run build`.
