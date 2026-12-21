@@ -32,7 +32,7 @@ export default function Analytics(){
   const applyEntry = (entry) => {
     const eq = entry.result?.equityCurve || [];
     setCurve(eq);
-    setMeta({ symbol: entry.symbol, tf: entry.tf, minScore: entry.minScore, minRR: entry.minRR, runAt: entry.runAt, totalTrades: entry.result?.totalTrades, winRate: entry.result?.winRate, netR: entry.result?.netR, maxDrawdown: entry.result?.maxDrawdown, finalEquity: entry.result?.finalEquity, profitFactor: entry.result?.profitFactor, expectancyR: entry.result?.expectancyR, recoveryFactor: entry.result?.recoveryFactor, bySetup: entry.result?.bySetup, byRegime: entry.result?.byRegime, validation: entry.result?.validation });
+    setMeta({ symbol: entry.symbol, tf: entry.tf, minScore: entry.minScore, minRR: entry.minRR, runAt: entry.runAt, totalTrades: entry.result?.totalTrades, winRate: entry.result?.winRate, netR: entry.result?.netR, maxDrawdown: entry.result?.maxDrawdown, finalEquity: entry.result?.finalEquity });
     // Grade breakdown — computed on Backtest page and saved with the run
     if (entry.result?.byGrade) setGradeStats(entry.result.byGrade);
     else setGradeStats(null);
@@ -50,23 +50,6 @@ export default function Analytics(){
     const netR = results.reduce((sum, r) => sum + (Number(r.netR) || 0), 0);
     const bestRun = results.reduce((best, r) => !best || Number(r.netR || 0) > Number(best.netR || 0) ? r : best, null);
     return { runs: results.length, totalTrades, winRate: totalTrades ? +(weightedWins / totalTrades * 100).toFixed(1) : 0, netR: +netR.toFixed(2), bestRun: bestRun ? Number(bestRun.netR || 0) : null };
-  }, [history]);
-
-  const dimensionStats = useMemo(() => {
-    const rows = history.flatMap(h => (h.result?.trades || []).map(t => ({ ...t, symbol: t.symbol || h.symbol, tf: h.tf })));
-    const build = key => {
-      const groups = {};
-      for (const row of rows) (groups[row[key] || 'UNKNOWN'] ||= []).push(row);
-      return Object.entries(groups).map(([name, items]) => {
-        const pnl = items.map(t => Number(t.netPnlR ?? t.pnlR ?? 0));
-        const wins = pnl.filter(v => v > 0);
-        const losses = pnl.filter(v => v < 0);
-        const grossWin = wins.reduce((a,b)=>a+b,0);
-        const grossLoss = Math.abs(losses.reduce((a,b)=>a+b,0));
-        return { name, trades: items.length, winRate: items.length ? +(wins.length/items.length*100).toFixed(1) : 0, netR: +pnl.reduce((a,b)=>a+b,0).toFixed(2), profitFactor: grossLoss ? +(grossWin/grossLoss).toFixed(2) : null };
-      }).sort((a,b)=>b.trades-a.trades);
-    };
-    return { instruments: build('symbol'), timeframes: build('tf') };
   }, [history]);
 
   const systemStats = useMemo(() => Object.fromEntries(['ENGINE','GEMINI'].map(system => {
@@ -115,14 +98,6 @@ export default function Analytics(){
           ))}
         </div>
       )}
-      {history.length > 0 && (
-        <section className="card p-5 space-y-3">
-          <h3 className="font-serif font-semibold tracking-tight text-[16px]">Cross-run performance by instrument & timeframe</h3>
-          <div className="grid md:grid-cols-2 gap-4">
-            {[['Instrument',dimensionStats.instruments],['Timeframe',dimensionStats.timeframes]].map(([label,items])=><div key={label}><p className="text-[12px] font-semibold mb-2">{label}</p>{items.length ? items.map(x=><div key={x.name} className="flex justify-between gap-2 border-b border-[#E8E0D3] py-2 text-[11px]"><span>{x.name} · {x.trades} trades</span><span>{x.winRate}% · {x.netR}R · PF {x.profitFactor ?? '—'}</span></div>) : <p className="text-[11px] text-[#9A948A]">No completed backtest trades yet.</p>}</div>)}
-          </div>
-        </section>
-      )}
       {history.length > 1 && (
         <div className="card p-4 flex flex-wrap items-center gap-2">
           <span className="text-[12px] text-[#6B655A] font-medium">Backtest:</span>
@@ -157,20 +132,6 @@ export default function Analytics(){
         </div>
         {curve.length > 0 && <p className="text-[11px] text-[#9A948A] mt-2">Source: Last backtest you ran. This is real engine data, not mock.</p>}
       </div>
-
-      {meta && (meta.profitFactor != null || meta.validation) && (
-        <section className="card p-5 space-y-3">
-          <h3 className="font-serif font-semibold tracking-tight text-[16px]">Backtest quality diagnostics</h3>
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-[12px]">
-            <div><p className="text-[#9A948A]">Profit factor</p><b>{meta.profitFactor ?? '—'}</b></div>
-            <div><p className="text-[#9A948A]">Expectancy</p><b>{meta.expectancyR ?? 0}R</b></div>
-            <div><p className="text-[#9A948A]">Recovery factor</p><b>{meta.recoveryFactor ?? '—'}</b></div>
-            <div><p className="text-[#9A948A]">Out-of-sample trades</p><b>{meta.validation?.outOfSampleTradeCount ?? 0}</b></div>
-          </div>
-          <p className="text-[11px] text-[#6B655A]">The chronological holdout result is descriptive only. A small sample or a single 70/30 split cannot establish durable profitability.</p>
-          {[['Setup results',meta.bySetup],['Regime results',meta.byRegime]].map(([label,groups])=><div key={label}><p className="text-[12px] font-semibold mb-1">{label}</p><div className="grid md:grid-cols-2 gap-2">{Object.entries(groups || {}).map(([name,x])=><div key={name} className="flex justify-between rounded-lg bg-[#FAF7F2] px-3 py-2 text-[11px]"><span>{name} · {x.trades} trades</span><b>{x.winRate}% · {x.netR}R</b></div>)}</div></div>)}
-        </section>
-      )}
 
       {gradeStats && (
         <div className="card p-5">

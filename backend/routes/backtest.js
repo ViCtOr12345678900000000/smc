@@ -47,14 +47,10 @@ router.all('/', async (req, res) => {
     const limit = Number(body.limit ?? q.limit ?? 2000);
     const minScore = body.minScore != null ? Number(body.minScore) : q.minScore != null ? Number(q.minScore) : undefined;
     const minRR = body.minRR != null ? Number(body.minRR) : q.minRR != null ? Number(q.minRR) : undefined;
-    const costs = body.costs && typeof body.costs === 'object' ? body.costs : {};
-    for (const key of ['spreadR','slippageR','commissionR']) {
-      if (costs[key] != null && (!Number.isFinite(Number(costs[key])) || Number(costs[key]) < 0 || Number(costs[key]) > 1)) return res.status(400).json({ error: `costs.${key} must be between 0 and 1 R` });
-    }
 
     // Symbol allowlist — same as Settings + BacktestPage. Typo ("XAU", "GOLD") = 400, not 0 trades.
     if (!ALLOWED_SYMBOLS.includes(symbol)) return res.status(400).json({ error: `symbol must be one of ${ALLOWED_SYMBOLS.join(', ')}` });
-    if (!['1H','4H','1D','1W'].includes(tf)) return res.status(400).json({ error: 'tf must be 1H/4H/1D/1W' });
+    if (!['5m','15m','30m','1H','4H'].includes(tf)) return res.status(400).json({ error: 'tf must be 5m/15m/30m/1H/4H' });
     // NaN / range validation — Number("abc") = NaN used to slip through (NaN < 100 is false)
     if (!Number.isFinite(limit) || limit < 100 || limit > 5000) return res.status(400).json({ error: 'limit must be 100-5000' });
     if (minScore != null && (!Number.isFinite(minScore) || minScore < 0 || minScore > 20)) return res.status(400).json({ error: 'minScore must be 0-20' });
@@ -63,7 +59,7 @@ router.all('/', async (req, res) => {
     if (running) return res.status(429).json({ error: 'Backtest already running — wait for it to finish' });
     running = true;
     try {
-      const result = await runBacktest({ symbol, tf, limit, minScore, minRR, costs });
+      const result = await runBacktest({ symbol, tf, limit, minScore, minRR });
       // Guarantee byGrade — Analytics + BacktestPage depend on it. Compute here if service didn't.
       if (!result.byGrade && Array.isArray(result.trades)) result.byGrade = computeByGrade(result.trades);
       res.json(result);

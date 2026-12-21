@@ -1,6 +1,7 @@
 // backend/engine/scoring.js
-// Legacy equal-weight scoreSetup() remains for older callers.
-// New Engine and Gemini decisions share scoreInstitutionalSetup() and its weighted 20-point rubric.
+// UPGRADED: 16 -> 20 point to match gemini.js / analysis.js / QualityScore.jsx
+// 10 categories x 2 = 20. Same keys as Gemini scoreBreakdown so frontend can compare.
+// Partial credit: weak / unconfirmed = 1, strong / confirmed = 2, none / mitigated = 0.
 
 export function gradeFromScore(total) {
   const n = Number(total ?? 0);
@@ -8,7 +9,8 @@ export function gradeFromScore(total) {
   if (n >= 18) return 'A+';
   if (n >= 15) return 'A';
   if (n >= 12) return 'B';
-  return 'C';
+  if (n >= 8) return 'C';
+  return 'D';
 }
 
 // Alias — so callers can use either name
@@ -136,95 +138,4 @@ export function buildScore({
     targetSpace,
     rrQuality,
   });
-}
-
-
-export const INSTITUTIONAL_SCORE_MAXIMA = Object.freeze({
-  htfAlignment: 3,
-  regimeSuitability: 2,
-  structure: 2,
-  liquiditySweep: 2,
-  zoneQuality: 2,
-  fvgConfluence: 2,
-  displacement: 2,
-  entryConfirmation: 2,
-  targetSpace: 1,
-  riskReward: 2,
-});
-
-/** Normalize model-provided evidence points to the exact Engine 20-point rubric.
- * Values are clamped per category; the returned total is always derived from the
- * breakdown rather than trusting a model-supplied headline score. */
-export function normalizeInstitutionalScoreBreakdown(breakdown = {}) {
-  const clean = Object.fromEntries(Object.entries(INSTITUTIONAL_SCORE_MAXIMA).map(([key, max]) => {
-    const raw = Number(breakdown?.[key]);
-    return [key, Number.isFinite(raw) ? Math.max(0, Math.min(max, Math.round(raw))) : 0];
-  }));
-  const total = Object.values(clean).reduce((sum, value) => sum + value, 0);
-  return { total, maxScore: 20, grade: gradeFromScore(total), breakdown: clean, isValid: total >= 15,
-    label: total >= 18 ? 'Exceptional' : total >= 15 ? 'Strong' : total >= 12 ? 'Moderate — needs more evidence' : 'Weak / avoid' };
-}
-
-/** Institutional 20-point rubric used by the deterministic engine. Weighted categories
- * intentionally total 20 and expose the reason for every point. */
-export function scoreInstitutionalSetup({
-  htfAligned = false, htfKnown = false, regime = {}, direction = 'Neutral',
-  structureAligned = false, structurePresent = false, sweep = false, sweepReversal = false,
-  breaker = false, orderBlock = false, fvg = false, displacement = false,
-  entryConfirmed = false, targetSpace = false, rr = 0,
-} = {}) {
-  const regimeDirection = String(regime.directionalBias || regime.bias || '').toUpperCase();
-  const side = String(direction).toUpperCase();
-  const regimeMatches = (side === 'BULLISH' && regimeDirection === 'BULLISH') || (side === 'BEARISH' && regimeDirection === 'BEARISH');
-  const breakdown = {
-    htfAlignment: htfAligned ? 3 : 0,
-    regimeSuitability: regimeMatches && String(regime.regime || '').startsWith('TRENDING_') ? 2 : String(regime.regime || '').startsWith('EXPANSION_') && regimeMatches ? 1 : 0,
-    structure: structureAligned ? 2 : structurePresent ? 1 : 0,
-    liquiditySweep: sweepReversal ? 2 : sweep ? 1 : 0,
-    // FVG evidence is scored only in fvgConfluence (no double-count).
-    zoneQuality: breaker || orderBlock ? 2 : 0,
-    fvgConfluence: fvg ? 2 : 0,
-    displacement: displacement ? 2 : 0,
-    entryConfirmation: entryConfirmed ? 2 : 0,
-    targetSpace: targetSpace ? 1 : 0,
-    riskReward: Number(rr) >= 2 ? 2 : Number(rr) >= 1.5 ? 1 : 0,
-  };
-  const total = Object.values(breakdown).reduce((sum, value) => sum + value, 0);
-  return { total, grade: gradeFromScore(total), breakdown, isValid: total >= 15, label: total >= 18 ? 'Exceptional' : total >= 15 ? 'Strong' : total >= 12 ? 'Moderate — needs more evidence' : 'Weak / avoid' };
-}
-
-
-/** Market-context evidence is deliberately separate from the 20-point executable
- * setup score. It describes the backdrop even when no directional entry exists. */
-export function scoreMarketContext({ regime = {}, structureType = 'RANGE', htfBias = 'Neutral', structureInvalidated = false, structureMitigated = false } = {}) {
-  const regimeName = String(regime.regime || '').toUpperCase();
-  const regimeBias = String(regime.directionalBias || regime.bias || '').toUpperCase();
-  const structure = String(structureType || 'RANGE').toUpperCase();
-  const htf = String(htfBias || 'NEUTRAL').toUpperCase();
-  const regimeScore = regimeName.startsWith('TRENDING_') && ['BULLISH','BEARISH'].includes(regimeBias)
-    ? 2 : /EXPANSION|RANGING|CONSOLIDAT/.test(regimeName) ? 1 : 0;
-  const strongStructure = ['BOS_UP','BOS_DOWN','CHOCH_UP','CHOCH_DOWN'].includes(structure);
-  const directionalStructure = ['BULLISH','BEARISH','TRENDING_BULLISH','TRENDING_BEARISH','UPTREND','DOWNTREND'].includes(structure);
-  const structureScore = structureInvalidated || structureMitigated ? 0 : strongStructure ? 2 : directionalStructure ? 1 : 0;
-  const htfScore = ['BULLISH','BEARISH'].includes(htf) && htf === regimeBias ? 3 : 0;
-  const breakdown = { marketRegime: regimeScore, marketStructure: structureScore, higherTimeframeContext: htfScore };
-  return { total: Object.values(breakdown).reduce((a, b) => a + b, 0), maxScore: 7, max: 7, breakdown };
-}
-
-// Legacy equal-weight Gemini keys. A breakdown that contains any of these is rejected.
-const LEGACY_GEMINI_KEYS = Object.freeze(['htfContext','srLocation','liquidity','obFvg','candleConfirmation','ltfConfirmation','rrQuality']);
-
-/** Derives the Gemini headline score and breakdown from the shared institutional rubric only.
- * The model's own headline number is ignored, so the headline cannot disagree with its evidence.
- * Breakdowns with legacy or unknown keys, or with no evidence at all, yield null. */
-export function canonicalGeminiScore(ai = {}) {
-  const raw = ai?.scoreBreakdown ?? ai?.geminiScoreBreakdown ?? null;
-  const none = { score20: null, scoreBreakdown: null };
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return none;
-  const keys = Object.keys(raw);
-  if (keys.length === 0) return none;
-  const foreign = keys.some(key => LEGACY_GEMINI_KEYS.includes(key) || !Object.prototype.hasOwnProperty.call(INSTITUTIONAL_SCORE_MAXIMA, key));
-  if (foreign) return none;
-  const normalized = normalizeInstitutionalScoreBreakdown(raw);
-  return { score20: normalized.total, scoreBreakdown: normalized.breakdown };
 }

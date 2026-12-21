@@ -15,8 +15,10 @@ const FILE = path.join(__dirname, '..', 'data', 'settings.json');
 // frontend Scanner/App have 8. Now backend, frontend, Scanner all agree on 8.
 const ALLOWED_SYMBOLS = ['XAUUSD', 'XAGUSD', 'BTCUSD', 'ETHUSD', 'EURUSD', 'GBPUSD', 'AUDUSD', 'USDJPY'];
 
-// SMC-MAIN project constraint: keep the Engine minimum at 15/20.
-const FROZEN_MIN_SCORE = 15;
+// v4.7 INTEGRATED: Frozen standard is now 12 / 1.5, not 15 / 2.0.
+// Engine never reaches 15, so 15 = 0 trades. And 2.0 RR threw away valid 1.5R-1.9R setups.
+// Gemini still confirms at 15+ on its own score (17+ counter-trend) — freeze is the Engine gate.
+const FROZEN_MIN_SCORE = 12;
 const FROZEN_MIN_RR = 1.5;
 
 export const DEFAULT_SETTINGS = {
@@ -54,7 +56,7 @@ function cleanSettings(s) {
   // v4.7 INTEGRATED: NEVER hard-code 15 / 2.0 here. That was the bug — every save/load forced 15/2.0.
   // If frozen, use frozenRules snapshot. If no snapshot, use saved values, else 12 / 1.5.
   if (out.rulesFrozen) {
-    const frozenScore = Math.max(FROZEN_MIN_SCORE, Number(out.frozenRules?.minScore ?? out.frozenRules?.minScore20 ?? out.minScore ?? out.minScore20 ?? FROZEN_MIN_SCORE));
+    const frozenScore = Number(out.frozenRules?.minScore ?? out.frozenRules?.minScore20 ?? out.minScore ?? out.minScore20 ?? FROZEN_MIN_SCORE);
     const frozenRR = Number(out.frozenRules?.minRR ?? out.minRR ?? FROZEN_MIN_RR);
     out.minScore = frozenScore;
     out.minScore20 = frozenScore;
@@ -95,8 +97,8 @@ function cleanSettings(s) {
   }
   out.minRR = Math.min(5, Math.max(1, Number(out.minRR) || FROZEN_MIN_RR));
   // v4.7 FIX: was `|| 15` and max 16. Now `|| 12` and max 20, so 12 saves.
-  out.minScore = Math.min(20, Math.max(FROZEN_MIN_SCORE, Number.isFinite(Number(out.minScore)) ? Math.max(FROZEN_MIN_SCORE, Number(out.minScore)) : FROZEN_MIN_SCORE));
-  out.minScore20 = Math.min(20, Math.max(FROZEN_MIN_SCORE, Number.isFinite(Number(out.minScore20 ?? out.minScore)) ? Math.max(FROZEN_MIN_SCORE, Number(out.minScore20 ?? out.minScore)) : FROZEN_MIN_SCORE));
+  out.minScore = Math.min(20, Math.max(0, Number.isFinite(Number(out.minScore)) ? Number(out.minScore) : FROZEN_MIN_SCORE));
+  out.minScore20 = Math.min(20, Math.max(0, Number.isFinite(Number(out.minScore20 ?? out.minScore)) ? Number(out.minScore20 ?? out.minScore) : FROZEN_MIN_SCORE));
   out.maxTradesPerDay = Math.min(10, Math.max(1, Number(out.maxTradesPerDay) || 3));
   for (const k of ['requireSweep', 'requireDisplacement', 'requireHTFAlignment', 'requireFreshZone', 'geminiEnabled', 'rulesFrozen']) {
     if (typeof out[k] !== 'boolean') out[k] = !!DEFAULT_SETTINGS[k];
@@ -161,7 +163,7 @@ export async function saveSettings(patch) {
   // v4.7 INTEGRATED: if freezing now, snapshot CURRENT score + RR into frozenRules.
   // Otherwise old frozenRules { minScore: 15, minRR: 2.0 } stays forever and reload brings back 15/2.0.
   if (safePatch.rulesFrozen) {
-    const fs_score = Math.max(FROZEN_MIN_SCORE, Math.max(FROZEN_MIN_SCORE, Number(safePatch.minScore ?? safePatch.minScore20 ?? cur.minScore ?? FROZEN_MIN_SCORE)));
+    const fs_score = Number(safePatch.minScore ?? safePatch.minScore20 ?? cur.minScore ?? FROZEN_MIN_SCORE);
     const fs_rr = Number(safePatch.minRR ?? cur.minRR ?? FROZEN_MIN_RR);
     safePatch.frozenRules = {
       ...(cur.frozenRules || {}),

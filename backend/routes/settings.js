@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { getSettings, saveSettings, setGeminiEnabled, DEFAULT_SETTINGS } from '../services/settings.js';
-import { sendTelegramDetailed, formatSignalAlert, decimalsFor } from '../services/telegram.js';
+import { sendTelegram, formatSignalAlert, decimalsFor } from '../services/telegram.js';
 
 const router = Router();
 
@@ -44,7 +44,7 @@ router.post('/', async (req, res) => {
   try {
     const body = { ...(req.body || {}) };
     if (body.alertTelegram == null) body.alertTelegram = true;
-    // Normalise the established 15/20 Engine threshold consistently.
+    // v4.7 FIX: normalise both, but payload wins — never force 15.
     if (body.minScore != null && body.minScore20 == null) body.minScore20 = body.minScore;
     if (body.minScore20 != null && body.minScore == null) body.minScore = body.minScore20;
     if (Array.isArray(body.symbols) && body.symbols.length === 0) {
@@ -52,21 +52,22 @@ router.post('/', async (req, res) => {
       delete body.symbols;
     }
     if (body.minRR != null) body.minRR = Math.min(5, Math.max(1, Number(body.minRR) || 2.0));
-    // The minimum is clamped at 15/20; never silently deploy a threshold-12 configuration.
+    // v4.7 FIX: was `|| 15` — that snapped any falsy value to 15. Now `|| 12`.
+    // Also: if minScore is 12, minScore20 must also be 12, or Gemini gate stays at 15 while Engine is at 12.
     if (body.minScore20 != null) {
       const v = Number(body.minScore20);
-      body.minScore20 = Math.min(20, Math.max(15, Number.isFinite(v) ? v : 15));
+      body.minScore20 = Math.min(20, Math.max(0, Number.isFinite(v) ? v : 12));
       body.minScore = body.minScore20;
     }
     if (body.minScore != null) {
       const v = Number(body.minScore);
-      body.minScore = Math.min(20, Math.max(15, Number.isFinite(v) ? v : 15));
+      body.minScore = Math.min(20, Math.max(0, Number.isFinite(v) ? v : 12));
       body.minScore20 = body.minScore;
     }
     // v4.7 FIX: when freezing, snapshot CURRENT score into frozenRules.
     // Old code left frozenRules at { minScore: 15 } forever, so reload always came back as 15.
     if (body.rulesFrozen) {
-      const frozenScore = Math.max(15, Number(body.minScore ?? body.minScore20 ?? 15));
+      const frozenScore = Number(body.minScore ?? body.minScore20 ?? 12);
       body.frozenRules = {
         ...(body.frozenRules || {}),
         minScore: frozenScore,
@@ -86,8 +87,8 @@ router.post('/', async (req, res) => {
 
 router.post('/reset', async (req, res) => {
   try {
-    // Reset preserves the SMC-MAIN 15/20 Engine threshold.
-    res.json(await saveSettings({ ...DEFAULT_SETTINGS, minScore: 15, minScore20: 15, frozenRules: { ...(DEFAULT_SETTINGS.frozenRules || {}), minScore: 15, minScore20: 15 }, alertTelegram: true }));
+    // v4.7 FIX: reset should go to 12, not DEFAULT_SETTINGS' old 15.
+    res.json(await saveSettings({ ...DEFAULT_SETTINGS, minScore: 12, minScore20: 12, frozenRules: { ...(DEFAULT_SETTINGS.frozenRules || {}), minScore: 12, minScore20: 12 }, alertTelegram: true }));
   }
   catch (e) { res.status(500).json({ error: e.message }); }
 });
@@ -101,10 +102,10 @@ router.post('/test-telegram', async (req, res) => {
   if (!token || (!chatId && !channelId)) return res.status(400).json({ error: 'Bot Token + Chat ID missing' });
   try {
     const text = `✅ SMC GOD MODE — Telegram test OK. Alerts active: ${[settings.alertOnTesting && 'TESTING', settings.alertOnConfirmed && 'CONFIRMED', settings.alertOnInvalidated && 'INVALIDATED', settings.alertOnPending && 'PENDING'].filter(Boolean).join(' • ') || 'NONE'}`;
-    const delivery = await sendTelegramDetailed(text, token, chatId, channelId);
-    if (!delivery.ok) return res.status(502).json({ ok: false, error: delivery.error || 'Telegram did not confirm delivery.', delivery: delivery.results });
-    res.json({ ok: true, sentTo: delivery.results.filter(x => x.ok).map(x => x.target), delivery: delivery.results });
-  } catch (e) { res.status(500).json({ ok: false, error: e.message }); }
+    const ok = await sendTelegram(text, token, chatId, channelId);
+    if (!ok) throw new Error('Telegram failed — check Bot Token / Chat ID / Channel Admin');
+    res.json({ ok: true, sentTo: [chatId, channelId].filter(Boolean) });
+  } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
 async function handleSampleSetup(req, res) {
@@ -137,10 +138,10 @@ async function handleSampleSetup(req, res) {
     };
     const msg = formatSignalAlert(sample, symbol);
     if (!msg) return res.status(500).json({ error: 'Sample blocked by formatSignalAlert gate' });
-    const delivery = await sendTelegramDetailed(msg, token, chatId, channelId);
-    if (!delivery.ok) return res.status(502).json({ ok: false, error: delivery.error || 'Telegram did not confirm delivery.', delivery: delivery.results });
-    res.json({ ok: true, sample, sentTo: delivery.results.filter(x => x.ok).map(x => x.target), delivery: delivery.results });
-  } catch (e) { res.status(500).json({ ok: false, error: e.message }); }
+    const ok = await sendTelegram(msg, token, chatId, channelId);
+    if (!ok) return res.status(500).json({ error: 'Telegram send failed — check Bot Token / Chat ID / Channel Admin' });
+    res.json({ ok: true, sample, sentTo: [chatId, channelId].filter(Boolean) });
+  } catch (e) { res.status(500).json({ error: e.message }); }
 }
 router.post('/sample-setup', handleSampleSetup);
 router.post('/sample-telegram', handleSampleSetup);

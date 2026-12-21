@@ -1,12 +1,13 @@
 import { useEffect, useState } from 'react';
-import { fetchSettings, saveSettings, fetchTestSetup } from '../lib/api';
+import { fetchSettings, saveSettings } from '../lib/api';
 
 const ALLOWED_SYMBOLS = ['XAUUSD', 'XAGUSD', 'BTCUSD', 'ETHUSD', 'EURUSD', 'GBPUSD', 'AUDUSD', 'USDJPY'];
 const inputCls = "bg-[#FBF9F6] border border-[#EDE6D6] rounded-full px-4 py-2.5 text-[13px] outline-none focus:bg-white focus:border-[#C9A227] focus:ring-2 focus:ring-[#C9A227]/15 disabled:opacity-50 w-full transition text-[#1A1815] placeholder:text-zinc-400";
 const LS_KEY = 'smc-settings-v1';
 const API = import.meta.env.VITE_API_URL || 'http://localhost:3001';
-// SMC-MAIN project constraint: keep the Engine minimum at 15/20.
-const FROZEN_MIN_SCORE = 15;
+// v4.7 FIX: Frozen standard is now 12, not 15. 15 was Engine score, Engine never reaches 15.
+// Gemini still confirms at 15+ inside (17+ counter-trend) — freeze is the Engine gate.
+const FROZEN_MIN_SCORE = 12;
 const FROZEN_MIN_RR = 2.0;
 const DEFAULTS = {
   symbols: [...ALLOWED_SYMBOLS].slice(0, 6),
@@ -21,29 +22,28 @@ const DEFAULTS = {
   frozenRules: { minRR: FROZEN_MIN_RR, minScore: FROZEN_MIN_SCORE, requireSweep: true, requireDisplacement: true, requireHTFAlignment: true, requireFreshZone: true },
 };
 
+const THEME_KEY = 'smc-v7-theme';
 const THEMES = [
-  ['aurora','Aurora Gradient',['#EAF4FF','#2F6BFF','#16B8A6','#8067F2']],['ivory','Obsidian Gold',['#FBF7EF','#B8872E','#D95F45']],['arctic','Arctic Blue',['#EFF6FF','#2457E6','#00A6C8','#F59E0B']],['sage','Midnight Emerald',['#0D1916','#187A61','#91A83B','#D58B36']],['rose','Rose Quartz',['#FFF3F5','#7356C8','#D88A45']],['classic-white','Classic Light',['#FFFFFF','#F3F4F6','#111827']],['classic-black','Classic Dark',['#050505','#171717','#FFFFFF']],['midnight','Midnight Blue',['#081426','#173B70','#48A6E8']],['amethyst','Royal Amethyst',['#1D142B','#67439A','#C3A4F5']],['ocean','Abyss Ocean',['#071C22','#087E83','#62D6C8']],['copper','Copper Luxe',['#211713','#A85C37','#E2B58C']],['graphite','Graphite Steel',['#15191F','#566575','#D5DEE8']],['sunset','Desert Sunset',['#281923','#B65345','#F0A36B']],['cyber','Cyber Mint',['#071511','#00A982','#42D9E8']]
+  { id: 'aurora', name: 'Aurora Gradient', desc: 'Original sapphire, cyan, jade and violet gradients', swatches: ['#EAF4FF','#2F6BFF','#16B8A6','#8067F2'] },
+  { id: 'ivory', name: 'Obsidian Gold', desc: 'Warm ivory, champagne and deep teal', swatches: ['#FBF7EF','#B8872E','#D95F45'] },
+  { id: 'arctic', name: 'Arctic Blue', desc: 'Sapphire, cyan and amber accents', swatches: ['#EFF6FF','#2457E6','#00A6C8','#F59E0B'] },
+  { id: 'sage', name: 'Midnight Emerald', desc: 'Emerald, mint and bronze accents', swatches: ['#0D1916','#187A61','#91A83B','#D58B36'] },
+  { id: 'rose', name: 'Rose Quartz', desc: 'Plum, violet and warm copper accents', swatches: ['#FFF3F5','#7356C8','#D88A45'] },
+  { id: 'classic-white', name: 'Classic White', desc: 'Traditional white canvas and black typography', swatches: ['#FFFFFF','#F3F4F6','#111827'] },
+  { id: 'classic-black', name: 'Classic Black', desc: 'Traditional black canvas and white typography', swatches: ['#050505','#171717','#FFFFFF'] },
 ];
-function ThemePalettePicker(){
- const [theme,setTheme]=useState(()=>document.documentElement.dataset.smcTheme||'aurora');
- const [mode,setMode]=useState(()=>localStorage.getItem('smc-theme-mode')||'system');
- const [gradient,setGradient]=useState(()=>localStorage.getItem('smc-gradient-preset')||'1');
- useEffect(()=>{const sync=()=>{const d=document.documentElement.dataset.smcTheme;if(d)setTheme(d)};const timer=setInterval(sync,60000);return()=>clearInterval(timer)},[]);
- const chooseMode=(value)=>{setMode(value);localStorage.setItem('smc-theme-mode',value);document.documentElement.dataset.smcMode=value;document.documentElement.classList.toggle('smc-dark',value==='dark'||(value==='system'&&matchMedia('(prefers-color-scheme: dark)').matches));};
- const chooseGradient=(value)=>{setGradient(value);localStorage.setItem('smc-gradient-preset',value);document.documentElement.dataset.smcGradient=value;};
- const active=THEMES.find(t=>t[0]===theme)||THEMES[0];
- return <section className="theme-picker rounded-2xl border p-4 sm:p-5">
-  <details className="theme-disclosure" >
-  <summary className="flex flex-wrap justify-between items-center gap-3 cursor-pointer list-none"><span><h3 className="font-bold text-base">Appearance & daily palette</h3><span className="text-sm mt-1 block opacity-75">Daily randomized theme · tap to expand controls</span></span><span className="theme-lock-badge">DAILY AUTO-ROTATION　⌄</span></summary>
-  <div className="space-y-4 mt-4">
-  <div className="theme-active-card"><span className="flex overflow-hidden rounded-lg border w-16 h-11">{active[2].map(c=><i key={c} className="flex-1" style={{background:c}}/>)}</span><span><b className="block">{active[1]}</b><small className="opacity-75">Today's selected palette</small></span><b className="ml-auto text-xs">TODAY</b></div>
-  <div><label className="block text-xs font-bold uppercase tracking-wider mb-2">Display mode</label><div className="grid grid-cols-2 sm:grid-cols-4 gap-2">{[['light','Light'],['dark','Dark'],['system','System'],['therese','Therese']].map(([v,l])=><button key={v} onClick={()=>chooseMode(v)} aria-pressed={mode===v} className={`theme-mode-button ${mode===v?'is-selected':''}`}>{l}</button>)}</div><p className="text-xs opacity-70 mt-2">Therese is the signature editorial preset; its palette can be customized through the --smc-* CSS variables.</p></div>
-  <div><label className="block text-xs font-bold uppercase tracking-wider mb-2">Active gradient accent</label><div className="grid grid-cols-7 gap-2">{Array.from({length:14},(_,i)=>String(i+1)).map(n=><button key={n} onClick={()=>chooseGradient(n)} aria-label={`Gradient ${n}`} aria-pressed={gradient===n} className={`gradient-swatch ${gradient===n?'is-selected':''}`} style={{background:`var(--gradient-${n})`}}/>)}</div></div>
-  <div><p className="text-xs font-bold uppercase tracking-wider mb-2">14-palette library</p><div className="theme-cycle-grid">{THEMES.map(t=><div key={t[0]} className={`theme-cycle-item ${theme===t[0]?'is-today':''}`}><span className="theme-mini-swatches">{t[2].map(c=><i key={c} style={{background:c}}/>)}</span><span>{t[1]}</span>{theme===t[0]&&<b>Today</b>}</div>)}</div></div>
-  </div>
-  </details>
- </section>;
+function ThemePalettePicker() {
+  const [theme, setTheme] = useState(() => { try { return localStorage.getItem(THEME_KEY) || 'aurora'; } catch { return 'aurora'; } });
+  useEffect(() => { document.documentElement.dataset.smcTheme = theme; try { localStorage.setItem(THEME_KEY, theme); } catch {} }, [theme]);
+  return <section className="theme-picker rounded-2xl border p-4 sm:p-5 space-y-3">
+    <div><h3 className="font-bold text-[15px]">Workspace appearance</h3><p className="text-[12px] opacity-70 mt-1">Choose a palette. Your selection is saved on this device.</p></div>
+    <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3">{THEMES.map(t => <button key={t.id} type="button" aria-pressed={theme===t.id} onClick={() => setTheme(t.id)} className={`theme-option flex items-center gap-3 text-left rounded-xl border p-3 transition ${theme===t.id?'is-selected':''}`}>
+      <span className="flex shrink-0 overflow-hidden rounded-lg border w-14 h-10">{t.swatches.map(c=><i key={c} className="flex-1" style={{background:c}} />)}</span>
+      <span className="min-w-0 flex-1"><b className="block text-[12px]">{t.name}</b><small className="block text-[10px] opacity-65 mt-0.5">{t.desc}</small></span><span className="text-xs font-bold">{theme===t.id?'✓':''}</span>
+    </button>)}</div>
+  </section>;
 }
+
 function loadLocal() { try { const raw = localStorage.getItem(LS_KEY); if (!raw) return null; return JSON.parse(raw); } catch { return null; } }
 
 export default function SettingsPage() {
@@ -73,10 +73,11 @@ export default function SettingsPage() {
         blockNewsMinutes: data.blockNewsMinutes ?? local.blockNewsMinutes ?? DEFAULTS.blockNewsMinutes,
         maxTradesPerZone: data.maxTradesPerZone ?? local.maxTradesPerZone ?? DEFAULTS.maxTradesPerZone,
       };
-      // Keep the configured Engine minimum at 15/20 after reload, even if older local settings contain 12.
+      // v4.7 FIX: Don't hard-code 15. If frozen, use frozenRules (which is now 12) or the saved values.
+      // Previously this line forced minScore back to 15 on every reload, even after you saved 12.
       if (merged.rulesFrozen) {
         const fr = merged.frozenRules || {};
-        merged.minScore = Math.max(FROZEN_MIN_SCORE, Number(fr.minScore ?? FROZEN_MIN_SCORE));
+        merged.minScore = fr.minScore ?? FROZEN_MIN_SCORE;
         merged.minRR = fr.minRR ?? FROZEN_MIN_RR;
         merged.maxTradesPerDay = 2;
         merged.requireSweep = true; merged.requireDisplacement = true; merged.requireHTFAlignment = true; merged.requireFreshZone = true;
@@ -102,7 +103,7 @@ export default function SettingsPage() {
   };
   const save = async () => {
     setError('');
-    if (!Number.isFinite(Number(s.minScore)) || Number(s.minScore) < 15 || Number(s.minScore) > 20) return setError('Min Score must be 15-20');
+    if (!Number.isFinite(Number(s.minScore)) || Number(s.minScore) < 0 || Number(s.minScore) > 20) return setError('Min Score must be 0-20');
     if (!Number.isFinite(Number(s.minRR)) || Number(s.minRR) < 1 || Number(s.minRR) > 5) return setError('Min R:R must be 1-5');
     if (!Number.isInteger(Number(s.maxTradesPerDay)) || Number(s.maxTradesPerDay) < 1 || Number(s.maxTradesPerDay) > 10) return setError('Max Trades/Day must be 1-10');
     if (!Number.isInteger(Number(s.maxTradesPerZone)) || Number(s.maxTradesPerZone) < 1 || Number(s.maxTradesPerZone) > 5) return setError('Max Trades/Zone must be 1-5');
@@ -134,10 +135,13 @@ export default function SettingsPage() {
   };
   const sendSampleSetup = async () => {
     if (!s.telegramBotToken || !s.telegramChatId) return setError('Paste Bot Token + Chat ID first, then Save, then Send Sample');
-    setSendingSample(true); setError(''); setStatusNote('');
+    setSendingSample(true);
     try {
-      const result = await fetchTestSetup(s.telegramBotToken, s.telegramChatId, s.telegramChannelId || '');
-      setStatusNote(`Telegram confirmed delivery request to ${result.sentTo?.join(' + ') || 'your configured destination'}. Sample: Entry ${result.sample?.entry} · SL ${result.sample?.sl} · TP1 ${result.sample?.tp1} · RR ${result.sample?.rr}R.`);
+      const response = await fetch(`${API}/api/settings/sample-setup`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ telegramBotToken: s.telegramBotToken, telegramChatId: s.telegramChatId, telegramChannelId: s.telegramChannelId || '' }) });
+      const r = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(r.error || `Sample send failed (${response.status})`);
+      if (r.error) throw new Error(r.error);
+      setError(''); alert(`✅ Sample sent! Entry ${r.sample.entry} • SL ${r.sample.sl} • TP1 ${r.sample.tp1} • RR ${r.sample.rr}R — check Telegram${s.telegramChannelId ? ' (chat + channel)' : ''}`);
     } catch (e) { setError(e.message || 'Sample Telegram send failed.'); }
     finally { setSendingSample(false); }
   };
@@ -169,7 +173,7 @@ export default function SettingsPage() {
       </Field>
       <div className="grid sm:grid-cols-2 gap-4">
         <Field label="Minimum Risk : Reward" help="Signals with lower R:R are rejected, even if score is high." accent="bg-gradient-to-r from-sky-400 to-sky-300"><input type="number" step="0.5" min="1" max="5" value={s.minRR} onChange={e => update({ minRR: +e.target.value })} disabled={s.rulesFrozen} className={inputCls} style={{ width: 120 }} /></Field>
-        <Field label="Minimum Score (15-20) — ENGINE GATE = 15" help="Engine must score at least 15/20. Gemini retains its independent score and confirmation logic." accent="bg-gradient-to-r from-violet-400 to-violet-300"><input type="number" min="15" max="20" value={s.minScore} onChange={e => update({ minScore: +e.target.value })} disabled={s.rulesFrozen} className={inputCls} style={{ width: 120 }} /></Field>
+        <Field label="Minimum Score (0-20) — ENGINE GATE = 12" help="Engine must score >= this to send to Gemini. Gemini then confirms at 15+ on its own score (17+ counter-trend). 12 = Engine gate, NOT Gemini gate." accent="bg-gradient-to-r from-violet-400 to-violet-300"><input type="number" min="0" max="20" value={s.minScore} onChange={e => update({ minScore: +e.target.value })} disabled={s.rulesFrozen} className={inputCls} style={{ width: 120 }} /></Field>
       </div>
       <Field label="Strict Filter — Optimise for Better, Not More" help="Tightening reduces trades but increases quality." accent="bg-gradient-to-r from-[#C9A227] to-violet-400">
         <div className="space-y-3 text-[13px] text-[#1A1815]">

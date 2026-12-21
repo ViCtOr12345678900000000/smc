@@ -12,7 +12,6 @@ function getVolume(c) { return c.volume ?? c.v ?? 0; }
 function getTime(c) { return c.time ?? c.timestamp ?? c.t ?? 0; }
 
 import { findFVG, findOrderBlocks, calcATR } from './zones.js';
-import { detectCandlestickPatterns } from '../services/candlestickPatterns.js';
 import { detectBOS_CHOCH, findSwings, getSession as getSessionFromStructure } from './structure.js';
 
 function getATR(candles, period = 14) {
@@ -243,16 +242,21 @@ function detectOrderBlock(candles) {
 }
 
 function detectCandlePatterns(candles) {
-  const detected = detectCandlestickPatterns(candles);
-  const c = candles?.[candles.length - 1];
-  const p = candles?.[candles.length - 2];
-  const insideBar = !!(c && p && getHigh(c) <= getHigh(p) && getLow(c) >= getLow(p));
-  const outsideBar = !!(c && p && getHigh(c) > getHigh(p) && getLow(c) < getLow(p));
-  const bullishPin = detected.bullish.some(x => /hammer|dragonfly|inverted hammer/i.test(x));
-  const bearishPin = detected.bearish.some(x => /shooting star|hanging man|gravestone/i.test(x));
-  const range = c ? getHigh(c) - getLow(c) : 0;
-  const closeLocation = range > 0 ? Number(((getClose(c) - getLow(c)) / range).toFixed(2)) : null;
-  return { ...detected, insideBar, outsideBar, pinBar: bullishPin ? 'BULLISH' : bearishPin ? 'BEARISH' : null, closeLocation, bodyToRange: range > 0 ? Number((Math.abs(getClose(c)-getOpen(c))/range).toFixed(2)) : null };
+  if (!Array.isArray(candles) || candles.length < 3) return { patterns: [], insideBar: false, outsideBar: false, pinBar: null, closeLocation: null };
+  const c = candles[candles.length - 1], p = candles[candles.length - 2];
+  const o = getOpen(c), cl = getClose(c), h = getHigh(c), l = getLow(c);
+  const range = Math.max(0, h - l), body = Math.abs(cl - o);
+  const upper = h - Math.max(o, cl), lower = Math.min(o, cl) - l;
+  const patterns = [];
+  const insideBar = h <= getHigh(p) && l >= getLow(p);
+  const outsideBar = h > getHigh(p) && l < getLow(p);
+  if (insideBar) patterns.push('Inside Bar');
+  if (outsideBar) patterns.push('Outside Bar');
+  if (range > 0 && lower >= range * 0.60 && lower >= upper * 1.5) patterns.push('Hammer / Bullish Pin Bar');
+  if (range > 0 && upper >= range * 0.60 && upper >= lower * 1.5) patterns.push('Shooting Star / Bearish Pin Bar');
+  const closeLocation = range > 0 ? Number(((cl - l) / range).toFixed(2)) : null;
+  const pinBar = patterns.includes('Hammer / Bullish Pin Bar') ? 'BULLISH' : patterns.includes('Shooting Star / Bearish Pin Bar') ? 'BEARISH' : null;
+  return { patterns, insideBar, outsideBar, pinBar, closeLocation, bodyToRange: range > 0 ? Number((body / range).toFixed(2)) : null };
 }
 
 function detectFollowThrough(candles) {

@@ -1,4 +1,3 @@
-import { stableZoneId } from './zoneIdentity.js';
 // backend/engine/reactionZone.js
 // Reaction-zone state is deliberately separate from trade-signal state.
 // INSIDE / APPROACHING / FAR describe price location only; they never mean BUY/SELL/CONFIRMED.
@@ -29,13 +28,13 @@ function qualityScore(zone, distanceATR) {
   return clamp(Math.round(Math.min(touches, 3) + strengthPoints + freshnessPoints + proximityPoints), 0, 12);
 }
 
-export function runReactionZoneEngine({ price, zones = [], atr = 0, symbol = 'UNKNOWN', tf = 'UNKNOWN' } = {}) {
+export function runReactionZoneEngine({ price, zones = [], atr = 0 } = {}) {
   if (!Array.isArray(zones) || !zones.length) return { zones: [], activeZone: null, summary: 'No zones', geminiHint: 'No reaction zones' };
   if (!finite(price)) return { zones: [], activeZone: null, summary: 'No live price', geminiHint: 'No live price for reaction zones' };
 
   const currentPrice = Number(price);
   const validATR = finite(atr) && Number(atr) > 0 ? Number(atr) : 0;
-  const cleaned = zones.map(zone => {
+  const cleaned = zones.map((zone, index) => {
     if (!zone || typeof zone !== 'object') return null;
     const rawLow = zone.low ?? zone.price ?? zone.midpoint ?? zone.mid;
     const rawHigh = zone.high ?? zone.price ?? zone.midpoint ?? zone.mid;
@@ -43,9 +42,7 @@ export function runReactionZoneEngine({ price, zones = [], atr = 0, symbol = 'UN
     const low = Math.min(Number(rawLow), Number(rawHigh));
     const high = Math.max(Number(rawLow), Number(rawHigh));
     if (high <= low) return null;
-    const direction = zoneDirection(zone);
-    const id = zone.id || stableZoneId({ symbol, timeframe: zone.tf || zone.timeframe || tf, direction, zoneType: zone.type || zone.name || 'ZONE', originCandle: zone.originCandle || null, originTime: zone.originTime ?? zone.originCandleTime ?? zone.time ?? null, low, high, anchor: zone.source || zone.origin || '' });
-    return id ? { ...zone, low, high, id } : null;
+    return { ...zone, low, high, id: zone.id ?? `${zone.type || zone.name || 'ZONE'}-${low}-${high}-${index}` };
   }).filter(Boolean);
 
   if (!cleaned.length) return { zones: [], activeZone: null, summary: 'No valid zones', geminiHint: 'No valid reaction zones' };

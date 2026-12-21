@@ -115,43 +115,35 @@ function makeTtlSet(ttlMs = 4 * 60 * 60 * 1000) {
   };
 }
 
-export async function sendTelegramDetailed(message, overrideToken, overrideChatId, overrideChannelId) {
-  if (!message) return { ok: false, results: [], error: 'Message is empty.' };
+export async function sendTelegram(message, overrideToken, overrideChatId, overrideChannelId) {
+  if (!message) return false;
   const { token, chatId, channelId } = await getCreds(overrideToken, overrideChatId, overrideChannelId);
-  if (!token || (!chatId && !channelId)) return { ok: false, results: [], error: 'Missing bot token or destination chat/channel ID.' };
+  if (!token || (!chatId && !channelId)) { console.log('[Telegram] Skipped - no token/chat_id in Settings or .env'); return false; }
   const targets = getTargets(chatId, channelId);
-  const results = [];
+  let anyOk = false;
   for (const id of targets) {
-    let delivered = false;
-    let lastError = null;
-    for (let attempt = 0; attempt < 2 && !delivered; attempt++) {
+    let ok = false;
+    for (let attempt = 0; attempt < 2 && !ok; attempt++) {
       try {
-        const response = await axios.post(`https://api.telegram.org/bot${token}/sendMessage`, {
+        await axios.post(`https://api.telegram.org/bot${token}/sendMessage`, {
           chat_id: id, text: message, parse_mode: 'HTML',
         }, { timeout: 15000 });
-        delivered = response.data?.ok !== false;
-        if (!delivered) lastError = response.data?.description || 'Telegram rejected the message.';
-      } catch (error) {
-        const status = error.response?.status;
-        lastError = error.response?.data?.description || error.message || 'Telegram request failed.';
+        console.log(`[Telegram] Sent ✅ to ${id}`);
+        ok = true; anyOk = true;
+      } catch (e) {
+        const status = e.response?.status;
+        const desc = e.response?.data?.description || e.message;
+        console.log(`[Telegram] Failed for ${id} (attempt ${attempt + 1}):`, desc);
         if ((status === 429 || (status >= 500 && status < 600)) && attempt === 0) {
-          const retryAfter = Number(error.response?.data?.parameters?.retry_after || 2);
-          await new Promise(resolve => setTimeout(resolve, Math.min(retryAfter, 5) * 1000));
+          const retryAfter = Number(e.response?.data?.parameters?.retry_after || 2);
+          await new Promise(r => setTimeout(r, Math.min(retryAfter, 5) * 1000));
           continue;
         }
         break;
       }
     }
-    results.push({ target: id, ok: delivered, error: delivered ? null : lastError });
-    if (delivered) console.log(`[Telegram] Sent to ${id}`);
-    else console.error(`[Telegram] Delivery failed for ${id}: ${lastError}`);
   }
-  return { ok: results.some(result => result.ok), results, error: results.filter(result => !result.ok).map(result => `${result.target}: ${result.error}`).join('; ') || null };
-}
-
-export async function sendTelegram(message, overrideToken, overrideChatId, overrideChannelId) {
-  const result = await sendTelegramDetailed(message, overrideToken, overrideChatId, overrideChannelId);
-  return result.ok;
+  return anyOk;
 }
 
 export function calcProbability(r) {

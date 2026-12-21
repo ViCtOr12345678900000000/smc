@@ -23,7 +23,6 @@ import { renderChartImage } from './services/chartImage.js';
 import { getSystemEvaluations } from './services/evaluations.js';
 import { getDailyNews, getNewsSnapshot } from './services/news.js';
 import { persistSet, loadServerAlertState, saveServerAlertState, isSupabaseConfigured } from './services/persist.js';
-import { startGeminiAutonomousMonitor, stopGeminiAutonomousMonitor, getGeminiMonitorStatus, runGeminiMonitorOnce } from './services/geminiAutonomousMonitor.js';
 
 const app = express();
 const ALLOWED_ORIGINS = [
@@ -312,21 +311,6 @@ app.get('/api/dual-system/evaluations', async (req, res) => {
   catch (error) { res.status(500).json({ error: error.message }); }
 });
 app.use('/api/settings', settingsRouter);
-// Monitor control. If MONITOR_ADMIN_KEY is set, control requests must send it in x-monitor-key.
-// Monitoring is analysis-only; none of these endpoints can place broker orders.
-function requireMonitorKey(req, res, next) {
-  const key = process.env.MONITOR_ADMIN_KEY;
-  if (!key) return next();
-  if (req.get('x-monitor-key') === key) return next();
-  return res.status(401).json({ error: 'Monitor control requires a valid x-monitor-key header.' });
-}
-app.get('/api/monitor/status', (_req, res) => res.json(getGeminiMonitorStatus()));
-app.post('/api/monitor/start', requireMonitorKey, (_req, res) => res.json(startGeminiAutonomousMonitor()));
-app.post('/api/monitor/stop', requireMonitorKey, (_req, res) => res.json(stopGeminiAutonomousMonitor()));
-app.post('/api/monitor/run-once', requireMonitorKey, async (_req, res) => {
-  try { res.json(await runGeminiMonitorOnce()); }
-  catch (error) { res.status(502).json({ error: error.message }); }
-});
 app.use(tradeReviewRouter);
 
 app.post('/api/broker-price', (req, res) => {
@@ -432,12 +416,5 @@ async function bootstrapPersistentState() {
   }
 }
 bootstrapPersistentState().finally(() => {
-  server.listen(PORT, () => {
-    console.log(`✅ SMC Backend on http://localhost:${PORT} | V7 independent SMC Engine + Gemini | Manual Exness outcome tracking`);
-    startPriceWS();
-    if (String(process.env.GEMINI_AUTONOMOUS_MONITOR_ENABLED || '').toLowerCase() === 'true') {
-      const status = startGeminiAutonomousMonitor();
-      console.log(`[Gemini monitor] Enabled for ${status.symbols.join(', ')} every ${Math.round(status.intervalMs / 1000)}s; analysis-only, no broker orders.`);
-    }
-  });
+  server.listen(PORT, () => { console.log(`✅ SMC Backend on http://localhost:${PORT} | V7 independent SMC Engine + Gemini | Manual Exness outcome tracking`); startPriceWS(); });
 });
