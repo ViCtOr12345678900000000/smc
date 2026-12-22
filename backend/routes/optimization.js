@@ -93,7 +93,7 @@ router.get('/', async (req, res) => {
       { question: 'Does score predict profit?', data: analyze(closed, t => { const s = scoreOf(t); return s >= 18 ? 'A+ (18-20)' : s >= 15 ? 'A (15-17)' : s >= 12 ? 'B (12-14)' : '<12'; }) },
       { question: 'Does grade predict profit?', data: analyze(closed, t => t.score?.grade || (scoreOf(t) >= 18 ? 'A+' : scoreOf(t) >= 15 ? 'A' : 'B')) },
     ],
-    recommendation: closed.length < 100 ? `Need ${100 - closed.length} more closed trades for reliable optimisation. Keep collecting, don't change rules yet.` : oos.totalR > 0 ? 'System is robust OOS. You can consider increasing minScore to 12 for even fewer, better trades.' : 'OOS is losing. Tighten filter: require sweep + displacement + HTF alignment.'
+    recommendation: closed.length < 100 ? `Need ${100 - closed.length} more closed trades for reliable optimisation. Keep collecting, don't change rules yet.` : oos.totalR > 0 ? 'System is robust OOS. Keep the established 15/20 minimum; do not lower the Engine threshold.' : 'OOS is losing. Tighten filter: require sweep + displacement + HTF alignment.'
   });
 });
 export default router;

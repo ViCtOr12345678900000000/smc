@@ -5,7 +5,7 @@
 function getATR(candles, period = 14) {
   if (!candles || candles.length < 2) return 0;
   let sum = 0;
-  for (let i = 1; i < candles.length; i++) {
+  for (let i = Math.max(1, candles.length - period); i < candles.length; i++) {
     const h = candles[i].high ?? candles[i].h ?? 0;
     const l = candles[i].low ?? candles[i].l ?? 0;
     const pc = candles[i - 1].close ?? candles[i - 1].c ?? 0;
@@ -88,8 +88,41 @@ export function runRegimeEngine({ candles1H = [], candles4H = [], candles1D = []
     regime = 'REVERSAL_' + recentDir;
   }
 
+  const directional = trend === 'UPTREND' ? 'BULLISH' : trend === 'DOWNTREND' ? 'BEARISH' : null;
+  const lowerCloses = (candles1H || []).map(c => Number(c.close ?? c.c)).filter(Number.isFinite);
+  const lowerAtr = getATR(candles1H || [], 14);
+  const lowerMove = lowerCloses.length >= 8 ? lowerCloses.at(-1) - lowerCloses.at(-8) : 0;
+  const lowerTimeframeRetracement = directional === 'BEARISH'
+    ? lowerMove > lowerAtr * 0.35
+    : directional === 'BULLISH' ? lowerMove < -lowerAtr * 0.35 : false;
+  const recentMove = closes.length >= 8 ? closes.at(-1) - closes.at(-8) : 0;
+  const pullback = directional === 'BEARISH' ? recentMove > atr * 0.35 : directional === 'BULLISH' ? recentMove < -atr * 0.35 : false;
+  const recentWindow = candles.slice(-30);
+  const rangeHigh = Math.max(...recentWindow.map(c => Number(c.high ?? c.h ?? 0)));
+  const rangeLow = Math.min(...recentWindow.map(c => Number(c.low ?? c.l ?? 0)));
+  const rangePosition = rangeHigh > rangeLow ? (last - rangeLow) / (rangeHigh - rangeLow) : 0.5;
+  const phase = regime.startsWith('TRENDING_')
+    ? ((pullback || lowerTimeframeRetracement) ? 'TREND_PULLBACK' : 'TREND_CONTINUATION')
+    : regime.startsWith('REVERSAL_') ? 'POTENTIAL_REVERSAL'
+      : regime.startsWith('EXPANSION_') ? 'VOLATILITY_EXPANSION'
+        : regime === 'CONSOLIDATING' || regime === 'RANGING'
+          ? (rangePosition <= 0.35 ? 'ACCUMULATION_CANDIDATE' : rangePosition >= 0.65 ? 'DISTRIBUTION_CANDIDATE' : 'CONSOLIDATION')
+          : 'UNCLEAR';
+  const trendStrength = adx >= 30 ? 'STRONG' : adx >= 20 ? 'MODERATE' : 'WEAK';
+  const regimeClass = directional
+    ? `${trendStrength}_${directional}`
+    : regime.startsWith('REVERSAL_') ? regime : phase;
+
   return {
     regime,
+    regimeClass,
+    phase,
+    rangePosition: +rangePosition.toFixed(2),
+    directionalBias: directional || bias,
+    trendStrength,
+    pullback: !!pullback,
+    lowerTimeframeRetracement: !!lowerTimeframeRetracement,
+    lowerTimeframeMoveATR: lowerAtr > 0 ? +(Math.abs(lowerMove) / lowerAtr).toFixed(2) : 0,
     bias,
     trend,
     adx: +adx.toFixed(1),

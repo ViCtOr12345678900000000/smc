@@ -4,12 +4,14 @@ import { interpretWithGemini, confirmationTfFor } from './gemini.js';
 import { getSettings } from './settings.js';
 import { updateLifecycle } from './signalLifecycle.js';
 import { buildStaticSR } from '../engine/srLevels.js';
+import { detectInstitutional4HReactionZones } from '../engine/institutionalReactionZones.js';
 import { analyzePriceAction } from '../engine/priceAction.js';
 import { runReactionZoneEngine } from '../engine/reactionZone.js';
 import { buildMarketLocations } from '../engine/marketLocations.js';
 import { runRegimeEngine } from '../engine/regime.js';
 import { runBreakoutEngine } from '../engine/breakout.js';
 import { calcATR as calcATREngine } from '../engine/zones.js';
+import { detectDailyMapBreak } from './dailyGeminiMarketMap.js';
 import * as EngineModule from '../engine/index.js';
 const runSMCEngine = EngineModule.runSMCEngine || EngineModule.default || EngineModule.runEngine || EngineModule.runSMC || null;
 
@@ -215,6 +217,21 @@ async function _generateSignal(symbol, tf = '1H', opts = {}) {
     getCandles(sym, '30m', 1000), getCandles(sym, '1h', 800), getCandles(sym, '4h', 500), getCandles(sym, '1D', 300), getCandles(sym, '1W', 120),
   ]);
   if (!m30?.length || !h1?.length || !h4?.length) throw new Error(`No candles for ${sym}`);
+  // Check the saved daily Gemini 4H map on every analysis/scanner pass, before
+  // any early return (including an already-confirmed trade). A side is marked
+  // BROKEN only after two fresh completed 4H closes clear its far boundary.
+  // Gemini then gets the opportunity to replace that side on this scan; the
+  // opposite valid side remains locked by saveDailyGeminiMarketMap().
+  let dailyMapInvalidation = { map: null, invalidatedSides: [] };
+  try {
+    const h4Atr = calcATR(h4, 14);
+    dailyMapInvalidation = await detectDailyMapBreak(sym, h4, h4Atr);
+    if (dailyMapInvalidation.invalidatedSides.length) {
+      console.log(`[DailyGeminiMap] ${sym}: invalidated ${dailyMapInvalidation.invalidatedSides.join(', ')} after two completed 4H closes; replacement eligible on next Gemini analysis.`);
+    }
+  } catch (e) {
+    console.warn(`[DailyGeminiMap] ${sym}: invalidation check failed:`, e.message);
+  }
   const currentPrice = livePriceOverride ?? m30[m30.length - 1].close;
   const dec = decimalsFor(sym);
   // Entry candles = candles for entryTf. Setup candles = candles for setupTf. No more hardcoded h1.
@@ -222,7 +239,7 @@ async function _generateSignal(symbol, tf = '1H', opts = {}) {
   const entryCandles = candlesByTf[tfToCandlesKey(entryTf)] || h1;
   const setupCandles = candlesByTf[tfToCandlesKey(setupTf)] || h4;
   const confirmCandles = candlesByTf[tfToCandlesKey(confirmTf)] || m30;
-  if (priorConfirmed?.entry) {
+  if (priorConfirmed?.entry && !dailyMapInvalidation.invalidatedSides.length) {
     const lastClosedEntry = lastClosedCandle(entryCandles);
     const life = updateLifecycle(priorConfirmed, currentPrice, {
       candleClosed: !!lastClosedEntry,
@@ -247,27 +264,29 @@ async function _generateSignal(symbol, tf = '1H', opts = {}) {
   const atr = calcATR(entryCandles, 14);
   const prevDay = lastClosedCandle(d1);
   const prevWeek = lastClosedCandle(w1);
-  let eng = null, engHTF = null, staticSR = null, priceAction = null, reactionZone = null, marketLocations = null, regime = null, breakout = null;
+  let eng = null, engHTF = null, staticSR = null, priceAction = null, reactionZone = null, marketLocations = null, regime = null, breakout = null, institutionalZones = null;
   try {
     if (typeof runSMCEngine === 'function') {
       // INTEGRATED PATCH — ONLY CHANGE IN THIS FILE (from previous fix, kept):
       // Was: eng = runSMCEngine(entryCandles, sym, 'Neutral', entryTf) — HTF bias always Neutral, HTF +3 never fired.
       // Now: compute HTF first, pass its real direction. Gemini still decides.
       engHTF = runSMCEngine(setupCandles, sym, 'Neutral', setupTf);
-      eng = runSMCEngine(entryCandles, sym, engHTF?.direction || 'Neutral', entryTf);
+      const engineHtfBias = (engHTF?.direction && engHTF.direction !== 'Neutral') ? engHTF.direction : (engHTF?.marketRegime?.directionalBias || engHTF?.trend || 'Neutral');
+      eng = runSMCEngine(entryCandles, sym, engineHtfBias, entryTf, { candles4H: setupCandles, candles1D: d1, previousLevels: { pdh: prevDay?.high, pdl: prevDay?.low, pwh: prevWeek?.high, pwl: prevWeek?.low } });
     }
   } catch (e) { console.log('SMC context fallback:', e.message); }
-  try { staticSR = buildStaticSR({ weekly: w1, daily: d1, h1: entryCandles, currentPrice }); } catch {}
+  try { staticSR = buildStaticSR({ weekly: w1, daily: d1, h4: setupTf === '4H' ? setupCandles : (candles['4H'] || candles['4h'] || []), h1: entryCandles, currentPrice, symbol }); } catch {}
+  try { institutionalZones = detectInstitutional4HReactionZones(setupTf === '4H' ? setupCandles : (candles['4H'] || candles['4h'] || []), currentPrice, { symbol }); } catch (e) { institutionalZones = { zones: [], diagnostics: { error: e.message } }; }
   try { priceAction = analyzePriceAction(entryCandles, { symbol: sym }); } catch {}
   try {
-    marketLocations = buildMarketLocations(entryCandles, { price: currentPrice, tf: entryTf, atr });
-    reactionZone = runReactionZoneEngine({ price: currentPrice, zones: [...(staticSR?.daily || []), ...(staticSR?.weekly || []), ...(staticSR?.h1 || [])], atr });
+    marketLocations = buildMarketLocations(entryCandles, { symbol, price: currentPrice, tf: entryTf, atr });
+    reactionZone = runReactionZoneEngine({ price: currentPrice, zones: [...(staticSR?.daily || []), ...(staticSR?.weekly || []), ...(staticSR?.h1 || [])], atr, symbol, tf: entryTf });
     regime = runRegimeEngine({ candles1H: entryCandles, candles4H: setupCandles, candles1D: d1 });
     breakout = runBreakoutEngine({ candles: entryCandles, srZonesHTF: [...(staticSR?.weekly || []), ...(staticSR?.daily || [])] });
   } catch {}
 
   if (!settings.geminiEnabled) {
-    return geminiDownSignal(sym, currentPrice, dec, 'Gemini OFF — mapping market locations only; no setup without confirmed location reaction.', eng, { staticSR, priceAction, reactionZone, marketLocations, regime, breakout });
+    return geminiDownSignal(sym, currentPrice, dec, 'Gemini OFF — mapping market locations only; no setup without confirmed location reaction.', eng, { staticSR, priceAction, reactionZone, marketLocations, regime, breakout, institutionalZones });
   }
   const dataFeed = {
     symbol: sym, tf: entryTf, entryTf, setupTf,
@@ -277,37 +296,45 @@ async function _generateSignal(symbol, tf = '1H', opts = {}) {
     atr, pdh: prevDay?.high ?? null, pdl: prevDay?.low ?? null,
     pwh: prevWeek?.high ?? null, pwl: prevWeek?.low ?? null,
     candles: entryCandles,
-    staticSR, priceAction, reactionZone, marketLocations, regime, breakout,
+    staticSR, priceAction, reactionZone, marketLocations, regime, breakout, institutionalZones,
+    dailyGeminiMapInvalidation: dailyMapInvalidation.invalidatedSides,
     // Gemini receives location maps plus non-directional SMC evidence only.
     // It must independently decide whether a reaction at a location can produce a setup.
-    marketLocations,
+    marketLocations, institutionalReactionZones: institutionalZones,
     engineContext: {
       orderBlocks: eng?.orderBlocks || [], fvgs: eng?.fvgs || [],
       breakers: eng?.breakers || [],
     },
   };
+  // Engine-computed 4H direction, derived the same way as the main analysis route (Neutral is a real result, not a fallback).
+  let engineHtf = null;
+  try { engineHtf = typeof runSMCEngine === 'function' ? runSMCEngine(h4, sym, 'Neutral', '4H') : null; } catch { engineHtf = null; }
+  const htfBiasForGemini = engineHtf
+    ? (engineHtf.direction && engineHtf.direction !== 'Neutral' ? engineHtf.direction : (engineHtf.marketRegime?.directionalBias || 'Neutral'))
+    : null;
   let ai = null;
   try {
     ai = await interpretWithGemini(dataFeed, {
       settings,
       candles: { '30m': m30, '1H': h1, '4H': h4, '1D': d1, '1W': w1 },
       livePrice: currentPrice,
+      htfBias: htfBiasForGemini,
       geminiKey: keyFor(purpose),
       geminiKeyPurpose: purpose,
       priorConfirmed: priorConfirmed ? { symbol: priorConfirmed.symbol || sym, side: priorConfirmed.side || priorConfirmed.direction, direction: priorConfirmed.side || priorConfirmed.direction, entry: priorConfirmed.entry, sl: priorConfirmed.sl, tp1: priorConfirmed.tp1, tp2: priorConfirmed.tp2, rr: priorConfirmed.rr, score20: priorConfirmed.score20, entryModel: priorConfirmed.entryModel, activeZone: priorConfirmed.activeZone, invalidation: priorConfirmed.invalidation, confirmedAt: priorConfirmed.timestamp } : null
     });
   } catch (e) {
     console.log(`Gemini call failed for ${sym} [${purpose}]: ${e.message}`);
-    return geminiDownSignal(sym, currentPrice, dec, `Gemini failed: ${e.message}. Waiting for a Gemini location-reaction assessment.`, eng, { staticSR, priceAction, reactionZone, marketLocations, regime, breakout });
+    return geminiDownSignal(sym, currentPrice, dec, `Gemini failed: ${e.message}. Waiting for a Gemini location-reaction assessment.`, eng, { staticSR, priceAction, reactionZone, marketLocations, regime, breakout, institutionalZones });
   }
   if (!ai || ai.source === 'gemini-failed-hold' || (ai.geminiError && isQuotaError(ai.geminiError))) {
     console.log(`Gemini unavailable for ${sym} [${purpose}] - no trade generated`);
-    return geminiDownSignal(sym, currentPrice, dec, `Gemini quota / overloaded (503/429): ${ai?.geminiError || '429/404/503'}. No trade generated; waiting for Gemini.`, eng, { staticSR, priceAction, reactionZone, marketLocations, regime, breakout });
+    return geminiDownSignal(sym, currentPrice, dec, `Gemini quota / overloaded (503/429): ${ai?.geminiError || '429/404/503'}. No trade generated; waiting for Gemini.`, eng, { staticSR, priceAction, reactionZone, marketLocations, regime, breakout, institutionalZones });
   }
   // v4.7 INTEGRATED: was ?? 2.0 / ?? 15 — old frozen standard. Now ?? 1.5 / ?? 12, matching settings.js frozenRules.
   // If settings loads late / null, this fallback must NOT snap back to 15 / 2.0 and kill 12 / 1.5 setups.
   const minRR = settings.minRR ?? 1.5;
-  const minScore20 = settings.minScore20 ?? settings.minScore ?? 12;
+  const minScore20 = settings.minScore20 ?? settings.minScore ?? 15;
   ai.orderType = ai.orderType || getOrderType(ai.side || ai.direction || ai.finalDecision, ai.entry, currentPrice);
   const numberFailures = validateGeminiNumbers(ai, currentPrice, sym, minRR);
   if (numberFailures.length) {
@@ -355,7 +382,7 @@ async function _generateSignal(symbol, tf = '1H', opts = {}) {
     entry: ai.entry ?? null, sl: ai.sl ?? null, stopLoss: ai.sl ?? null, tp1: ai.tp1 ?? null, takeProfit: ai.tp1 ?? null, tp2: ai.tp2 ?? null, rr: ai.rr ?? 0,
     orderType: ai.orderType || getOrderType(side, ai.entry, currentPrice),
     reason: ai.aiExplanation || ai.reasoningFor || 'Gemini decided.', aiExplanation: ai.aiExplanation || '',
-    reasoningFor: ai.reasoningFor || null, reasoningAgainst: ai.reasoningAgainst || null,
+    reasoningFor: ai.reasoningFor || null, reasoningAgainst: ai.reasoningAgainst || null, sideSummary: ai.sideSummary || null,
     smcEvidence: ai.smcEvidence || [], priceActionEvidence: ai.priceActionEvidence || [], missingConditions: missingConditions,
     entryModel: ai.entryModel || null, finalDecision: ai.finalDecision || null, invalidation: ai.invalidation || ai.sl || null,
     reactionZones: ai.reactionZones || [],
@@ -367,12 +394,12 @@ async function _generateSignal(symbol, tf = '1H', opts = {}) {
     liquidityLabel: liqItems.find(i => i?.ok)?.label || liqItems[0]?.label || ai.liquidity?.swept || '—',
     signalType: ai.signalType || null,
     alertType: validatedStatus === 'CONFIRMED' ? (ai.alertType || 'NO ALERT') : 'NO ALERT', alertReason: ai.alertReason || '',
-    geminiMTF: ai.geminiMTF || null, geminiSMC: ai.geminiSMC || null, geminiSR: ai.geminiSR || null, mtf: ai.geminiMTF || null,
+    geminiMTF: ai.geminiMTF || null, geminiSMC: ai.geminiSMC || null, geminiSR: ai.geminiSR || null, dailyGeminiMarketMap: ai.dailyGeminiMarketMap || null, mtf: ai.geminiMTF || null,
     geminiEntryFar, geminiEntryDistPct,
     currentPrice: +currentPrice.toFixed(dec), price: +currentPrice.toFixed(dec),
     timestamp: new Date().toISOString(), source: ai.source || 'gemini-trader-hybrid', geminiError: ai.geminiError || null, geminiModel: ai._usedModel || null,
     live: true,
-    engineProposal: null, staticSR, priceAction, reactionZone, marketLocations, regime, breakout,
+    engineProposal: null, staticSR, priceAction, reactionZone, marketLocations, regime, breakout, institutionalZones,
     isGeminiPending: false,
     // v4.6: TF pair that produced this signal — frontend / logs can show Entry 4H / Confirm 1H.
     entryTf, setupTf, confirmTf,

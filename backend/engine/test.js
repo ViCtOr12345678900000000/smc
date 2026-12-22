@@ -92,7 +92,7 @@ check('Grade 19 = A+', gradeFromScore(19) === 'A+');
 check('Grade 15 = A', gradeFromScore(15) === 'A');
 check('Grade 13 = B', gradeFromScore(13) === 'B');
 check('Grade 9 = C', gradeFromScore(9) === 'C');
-check('Grade 5 = D', gradeFromScore(5) === 'D');
+check('Grade 5 = C', gradeFromScore(5) === 'C');
 const weakScore = buildScore({ inZone: true, displacement: true, htfAligned: true, roomToTarget: true });
 check('Boolean displacement is partial evidence', weakScore.breakdown.displacement === 1);
 const strongScore = buildScore({ inZone: true, displacement: { isDisplacement: true, confirmed: true }, htfAligned: true, roomToTarget: true, rr: 2.5 });

@@ -1,4 +1,5 @@
 import axios from 'axios';
+import { saveStoredCandles, loadStoredCandles } from './candlePersistence.js';
 
 // INTEGRATED v10: OANDA + Binance ONLY — NO YAHOO
 // Forex/Gold -> OANDA spot (Render env: OANDA_API_KEY + OANDA_ACCOUNT_ID + OANDA_ENV=live|practice)
@@ -47,7 +48,7 @@ function normalizeTf(tf) { return String(tf || '30m').toLowerCase().trim(); }
 export function lastClosedCandle(candles) {
   if (!Array.isArray(candles) || !candles.length) return null;
   for (let i = candles.length - 1; i >= 0; i--) {
-    if (candles[i]?.complete !== false) return candles[i];
+    if (candles[i]?.complete !== false && candles[i]?._stale !== true) return candles[i];
   }
   // Never silently promote a forming candle to a closed candle.
   return null;
@@ -146,38 +147,70 @@ async function getBinanceCandles(symbol, tf, outputsize) {
 }
 
 // ---- MAIN ----
+async function refreshCandlesFromProvider(symbol, tf, wanted, key) {
+  // Refresh is deliberately independent of the response path: Supabase history can
+  // be returned immediately while the provider updates the forming/new candle.
+  return queuedCall(async () => {
+    try {
+      let fresh = null;
+      if (OANDA_MAP[symbol]) {
+        const oanda = await getOandaCandles(symbol, tf, wanted).catch((e) => {
+          console.log(`OANDA ${symbol} ${tf} failed:`, e.response?.data?.errorMessage || e.message);
+          return null;
+        });
+        if (oanda?.length) fresh = oanda.map(c => ({ ...c, _source: 'OANDA', _retrievedAt: Date.now(), _stale: false }));
+      }
+      if (!fresh?.length) {
+        const binance = await getBinanceCandles(symbol, tf, wanted).catch(() => null);
+        if (binance?.length) fresh = binance.map(c => ({ ...c, _source: 'BINANCE', _retrievedAt: Date.now(), _stale: false }));
+      }
+      if (!fresh?.length) return null;
+      cache.set(key, { time: Date.now(), data: fresh });
+      lastGood.set(key, fresh);
+      await saveStoredCandles(symbol, tf, fresh);
+      return fresh;
+    } catch (error) {
+      console.warn(`[Candles] Background refresh ${symbol} ${tf} failed:`, error.message);
+      return null;
+    }
+  });
+}
+
 export async function getCandles(symbol, tf = '30m', outputsize = 1000) {
-  // v4.7 INTEGRATED: was outputsize = 100. Any caller that forgot to pass a count (like /api/candles route) got 100 = 2 days on 30m.
-  // Now default is 1000 = ~20 days on 30m. Explicit callers (analysis routes: 1000/800/500/300/120) still override this.
   symbol = cleanSymbol(symbol);
-  // Clamp: OANDA max 5000, Binance max 1000. If caller asks 2000 for BTC, Binance will give 1000, OANDA path not used.
+  const normalizedTf = normalizeTf(tf);
   const wanted = Math.max(1, Math.min(Number(outputsize) || 1000, 5000));
-  const key = `${symbol}-${normalizeTf(tf)}-${wanted}`;
+  const key = `${symbol}-${normalizedTf}-${wanted}`;
   const cached = cache.get(key);
   if (cached && Date.now() - cached.time < CACHE_TTL) return cached.data;
   if (inflight.has(key)) return inflight.get(key);
-  const promise = queuedCall(async () => {
+
+  const promise = (async () => {
     try {
-      // 1. OANDA for Forex/Gold
-      if (OANDA_MAP[symbol]) {
-        const oanda = await getOandaCandles(symbol, tf, wanted).catch((e) => { console.log(`OANDA ${symbol} ${tf} failed:`, e.response?.data?.errorMessage || e.message); return null; });
-        if (oanda?.length) { cache.set(key, { time: Date.now(), data: oanda }); lastGood.set(key, oanda); return oanda; }
+      // Supabase is the fast historical source. Return it before contacting a
+      // market-data provider; refresh runs in the background and updates Supabase.
+      const stored = await loadStoredCandles(symbol, normalizedTf, wanted);
+      if (stored?.length) {
+        const historical = stored.map(c => ({ ...c, _source: 'SUPABASE', _stale: true }));
+        cache.set(key, { time: Date.now(), data: historical });
+        lastGood.set(key, historical);
+        void refreshCandlesFromProvider(symbol, normalizedTf, wanted, key);
+        return historical;
       }
-      // 2. Binance for Crypto
-      const binance = await getBinanceCandles(symbol, tf, wanted).catch(() => null);
-      if (binance?.length) { cache.set(key, { time: Date.now(), data: binance }); lastGood.set(key, binance); return binance; }
-      // 3. NO YAHOO — return last-good so chart never goes blank
-      // UPGRADED: last-good is now stamped — callers can tell it's stale if they check _stale.
-      if (lastGood.has(key)) return lastGood.get(key);
-      if (cached) return cached.data;
+
+      // Cold start: no persisted history exists, so fetch from the provider.
+      const fresh = await refreshCandlesFromProvider(symbol, normalizedTf, wanted, key);
+      if (fresh?.length) return fresh;
+      if (lastGood.has(key)) return lastGood.get(key).map(c => ({ ...c, _stale: true }));
       return [];
-    } catch (e) {
-      if (lastGood.has(key)) return lastGood.get(key);
-      if (cached) return cached.data;
-      console.error(`getCandles ${symbol}:`, e.message);
+    } catch (error) {
+      console.warn(`[Candles] ${symbol} ${normalizedTf} load failed:`, error.message);
+      if (lastGood.has(key)) return lastGood.get(key).map(c => ({ ...c, _stale: true }));
       return [];
-    } finally { inflight.delete(key); }
-  });
+    } finally {
+      inflight.delete(key);
+    }
+  })();
   inflight.set(key, promise);
   return promise;
 }

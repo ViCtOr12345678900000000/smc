@@ -1,4 +1,5 @@
 import { isBullish, isBearish, body, range } from './utils.js';
+import { detectBreakerBlocks } from './institutionalIntelligence.js';
 
 function isMitigatedOB(ob, candlesAfter) {
   for (const x of candlesAfter) {
@@ -85,17 +86,12 @@ export function findOrderBlocks(candles, structureEvent, opts = {}) {
 }
 
 export function findBreakerBlocks(candles, orderBlocks) {
-  const out = [];
-  for (const ob of orderBlocks || []) {
-    const after = candles.slice(ob.index + 1);
-    const recent = after.slice(-30);
-    const broke = ob.type === 'Bearish OB' ? recent.some(c => c.close > ob.high) : recent.some(c => c.close < ob.low);
-    if (!broke) continue;
-    const breakerType = ob.type === 'Bearish OB' ? 'Bullish Breaker' : 'Bearish Breaker';
-    const reMitigated = isMitigatedOB({ type: breakerType, high: ob.high, low: ob.low }, recent);
-    if (!reMitigated) out.push({ ...ob, type: breakerType, status: 'fresh', mitigated: false });
-  }
-  return out;
+  const atr = calcATR(candles, 14);
+  return detectBreakerBlocks(candles, orderBlocks, atr).map(block => ({
+    ...block,
+    type: block.type === 'BULLISH_BREAKER' ? 'Bullish Breaker' : 'Bearish Breaker',
+    status: block.status === 'RETESTED' ? 'fresh' : block.status,
+  }));
 }
 
 export function findFVG(candles) {
