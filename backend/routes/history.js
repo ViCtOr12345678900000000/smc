@@ -77,7 +77,7 @@ router.post('/', async (req, res) => {
     const t = req.body;
     if (!t?.symbol || t?.entry == null) return res.status(400).json({ error: 'symbol + entry required' });
     const origin = String(t.signalOrigin || (t.source === 'ENGINE_INDEPENDENT' ? 'ENGINE' : 'GEMINI')).toUpperCase();
-    if (!['ENGINE','GEMINI'].includes(origin)) return res.status(400).json({ error: 'signalOrigin must be ENGINE or GEMINI' });
+    if (!['ENGINE','GEMINI','MANUAL'].includes(origin)) return res.status(400).json({ error: 'signalOrigin must be ENGINE, GEMINI or MANUAL' });
     if (t.isGeminiPending || t.geminiError || String(t.validatedStatus || t.status || '').toUpperCase() !== 'CONFIRMED') {
       return res.status(400).json({ error: 'Only independently CONFIRMED signals can be saved.' });
     }

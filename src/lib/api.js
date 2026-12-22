@@ -65,6 +65,12 @@ export async function fetchHistory() {
   if (!r.ok) throw new Error(`History ${r.status}`);
   return r.json();
 }
+export async function createHistoryTrade(body) {
+  const r = await fetchWithTimeout(`${BASE}/history`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }, 30000);
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data?.error || `Save setup ${r.status}`);
+  return data;
+}
 export async function closeHistoryTrade(id, body) {
   const r = await fetchWithTimeout(`${BASE}/history/${id}/close`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }, 30000);
   if (!r.ok) throw new Error(`Close ${r.status}`);
