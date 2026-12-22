@@ -7,7 +7,7 @@ const logger = { error(){}, warn(){} };
 const baseSignal = (overrides = {}) => {
   const id = overrides.id || 'ENGINE-XAUUSD-1';
   return {
-    id, symbol: 'XAUUSD', tf: '1H', entryTf: '1H', side: 'SELL',
+    id, symbol: 'XAUUSD', tf: '1H', entryTf: '1H', side: 'SELL', signalOrigin:'GEMINI', system:'GEMINI',
     entry: 200, sl: 202, tp1: 196, rr: 2, status: 'CONFIRMED',
     activeZone: { id: `ZONE-${id}`, originTime: '2026-12-19T10:00:00Z', low: 199, high: 201, type: 'ORDER_BLOCK' },
     setupCategory: 'ORDER_BLOCK_RETEST', ...overrides,
@@ -28,10 +28,10 @@ function claimStore() {
   };
 }
 
-test('qualified Engine signal flows once to history, Telegram and website broadcast', async () => {
+test('qualified Gemini signal flows once to history, Telegram and website broadcast', async () => {
   const store = claimStore(); const events = [];
   const signal = baseSignal();
-  const deps = { origin:'ENGINE', claimPublication:store.claim, updatePublication:store.update, claimDeliveryAttempt:store.claimDelivery,
+  const deps = { origin:'GEMINI', claimPublication:store.claim, updatePublication:store.update, claimDeliveryAttempt:store.claimDelivery,
     recordTrade:async () => events.push('history'), sendTelegram:async () => { events.push('telegram'); return true; },
     broadcast:() => { events.push('website'); }, logger, forceHistory:true };
   assert.equal(await publishQualifiedSignal(signal,deps),true);
@@ -43,15 +43,15 @@ test('qualified Engine signal flows once to history, Telegram and website broadc
   assert.equal(row.website_state,'DISPATCHED');
 });
 
-test('ENGINE publication prevents the same opportunity being published by GEMINI', async () => {
+test('Engine-originated signal is blocked while Gemini-originated signal may publish', async () => {
   const store = claimStore(); const events = [];
-  const engine = baseSignal({id:'ENGINE-event-a'});
+  const engine = baseSignal({id:'ENGINE-event-a', signalOrigin:'ENGINE', system:'ENGINE'});
   const gemini = baseSignal({id:'GEMINI-event-b', signalOrigin:'GEMINI', system:'GEMINI', activeZone:engine.activeZone});
-  const common = { claimPublication:store.claim, updatePublication:store.update, recordTrade:async s=>events.push(`history:${s.signalOrigin||'ENGINE'}`), sendTelegram:async()=>{events.push('telegram');return true;}, broadcast:()=>events.push('website'), logger };
-  assert.equal(await publishQualifiedSignal(engine,{...common,origin:'ENGINE'}),true);
-  assert.equal(await publishQualifiedSignal(gemini,{...common,origin:'GEMINI'}),false);
+  const common = { claimPublication:store.claim, updatePublication:store.update, recordTrade:async s=>events.push(`history:${s.signalOrigin}`), sendTelegram:async()=>{events.push('telegram');return true;}, broadcast:()=>events.push('website'), logger };
+  assert.equal(await publishQualifiedSignal(engine,{...common,origin:'ENGINE'}),false);
+  assert.equal(await publishQualifiedSignal(gemini,{...common,origin:'GEMINI'}),true);
   assert.equal(store.byOpportunity.size,1);
-  assert.deepEqual(events,['history:ENGINE','telegram','website']);
+  assert.deepEqual(events,['history:GEMINI','telegram','website']);
 });
 
 test('genuinely different opportunity can publish and concurrent attempts are atomic', async () => {
@@ -59,9 +59,9 @@ test('genuinely different opportunity can publish and concurrent attempts are at
   const first = baseSignal();
   const different = baseSignal({id:'ENGINE-event-c',entry:201,sl:203,activeZone:{id:'ZONE-XAU-2',originTime:'2026-12-19T11:00:00Z',low:201,high:203,type:'ORDER_BLOCK'}});
   const deps = {claimPublication:store.claim,updatePublication:store.update,claimDeliveryAttempt:store.claimDelivery,recordTrade:async()=>events.push('history'),sendTelegram:async()=>true,broadcast:()=>{},logger};
-  const results = await Promise.all(Array.from({length:12},(_,i)=>publishQualifiedSignal(first,{...deps,origin:i%2?'GEMINI':'ENGINE'})));
+  const results = await Promise.all(Array.from({length:12},(_,i)=>publishQualifiedSignal(first,{...deps,origin:'GEMINI'})));
   assert.equal(results.filter(Boolean).length,1);
-  assert.equal(await publishQualifiedSignal(different,{...deps,origin:'ENGINE'}),true);
+  assert.equal(await publishQualifiedSignal(different,{...deps,origin:'GEMINI'}),true);
   assert.equal(store.byOpportunity.size,2);
   assert.equal(events.length,2);
 });
@@ -98,17 +98,15 @@ test('website broadcast failure is retried without repeating Telegram or history
   assert.equal(store.byOpportunity.get(opp).website_state,'DISPATCHED');
 });
 
-test('Gemini confirmation is published with deterministic Engine risk levels', async () => {
+test('Gemini confirmation is published with Gemini-owned risk levels', async () => {
   const gate = qualifyGeminiPublication({
-    ai:{side:'SELL',entry:205,sl:206,tp1:203},
-    engineSignal:{side:'SELL',status:'CONFIRMED',score20:18,entry:200,sl:202,tp1:196,tp2:194},
-    engineContext:{marketRegime:{regime:'TRENDING_BEARISH'},continuationContext:{}},
+    ai:{side:'SELL',entry:205,sl:207,tp1:201,tp2:199,score20:18}, minRR:2, minScore:15,
   });
   assert.equal(gate.pass,true);
   const store=claimStore(); const published=[];
   const signal=baseSignal({id:'GEMINI-QUALIFIED-1',...gate.levels});
   await publishQualifiedSignal(signal,{origin:'GEMINI',claimPublication:store.claim,updatePublication:store.update,claimDeliveryAttempt:store.claimDelivery,recordTrade:async value=>published.push(value),sendTelegram:async()=>true,broadcast:()=>{},logger});
-  assert.equal(published[0].entry,200); assert.equal(published[0].sl,202); assert.equal(published[0].tp1,196); assert.equal(published[0].rr,2);
+  assert.equal(published[0].entry,205); assert.equal(published[0].sl,207); assert.equal(published[0].tp1,201); assert.equal(published[0].rr,2);
 });
 
 
@@ -126,7 +124,7 @@ test('stale SENDING state is recovered after a simulated process restart', async
 
 test('recovery workers cannot both acquire the same delivery attempt', async () => {
   const store=claimStore(); const signal=baseSignal({id:'ENGINE-concurrent-recovery'});
-  await store.claim('ENGINE',signal.id,signal,(await import('./persist.js')).stableOpportunityId(signal));
+  await store.claim('GEMINI',signal.id,signal,(await import('./persist.js')).stableOpportunityId(signal));
   const opportunityId=(await import('./persist.js')).stableOpportunityId(signal); let sends=0;
   const attempt=()=>store.claimDelivery(opportunityId,'telegram');
   const results=await Promise.all([attempt(),attempt()]);
@@ -182,6 +180,22 @@ test('delivery recovery does not resend a channel already marked complete', asyn
     claimDeliveryAttempt:async()=>({lease_owner:'delivery',lease_token:1}), sendTelegram:async()=>{telegram++;return true;},broadcast:()=>{website++;},logger,
   });
   assert.equal(telegram,0); assert.equal(website,1);
+});
+
+test('legacy Engine-originated pending deliveries are not retried after Gemini-only cutover', async () => {
+  const signal = baseSignal({id:'ENGINE-legacy-pending', signalOrigin:'ENGINE', system:'ENGINE'});
+  let telegram=0, website=0, history=0;
+  const outcomes = await retryFailedDeliveries([{
+    opportunity_id:'legacy-engine-opportunity', payload:signal,
+    publication_state:'DELIVERY_PENDING', history_state:'RECORDED', telegram_state:'FAILED', website_state:'FAILED',
+  }], {
+    sendTelegram:async()=>{telegram++;return true;}, broadcast:()=>{website++;},
+    recordTrade:async()=>{history++;}, updatePublication:async()=>true,
+    claimPublicationRecovery:async()=>({lease_owner:'legacy-recovery',lease_token:1}),
+    claimDeliveryAttempt:async()=>({lease_owner:'legacy-delivery',lease_token:1}), logger,
+  });
+  assert.equal(outcomes.length,0);
+  assert.equal(telegram,0); assert.equal(website,0); assert.equal(history,0);
 });
 
 test('fencing token prevents a stale worker from overwriting newer publication ownership', async () => {

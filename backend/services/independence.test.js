@@ -12,26 +12,22 @@ test('analysis publication gate does not reference the undefined engineGate vari
   assert.match(text, /geminiGate\.pass/);
 });
 
-test('Gemini publication uses deterministic Engine levels and score', async () => {
+test('Gemini publication uses Gemini-owned levels and score', async () => {
   const text = await source('routes/analysis.js');
   assert.match(text, /const deterministicLevels = geminiGate\.levels/);
   assert.match(text, /entry:deterministicLevels\?\.entry/);
-  assert.match(text, /score20:Number\(engineSignal\?\.score20/);
+  assert.match(text, /score20:Number\(ai\.score20/);
 });
 
-test('scanner Gemini publication also uses deterministic Engine levels', async () => {
+test('scanner Gemini publication also uses Gemini-owned levels', async () => {
   const text = await source('routes/analysis.js');
   assert.match(text, /const scannerLevels = scannerGate\.levels/);
   assert.match(text, /entry:scannerLevels\?\.entry/);
 });
 
-test('Gemini cannot qualify without deterministic engine risk geometry', () => {
-  const result = qualifyGeminiPublication({
-    ai: { side:'BUY' },
-    engineSignal: { side:'BUY', status:'CONFIRMED', score20:20, entry:100, sl:98, tp1:104 },
-    engineContext: { marketRegime:{regime:'TRENDING_BULLISH'}, continuationContext:{higherTimeframeLocationGate:true} },
-  });
-  assert.equal(result.pass, false);
+test('Gemini can qualify from its own valid levels without an Engine signal', () => {
+  const result = qualifyGeminiPublication({ ai: { side:'BUY', entry:100, sl:98, tp1:104, score20:18 }, minRR:2, minScore:15 });
+  assert.equal(result.pass, true);
 });
 
 test('Supabase migration defines atomic publication identity and service-role-only access', async () => {
@@ -46,7 +42,7 @@ test('Supabase migration defines atomic publication identity and service-role-on
 });
 
 
-test('Engine and Gemini final publication use the shared deduplicated alert publisher', async () => {
+test('Only Gemini final publication uses the shared deduplicated alert publisher', async () => {
   const text = await source('routes/analysis.js');
   assert.match(text, /publishQualifiedSignal\(signal, \{/);
   assert.match(text, /sendTelegram: sendTradeAlert/);

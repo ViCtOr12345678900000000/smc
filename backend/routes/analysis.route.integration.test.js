@@ -117,12 +117,13 @@ test('actual analysis Express route verifies cross-origin deduplication, indepen
     const body = await request();
     assert.equal(body.engineSignal?.status, 'CONFIRMED');
     assert.equal(body.status, 'CONFIRMED');
-    assert.equal(claimed.size, 1, 'Engine and Gemini must compete for one shared opportunity claim');
+    assert.equal(claimed.size, 1, 'only Gemini should create a publication claim');
+    assert.equal([...publicationRows.values()][0].signal_origin, 'GEMINI', 'Engine-originated trades must never enter publication');
     assert.equal(deliveries.website.length, 1, 'only one confirmed website alert may be dispatched');
     assert.equal(deliveries.telegram.length, 1, 'only one Telegram notification may be sent');
     assert.equal(deliveries.history.length, 1, 'trade history must be written once for the shared opportunity');
 
-    // B. A genuinely different origin/trigger is independently publishable.
+    // B. A genuinely different Gemini setup/trigger is independently publishable.
     engineContext = { ...engineContext,
       activeZone:{ ...engineContext.activeZone, id:'ZONE-ROUTE-ORIGIN-2', originTime:1_700_000_000 + 61*3600 },
       triggerEvidence:{ candleTime:1_700_000_000 + 80*3600, type:'BULLISH_REJECTION' },

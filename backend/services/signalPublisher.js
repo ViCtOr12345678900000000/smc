@@ -61,6 +61,12 @@ export async function publishQualifiedSignal(signal, {
 } = {}) {
   if (!signal?.id || typeof claimPublication !== 'function' || typeof updatePublication !== 'function' || typeof recordTrade !== 'function') return false;
   const normalizedOrigin = String(origin || 'UNKNOWN').toUpperCase();
+  const signalOrigin = String(signal.signalOrigin || '').toUpperCase();
+  const signalSystem = String(signal.system || '').toUpperCase();
+  if (normalizedOrigin !== 'GEMINI' || signalOrigin !== 'GEMINI' || (signalSystem && signalSystem !== 'GEMINI')) {
+    logger.warn?.(`[${normalizedOrigin} PUBLICATION] Suppressed: only Gemini-originated signals may be published`);
+    return false;
+  }
   let opportunityId;
   try { opportunityId = stableOpportunityId(signal); }
   catch (error) { logger.error?.(`[${normalizedOrigin} DEDUPE] ${error.message}; signal suppressed`); return false; }
@@ -96,6 +102,12 @@ export async function retryFailedDeliveries(rows = [], {
   for (const row of rows) {
     const opportunityId = row.opportunity_id;
     if (!opportunityId || !row.payload) continue;
+    const recoveredOrigin = String(row.payload.signalOrigin || row.payload.system || '').toUpperCase();
+    const storedOrigin = String(row.signal_origin || row.signalOrigin || '').toUpperCase();
+    if (recoveredOrigin !== 'GEMINI' || (storedOrigin && storedOrigin !== 'GEMINI')) {
+      logger.warn?.(`[PUBLICATION RECOVERY] Suppressed legacy ${recoveredOrigin || 'UNKNOWN'} publication ${opportunityId}; Gemini-only policy`);
+      continue;
+    }
     let recovered = row;
     let publicationLease = null;
     if (typeof claimPublicationRecovery === 'function') {

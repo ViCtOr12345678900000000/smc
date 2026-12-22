@@ -98,6 +98,12 @@ function pushAlert(alert) {
 }
 
 async function sendTelegramGuarded(decided, livePrice, brokerPrice) {
+  const origin = String(decided?.signalOrigin || '').toUpperCase();
+  const system = String(decided?.system || '').toUpperCase();
+  if (origin !== 'GEMINI' || (system && system !== 'GEMINI')) {
+    console.log(`[Telegram] BLOCKED ${decided?.symbol || 'unknown'} — only Gemini-originated trades may be sent`);
+    return null;
+  }
   const st = String(decided?.validatedStatus || decided?.status || '').toUpperCase();
   if (st !== 'CONFIRMED') return null;
   if (isHalfSignal(decided)) {
@@ -236,7 +242,7 @@ async function handleStatusChange(decided, livePrice, brokerPrice) {
   try { globalThis.__broadcastAlert?.(alert); } catch {}
   try { await sendTelegramGuarded(decided, livePrice ?? decided.currentPrice, brokerPrice ?? null); } catch (e) { console.log('Telegram send failed:', e.message); }
 
-  if (finalStatus === 'CONFIRMED' && decided.entry && !decided._staleConfirmed && !decided.isGeminiPending && !decided.geminiError) {
+  if (finalStatus === 'CONFIRMED' && String(decided.signalOrigin || '').toUpperCase() === 'GEMINI' && (!decided.system || String(decided.system).toUpperCase() === 'GEMINI') && decided.entry && !decided._staleConfirmed && !decided.isGeminiPending && !decided.geminiError) {
     try { const scoreCandidates = [decided.score20, decided.score?.total, decided.scoreTotal, decided.validatedScore].map(Number).filter(Number.isFinite); const rawScore = scoreCandidates.find(v => v > 0) ?? scoreCandidates[0]; const score20 = rawScore != null ? Math.max(0, Math.min(20, Math.round(rawScore))) : null; await addTrade({ ...decided, ...(score20 == null ? {} : { score20, score: { ...(typeof decided.score === 'object' ? decided.score : {}), total: score20, grade: decided.grade || decided.score?.grade || 'C' } }), id: `${sym}-${decided.entry}-${Date.now()}` }); } catch (e) { console.warn('[HISTORY] confirmed signal persistence failed:', e.message); }
   }
   return alert;
@@ -349,7 +355,7 @@ app.get('/api/test-setup', async (req, res) => {
   try {
     const sampleReason = 'Sample: Gemini analyzed trend + BOS + OB + Displacement + Sweep Reversal. Price tested Gemini supply zone and confirmed continuation.';
     const sample = {
-      symbol: 'BTCUSD', timeframe: 'H1', status: 'CONFIRMED', validatedStatus: 'CONFIRMED',
+      symbol: 'BTCUSD', timeframe: 'H1', system: 'GEMINI', signalOrigin: 'GEMINI', status: 'CONFIRMED', validatedStatus: 'CONFIRMED',
       side: 'BUY', direction: 'Bullish', bias: 'Bullish', alertType: 'BUY SIGNAL',
       price: 97350, livePrice: 97350, currentPrice: 97350,
       entry: 97350, sl: 96800, tp1: 98500, tp2: 99200, rr: 2.1,
