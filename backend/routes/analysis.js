@@ -141,7 +141,7 @@ async function publishGeminiSignal(signal) {
     claimPublication: claimSignalPublication,
     updatePublication: updateSignalPublication,
     claimDeliveryAttempt: claimSignalDelivery,
-    recordTrade: value => addTrade(value),
+    recordTrade: (value, opts) => addTrade(value, opts),
     sendTelegram: sendTradeAlert,
     broadcast: broadcastWebsiteAlert,
   });

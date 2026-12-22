@@ -45,3 +45,10 @@ test('Gemini publication uses Gemini-proposed prices even when Engine proposes d
   await publishQualifiedSignal(signal,{...h.deps,origin:'GEMINI'});
   assert.equal(h.history[0].entry,205); assert.equal(h.history[0].sl,207); assert.equal(h.history[0].tp1,201);
 });
+
+test('confirmed Gemini signal without zone timestamps still reaches history, Telegram and website', async () => {
+  const h = harness();
+  const noTimestamp = {...gemini, id:'GEMINI-NO-TIMESTAMP', activeZone:{id:'ZONE-NO-TS',low:199,high:201,type:'SUPPORT'}, triggerEvidence:null};
+  assert.equal(await publishQualifiedSignal(noTimestamp,{...h.deps,origin:'GEMINI'}),true);
+  assert.equal(h.history.length,1); assert.equal(h.telegram.length,1); assert.equal(h.website.length,1);
+});

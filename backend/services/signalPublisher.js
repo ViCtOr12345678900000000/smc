@@ -1,4 +1,11 @@
+import { createHash } from 'node:crypto';
 import { stableOpportunityId } from './persist.js';
+
+// Deterministic fallback when a confirmed signal lacks zone/trigger timestamps.
+// Same Gemini signal id always yields the same canonical OPP- fingerprint, so dedupe still holds across restarts.
+function fallbackOpportunityId(signal) {
+  return `OPP-${createHash('sha256').update(String(signal.id)).digest('hex').slice(0, 32)}`;
+}
 
 async function writeState(updatePublication, opportunityId, patch, lease = null, leaseKind = 'publication') {
   if (typeof updatePublication !== 'function') throw new Error('Durable publication state updater is unavailable');
@@ -71,7 +78,11 @@ export async function publishQualifiedSignal(signal, {
   }
   let opportunityId;
   try { opportunityId = stableOpportunityId(signal); }
-  catch (error) { logger.error?.(`[${normalizedOrigin} DEDUPE] ${error.message}; signal suppressed`); return false; }
+  catch (error) {
+    // Never drop a confirmed setup because its zone lacks a timestamp; use the stable signal-id fingerprint instead.
+    opportunityId = fallbackOpportunityId(signal);
+    logger.warn?.(`[${normalizedOrigin} DEDUPE] ${error.message}; using signal-id fingerprint ${opportunityId}`);
+  }
   let publicationLease;
   let publicationClaimed = false;
   if (typeof claimPublication === 'function') {

@@ -389,7 +389,7 @@ export async function sendTradeAlert(signal) {
   if (isPendingStatus(signal)) return false;
   if (status === 'CONFIRMED') {
     const key = `CONFIRMED:${signal.signalOrigin || 'GEMINI'}:${sym}:${signal.entry}`;
-    if (_sentTrade.has(key)) return false;
+    if (_sentTrade.has(key)) return true; // already delivered in this process; do not re-send or mark failed
     const msg = buildTelegramMessage(signal, 'signal');
     if (!msg) return false;
     const ok = await sendTelegram(msg);
