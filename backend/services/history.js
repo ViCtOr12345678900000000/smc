@@ -86,9 +86,11 @@ export async function addTrade(trade, opts = {}) {
   const origin = String(trade?.signalOrigin || (trade?.source === 'ENGINE_INDEPENDENT' ? 'ENGINE' : 'GEMINI')).toUpperCase();
   const confirmed = ['CONFIRMED','TP1_HIT'].includes(String(trade?.validatedStatus || trade?.status || '').toUpperCase()) && trade?.entry != null;
   if (!opts.force && !confirmed && !trade?.isSample) return null;
-  const list = await getHistory();
   const direction = normalizeDirection(trade.direction || trade.side);
+  // Forced confirmed-publication writes use an idempotent Supabase upsert by stable id.
+  // Do not make that write contingent on a preceding history SELECT succeeding.
   if (!opts.force) {
+    const list = await getHistory();
     const exists = list.find(t => t.symbol === trade.symbol && String(t.signalOrigin || 'GEMINI').toUpperCase() === origin && Math.abs(Number(t.entry)-Number(trade.entry)) < 0.01 && normalizeDirection(t.direction) === direction && (t.result === 'OPEN' || t.createdAt?.slice(0,10) === new Date().toISOString().slice(0,10)));
     if (exists) return exists;
     if (trade.id && list.some(t => t.id === trade.id)) return list.find(t => t.id === trade.id);

@@ -15,13 +15,13 @@ async function deliverChannel({ channel, signal, deliver, updatePublication, cla
       const acquired = await claimDeliveryAttempt(opportunityId, channel);
       if (!acquired) return { state: 'ALREADY_CLAIMED', error: null };
       if (typeof acquired === 'object') deliveryLease = acquired;
-    } else {
-      await writeState(updatePublication, opportunityId, { [`${channel}_state`]: 'SENDING' });
     }
+    // Delivery must not depend on the publication-state database being available.
     const result = await deliver(signal, { idempotencyKey: opportunityId, opportunityId });
     if (result === false) throw new Error(`${channel} delivery returned false`);
     const state = channel === 'website' ? 'DISPATCHED' : 'DELIVERED';
-    await writeState(updatePublication, opportunityId, { [`${channel}_state`]: state, last_error: null }, deliveryLease, channel);
+    try { await writeState(updatePublication, opportunityId, { [`${channel}_state`]: state, last_error: null }, deliveryLease, channel); }
+    catch (stateError) { logger.error?.(`[PUBLICATION STATE] ${channel} succeeded but state could not be persisted: ${stateError.message}`); }
     return { state, error: null };
   } catch (error) {
     logger.warn?.(`[PUBLICATION ${channel.toUpperCase()}] ${error.message}`);
@@ -33,7 +33,7 @@ async function deliverChannel({ channel, signal, deliver, updatePublication, cla
 
 async function deliverOutstanding(signal, opportunityId, deps, publicationLease = null, priorStates = {}) {
   const { sendTelegram, broadcast, updatePublication, claimDeliveryAttempt, logger = console } = deps;
-  const publishedSignal = { ...signal, id: opportunityId, opportunityId, publicationId: opportunityId };
+  const publishedSignal = { ...signal, id: opportunityId, opportunityId, publicationId: opportunityId, status: 'CONFIRMED', validatedStatus: 'CONFIRMED', _trustedConfirmedPublication: true };
   const websiteSignal = { ...publishedSignal, type: 'alert', newStatus: 'CONFIRMED', prevStatus: 'FIRST_SEEN', time: Date.now() };
   const terminal = value => ['DELIVERED','DISPATCHED'].includes(String(value || '').toUpperCase());
   const [telegram, website] = await Promise.all([
@@ -47,8 +47,10 @@ async function deliverOutstanding(signal, opportunityId, deps, publicationLease 
   const safelyComplete = complete && telegram.state !== 'ALREADY_CLAIMED' && website.state !== 'ALREADY_CLAIMED';
   try {
     await writeState(updatePublication, opportunityId, {
-      publication_state: safelyComplete ? 'DELIVERY_COMPLETE' : 'DELIVERY_PENDING',
-      ...(safelyComplete ? { delivered_at: new Date().toISOString() } : {}),
+      publication_state: safelyComplete && String(priorStates.history_state || 'RECORDED').toUpperCase() === 'RECORDED'
+        ? 'DELIVERY_COMPLETE'
+        : (safelyComplete ? 'HISTORY_FAILED' : 'DELIVERY_PENDING'),
+      ...(safelyComplete && String(priorStates.history_state || 'RECORDED').toUpperCase() === 'RECORDED' ? { delivered_at: new Date().toISOString() } : {}),
     }, publicationLease);
   } catch (error) { logger.error?.(`[PUBLICATION STATE] ${error.message}`); }
   return { telegram, website };
@@ -59,7 +61,7 @@ export async function publishQualifiedSignal(signal, {
   claimPublication, updatePublication, claimDeliveryAttempt, recordTrade,
   sendTelegram, broadcast, logger = console, forceHistory = false,
 } = {}) {
-  if (!signal?.id || typeof claimPublication !== 'function' || typeof updatePublication !== 'function' || typeof recordTrade !== 'function') return false;
+  if (!signal?.id || typeof recordTrade !== 'function') return false;
   const normalizedOrigin = String(origin || 'UNKNOWN').toUpperCase();
   const signalOrigin = String(signal.signalOrigin || '').toUpperCase();
   const signalSystem = String(signal.system || '').toUpperCase();
@@ -71,25 +73,40 @@ export async function publishQualifiedSignal(signal, {
   try { opportunityId = stableOpportunityId(signal); }
   catch (error) { logger.error?.(`[${normalizedOrigin} DEDUPE] ${error.message}; signal suppressed`); return false; }
   let publicationLease;
-  try {
-    const claimed = await claimPublication(normalizedOrigin, signal.id, signal, opportunityId);
-    if (!claimed) return false;
-    if (typeof claimed === 'object') publicationLease = claimed;
-  } catch (error) {
-    logger.error?.(`[${normalizedOrigin} DEDUPE] Publication claim failed; signal suppressed: ${error.message}`);
-    return false;
+  let publicationClaimed = false;
+  if (typeof claimPublication === 'function') {
+    try {
+      const claimed = await claimPublication(normalizedOrigin, signal.id, signal, opportunityId);
+      if (!claimed) return false; // A confirmed durable duplicate is intentionally not sent twice.
+      publicationClaimed = true;
+      if (typeof claimed === 'object') publicationLease = claimed;
+    } catch (error) {
+      logger.error?.(`[${normalizedOrigin} DEDUPE] ${error.message}; continuing with confirmed history and delivery`);
+    }
   }
 
   const historySignal = { ...signal, id: opportunityId, opportunityId };
+  let historyRecorded = false;
   try {
     await recordTrade(historySignal, { force: true, ...(forceHistory ? { sourceForce: true } : {}) });
+    historyRecorded = true;
     await writeState(updatePublication, opportunityId, { history_state: 'RECORDED', publication_state: 'PUBLISHED', published_at: new Date().toISOString(), last_error: null }, publicationLease);
   } catch (error) {
+    // History persistence must not suppress external delivery of an already-confirmed Gemini setup.
+    // Keep the history state recoverable, but continue to Telegram and the website independently.
     logger.error?.(`[${normalizedOrigin} HISTORY] ${error.message}`);
-    try { await writeState(updatePublication, opportunityId, { history_state: 'HISTORY_FAILED', publication_state: 'HISTORY_FAILED', last_error: `history: ${error.message}` }, publicationLease); } catch (stateError) { logger.error?.(`[PUBLICATION STATE] ${stateError.message}`); }
-    return true;
+    try {
+      await writeState(updatePublication, opportunityId, {
+        history_state: historyRecorded ? 'RECORDED' : 'HISTORY_FAILED',
+        publication_state: historyRecorded ? 'PUBLISHED' : 'HISTORY_FAILED',
+        ...(historyRecorded ? { published_at: new Date().toISOString() } : {}),
+        last_error: `history: ${error.message}`,
+      }, publicationLease);
+    } catch (stateError) { logger.error?.(`[PUBLICATION STATE] ${stateError.message}`); }
   }
-  await deliverOutstanding(signal, opportunityId, { sendTelegram, broadcast, updatePublication, claimDeliveryAttempt, logger }, publicationLease);
+  // A failed/duplicate durable claim must not suppress an already-confirmed Gemini trade.
+  // Only use delivery leases when this invocation owns the publication claim.
+  await deliverOutstanding(signal, opportunityId, { sendTelegram, broadcast, updatePublication, claimDeliveryAttempt: publicationClaimed ? claimDeliveryAttempt : undefined, logger }, publicationLease, { history_state: historyRecorded ? 'RECORDED' : 'HISTORY_FAILED' });
   return true;
 }
 
@@ -130,7 +147,7 @@ export async function retryFailedDeliveries(rows = [], {
         logger.error?.(`[PUBLICATION HISTORY RECOVERY] ${opportunityId}: ${error.message}`);
         try { await writeState(updatePublication, opportunityId, { history_state: 'HISTORY_FAILED', publication_state: 'HISTORY_FAILED', last_error: `history recovery: ${error.message}` }, publicationLease); } catch {}
         outcomes.push({ opportunityId, history: 'FAILED', error: error.message });
-        continue;
+        // History recovery failure is independent; still retry Telegram and website below.
       }
     } else if (!['PUBLISHED','DELIVERY_PENDING','DELIVERY_COMPLETE'].includes(state)) {
       await writeState(updatePublication, opportunityId, { publication_state: 'PUBLISHED', published_at: recovered.published_at || new Date().toISOString() }, publicationLease);

@@ -66,14 +66,14 @@ test('genuinely different opportunity can publish and concurrent attempts are at
   assert.equal(events.length,2);
 });
 
-test('Gemini publication is suppressed when durable duplicate claim fails', async () => {
+test('Gemini confirmation still reaches history and channels when durable claim errors', async () => {
   const events = [];
   const published = await publishQualifiedSignal(baseSignal({id:'GEMINI-XAUUSD-1'}), {
-    origin:'GEMINI', claimPublication:async () => { throw new Error('database unavailable'); },
+    origin:'GEMINI', claimPublication:async () => { throw new Error('database unavailable'); }, updatePublication:async () => true,
     recordTrade:async () => events.push('history'), sendTelegram:async () => true,
     broadcast:() => events.push('website'), logger,
   });
-  assert.equal(published,false); assert.deepEqual(events,[]);
+  assert.equal(published,true); assert.deepEqual(events,['history','website']);
 });
 
 test('Telegram failure is persisted and can be retried after simulated process restart', async () => {
@@ -162,6 +162,18 @@ test('HISTORY_FAILED recovery retries idempotent history before any external del
   assert.equal(history,1); assert.equal(telegram,1); assert.equal(website,1);
 });
 
+test('history recovery failure does not block pending Telegram and website retries', async () => {
+  const signal=baseSignal({id:'ENGINE-history-still-delivers'}); const opportunityId=(await import('./persist.js')).stableOpportunityId(signal);
+  let history=0, telegram=0, website=0;
+  await retryFailedDeliveries([{opportunity_id:opportunityId,payload:signal,publication_state:'HISTORY_FAILED',history_state:'HISTORY_FAILED',telegram_state:'PENDING',website_state:'PENDING'}],{
+    claimPublicationRecovery:async()=>({lease_owner:'recover',lease_token:30}),
+    recordTrade:async()=>{history++;throw new Error('history database unavailable');},
+    updatePublication:async()=>true, claimDeliveryAttempt:async()=>({lease_owner:'delivery',lease_token:30}),
+    sendTelegram:async()=>{telegram++;return true;},broadcast:()=>{website++;},logger,
+  });
+  assert.equal(history,1); assert.equal(telegram,1); assert.equal(website,1);
+});
+
 test('crash after history write but before publication-state update does not duplicate history', async () => {
   const signal=baseSignal({id:'ENGINE-history-written'}); const opportunityId=(await import('./persist.js')).stableOpportunityId(signal);
   let history=0;
@@ -207,4 +219,24 @@ test('fencing token prevents a stale worker from overwriting newer publication o
     const stale={lease_owner:lease.lease_owner,lease_token:lease.lease_token-1};
     assert.equal(await updateSignalPublication(opportunityId,{publication_state:'PUBLISHED'},stale),false);
   }
+});
+
+
+test('confirmed Gemini delivery is not blocked by trade-history persistence failure', async () => {
+  const store = claimStore(); const signal = baseSignal({ id:'GEMINI-history-failure-delivery' });
+  let telegram = 0, website = 0;
+  const published = await publishQualifiedSignal(signal, {
+    origin:'GEMINI', claimPublication:store.claim, updatePublication:store.update,
+    claimDeliveryAttempt:store.claimDelivery, recordTrade:async()=>{ throw new Error('history database unavailable'); },
+    sendTelegram:async value=>{ telegram++; assert.equal(value.status,'CONFIRMED'); assert.equal(value.validatedStatus,'CONFIRMED'); assert.equal(value._trustedConfirmedPublication,true); return true; },
+    broadcast:()=>{ website++; }, logger,
+  });
+  assert.equal(published,true);
+  assert.equal(telegram,1);
+  assert.equal(website,1);
+  const row = [...store.byOpportunity.values()][0];
+  assert.equal(row.history_state,'HISTORY_FAILED');
+  assert.equal(row.publication_state,'HISTORY_FAILED');
+  assert.equal(row.telegram_state,'DELIVERED');
+  assert.equal(row.website_state,'DISPATCHED');
 });

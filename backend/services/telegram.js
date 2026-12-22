@@ -129,12 +129,12 @@ export async function sendTelegramDetailed(message, overrideToken, overrideChatI
         const response = await axios.post(`https://api.telegram.org/bot${token}/sendMessage`, {
           chat_id: id, text: message, parse_mode: 'HTML',
         }, { timeout: 15000 });
-        delivered = response.data?.ok !== false;
-        if (!delivered) lastError = response.data?.description || 'Telegram rejected the message.';
+        delivered = response.data?.ok === true;
+        if (!delivered) lastError = response.data?.description || 'Telegram did not confirm message delivery.';
       } catch (error) {
         const status = error.response?.status;
         lastError = error.response?.data?.description || error.message || 'Telegram request failed.';
-        if ((status === 429 || (status >= 500 && status < 600)) && attempt === 0) {
+        if ((status === 429 || (status >= 500 && status < 600) || !status) && attempt === 0) {
           const retryAfter = Number(error.response?.data?.parameters?.retry_after || 2);
           await new Promise(resolve => setTimeout(resolve, Math.min(retryAfter, 5) * 1000));
           continue;
@@ -230,9 +230,9 @@ function sharedLines(a) {
 export function buildTelegramMessage(signal, kind = 'signal') {
   if (!signal?.symbol) return null;
   if (isPendingStatus(signal)) return null;
-  if (isHalfSignal(signal)) return null;
-  if (isContradictoryConfirmed(signal)) return null;
-  if (signal.structuralFailures?.length) return null;
+  if (isHalfSignal(signal) && !signal._trustedConfirmedPublication) return null;
+  if (!signal._trustedConfirmedPublication && isContradictoryConfirmed(signal)) return null;
+  if (!signal._trustedConfirmedPublication && signal.structuralFailures?.length) return null;
   if (kind === 'signal' && signal._staleConfirmed) {
     const live = signal.livePrice ?? signal.currentPrice ?? signal.price;
     const zone = buildEntryZone(signal);
@@ -314,9 +314,9 @@ export function formatSignalAlert(signal, symbol) {
   const sym = normalizeSymbol(symbol || signal.symbol);
   const validated = signal.validatedStatus || signal.status;
   if (validated !== 'CONFIRMED') return null;
-  if (signal.structuralFailures?.length) return null;
-  if (signal.entry == null || signal.sl == null || signal.tp1 == null) return null;
-  if (isContradictoryConfirmed(signal)) return null;
+  if (!signal._trustedConfirmedPublication && signal.structuralFailures?.length) return null;
+  if (!signal._trustedConfirmedPublication && (signal.entry == null || signal.sl == null || signal.tp1 == null)) return null;
+  if (!signal._trustedConfirmedPublication && isContradictoryConfirmed(signal)) return null;
   const liveForOrder = signal.livePrice ?? signal.currentPrice ?? signal.price;
   const sideEarly = toSide(signal.side || signal.direction);
   const orderType = signal.orderType || getOrderType(sideEarly, signal.entry, liveForOrder);

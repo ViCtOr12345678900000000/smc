@@ -212,6 +212,51 @@ function entryFarCheck(side, entry, livePrice, symbol) {
   const far = distPct > maxPct || distPct > hardMax;
   return { far, distPct, orderType, maxPct };
 }
+/** Promote only an independently audited Gemini alternative that already
+ * satisfies the same score, geometry, RR and live-entry-distance publication gates.
+ * Engine signals are never consulted. */
+function selectPublishableGeminiCandidate(ai, { minRR, minScore, livePrice, symbol } = {}) {
+  const candidates = Array.isArray(ai?.setupCandidates) ? ai.setupCandidates : [];
+  const eligible = candidates.filter((candidate) => {
+    if (String(candidate?.state || '').toUpperCase() !== 'CONFIRMED') return false;
+    if (candidate?.triggerConfirmed !== true || candidate?.executionValid !== true) return false;
+    if (!String(candidate?.invalidation || '').trim()) return false;
+    const gate = qualifyGeminiPublication({ ai: { ...candidate, side: candidate.side }, minRR, minScore });
+    if (!gate.pass) return false;
+    return !entryFarCheck(gate.side, gate.levels.entry, livePrice, symbol).far;
+  });
+  eligible.sort((a, b) => (Number(b.score20) - Number(a.score20)) || (Number(b.calculatedRR) - Number(a.calculatedRR)));
+  const candidate = eligible[0];
+  if (!candidate) return null;
+  return {
+    ...ai,
+    side: candidate.side,
+    direction: candidate.side,
+    validatedStatus: 'CONFIRMED',
+    status: 'CONFIRMED',
+    setupCategory: candidate.model,
+    entryModel: candidate.model,
+    triggerConfirmed: true,
+    executionValid: true,
+    reactionConfirmed: true,
+    entry: candidate.entry,
+    sl: candidate.sl,
+    tp1: candidate.tp1,
+    tp2: candidate.tp2 ?? null,
+    entryZone: candidate.entryZone ?? ai.entryZone ?? null,
+    invalidation: candidate.invalidation,
+    score20: candidate.score20,
+    grade: candidate.grade,
+    scoreBreakdown: candidate.scoreBreakdown,
+    independentEvidence: candidate.evidence || [],
+    smcEvidence: [],
+    priceActionEvidence: [],
+    missingConditions: [],
+    promotedCandidateId: candidate.id,
+    promotedCandidateModel: candidate.model,
+  };
+}
+
 function isHalfSignal(r){
   if (!r) return true;
   if (r.isGeminiPending || r.geminiError) return true;
@@ -410,12 +455,19 @@ router.get('/:symbol', async (req,res)=>{
       setCached(cacheKey,entryTf,out); return res.json(out);
     }
 
+    // If Gemini's primary idea is not confirmed, promote its strongest alternative
+    // only when that alternative independently passed the candidate audit and all
+    // publication geometry / RR / distance checks.
+    if (String(ai.validatedStatus || '').toUpperCase() !== 'CONFIRMED') {
+      const promoted = selectPublishableGeminiCandidate(ai, { minRR: settings.minRR, minScore: settings.minScore, livePrice, symbol });
+      if (promoted) Object.assign(ai, promoted);
+    }
     let finalStatus=ai.validatedStatus||'TESTING';
     const side=toSide(ai.side||ai.direction);
     const activeStatus=String(ai.activeZone?.status||'').toUpperCase();
     const hasLocationReaction=ai.reactionConfirmed===true || ['REJECTED','REACTION DETECTED','CONFIRMED','BREAKOUT RETEST CONFIRMED'].includes(activeStatus);
     const setupCategory=String(ai.setupCategory||ai.entryModel||'').toUpperCase();
-    const categoryTriggerOK = setupCategory.includes('OB') ? !!(ai.triggerConfirmed && (ai.orderBlocks||ai.geminiSMC?.orderBlocks||[]).length) :
+    const categoryTriggerOK = ai.promotedCandidateId ? ai.triggerConfirmed === true : setupCategory.includes('OB') ? !!(ai.triggerConfirmed && (ai.orderBlocks||ai.geminiSMC?.orderBlocks||[]).length) :
       setupCategory.includes('FVG') ? !!(ai.triggerConfirmed && (ai.fvgs||ai.geminiSMC?.fvgs||[]).length) :
       setupCategory.includes('SWEEP') ? !!(ai.triggerConfirmed && (ai.liquidity?.sweepReversal?.isReversal || ai.sweepReversal?.confirmed)) : hasLocationReaction;
     if(finalStatus==='CONFIRMED' && !categoryTriggerOK){
@@ -493,6 +545,8 @@ router.get('/:symbol', async (req,res)=>{
       mtf:summarizeMTF(mtf),
     };
     finalResult.setupCategory=ai.setupCategory||ai.entryModel||null;
+    finalResult.promotedCandidateId=ai.promotedCandidateId||null;
+    finalResult.promotedCandidateModel=ai.promotedCandidateModel||null;
     finalResult.triggerConfirmed=!!ai.triggerConfirmed;
     finalResult.orderBlocks=dataFeed.zoneRegistry?.ORDER_BLOCK||[];
     finalResult.fvgs=dataFeed.zoneRegistry?.FVG||[];
@@ -621,6 +675,10 @@ async function buildIndependentScannerResults() {
         if(!ai || ai.geminiError || ai.validatedStatus==='UNAVAILABLE'){
           const geminiUnavailable={system:'GEMINI',signalOrigin:'GEMINI',status:'UNAVAILABLE',validatedStatus:'UNAVAILABLE',score20:null,reason:ai?.geminiError||'Gemini unavailable'}; await recordSystemEvaluation('GEMINI',{...geminiUnavailable,symbol:s,tf:'1H',livePrice}); list.push({symbol:s,price:livePrice,status:'WAITING',validatedStatus:'WAITING',lifecycle:'LIVE',systems:{engine:scannerEngineSignal,gemini:geminiUnavailable},systemResults:{ENGINE:scannerEngineSignal,GEMINI:geminiUnavailable},engineSignal:scannerEngineSignal,marketContextScore:scannerEngineSignal.marketContextScore||null,staticSR,priceAction,regime,breakout,source:'v7-independent-dual',geminiError:ai?.geminiError});
         } else {
+          if (String(ai.validatedStatus || '').toUpperCase() !== 'CONFIRMED') {
+            const promoted = selectPublishableGeminiCandidate(ai, { minRR: settings.minRR, minScore: settings.minScore, livePrice, symbol: s });
+            if (promoted) Object.assign(ai, promoted);
+          }
           const side=toSide(ai.side||ai.direction);
           const activeStatus=String(ai.activeZone?.status||'').toUpperCase();
           const hasLocationReaction=ai.reactionConfirmed===true || ['REJECTED','REACTION DETECTED','CONFIRMED','BREAKOUT RETEST CONFIRMED'].includes(activeStatus);
