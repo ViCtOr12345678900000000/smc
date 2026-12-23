@@ -8,6 +8,19 @@ const DATA_DIR = process.env.DATA_DIR || path.resolve(process.cwd(), 'data');
 const HISTORY_FILE = path.join(DATA_DIR, 'tradeHistory.json');
 const TABLE = 'trades';
 const CLOSED = ['WIN', 'LOSS', 'BE', 'EXPIRED', 'CANCELLED'];
+const num = v => (v === null || v === undefined || v === '' ? NaN : Number(v));
+// Origin from the stored field, else from the id prefix. Unknown rows are not counted as Gemini.
+export function originOf(t) {
+  const explicit = String(t?.signalOrigin || '').toUpperCase();
+  if (explicit && explicit !== 'UNKNOWN') return explicit;
+  const id = String(t?.id || '');
+  if (id.startsWith('MANUAL')) return 'MANUAL';
+  if (id.startsWith('ENGINE')) return 'ENGINE';
+  if (id.startsWith('CONTEXTUAL')) return 'CONTEXTUAL';
+  if (id.startsWith('GEMINI')) return 'GEMINI';
+  if (t?.source === 'ENGINE_INDEPENDENT') return 'ENGINE';
+  return 'GEMINI'; // confirmed-publication rows (OPP- ids) carry no origin label and are Gemini
+}
 
 function requireSupabase() {
   if (!supabase) throw new Error('Supabase is not configured. Trade history was not saved. Set SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY (or SUPABASE_ANON_KEY with suitable table permissions).');
@@ -28,10 +41,9 @@ function normalizeRow(t) {
     status: t.status || d.status || 'OPEN', result: t.result || d.result || 'OPEN',
     pnlR: t.pnl_r ?? d.pnlR ?? null, createdAt: t.created_at || d.createdAt };
   // Scores in V7 are already normalized to /20. Never rescale a valid 0–20 score.
-  const scoreCandidates = [row.score20, row.score?.total, row.scoreTotal, row.validatedScore, typeof row.score === 'number' ? row.score : null, t.score].map(Number).filter(Number.isFinite);
-  const raw = scoreCandidates.find(v => v > 0) ?? scoreCandidates[0] ?? 0;
-  const parsedScore = Number(raw);
-  const score20 = Number.isFinite(parsedScore) ? Math.max(0, Math.min(20, Math.round(parsedScore))) : 0;
+  const scoreCandidates = [row.score20, row.score?.total, row.scoreTotal, row.validatedScore, typeof row.score === 'number' ? row.score : null, t.score].map(num).filter(Number.isFinite);
+  const raw = scoreCandidates.find(v => v > 0) ?? scoreCandidates[0] ?? null;
+  const score20 = raw == null ? null : Math.max(0, Math.min(20, Math.round(raw)));
   return { ...row, score20, score: { ...(typeof row.score === 'object' ? row.score : {}), total: score20 } };
 }
 function toDb(t) {
@@ -42,7 +54,7 @@ function toDb(t) {
     tp1: row.tp1 ?? null, tp2: row.tp2 ?? null,
     zone_low: row.activeZone?.low ?? row.zone_low ?? null,
     zone_high: row.activeZone?.high ?? row.zone_high ?? null,
-    score: Number.isFinite(Number(row.score20)) ? Math.round(Number(row.score20)) : null,
+    score: Number.isFinite(num(row.score20)) ? Math.round(num(row.score20)) : null,
     status: row.status || 'OPEN', gemini_reason: row.aiExplanation || row.explanation || row.reasoningFor || null,
     created_at: row.createdAt || row.created_at || new Date().toISOString(),
     details: row, result: row.result || 'OPEN', pnl_r: row.pnlR ?? row.pnl_r ?? null,
@@ -95,7 +107,7 @@ export async function addTrade(trade, opts = {}) {
     if (exists) return exists;
     if (trade.id && list.some(t => t.id === trade.id)) return list.find(t => t.id === trade.id);
   }
-  const scoreCandidates = [trade.score20, trade.score?.total, trade.scoreTotal, trade.validatedScore, typeof trade.score === 'number' ? trade.score : null].map(Number).filter(Number.isFinite);
+  const scoreCandidates = [trade.score20, trade.score?.total, trade.scoreTotal, trade.validatedScore, typeof trade.score === 'number' ? trade.score : null].map(num).filter(Number.isFinite);
   const rawScore = scoreCandidates.find(v => v > 0) ?? scoreCandidates[0];
   const score20 = rawScore != null ? Math.max(0, Math.min(20, Math.round(rawScore))) : null;
   const entry = {
@@ -167,7 +179,7 @@ export async function getStats() {
   const list=await getHistory(), closed=list.filter(t=>['WIN','LOSS','BE'].includes(t.result)), open=list.filter(t=>!t.result||t.result==='OPEN');
   const wins=closed.filter(t=>t.result==='WIN'), losses=closed.filter(t=>t.result==='LOSS'), totalR=closed.reduce((s,t)=>s+Number(t.pnlR||0),0);
   const winRate=closed.length?wins.length/closed.length:null, avgWin=wins.length?wins.reduce((s,t)=>s+Number(t.pnlR||0),0)/wins.length:0, avgLoss=losses.length?Math.abs(losses.reduce((s,t)=>s+Number(t.pnlR||0),0)/losses.length):0;
-  const bySystem=Object.fromEntries(['ENGINE','GEMINI'].map(system=>{const rows=list.filter(t=>String(t.signalOrigin||'GEMINI').toUpperCase()===system),done=rows.filter(t=>['WIN','LOSS','BE'].includes(t.result)),w=done.filter(t=>t.result==='WIN').length,gp=done.filter(t=>Number(t.pnlR)>0).reduce((s,t)=>s+Number(t.pnlR),0),gl=Math.abs(done.filter(t=>Number(t.pnlR)<0).reduce((s,t)=>s+Number(t.pnlR),0)),net=done.reduce((s,t)=>s+Number(t.pnlR||0),0);return[system,{signals:rows.length,closed:done.length,open:rows.filter(t=>!t.result||t.result==='OPEN').length,wins:w,losses:done.filter(t=>t.result==='LOSS').length,winRate:done.length?+(w/done.length*100).toFixed(1):null,profitFactor:gl?+(gp/gl).toFixed(2):(gp?null:0),expectancy:done.length?+(net/done.length).toFixed(3):null,totalR:+net.toFixed(3)}];}));
+  const bySystem=Object.fromEntries(['ENGINE','GEMINI'].map(system=>{const rows=list.filter(t=>originOf(t)===system),done=rows.filter(t=>['WIN','LOSS','BE'].includes(t.result)),w=done.filter(t=>t.result==='WIN').length,gp=done.filter(t=>Number(t.pnlR)>0).reduce((s,t)=>s+Number(t.pnlR),0),gl=Math.abs(done.filter(t=>Number(t.pnlR)<0).reduce((s,t)=>s+Number(t.pnlR),0)),net=done.reduce((s,t)=>s+Number(t.pnlR||0),0);return[system,{signals:rows.length,closed:done.length,open:rows.filter(t=>!t.result||t.result==='OPEN').length,wins:w,losses:done.filter(t=>t.result==='LOSS').length,winRate:done.length?+(w/done.length*100).toFixed(1):null,profitFactor:gl?+(gp/gl).toFixed(2):(gp?null:0),expectancy:done.length?+(net/done.length).toFixed(3):null,totalR:+net.toFixed(3)}];}));
   return {bySystem,total:list.length,closed:closed.length,open:open.length,wins:wins.length,losses:losses.length,breakevens:closed.filter(t=>t.result==='BE').length,winRate:winRate==null?null:+(winRate*100).toFixed(1),winRateLabel:winRate==null?'—':`${(winRate*100).toFixed(1)}%`,avgWin:+avgWin.toFixed(2),avgLoss:+avgLoss.toFixed(2),expectancy:closed.length?+((winRate*avgWin-(1-winRate)*avgLoss)).toFixed(2):0,totalR:+totalR.toFixed(2),openPotentialR:+open.reduce((s,t)=>s+Number(t.rr||0),0).toFixed(2)};
 }
 

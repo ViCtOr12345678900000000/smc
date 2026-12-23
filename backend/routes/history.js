@@ -4,11 +4,37 @@ import { normalizeSymbol } from '../services/alerts.js';
 import { importLegacyHistory, migrateLocalHistoryFile } from '../services/history.js';
 const router = Router();
 
+const num = v => (v === null || v === undefined || v === '' ? NaN : Number(v));
+function originOf(t) {
+  const explicit = String(t?.signalOrigin || '').toUpperCase();
+  if (explicit && explicit !== 'UNKNOWN') return explicit;
+  const id = String(t?.id || '');
+  if (id.startsWith('MANUAL')) return 'MANUAL';
+  if (id.startsWith('ENGINE')) return 'ENGINE';
+  if (id.startsWith('CONTEXTUAL')) return 'CONTEXTUAL';
+  if (id.startsWith('GEMINI')) return 'GEMINI';
+  if (t?.source === 'ENGINE_INDEPENDENT') return 'ENGINE';
+  return 'GEMINI'; // confirmed-publication rows (OPP- ids) carry no origin label and are Gemini
+}
+// Realized R: use the stored value; if missing on a closed trade, derive it from exit price, else -1R on a loss.
+function realizedR(t) {
+  const stored = num(t.pnlR);
+  if (Number.isFinite(stored)) return stored;
+  if (!['WIN', 'LOSS', 'BE'].includes(String(t.result || '').toUpperCase())) return null;
+  const entry = num(t.entry), sl = num(t.sl), exit = num(t.exitPrice);
+  const risk = Math.abs(entry - sl);
+  if (Number.isFinite(exit) && Number.isFinite(entry) && risk > 0) {
+    const dir = String(t.direction || t.side || '').toUpperCase().startsWith('S') ? -1 : 1;
+    return Number((((exit - entry) * dir) / risk).toFixed(2));
+  }
+  if (String(t.result).toUpperCase() === 'LOSS') return -1;
+  return null;
+}
 function normalizeTrade(t) {
-  const candidates = [t.score20, t.score?.total, t.scoreTotal, t.validatedScore, typeof t.score === 'number' ? t.score : null].map(Number).filter(Number.isFinite);
-  const raw = candidates.find(v => v > 0) ?? candidates[0] ?? 0;
-  const score20 = Math.max(0, Math.min(20, Math.round(raw)));
-  return { ...t, score20, score: { total: score20, grade: t.grade || t.score?.grade || 'C', label: t.finalDecision || t.score?.label || '' } };
+  const candidates = [t.score20, t.score?.total, t.scoreTotal, t.validatedScore, typeof t.score === 'number' ? t.score : null].map(num).filter(Number.isFinite);
+  const raw = candidates.find(v => v > 0) ?? candidates[0] ?? null;
+  const score20 = raw == null ? null : Math.max(0, Math.min(20, Math.round(raw)));
+  return { ...t, score20, pnlR: realizedR(t), score: { total: score20, grade: t.grade || t.score?.grade || null, label: t.finalDecision || t.score?.label || '' } };
 }
 function calcStats(trades) {
   const closed = trades.filter(t => ['WIN', 'LOSS', 'BE'].includes(t.result));
@@ -18,7 +44,7 @@ function calcStats(trades) {
   const totalRClosed = closed.reduce((a, t) => a + (Number(t.pnlR) || 0), 0);
   const openPotentialR = open.reduce((a, t) => a + (Number(t.rr) || 0), 0);
   const bySystem = Object.fromEntries(['ENGINE','GEMINI'].map(system => {
-    const rows = trades.filter(t => String(t.signalOrigin || (t.source === 'ENGINE_INDEPENDENT' ? 'ENGINE' : 'GEMINI')).toUpperCase() === system);
+    const rows = trades.filter(t => originOf(t) === system);
     const done = rows.filter(t => ['WIN','LOSS','BE'].includes(String(t.result || '').toUpperCase()));
     const winsForSystem = done.filter(t => t.result === 'WIN').length;
     const grossWin = done.filter(t => Number(t.pnlR) > 0).reduce((a,t)=>a+Number(t.pnlR),0);
