@@ -137,6 +137,21 @@ function engineCandidate(engine, symbol, tf, livePrice, brokerPrice, staticSR, h
 }
 async function publishGeminiSignal(signal) {
   if (!signal?.id) return false;
+  // Single chokepoint for every Gemini publication (analysis route, scanner, confirmed-publication gate).
+  // One published setup per instrument: while one is OPEN, a new confirmation is tracked, not published.
+  const sym = String(signal.symbol || '').toUpperCase();
+  let open = null;
+  try { open = await getOpenGeminiSetup(sym); }
+  catch (e) {
+    console.error(`[SETUP TRACKER] ${sym}: open-setup check failed (${e.message}); no new setup published`);
+    return false;
+  }
+  if (open) {
+    console.log(`[SETUP TRACKER] ${sym}: tracking open setup ${open.id}; new ${signal.side || ''} confirmation not published`);
+    notifySuppressedSetup(open, { side: signal.side, entry: signal.entry, sl: signal.sl, tp1: signal.tp1 })
+      .catch(e => console.error(`[SETUP TRACKER] ${sym}: suppressed-setup notice failed (${e.message})`));
+    return false;
+  }
   return publishQualifiedSignal(signal, {
     origin: 'GEMINI',
     claimPublication: claimSignalPublication,

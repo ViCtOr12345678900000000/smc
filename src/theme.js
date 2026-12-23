@@ -1,5 +1,6 @@
 export const SMC_THEMES = [
   {id:'aurora',name:'Aurora'}, {id:'ivory',name:'Obsidian Gold'}, {id:'arctic',name:'Arctic'}, {id:'sage',name:'Midnight Emerald'}, {id:'rose',name:'Rose Quartz'}, {id:'classic-white',name:'Classic Light'}, {id:'classic-black',name:'Classic Dark'}, {id:'midnight',name:'Midnight Blue'}, {id:'amethyst',name:'Amethyst'}, {id:'ocean',name:'Abyss Ocean'}, {id:'copper',name:'Copper Luxe'}, {id:'graphite',name:'Graphite Steel'}, {id:'sunset',name:'Desert Sunset'}, {id:'cyber',name:'Cyber Mint'}
+, {id:'sakura',name:'Sakura Blossom'},{id:'meadow',name:'Meadow Green'},{id:'sandstone',name:'Sandstone'},{id:'ice-lilac',name:'Ice Lilac'},{id:'nordic-slate',name:'Nordic Slate'},{id:'plum-night',name:'Plum Night'},{id:'forest-ember',name:'Forest Ember'}
 ];
 const dayKey = () => { const d=new Date(); return `${d.getFullYear()}-${d.getMonth()+1}-${d.getDate()}`; };
 const randomIndex = () => { try { const a=new Uint32Array(1); crypto.getRandomValues(a); return a[0]%SMC_THEMES.length; } catch { return Math.floor(Math.random()*SMC_THEMES.length); } };
