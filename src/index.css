@@ -246,3 +246,16 @@ html{font-family:var(--font-body);font-feature-settings:'ss01' on}body{font-fami
   #smc-terminal .smc-page-live .smc-page-content{padding-inline:0!important}
   #smc-terminal .smc-page-live .smc-page-content [class*="h-[460px]"]{height:460px!important;min-height:460px!important}
 }
+
+/* Sidebar follows the active theme (surface, text, border) and uses a slim scrollbar.
+   Placed last so it overrides the older forced-dark sidebar rules above. */
+#smc-terminal aside{background:var(--smc-surface)!important;color:var(--smc-text)!important;border-color:var(--smc-border)!important;box-shadow:none!important;padding:24px 18px!important}
+#smc-terminal aside .text-zinc-400,#smc-terminal aside .text-zinc-500{color:var(--smc-muted)!important}
+#smc-terminal aside nav button{color:var(--smc-muted)!important;background:transparent!important;border-radius:12px!important;font-size:13px!important;padding:12px 13px!important}
+#smc-terminal aside nav button:hover{background:var(--smc-soft)!important;color:var(--smc-text)!important}
+#smc-terminal aside nav button[class*="bg-gradient"]{background:var(--smc-accent)!important;color:#fff!important;box-shadow:none!important}
+#smc-terminal aside .overflow-y-auto{scrollbar-width:thin;scrollbar-color:var(--smc-border) transparent}
+#smc-terminal aside .overflow-y-auto::-webkit-scrollbar{width:6px}
+#smc-terminal aside .overflow-y-auto::-webkit-scrollbar-track{background:transparent}
+#smc-terminal aside .overflow-y-auto::-webkit-scrollbar-thumb{background:var(--smc-border);border-radius:999px}
+#smc-terminal aside .overflow-y-auto::-webkit-scrollbar-button{display:none}
