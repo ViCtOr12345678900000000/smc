@@ -52,6 +52,7 @@ function Metric({ label, value, note, icon: Icon, tone = 'blue' }) {
     green: 'bg-emerald-50 text-emerald-700 ring-emerald-100',
     violet: 'bg-violet-50 text-violet-700 ring-violet-100',
     amber: 'bg-amber-50 text-amber-700 ring-amber-100',
+    red: 'bg-rose-50 text-rose-700 ring-rose-100',
     slate: 'bg-slate-100 text-slate-700 ring-slate-200',
   };
   return <article className="min-w-0 rounded-2xl border border-slate-200/80 bg-white p-4 shadow-[0_8px_24px_rgba(15,23,42,.045)] sm:p-5">
@@ -73,6 +74,52 @@ function Pill({ children, tone = 'slate' }) {
   return <span className={`inline-flex items-center rounded-full border px-2.5 py-1 text-[10px] font-extrabold tracking-wide ${styles[tone]}`}>{children}</span>;
 }
 
+const monthKeyOf = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+const monthLabelOf = key => { const [y, m] = key.split('-').map(Number); return new Date(y, m - 1, 1).toLocaleDateString(undefined, { month: 'long', year: 'numeric' }); };
+const dayLabelOf = key => { const [y, m, d] = key.split('-').map(Number); return new Date(y, m - 1, d).toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }); };
+const rOf = t => Number(t.pnlR ?? t.resultR) || 0;
+const DAY_TONE = {
+  green: 'bg-emerald-50 text-emerald-800 ring-emerald-200',
+  red: 'bg-rose-50 text-rose-800 ring-rose-200',
+  flat: 'bg-slate-100 text-slate-700 ring-slate-200',
+  open: 'bg-amber-50 text-amber-800 ring-amber-200',
+};
+// A day is green when its closed trades net a profit in R, red when they net a loss, flat at zero, amber when only open trades exist.
+const toneOfDay = info => !info ? null : !info.closed ? 'open' : info.net > 0 ? 'green' : info.net < 0 ? 'red' : 'flat';
+
+function summarize(rows) {
+  const closed = rows.filter(t => !t.isOpen);
+  const wins = rows.filter(t => t.resultLabel === 'WIN').length;
+  const losses = rows.filter(t => t.resultLabel === 'LOSS').length;
+  const byDay = new Map();
+  for (const t of rows) {
+    if (!t.date) continue;
+    const key = dayKey(t.date);
+    const row = byDay.get(key) || { total: 0, wins: 0, losses: 0, open: 0, closed: 0, net: 0 };
+    row.total++;
+    if (t.isOpen) row.open++;
+    else { row.closed++; row.net += rOf(t); }
+    if (t.resultLabel === 'WIN') row.wins++;
+    else if (t.resultLabel === 'LOSS') row.losses++;
+    byDay.set(key, row);
+  }
+  let green = 0, red = 0;
+  for (const row of byDay.values()) {
+    if (!row.closed) continue;
+    if (row.net > 0) green++; else if (row.net < 0) red++;
+  }
+  return {
+    total: rows.length,
+    open: rows.filter(t => t.isOpen).length,
+    pending: rows.filter(t => t.isPending).length,
+    closed: closed.length,
+    wins, losses,
+    winRate: wins + losses ? Math.round(wins / (wins + losses) * 100) : 0,
+    net: Number(closed.reduce((s, t) => s + rOf(t), 0).toFixed(2)),
+    green, red, byDay,
+  };
+}
+
 export default function HistoryPage() {
   const [data, setData] = useState({ trades: [], stats: {} });
   const [loading, setLoading] = useState(true);
@@ -80,6 +127,7 @@ export default function HistoryPage() {
   const [error, setError] = useState('');
   const [busyId, setBusyId] = useState(null);
   const [filter, setFilter] = useState('All');
+  const [period, setPeriod] = useState('ALL');
   const [calendarMonth, setCalendarMonth] = useState(() => new Date(new Date().getFullYear(), new Date().getMonth(), 1));
   const [selectedDay, setSelectedDay] = useState('');
   const emptyAdd = { symbol: 'BTCUSD', side: 'BUY', entry: '', sl: '', tp1: '', tp2: '', when: '', notes: '' };
@@ -131,31 +179,41 @@ export default function HistoryPage() {
     };
   }).sort((a, b) => (b.date?.getTime() || 0) - (a.date?.getTime() || 0)), [data.trades]);
 
-  const counts = useMemo(() => ({
-    total: trades.length,
-    open: trades.filter(t => t.isOpen).length,
-    closed: trades.filter(t => !t.isOpen).length,
-    pending: trades.filter(t => t.isPending).length,
-    wins: trades.filter(t => t.resultLabel === 'WIN').length,
-    losses: trades.filter(t => t.resultLabel === 'LOSS').length,
-  }), [trades]);
-  const winRate = data.stats.winRate ?? (counts.wins + counts.losses ? Math.round(counts.wins / (counts.wins + counts.losses) * 100) : 0);
-  const totalR = data.stats.totalR ?? trades.filter(t => !t.isOpen).reduce((sum, t) => sum + (Number(t.pnlR ?? t.resultR) || 0), 0).toFixed(2);
-
-  const tradesByDay = useMemo(() => {
+  // Month tabs: every month that has at least one dated trade, newest first.
+  const monthOptions = useMemo(() => {
     const map = new Map();
-    for (const trade of trades) {
-      if (!trade.date) continue;
-      const key = dayKey(trade.date);
-      const row = map.get(key) || { total: 0, wins: 0, losses: 0, open: 0 };
-      row.total++;
-      if (trade.resultLabel === 'WIN') row.wins++;
-      else if (trade.resultLabel === 'LOSS') row.losses++;
-      else if (trade.isOpen) row.open++;
-      map.set(key, row);
-    }
-    return map;
+    for (const t of trades) { if (!t.date) continue; const k = monthKeyOf(t.date); map.set(k, (map.get(k) || 0) + 1); }
+    return [...map.entries()].sort((a, b) => b[0].localeCompare(a[0])).map(([key, count]) => ({ key, count }));
   }, [trades]);
+
+  const periodTrades = useMemo(() => (
+    period === 'ALL' ? trades : trades.filter(t => t.date && monthKeyOf(t.date) === period)
+  ), [trades, period]);
+  const periodSummary = useMemo(() => summarize(periodTrades), [periodTrades]);
+  const calendarSummary = useMemo(() => summarize(trades), [trades]);
+
+  // Overall keeps the backend figures where it supplies them; a month is computed from its own trades.
+  const stats = period === 'ALL' ? {
+    total: data.stats.total ?? periodSummary.total,
+    open: data.stats.open ?? periodSummary.open,
+    closed: data.stats.closed ?? periodSummary.closed,
+    winRate: data.stats.winRate ?? periodSummary.winRate,
+    net: data.stats.totalR ?? periodSummary.net,
+  } : {
+    total: periodSummary.total, open: periodSummary.open, closed: periodSummary.closed,
+    winRate: periodSummary.winRate, net: periodSummary.net,
+  };
+  const periodLabel = period === 'ALL' ? 'Overall' : monthLabelOf(period);
+
+  const filters = [
+    ['All', periodSummary.total], ['Open', periodSummary.open], ['Pending', periodSummary.pending],
+    ['Closed', periodSummary.closed], ['WIN', periodSummary.wins], ['LOSS', periodSummary.losses],
+  ];
+  const visibleTrades = periodTrades.filter(t => {
+    const matchesFilter = filter === 'All' || (filter === 'Open' && t.isOpen) || (filter === 'Pending' && t.isPending) || (filter === 'Closed' && !t.isOpen) || t.resultLabel === filter;
+    return matchesFilter && (!selectedDay || (t.date && dayKey(t.date) === selectedDay));
+  });
+  const dayInfo = selectedDay ? periodSummary.byDay.get(selectedDay) : null;
 
   const calendarCells = useMemo(() => {
     const first = new Date(calendarMonth.getFullYear(), calendarMonth.getMonth(), 1);
@@ -164,14 +222,14 @@ export default function HistoryPage() {
     return Array.from({ length: 42 }, (_, i) => { const d = new Date(start); d.setDate(start.getDate() + i); return d; });
   }, [calendarMonth]);
 
-  const filters = [
-    ['All', counts.total], ['Open', counts.open], ['Pending', counts.pending],
-    ['Closed', counts.closed], ['WIN', counts.wins], ['LOSS', counts.losses],
-  ];
-  const visibleTrades = trades.filter(t => {
-    const matchesFilter = filter === 'All' || (filter === 'Open' && t.isOpen) || (filter === 'Pending' && t.isPending) || (filter === 'Closed' && !t.isOpen) || t.resultLabel === filter;
-    return matchesFilter && (!selectedDay || (t.date && dayKey(t.date) === selectedDay));
-  });
+  const choosePeriod = key => {
+    setPeriod(key); setSelectedDay(''); setFilter('All');
+    if (key !== 'ALL') { const [y, m] = key.split('-').map(Number); setCalendarMonth(new Date(y, m - 1, 1)); }
+  };
+  const shiftMonth = delta => {
+    const next = new Date(calendarMonth.getFullYear(), calendarMonth.getMonth() + delta, 1);
+    setCalendarMonth(next); setPeriod(monthKeyOf(next)); setSelectedDay(''); setFilter('All');
+  };
 
   const runAction = async (id, action) => {
     setBusyId(id);
@@ -237,17 +295,6 @@ export default function HistoryPage() {
     } catch (e) { setError(e?.message || 'Could not record the exit.'); }
     finally { setBusyId(null); }
   };
-  const daySummary = selectedDay ? (() => {
-    const rows = trades.filter(t => t.date && dayKey(t.date) === selectedDay);
-    const closed = rows.filter(t => !t.isOpen);
-    return {
-      count: rows.length,
-      wins: rows.filter(t => t.resultLabel === 'WIN').length,
-      losses: rows.filter(t => t.resultLabel === 'LOSS').length,
-      open: rows.filter(t => t.isOpen).length,
-      net: closed.reduce((s, t) => s + (Number(t.pnlR ?? t.resultR) || 0), 0).toFixed(2),
-    };
-  })() : null;
 
   const toneForStatus = t => t.isPending ? 'amber' : t.status === 'CONFIRMED' ? 'green' : t.status === 'INVALIDATED' ? 'red' : t.status === 'TESTING' ? 'amber' : 'violet';
   const monthLabel = calendarMonth.toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
@@ -259,7 +306,7 @@ export default function HistoryPage() {
       <div className="relative flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
         <div><div className="mb-2 flex items-center gap-2 text-[10px] font-extrabold uppercase tracking-[.2em] text-blue-300"><Activity size={14}/> Performance journal</div>
           <h1 className="text-[26px] font-extrabold tracking-tight sm:text-[32px]">Trade history</h1>
-          <p className="mt-1 max-w-xl text-[12px] leading-relaxed text-slate-300">A clear record of every tracked setup, outcome and risk result.</p>
+          <p className="mt-1 max-w-xl text-[12px] leading-relaxed text-slate-300">Every tracked setup, its outcome and its R result, by day and by month.</p>
         </div>
         <div className="flex flex-wrap gap-2">
           <button type="button" onClick={() => load()} disabled={refreshing} className="inline-flex min-h-10 items-center gap-2 rounded-xl border border-white/15 bg-white/10 px-4 text-[12px] font-bold text-white transition hover:bg-white/15 disabled:opacity-60"><RefreshCw size={14} className={refreshing ? 'animate-spin' : ''}/> Refresh</button>
@@ -270,82 +317,90 @@ export default function HistoryPage() {
 
     {error && <div role="alert" className="flex items-start gap-3 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-[12px] font-semibold text-rose-800"><ShieldAlert size={17} className="mt-0.5 shrink-0"/><span className="min-w-0 break-words">{error}</span><button type="button" onClick={() => setError('')} aria-label="Dismiss error" className="ml-auto rounded-lg p-1 hover:bg-rose-100"><XCircle size={16}/></button></div>}
 
-    <section className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-5">
-      <Metric label="Total trades" value={data.stats.total ?? counts.total} note="All recorded setups" icon={BarChart3} tone="blue"/>
-      <Metric label="Open" value={data.stats.open ?? counts.open} note={`${counts.pending} pending confirmation`} icon={Clock3} tone="amber"/>
-      <Metric label="Closed" value={data.stats.closed ?? counts.closed} note={`${counts.wins} wins · ${counts.losses} losses`} icon={Check} tone="violet"/>
-      <Metric label="Win rate" value={`${winRate}%`} note="Closed trades only" icon={Trophy} tone="green"/>
-      <Metric label="Net result" value={`${totalR}R`} note="Recorded R multiple" icon={Target} tone="slate"/>
+    <section className="rounded-[24px] border border-slate-200/80 bg-white p-4 shadow-[0_8px_24px_rgba(15,23,42,.045)] sm:p-5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div><h2 className="text-[15px] font-extrabold text-slate-900">Period</h2><p className="text-[11px] text-slate-500">Choose overall or a single month. Everything below follows this choice.</p></div>
+        <span className="rounded-lg bg-blue-50 px-3 py-1.5 text-[11px] font-extrabold text-blue-700">Showing: {periodLabel}</span>
+      </div>
+      <div className="mt-3 flex gap-2 overflow-x-auto pb-1">
+        <button type="button" onClick={() => choosePeriod('ALL')} className={`shrink-0 rounded-xl border px-4 py-2 text-[12px] font-extrabold transition ${period === 'ALL' ? 'border-slate-900 bg-slate-900 text-white shadow-sm' : 'border-slate-200 bg-white text-slate-600 hover:border-blue-200 hover:bg-blue-50'}`}>Overall<span className={`ml-2 rounded-md px-1.5 py-0.5 text-[10px] ${period === 'ALL' ? 'bg-white/15 text-white' : 'bg-slate-100 text-slate-500'}`}>{trades.length}</span></button>
+        {monthOptions.map(m => <button key={m.key} type="button" onClick={() => choosePeriod(m.key)} className={`shrink-0 rounded-xl border px-4 py-2 text-[12px] font-extrabold transition ${period === m.key ? 'border-slate-900 bg-slate-900 text-white shadow-sm' : 'border-slate-200 bg-white text-slate-600 hover:border-blue-200 hover:bg-blue-50'}`}>{monthLabelOf(m.key)}<span className={`ml-2 rounded-md px-1.5 py-0.5 text-[10px] ${period === m.key ? 'bg-white/15 text-white' : 'bg-slate-100 text-slate-500'}`}>{m.count}</span></button>)}
+        {monthOptions.length === 0 && <span className="py-2 text-[11px] text-slate-500">Month tabs appear once trades are recorded.</span>}
+      </div>
     </section>
 
-    <section className="rounded-[24px] border border-slate-200/80 bg-white p-4 shadow-[0_8px_24px_rgba(15,23,42,.045)] sm:p-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div><h2 className="text-[15px] font-extrabold text-slate-900">Add a setup manually</h2><p className="text-[11px] text-slate-500">Record a trade you took. It is saved to history and shows in the position tracker and calendar.</p></div>
-        <button type="button" onClick={() => { setAddError(''); setAddForm({ ...emptyAdd, when: nowLocal() }); setShowAdd(v => !v); }} className="inline-flex min-h-10 items-center gap-2 rounded-xl bg-slate-900 px-4 text-[12px] font-bold text-white"><Plus size={14}/> {showAdd ? 'Close' : 'Add setup'}</button>
-      </div>
-      {showAdd && <form onSubmit={submitManual} className="mt-4 grid grid-cols-2 gap-3 md:grid-cols-4">
-        <Field label="Symbol"><input className={inputCls} value={addForm.symbol} onChange={setField('symbol')} placeholder="BTCUSD" /></Field>
-        <Field label="Direction"><select className={inputCls} value={addForm.side} onChange={setField('side')}><option value="BUY">Buy / long</option><option value="SELL">Sell / short</option></select></Field>
-        <Field label="Entry"><input type="number" step="any" className={inputCls} value={addForm.entry} onChange={setField('entry')} /></Field>
-        <Field label="Date and time"><input type="datetime-local" className={inputCls} value={addForm.when} onChange={setField('when')} /></Field>
-        <Field label="Stop loss"><input type="number" step="any" className={inputCls} value={addForm.sl} onChange={setField('sl')} /></Field>
-        <Field label="Target 1"><input type="number" step="any" className={inputCls} value={addForm.tp1} onChange={setField('tp1')} /></Field>
-        <Field label="Target 2 (optional)"><input type="number" step="any" className={inputCls} value={addForm.tp2} onChange={setField('tp2')} /></Field>
-        <Field label="Notes (optional)"><input className={inputCls} value={addForm.notes} onChange={setField('notes')} /></Field>
-        <div className="col-span-2 flex flex-wrap items-center gap-3 md:col-span-4">
-          <button type="submit" disabled={addBusy} className="inline-flex min-h-10 items-center gap-2 rounded-xl bg-emerald-600 px-5 text-[12px] font-bold text-white disabled:opacity-60"><Save size={14}/> {addBusy ? 'Saving…' : 'Save setup'}</button>
-          {addError && <span role="alert" className="text-[11px] font-semibold text-rose-700">{addError}</span>}
-        </div>
-      </form>}
+    <section className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-6">
+      <Metric label="Trades" value={stats.total} note={`${periodLabel}`} icon={BarChart3} tone="blue"/>
+      <Metric label="Open" value={stats.open} note={`${periodSummary.pending} pending confirmation`} icon={Clock3} tone="amber"/>
+      <Metric label="Win rate" value={`${stats.winRate}%`} note={`${periodSummary.wins} wins · ${periodSummary.losses} losses`} icon={Trophy} tone="green"/>
+      <Metric label="Net result" value={`${stats.net}R`} note="Closed trades" icon={Target} tone="slate"/>
+      <Metric label="Green days" value={periodSummary.green} note="Days in profit" icon={ArrowUpRight} tone="green"/>
+      <Metric label="Red days" value={periodSummary.red} note="Days in loss" icon={ArrowDownRight} tone="red"/>
     </section>
 
     <section className="grid gap-4 xl:grid-cols-[minmax(0,1.35fr)_minmax(300px,.8fr)]">
       <div className="rounded-[24px] border border-slate-200/80 bg-white p-4 shadow-[0_8px_24px_rgba(15,23,42,.045)] sm:p-5">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3"><span className="grid h-10 w-10 place-items-center rounded-2xl bg-blue-50 text-blue-700"><CalendarDays size={19}/></span><div><h2 className="text-[15px] font-extrabold text-slate-900">Trading calendar</h2><p className="text-[11px] text-slate-500">Select a day to filter your journal</p></div></div>
-          <button type="button" onClick={() => setSelectedDay('')} className={`rounded-lg px-3 py-2 text-[11px] font-bold ${selectedDay ? 'bg-slate-100 text-slate-600 hover:bg-slate-200' : 'bg-blue-50 text-blue-700'}`}>{selectedDay ? 'Clear date' : 'All dates'}</button>
+          <div className="flex items-center gap-3"><span className="grid h-10 w-10 place-items-center rounded-2xl bg-blue-50 text-blue-700"><CalendarDays size={19}/></span><div><h2 className="text-[15px] font-extrabold text-slate-900">Trading calendar</h2><p className="text-[11px] text-slate-500">Tap a day to see that day's trades</p></div></div>
+          {selectedDay && <button type="button" onClick={() => setSelectedDay('')} className="rounded-lg bg-slate-100 px-3 py-2 text-[11px] font-bold text-slate-600 hover:bg-slate-200">Clear day</button>}
         </div>
         <div className="mb-3 flex items-center justify-between rounded-xl bg-slate-50 px-3 py-2">
-          <button type="button" aria-label="Previous month" onClick={() => setCalendarMonth(d => new Date(d.getFullYear(), d.getMonth() - 1, 1))} className="grid h-8 w-8 place-items-center rounded-lg text-slate-600 hover:bg-white"><ChevronLeft size={17}/></button>
+          <button type="button" aria-label="Previous month" onClick={() => shiftMonth(-1)} className="grid h-8 w-8 place-items-center rounded-lg text-slate-600 hover:bg-white"><ChevronLeft size={17}/></button>
           <span className="text-[13px] font-extrabold text-slate-800">{monthLabel}</span>
-          <button type="button" aria-label="Next month" onClick={() => setCalendarMonth(d => new Date(d.getFullYear(), d.getMonth() + 1, 1))} className="grid h-8 w-8 place-items-center rounded-lg text-slate-600 hover:bg-white"><ChevronRight size={17}/></button>
+          <button type="button" aria-label="Next month" onClick={() => shiftMonth(1)} className="grid h-8 w-8 place-items-center rounded-lg text-slate-600 hover:bg-white"><ChevronRight size={17}/></button>
         </div>
-        <div className="grid grid-cols-7 gap-1">
+        <div className="grid grid-cols-7 gap-1.5">
           {['Sun','Mon','Tue','Wed','Thu','Fri','Sat'].map(d => <div key={d} className="py-2 text-center text-[9px] font-extrabold uppercase tracking-wider text-slate-400">{d}</div>)}
           {calendarCells.map(d => {
-            const key = dayKey(d), info = tradesByDay.get(key), inMonth = d.getMonth() === calendarMonth.getMonth(), active = selectedDay === key;
-            const dotTone = info?.wins && info?.losses ? 'bg-violet-500' : info?.wins ? 'bg-emerald-500' : info?.losses ? 'bg-rose-500' : info?.open ? 'bg-amber-500' : '';
-            return <button key={key} type="button" onClick={() => setSelectedDay(active ? '' : key)} disabled={!info} aria-label={`${key}${info ? `, ${info.total} trades` : ', no trades'}`} className={`relative flex min-h-[43px] flex-col items-center justify-center rounded-xl text-[11px] font-bold transition sm:min-h-[48px] ${active ? 'bg-slate-900 text-white shadow-md' : info ? 'bg-blue-50 text-slate-800 hover:bg-blue-100' : 'text-slate-400 hover:bg-slate-50'} ${!inMonth ? 'opacity-35' : ''} disabled:cursor-default`}>
-              {d.getDate()}<span className={`mt-1 h-1.5 w-1.5 rounded-full ${active ? 'bg-white' : dotTone || 'bg-transparent'}`}/>
+            const key = dayKey(d), info = calendarSummary.byDay.get(key), tone = toneOfDay(info);
+            const inMonth = d.getMonth() === calendarMonth.getMonth(), active = selectedDay === key;
+            const cls = active ? 'bg-slate-900 text-white ring-slate-900 shadow-md' : tone ? DAY_TONE[tone] : 'bg-white text-slate-400 ring-slate-100 hover:bg-slate-50';
+            const sub = info ? (info.closed ? `${info.net > 0 ? '+' : ''}${info.net.toFixed(2)}R` : `${info.open} open`) : '';
+            return <button key={key} type="button" onClick={() => setSelectedDay(active ? '' : key)} disabled={!info} aria-label={`${dayLabelOf(key)}${info ? `, ${info.total} trades` : ', no trades'}`} className={`flex min-h-[52px] flex-col items-center justify-center rounded-xl text-[11px] font-extrabold ring-1 transition sm:min-h-[60px] ${cls} ${inMonth ? '' : 'opacity-40'} disabled:cursor-default`}>
+              <span>{d.getDate()}</span>
+              {info && <span className="mt-0.5 text-[9px] font-bold tabular-nums">{sub}</span>}
             </button>;
           })}
         </div>
-        <div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-slate-100 pt-3 text-[10px] font-semibold text-slate-500"><span className="flex items-center gap-1.5"><i className="h-2 w-2 rounded-full bg-emerald-500"/> Win</span><span className="flex items-center gap-1.5"><i className="h-2 w-2 rounded-full bg-rose-500"/> Loss</span><span className="flex items-center gap-1.5"><i className="h-2 w-2 rounded-full bg-amber-500"/> Open</span><span className="ml-auto">{selectedDay ? `Filtered: ${selectedDay}` : `${tradesByDay.size} active days`}</span></div>
+        <div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-slate-100 pt-3 text-[10px] font-semibold text-slate-500">
+          <span className="flex items-center gap-1.5"><i className="h-2.5 w-2.5 rounded-sm bg-emerald-500"/> Green day: net profit</span>
+          <span className="flex items-center gap-1.5"><i className="h-2.5 w-2.5 rounded-sm bg-rose-500"/> Red day: net loss</span>
+          <span className="flex items-center gap-1.5"><i className="h-2.5 w-2.5 rounded-sm bg-amber-500"/> Open only</span>
+          <span className="ml-auto text-[11px] font-extrabold text-slate-700">{calendarSummary.green} green · {calendarSummary.red} red (all time)</span>
+        </div>
       </div>
 
       <aside className="rounded-[24px] border border-slate-200/80 bg-white p-4 shadow-[0_8px_24px_rgba(15,23,42,.045)] sm:p-5">
-        <div className="mb-4 flex items-center gap-3"><span className="grid h-10 w-10 place-items-center rounded-2xl bg-emerald-50 text-emerald-700"><Wallet size={19}/></span><div><h2 className="text-[15px] font-extrabold text-slate-900">Journal overview</h2><p className="text-[11px] text-slate-500">Current recorded outcomes</p></div></div>
+        <div className="mb-4 flex items-center gap-3"><span className="grid h-10 w-10 place-items-center rounded-2xl bg-emerald-50 text-emerald-700"><Wallet size={19}/></span><div><h2 className="text-[15px] font-extrabold text-slate-900">{periodLabel} overview</h2><p className="text-[11px] text-slate-500">Outcomes for the selected period</p></div></div>
         <div className="space-y-4">
-          <div><div className="mb-1.5 flex justify-between text-[11px] font-bold"><span className="text-slate-600">Win / loss distribution</span><span className="text-slate-900">{counts.wins}W · {counts.losses}L</span></div><div className="flex h-2 overflow-hidden rounded-full bg-slate-100"><div className="bg-emerald-500 transition-all" style={{ width: `${counts.wins + counts.losses ? counts.wins / (counts.wins + counts.losses) * 100 : 0}%` }}/><div className="bg-rose-500" style={{ width: `${counts.wins + counts.losses ? counts.losses / (counts.wins + counts.losses) * 100 : 0}%` }}/></div></div>
-          <div className="grid grid-cols-2 gap-2"><div className="rounded-xl bg-slate-50 p-3"><p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Win rate</p><p className="mt-1 text-xl font-extrabold text-emerald-700">{winRate}%</p></div><div className="rounded-xl bg-slate-50 p-3"><p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Open exposure</p><p className="mt-1 text-xl font-extrabold text-slate-900">{counts.open}</p></div></div>
-          <div className="rounded-xl border border-blue-100 bg-blue-50/70 p-3 text-[11px] leading-relaxed text-blue-900"><p className="font-extrabold">How to read this journal</p><p className="mt-1 text-blue-800">Pending trades remain open until the candle-close validation resolves. Manual close actions are available on each open trade.</p></div>
+          <div><div className="mb-1.5 flex justify-between text-[11px] font-bold"><span className="text-slate-600">Win / loss split</span><span className="text-slate-900">{periodSummary.wins}W · {periodSummary.losses}L</span></div><div className="flex h-2 overflow-hidden rounded-full bg-slate-100"><div className="bg-emerald-500 transition-all" style={{ width: `${periodSummary.wins + periodSummary.losses ? periodSummary.wins / (periodSummary.wins + periodSummary.losses) * 100 : 0}%` }}/><div className="bg-rose-500" style={{ width: `${periodSummary.wins + periodSummary.losses ? periodSummary.losses / (periodSummary.wins + periodSummary.losses) * 100 : 0}%` }}/></div></div>
+          <div className="grid grid-cols-2 gap-2"><div className="rounded-xl bg-emerald-50 p-3"><p className="text-[10px] font-bold uppercase tracking-wider text-emerald-700">Green days</p><p className="mt-1 text-xl font-extrabold text-emerald-800">{periodSummary.green}</p></div><div className="rounded-xl bg-rose-50 p-3"><p className="text-[10px] font-bold uppercase tracking-wider text-rose-700">Red days</p><p className="mt-1 text-xl font-extrabold text-rose-800">{periodSummary.red}</p></div></div>
+          <div className="rounded-xl border border-blue-100 bg-blue-50/70 p-3 text-[11px] leading-relaxed text-blue-900"><p className="font-extrabold">How to read this</p><p className="mt-1 text-blue-800">A day is green or red by its net R from closed trades. Pending trades stay open until candle-close validation resolves.</p></div>
         </div>
       </aside>
     </section>
 
     <section className="overflow-hidden rounded-[24px] border border-slate-200/80 bg-white shadow-[0_8px_24px_rgba(15,23,42,.045)]">
+      {selectedDay && dayInfo && <div className="border-b border-blue-100 bg-blue-50/60 px-4 py-4 sm:px-5">
+        <p className="text-[10px] font-extrabold uppercase tracking-[.16em] text-blue-700">Selected day</p>
+        <h3 className="mt-0.5 text-[16px] font-extrabold text-slate-900">{dayLabelOf(selectedDay)}</h3>
+        <div className="mt-3 grid grid-cols-2 gap-2 text-[11px] font-bold sm:grid-cols-4">
+          <span className="rounded-lg bg-white px-3 py-2 text-slate-700">{dayInfo.total} trades</span>
+          <span className="rounded-lg bg-white px-3 py-2 text-slate-700">{dayInfo.wins}W · {dayInfo.losses}L · {dayInfo.open} open</span>
+          <span className={`rounded-lg px-3 py-2 ${dayInfo.closed && dayInfo.net > 0 ? 'bg-emerald-100 text-emerald-800' : dayInfo.closed && dayInfo.net < 0 ? 'bg-rose-100 text-rose-800' : 'bg-white text-slate-700'}`}>Net {dayInfo.net.toFixed(2)}R</span>
+          <span className="rounded-lg bg-white px-3 py-2 text-slate-700">{dayInfo.closed && dayInfo.net > 0 ? 'Green day' : dayInfo.closed && dayInfo.net < 0 ? 'Red day' : dayInfo.closed ? 'Break-even day' : 'Still open'}</span>
+        </div>
+      </div>}
       <div className="border-b border-slate-100 px-4 py-4 sm:px-5">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <div><div className="flex items-center gap-2"><Filter size={15} className="text-blue-600"/><h2 className="text-[15px] font-extrabold text-slate-900">Trade records</h2></div><p className="mt-1 text-[11px] text-slate-500">Newest first · {visibleTrades.length} shown of {trades.length}</p></div>
-          {selectedDay && <button type="button" onClick={() => setSelectedDay('')} className="self-start rounded-lg bg-blue-50 px-3 py-2 text-[11px] font-bold text-blue-700">Clear {selectedDay}</button>}
+          <div><div className="flex items-center gap-2"><Filter size={15} className="text-blue-600"/><h2 className="text-[15px] font-extrabold text-slate-900">Trade records</h2></div><p className="mt-1 text-[11px] text-slate-500">{selectedDay ? 'Trades for the selected day' : `${periodLabel}, newest first`} · {visibleTrades.length} shown of {periodTrades.length}</p></div>
         </div>
         <div className="mt-4 flex gap-2 overflow-x-auto pb-1">{filters.map(([key, count]) => <button key={key} type="button" onClick={() => setFilter(key)} className={`shrink-0 rounded-xl border px-3 py-2 text-[11px] font-extrabold transition ${filter === key ? 'border-slate-900 bg-slate-900 text-white shadow-sm' : 'border-slate-200 bg-white text-slate-600 hover:border-blue-200 hover:bg-blue-50'}`}>{key}<span className={`ml-2 rounded-md px-1.5 py-0.5 text-[10px] ${filter === key ? 'bg-white/15 text-white' : 'bg-slate-100 text-slate-500'}`}>{count}</span></button>)}</div>
       </div>
 
-      {daySummary && <div className="grid grid-cols-2 gap-2 border-b border-slate-100 px-4 py-3 text-[11px] font-bold text-slate-700 sm:grid-cols-4 sm:px-5"><span>{selectedDay}</span><span>{daySummary.count} trades</span><span>{daySummary.wins}W · {daySummary.losses}L · {daySummary.open} open</span><span>Net {daySummary.net}R</span></div>}
       <div className="divide-y divide-slate-100">
         {loading && <div className="px-5 py-12 text-center text-[12px] font-semibold text-slate-500">Loading trade records…</div>}
-        {!loading && visibleTrades.length === 0 && <div className="px-5 py-14 text-center"><span className="mx-auto grid h-12 w-12 place-items-center rounded-2xl bg-slate-100 text-slate-500"><CalendarDays size={21}/></span><h3 className="mt-3 text-[14px] font-extrabold text-slate-800">No trades to display</h3><p className="mx-auto mt-1 max-w-sm text-[11px] leading-relaxed text-slate-500">{selectedDay ? `There are no matching records for ${selectedDay}.` : filter === 'All' ? 'Confirmed setups will appear here when they are saved to your journal.' : `No ${filter.toLowerCase()} records are currently available.`}</p></div>}
+        {!loading && visibleTrades.length === 0 && <div className="px-5 py-14 text-center"><span className="mx-auto grid h-12 w-12 place-items-center rounded-2xl bg-slate-100 text-slate-500"><CalendarDays size={21}/></span><h3 className="mt-3 text-[14px] font-extrabold text-slate-800">No trades to display</h3><p className="mx-auto mt-1 max-w-sm text-[11px] leading-relaxed text-slate-500">{selectedDay ? `There are no matching records for ${dayLabelOf(selectedDay)}.` : filter === 'All' ? `${period === 'ALL' ? 'No trades recorded yet.' : `No trades recorded in ${periodLabel}.`}` : `No ${filter.toLowerCase()} records in this period.`}</p></div>}
         {visibleTrades.map(t => {
           const isLong = t.side === 'LONG';
           const resultTone = t.resultLabel === 'WIN' ? 'green' : t.resultLabel === 'LOSS' ? 'red' : 'blue';

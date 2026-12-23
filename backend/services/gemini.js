@@ -426,6 +426,11 @@ export function enforceStructuralGate(parsed, opts = {}) {
 
   // v4.7: HTF CONFLICT IS NOT A HARD BLOCK — counter-trend reversals are valid, just harder.
   const htfConflict = (side === 'BUY' && htfDir === 'BEARISH') || (side === 'SELL' && htfDir === 'BULLISH');
+  // Hard rule: a publishable signal must align with the 4H trend. Neutral or unknown 4H is not alignment.
+  const requiredHtf = side === 'BUY' ? 'BULLISH' : side === 'SELL' ? 'BEARISH' : null;
+  if (requiredHtf && htfDir !== requiredHtf) {
+    failures.push(`NOT ALIGNED WITH 4H: ${side} needs a 4H ${requiredHtf} trend, 4H reads ${htfDir}`);
+  }
   if (htfConflict) {
     failures.push(`HTF CONFLICT: ${side} fights 4H ${htfDir} trend — counter-trend, needs 17+ + displacement/sweep`);
   }
@@ -1559,4 +1564,44 @@ Rules:
       source:'gemini-unavailable-v7', geminiError:e.message, entryTf, confirmTf,
     };
   }
+}
+
+// ---- Open-trade review: Gemini judges whether the original thesis still holds ----
+export const OPEN_REVIEW_SYSTEM = `You review ONE trade the system already published and is still OPEN.
+Judge whether the ORIGINAL thesis still holds, using the raw candles supplied. Do not suggest a new trade.
+Return STRICT JSON ONLY, no markdown:
+{"thesis":"STILL_VALID" | "WEAKENED" | "FAILED","holding":["short reason the thesis still holds"],"failing":["short reason it is weakening or failing"],"summary":"one plain sentence"}
+Rules:
+- FAILED: the 4H trend now points against the trade, or price has closed beyond the invalidation area of the original zone.
+- WEAKENED: price is losing the zone, momentum has turned, or the reaction that justified the entry has not followed through.
+- STILL_VALID: price is respecting the zone and the 4H trend still agrees with the trade.
+- List only facts visible in the candles. Keep each reason under 15 words.`;
+
+export async function reviewOpenTradeWithGemini(trade, ctx = {}) {
+  const side = String(trade.direction || trade.side || '').toUpperCase().startsWith('S') ? 'SELL' : 'BUY';
+  const key = keyFor('signals');
+  if (!key) throw new Error('GEMINI_API_KEY missing for open-trade review');
+  const prompt = [
+    `OPEN TRADE: ${JSON.stringify({ symbol: trade.symbol, side, entry: trade.entry, sl: trade.sl, tp1: trade.tp1, openedAt: trade.createdAt })}`,
+    `LIVE PRICE: ${ctx.livePrice}`,
+    `4H TREND (engine): ${ctx.htfBias || 'unknown'}`,
+    `4H CANDLES [time, open, high, low, close], last is closed: ${JSON.stringify(compressCandles(ctx.htfCandles || [], 40))}`,
+    `ENTRY-TF CANDLES [time, open, high, low, close], last is closed: ${JSON.stringify(compressCandles(ctx.entryCandles || [], 60))}`,
+    'Return the JSON object only.',
+  ].join('\n');
+  let raw = null, lastError = null;
+  for (const model of GEMINI_MODELS) {
+    try { raw = await callGemini(OPEN_REVIEW_SYSTEM, prompt, null, model, key, 'signals'); break; }
+    catch (e) { lastError = e; }
+  }
+  if (raw == null) throw lastError || new Error('Gemini review returned nothing');
+  const clean = String(raw).replace(/```json|```/g, '').trim();
+  const parsed = JSON.parse(clean);
+  const thesis = ['STILL_VALID', 'WEAKENED', 'FAILED'].includes(String(parsed.thesis || '').toUpperCase()) ? String(parsed.thesis).toUpperCase() : 'WEAKENED';
+  return {
+    thesis,
+    holding: Array.isArray(parsed.holding) ? parsed.holding.slice(0, 4).map(String) : [],
+    failing: Array.isArray(parsed.failing) ? parsed.failing.slice(0, 4).map(String) : [],
+    summary: String(parsed.summary || ''),
+  };
 }

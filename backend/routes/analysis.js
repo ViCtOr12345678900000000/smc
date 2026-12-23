@@ -7,7 +7,8 @@ import { calcATR } from '../engine/zones.js';
 import { hasAllowedIndependentTrigger, qualifyGeminiPublication } from '../engine/publicationQualification.js';
 import { getEMAAlignment, getSession } from '../engine/structure.js';
 import { interpretWithGemini } from '../services/gemini.js';
-import { addTrade } from '../services/history.js';
+import { addTrade, getOpenGeminiSetup, resolveOpenGeminiSetups } from '../services/history.js';
+import { reviewTrackedSetup, notifySuppressedSetup } from '../services/openTradeReview.js';
 import { getSettings } from '../services/settings.js';
 import { getTradesToday, getTradesForZone } from '../services/history.js';
 import { decimalsFor, fmt } from '../services/telegram.js';
@@ -565,9 +566,30 @@ router.get('/:symbol', async (req,res)=>{
     await recordSystemEvaluation('GEMINI', { ...finalResult, symbol, tf:entryTf, livePrice });
     // INTEGRATED FIX: keep PRIOR_CONFIRMED in sync — CONFIRMED locks, INVALIDATED/EXPIRED clears.
     const {staticSR:_staticSR,priceAction:_priceAction,reactionZone:_reactionZone,regime:_regime,breakout:_breakout,srDaily:_srDaily,srWeekly:_srWeekly,srPrevious:_srPrevious,fvg:_fvg,orderBlockPA:_orderBlockPA,paStructure:_paStructure,paDisplacement:_paDisplacement,paSweepReversal:_paSweepReversal,...geminiOnly}=finalResult;
+    // Track the open setup on this instrument before deciding whether a new one may be published.
+    let trackedOpen = null;
+    try {
+      const closed = await resolveOpenGeminiSetups(symbol, livePrice);
+      if (closed.length) { clearPriorConfirmed(symbol, entryTf); console.log(`[SETUP TRACKER] ${symbol}: closed ${closed.map(c => `${c.id} ${c.outcome}`).join(', ')}`); }
+      trackedOpen = await getOpenGeminiSetup(symbol);
+    } catch (e) {
+      // Fail closed: if the open-setup check cannot be read, do not publish a second setup on this instrument.
+      console.error(`[SETUP TRACKER] ${symbol}: open-setup check failed (${e.message}); no new setup published this run`);
+      trackedOpen = { id: 'UNREADABLE' };
+    }
     if(finalResult.status==='CONFIRMED') setPriorConfirmed(symbol, entryTf, finalResult);
     else if(finalResult.status==='INVALIDATED'||finalResult.status==='EXPIRED') clearPriorConfirmed(symbol, entryTf);
-    if(finalResult.status==='CONFIRMED') {
+    // Re-judge the open trade on this instrument (throttled). Runs in the background so the response is not delayed.
+    if (trackedOpen && trackedOpen.id !== 'UNREADABLE') {
+      reviewTrackedSetup(trackedOpen, { livePrice, htfBias, htfCandles: mtf?.['4H'] || [], entryCandles: mtf?.[entryTf] || [] })
+        .catch(e => console.error(`[OPEN TRADE REVIEW] ${symbol}: ${e.message}`));
+    }
+    if(finalResult.status==='CONFIRMED' && trackedOpen) {
+      console.log(`[SETUP TRACKER] ${symbol}: tracking open setup ${trackedOpen.id}; new ${side} confirmation not published`);
+      notifySuppressedSetup(trackedOpen, { side, entry: finalResult.entry, sl: finalResult.sl, tp1: finalResult.tp1 })
+        .catch(e => console.error(`[SETUP TRACKER] ${symbol}: suppressed-setup notice failed (${e.message})`));
+    }
+    if(finalResult.status==='CONFIRMED' && !trackedOpen) {
       await publishConfirmedGeminiSignal({...geminiOnly,id:`GEMINI-${symbol}-${entryTf}-${side}-${Number(finalResult.entry).toFixed(6)}-${Number(finalResult.sl).toFixed(6)}-${String(ai.activeZone?.id || ai.setupCategory || ai.entryModel || 'SETUP').replace(/[^a-zA-Z0-9_-]/g, '_')}`,signalOrigin:'GEMINI',livePrice,rulesSnapshot:settings.rulesFrozen?settings.frozenRules:{minRR:settings.minRR,minScore:settings.minScore},mode:settings.mode}, publishGeminiSignal);
     }
     // Confirmed trade alerts are emitted only by publishGeminiSignal

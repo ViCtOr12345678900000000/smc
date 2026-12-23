@@ -47,7 +47,10 @@ function normalizeRow(t) {
   return { ...row, score20, score: { ...(typeof row.score === 'object' ? row.score : {}), total: score20 } };
 }
 function toDb(t) {
-  const row = normalizeRow(t);
+  // Trade objects are already camelCase. Only raw database rows (created_at, no createdAt) need normalising;
+  // normalising a camelCase object drops pnlR and createdAt.
+  const isRawDbRow = t && t.created_at !== undefined && t.createdAt === undefined;
+  const row = isRawDbRow ? normalizeRow(t) : t;
   return {
     id: String(row.id), symbol: String(row.symbol || '').toUpperCase(), type: row.direction || null,
     direction: row.direction || null, entry: row.entry ?? null, sl: row.sl ?? null,
@@ -147,6 +150,12 @@ export async function moveTradeStopToBE(id) {
   return mutate(id, t => { t.sl=t.entry; t.stopMovedToBEAt=new Date().toISOString(); return t; });
 }
 export async function updateTradeResult(id, result, exitPrice, pnlR, opts = {}) {
+  if (result === 'EXPIRED') {
+    const rows=await getHistory(), t=rows.find(x=>String(x.id)===String(id)); if(!t)return null;
+    const stamp=new Date().toISOString();
+    t.result='EXPIRED'; t.status='EXPIRED'; t.exitPrice=Number.isFinite(Number(exitPrice))?Number(exitPrice):null;
+    t.pnlR=0; t.rrAchieved=0; t.closedAt=stamp; t.updatedAt=stamp; return writeRow(t);
+  }
   if (result === 'CANCELLED') {
     const rows=await getHistory(), t=rows.find(x=>String(x.id)===String(id)); if(!t)return null;
     t.result='CANCELLED'; t.status='CANCELLED'; t.pnlR=0; t.rrAchieved=0; t.cancelledAt=new Date().toISOString(); t.closedAt=t.cancelledAt; t.updatedAt=t.cancelledAt; return writeRow(t);
@@ -189,4 +198,38 @@ export async function migrateLocalHistoryFile() {
   const parsed=JSON.parse(fs.readFileSync(HISTORY_FILE,'utf8'));
   const trades=Array.isArray(parsed?.trades)?parsed.trades:[];
   return importLegacyHistory(trades);
+}
+
+// ---- Per-instrument setup tracking ----
+// One published Gemini setup per instrument at a time. While it is OPEN, later confirmations on the
+// same symbol are not published as new setups.
+export const SETUP_MAX_AGE_HOURS = 24;
+
+export async function getOpenGeminiSetup(symbol) {
+  const want = String(symbol || '').toUpperCase();
+  const rows = await getHistory();
+  return rows.find(t => String(t.symbol || '').toUpperCase() === want && originOf(t) === 'GEMINI' && String(t.result || t.status || '').toUpperCase() === 'OPEN') || null;
+}
+
+// Closes open Gemini setups on this symbol when live price reaches the stop, the first target, or the age limit.
+// Uses the live price seen at analysis time, so a wick between two runs can be missed.
+export async function resolveOpenGeminiSetups(symbol, livePrice, { now = Date.now(), maxAgeHours = SETUP_MAX_AGE_HOURS } = {}) {
+  const price = Number(livePrice);
+  const want = String(symbol || '').toUpperCase();
+  const rows = await getHistory();
+  const open = rows.filter(t => String(t.symbol || '').toUpperCase() === want && originOf(t) === 'GEMINI' && String(t.result || t.status || '').toUpperCase() === 'OPEN');
+  const resolved = [];
+  for (const t of open) {
+    const entry = Number(t.entry), sl = Number(t.sl), tp1 = Number(t.tp1);
+    const isSell = String(t.direction || t.side || '').toUpperCase().startsWith('S');
+    const risk = Math.abs(entry - sl);
+    const rr = risk > 0 && Number.isFinite(tp1) ? Math.abs(tp1 - entry) / risk : null;
+    const stopHit = Number.isFinite(price) && Number.isFinite(sl) && (isSell ? price >= sl : price <= sl);
+    const targetHit = Number.isFinite(price) && Number.isFinite(tp1) && (isSell ? price <= tp1 : price >= tp1);
+    const ageHours = (now - new Date(t.createdAt || 0).getTime()) / 3600000;
+    if (stopHit) { await updateTradeResult(t.id, null, sl, -1); resolved.push({ id: t.id, outcome: 'LOSS' }); }
+    else if (targetHit && rr) { await updateTradeResult(t.id, null, tp1, Number(rr.toFixed(4))); resolved.push({ id: t.id, outcome: 'WIN' }); }
+    else if (Number.isFinite(ageHours) && ageHours >= maxAgeHours) { await updateTradeResult(t.id, 'EXPIRED', Number.isFinite(price) ? price : null, 0); resolved.push({ id: t.id, outcome: 'EXPIRED' }); }
+  }
+  return resolved;
 }

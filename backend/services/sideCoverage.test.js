@@ -23,14 +23,14 @@ test('gate: counter-trend BUY scoring 16 is WATCHING', () => {
   assert.equal(gate.validatedStatus, 'WATCHING');
 });
 
-test('gate: counter-trend BUY scoring 17 with qualifying evidence is eligible for CONFIRMED', () => {
+test('gate: counter-trend BUY scoring 17 with qualifying evidence is blocked by 4H alignment', () => {
   const gate = enforceStructuralGate(
     { side: 'BUY', validatedStatus: 'CONFIRMED', score20: 17, entry: 100, sl: 98, tp1: 104, structuralFailures: [] },
     { livePrice: 100, htfBias: 'BEARISH', candles1H: [], priceAction: DISPLACEMENT },
   );
-  assert.equal(gate.counterTrendRestore, true);
-  assert.equal(gate.score20, 17);
-  assert.equal(gate.validatedStatus, 'CONFIRMED');
+  assert.equal(gate.score20, 14); // capped at 14 by any structural failure
+  assert.ok(gate.structuralFailures.some(f => /NOT ALIGNED WITH 4H/.test(f)));
+  assert.notEqual(gate.validatedStatus, 'CONFIRMED');
 });
 
 test('gate: counter-trend BUY scoring 17 without qualifying evidence is WATCHING', () => {
