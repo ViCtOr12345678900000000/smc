@@ -344,7 +344,10 @@ export function formatSignalAlert(signal, symbol) {
   if (!Number.isFinite(rr)) rr = 2.0;
   const { lines, prob } = sharedLines({ ...signal, symbol: sym, side, rr, orderType });
   const grade = gradeFromScore20(signal.score20 ?? signal.score?.total);
-  const alertType = signal.alertType && signal.alertType !== 'NO ALERT' ? signal.alertType : 'BUY SIGNAL';
+  const sideIsSell = /SELL|SHORT|BEAR/i.test(String(side || ''));
+  const rawType = signal.alertType && signal.alertType !== 'NO ALERT' ? String(signal.alertType) : null;
+  const contradicts = rawType && ((/BUY/i.test(rawType) && sideIsSell) || (/SELL/i.test(rawType) && !sideIsSell));
+  const alertType = rawType && !contradicts ? rawType : (sideIsSell ? 'SELL SIGNAL' : 'BUY SIGNAL');
   const isReconfirm = signal._staleConfirmed || signal._isReconfirm ? ' • STILL VALID — retest held' : '';
   const reasonText = escapeHtml(pickReason(signal));
   const actionLine = orderType.includes('STOP')

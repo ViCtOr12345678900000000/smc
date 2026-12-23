@@ -348,7 +348,8 @@ export function normalizeGeminiScore(value) {
   if (value === null || value === undefined) return null;
   if (typeof value !== 'number' && typeof value !== 'string') return null;
   if (typeof value === 'string' && value.trim() === '') return null;
-  const score = Number(value);
+  const fraction = typeof value === 'string' ? value.trim().match(/^(\d+(?:\.\d+)?)\s*\/\s*20$/) : null;
+  const score = fraction ? Number(fraction[1]) : Number(value);
   return Number.isFinite(score) && score >= 0 && score <= 20 ? Math.round(score) : null;
 }
 
@@ -1530,6 +1531,7 @@ Rules:
       if (gate.validatedStatus !== 'CONFIRMED') parsed.alertType = 'NO ALERT';
     } else {
       parsed.probability = gate.probability;
+      if (!hasValidScore && gate.validatedStatus !== 'CONFIRMED') { parsed.validatedStatus = gate.validatedStatus; parsed.alertType = 'NO ALERT'; }
       if (hasValidScore && parsed.scoreBreakdown) parsed.scoreBreakdown = reconcileGeminiScoreBreakdown(parsed.scoreBreakdown, parsed.score20);
     }
     if (gate.orderType) parsed.orderType = gate.orderType;
