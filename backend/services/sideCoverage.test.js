@@ -23,13 +23,12 @@ test('gate: counter-trend BUY scoring 16 is WATCHING', () => {
   assert.equal(gate.validatedStatus, 'WATCHING');
 });
 
-test('gate: counter-trend BUY scoring 17 with qualifying evidence is blocked by 4H alignment', () => {
+test('gate: counter-trend BUY scoring 17 with qualifying evidence stays WATCHING (counter-trend is watch-only)', () => {
   const gate = enforceStructuralGate(
     { side: 'BUY', validatedStatus: 'CONFIRMED', score20: 17, entry: 100, sl: 98, tp1: 104, structuralFailures: [] },
     { livePrice: 100, htfBias: 'BEARISH', candles1H: [], priceAction: DISPLACEMENT },
   );
-  assert.equal(gate.score20, 14); // capped at 14 by any structural failure
-  assert.ok(gate.structuralFailures.some(f => /NOT ALIGNED WITH 4H/.test(f)));
+  assert.equal(gate.counterTrendRestore, false);
   assert.notEqual(gate.validatedStatus, 'CONFIRMED');
 });
 
@@ -54,13 +53,14 @@ test('gate: with-trend SELL on a bearish bias is not counter-trend and is not fo
 test('tagging: counter-trend CONFIRMED at 17 without evidence becomes WATCHING', () => {
   const [c] = tagCounterTrendCandidates([{ side: 'BUY', state: 'CONFIRMED', score20: 17, missingConditions: [] }], 'BEARISH', NO_EVIDENCE);
   assert.equal(c.state, 'WATCHING');
-  assert.ok(c.missingConditions.some(m => /displacement or sweep-reversal/.test(m)));
+  assert.ok(c.missingConditions.some(m => /displacement or sweep-reversal|watch-only/.test(m)));
 });
 
-test('tagging: counter-trend CONFIRMED at 17 with evidence stays CONFIRMED', () => {
+test('tagging: counter-trend CONFIRMED at 17 with evidence becomes WATCHING (counter-trend is watch-only)', () => {
   const [c] = tagCounterTrendCandidates([{ side: 'BUY', state: 'CONFIRMED', score20: 17 }], 'BEARISH', DISPLACEMENT);
   assert.equal(c.counterTrend, true);
-  assert.equal(c.state, 'CONFIRMED');
+  assert.equal(c.state, 'WATCHING');
+  assert.ok(c.missingConditions.some(m => /watch-only/.test(m)));
 });
 
 test('tagging and gate agree on the same inputs', () => {

@@ -8,6 +8,7 @@
 // Now: 1W->1D, 1D->4H, 4H->1H, 1H->30M. Entry TF below 1H is not a setup TF (next step would be 15M/5M).
 
 import { renderChartImage } from './chartImage.js';
+import { analyzePriceAction } from '../engine/priceAction.js';
 import { geminiRoutingConfig, describeGeminiFailure } from './geminiModelManager.js';
 import { loadDailyGeminiMarketMap, saveDailyGeminiMarketMap } from './dailyGeminiMarketMap.js';
 import { INSTITUTIONAL_SCORE_MAXIMA, normalizeInstitutionalScoreBreakdown } from '../engine/scoring.js';
@@ -376,6 +377,9 @@ export function qualifyingReversalEvidence(pa) {
   return !!((pa?.displacement?.isDisplacement && pa?.displacement?.confirmed) || (pa?.sweepReversal?.isReversal && pa?.liquidity?.isSweep));
 }
 
+// Counter-trend setups are watch-only. Set true only if you want 17+ counter-trend setups with reversal evidence to confirm.
+export const COUNTER_TREND_CONFIRMATION_ENABLED = false;
+
 // Tags each candidate as with-trend or counter-trend. A counter-trend CONFIRMED candidate stays
 // CONFIRMED only with 17+ AND qualifying evidence; otherwise it becomes WATCHING with the reason.
 export function tagCounterTrendCandidates(candidates, htfDir, priceAction = null) {
@@ -384,6 +388,9 @@ export function tagCounterTrendCandidates(candidates, htfDir, priceAction = null
   return candidates.map(candidate => {
     const side = toSide(candidate?.side);
     const counterTrend = (side === 'BUY' && htfDir === 'BEARISH') || (side === 'SELL' && htfDir === 'BULLISH');
+    if (counterTrend && !COUNTER_TREND_CONFIRMATION_ENABLED && candidate?.state === 'CONFIRMED') {
+      return { ...candidate, counterTrend, state: 'WATCHING', missingConditions: [...new Set([...(candidate.missingConditions || []), `COUNTER-TREND ${side} against 4H ${htfDir}: counter-trend setups are watch-only`])] };
+    }
     if (!counterTrend || candidate?.state !== 'CONFIRMED') return { ...candidate, counterTrend };
     const score = Number(candidate?.score20 ?? 0);
     if (score >= 17 && evidence) return { ...candidate, counterTrend };
@@ -422,13 +429,14 @@ export function enforceStructuralGate(parsed, opts = {}) {
   const tp1 = Number(parsed.tp1);
   const live = Number(livePrice);
   const pa = priceAction || parsed.priceAction || null;
+  const rules = opts.strictRules || {};
   const htfDir = htfDirectionFromStructured(parsed, { htfBias });
 
   // v4.7: HTF CONFLICT IS NOT A HARD BLOCK — counter-trend reversals are valid, just harder.
   const htfConflict = (side === 'BUY' && htfDir === 'BEARISH') || (side === 'SELL' && htfDir === 'BULLISH');
   // Hard rule: a publishable signal must align with the 4H trend. Neutral or unknown 4H is not alignment.
   const requiredHtf = side === 'BUY' ? 'BULLISH' : side === 'SELL' ? 'BEARISH' : null;
-  if (requiredHtf && htfDir !== requiredHtf) {
+  if (requiredHtf && htfDir !== requiredHtf && rules.requireHTFAlignment !== false) {
     failures.push(`NOT ALIGNED WITH 4H: ${side} needs a 4H ${requiredHtf} trend, 4H reads ${htfDir}`);
   }
   if (htfConflict) {
@@ -452,6 +460,23 @@ export function enforceStructuralGate(parsed, opts = {}) {
   // downgrade an explicitly low-quality zone when there is no independent PA evidence.
   if (az && (azQuality === 'LOW' || (azStrength === 'WEAK' && azTouches >= 2)) && !paHasReaction) {
     failures.push(`LOW-QUALITY ZONE WITHOUT PRICE-ACTION CONFIRMATION: ${azTouches} historical touch(es), ${azStrength || azQuality || 'unrated'}`);
+  }
+  const confirmPA = opts.confirmationPriceAction || null;
+  if (confirmPA && side) {
+    const dirKey = side === 'BUY' ? 'bullish' : 'bearish';
+    const hasCandle = !!(confirmPA.engulfing?.[dirKey] || confirmPA.rejection?.[dirKey]);
+    if (!hasCandle) {
+      failures.push(`NO CONFIRMATION CANDLE: no ${dirKey} engulfing or rejection on the ${opts.confirmationTf || 'confirmation'} timeframe`);
+    }
+  }
+  if (rules.requireSweep === true && !pa?.sweepReversal?.isReversal) {
+    failures.push('NO LIQUIDITY SWEEP: strict filter requires a sweep reversal on the confirmation timeframe');
+  }
+  if (rules.requireDisplacement === true && !pa?.displacement?.isDisplacement) {
+    failures.push('NO DISPLACEMENT: strict filter requires displacement on the confirmation timeframe');
+  }
+  if (az && azTouches >= 3 && rules.requireFreshZone !== false) {
+    failures.push(`ZONE OVERTESTED: ${azTouches} prior touches; a zone tested this often has usually lost its resting orders`);
   }
   if (az && Number.isFinite(entry) && Number.isFinite(sl) && Number.isFinite(Number(az.low)) && Number.isFinite(Number(az.high))) {
     const buf = Math.abs(Number(az.high) - Number(az.low)) * 0.1;
@@ -512,7 +537,7 @@ export function enforceStructuralGate(parsed, opts = {}) {
   // Counter-trend restoration runs BEFORE the cap, so it can take effect. It needs 17+, qualifying
   // reversal evidence, and no structural failure other than the HTF conflict itself.
   const suppliedNum = Number(parsed.score20 ?? 0);
-  const counterTrendRestore = htfConflict && (onlyHtfConflict || onlyHtfAndPa) && suppliedNum >= 17 && qualifyingReversalEvidence(pa);
+  const counterTrendRestore = COUNTER_TREND_CONFIRMATION_ENABLED && htfConflict && (onlyHtfConflict || onlyHtfAndPa) && suppliedNum >= 17 && qualifyingReversalEvidence(pa);
   if (counterTrendRestore) score = suppliedNum;
   else if (failures.length) score = Math.min(score, 14);
 
@@ -1322,7 +1347,7 @@ Rules:
 - FVG / order block evidence: obFvg scoring is EXPLICIT: 2 = FVG + OB BOTH present, unmitigated, in direction of trade, entry inside/near them. 1 = ONE of FVG/OB present and unmitigated. 0 = none, OR mitigated, OR opposite direction. A mitigated OB/FVG = 0, never 1. Do NOT score 2 for "OB exists somewhere".
 - priceAction.displacement: displacement scoring: 2 = isDisplacement=true AND confirmed=true (volume confirmed). 1 = isDisplacement=true but volume weak (forex tick volume = soft, not a kill). 0 = no displacement AND no sweep+reversal. If displacement=0 and sweepReversal=false, you CANNOT CONFIRM — it's chop.
 - priceAction.sweepReversal: If priceAction.liquidity.isSweep=true AND sweepReversal.isReversal=true (sweep + engulfing/rejection), liquidity = 2, candleConfirmation = 2. If sweep without reversal, liquidity = 1, candleConfirmation = 0, status = TESTING — wait for reversal candle. If no sweep, liquidity comes from zone touches only.
-- priceAction.engulfing / priceAction.rejection: candleConfirmation: 2 = engulfing (bigger body than prev) OR rejection (wick >55% of range) IN direction of trade, at the zone. 1 = weak wick / small engulfing. 0 = no confirmation candle. Do NOT count a doji as rejection.
+- priceAction.engulfing / priceAction.rejection: use ONLY completed ${confirmTf} candles (the confirmation timeframe). Candles from any other timeframe never count toward candleConfirmation. candleConfirmation: 2 = engulfing (bigger body than prev) IN direction of trade, at the zone, AND the candle CLOSES back in the trade direction. 1 = rejection wick (wick >55% of range) on its own, even a strong one: a wick without a close through the level is not strong confirmation. 0 = no confirmation candle. Do NOT count a doji as rejection.
 - Session: infer from candle timestamps. Asia / Off-hours = max 1 for ltfConfirmation. London / London+NY / NY = up to 2. Do NOT CONFIRM an Asia chop trade on PA alone.
 - *** STRUCTURAL SOUNDNESS — HARD RULES. v4.7: NO DOUBLE-PENALTY. Score honestly, gate decides status. ***
 - 1) SL MUST BE BEYOND STRUCTURE: For BUY, SL must be BELOW activeZone.low + buffer (10% of zone height). For SELL, SL must be ABOVE activeZone.high + buffer. If SL is inside the zone or inside noise, status = TESTING. Keep your score honest — do NOT cap to 10, the gate will handle it.
@@ -1517,12 +1542,18 @@ Rules:
     parsed.setupCandidates = tagCounterTrendCandidates(parsed.setupCandidates, htfRes.direction, parsed.priceAction || null);
     parsed.sideSummary = summarizeSides(parsed.setupCandidates, htfRes.direction, htfRes.source);
     const parsedForGate = { ...parsed, reactionZones: enrichedZones, activeZone: enrichedActiveZone, priceAction: parsed.priceAction || null };
+    const confirmCandles = candles[confirmTf] || candles[confirmTf.toLowerCase()] || candles[confirmTf.toUpperCase()] || [];
+    let confirmationPriceAction = null;
+    try { confirmationPriceAction = analyzePriceAction(confirmCandles, { timeframe: confirmTf }); } catch { confirmationPriceAction = null; }
     const gate = enforceStructuralGate(parsedForGate, {
       livePrice: live,
       symbol: marketData.symbol,
       htfBias: opts.htfBias || null,
       candles1H: candles['1H'] || [],
       priceAction: parsed.priceAction || null,
+      confirmationPriceAction,
+      confirmationTf: confirmTf,
+      strictRules: opts.strictRules || {},
     });
     if (gate.structuralFailures.length > 0) {
       console.log(`[StructuralGate] ${marketData.symbol} ${parsed.score20} -> ${gate.score20} | ${parsed.validatedStatus} -> ${gate.validatedStatus} | ${gate.structuralFailures.join(' | ')}`);

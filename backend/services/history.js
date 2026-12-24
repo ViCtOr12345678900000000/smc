@@ -39,7 +39,7 @@ function normalizeRow(t) {
     direction: normalizeDirection(t.direction || t.type || d.direction),
     entry: t.entry ?? d.entry, sl: t.sl ?? d.sl, tp1: t.tp1 ?? d.tp1, tp2: t.tp2 ?? d.tp2,
     status: t.status || d.status || 'OPEN', result: t.result || d.result || 'OPEN',
-    pnlR: t.pnl_r ?? d.pnlR ?? null, createdAt: t.created_at || d.createdAt };
+    pnlR: t.pnl_r ?? d.pnlR ?? null, createdAt: t.created_at || d.createdAt, zoneKey: t.zone_key ?? d.zoneKey ?? d.activeZone?.id ?? null };
   // Scores in V7 are already normalized to /20. Never rescale a valid 0–20 score.
   const scoreCandidates = [row.score20, row.score?.total, row.scoreTotal, row.validatedScore, typeof row.score === 'number' ? row.score : null, t.score].map(num).filter(Number.isFinite);
   const raw = scoreCandidates.find(v => v > 0) ?? scoreCandidates[0] ?? null;

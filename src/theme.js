@@ -7,7 +7,8 @@ const randomIndex = () => { try { const a=new Uint32Array(1); crypto.getRandomVa
 export function applyTheme(){
   try {
     const today=dayKey(); let savedDay=localStorage.getItem('smc-theme-day'); let theme=localStorage.getItem('smc-v7-theme');
-    if(savedDay!==today || !SMC_THEMES.some(t=>t.id===theme)){ theme=SMC_THEMES[randomIndex()].id; localStorage.setItem('smc-v7-theme',theme);localStorage.setItem('smc-theme-day',today); }
+    const userChose=localStorage.getItem('smc-theme-user')==='1' && SMC_THEMES.some(t=>t.id===theme);
+    if(!userChose && (savedDay!==today || !SMC_THEMES.some(t=>t.id===theme))){ theme=SMC_THEMES[randomIndex()].id; localStorage.setItem('smc-v7-theme',theme);localStorage.setItem('smc-theme-day',today); }
     const mode=localStorage.getItem('smc-theme-mode')||'system';
     const gradient=localStorage.getItem('smc-gradient-preset')||String(randomIndex()+1);
     localStorage.setItem('smc-gradient-preset',gradient);

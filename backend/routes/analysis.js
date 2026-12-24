@@ -23,7 +23,8 @@ import { sendTradeAlert } from '../services/telegram.js';
 import { getLatestPrice } from '../services/priceWS.js';
 import { recordSystemEvaluation } from '../services/evaluations.js';
 import { publishQualifiedSignal, retryFailedDeliveries } from '../services/signalPublisher.js';
-import { publishConfirmedGeminiSignal } from './confirmedPublication.js';
+import { publishConfirmedGeminiSignal, confirmedSetupBlockReason } from './confirmedPublication.js';
+import { newsBlackoutReason } from '../services/newsBlackout.js';
 import { normalizeDirection, isDirectionAligned } from '../engine/direction.js';
 import { canonicalGeminiScore } from '../engine/scoring.js';
 import { saveStaticSR, saveZoneSnapshot, saveZoneRegistry, loadZoneRegistry, saveScanner, loadStaticSR, loadZoneSnapshot, loadScanner, claimSignalPublication, updateSignalPublication, loadRecoverablePublications, claimSignalDelivery, claimPublicationRecovery, stableOpportunityId } from '../services/persist.js';
@@ -137,6 +138,30 @@ function engineCandidate(engine, symbol, tf, livePrice, brokerPrice, staticSR, h
 }
 async function publishGeminiSignal(signal) {
   if (!signal?.id) return false;
+  // Structural and probability rule applies on every path, including the scanner.
+  const blockReason = confirmedSetupBlockReason(signal);
+  if (blockReason) {
+    console.warn(`[GEMINI CONFIRM BLOCKED] ${String(signal.symbol || '').toUpperCase()} ${signal.side || ''}: ${blockReason}; not published as CONFIRMED`);
+    return false;
+  }
+  const cfg = await getSettings().catch(() => ({}));
+  const newsSymbol = String(signal.symbol || '').toUpperCase();
+  const newsReason = await newsBlackoutReason(newsSymbol, cfg.blockNewsMinutes);
+  if (newsReason) {
+    console.warn(`[GEMINI NEWS BLOCK] ${newsSymbol}: ${newsReason}; not published`);
+    return false;
+  }
+  const zoneId = signal.activeZone?.id || signal.zoneId || null;
+  const zoneLimit = Number(cfg.maxTradesPerZone);
+  if (zoneId && Number.isFinite(zoneLimit) && zoneLimit > 0) {
+    let used = null;
+    try { used = await getTradesForZone(newsSymbol, zoneId); }
+    catch (e) { console.error(`[ZONE LIMIT] ${newsSymbol}: could not read zone trades (${e.message}); not published`); return false; }
+    if (used.length >= zoneLimit) {
+      console.log(`[ZONE LIMIT] ${newsSymbol}: zone ${zoneId} already has ${used.length} trade(s), limit ${zoneLimit}; not published`);
+      return false;
+    }
+  }
   // Single chokepoint for every Gemini publication (analysis route, scanner, confirmed-publication gate).
   // One published setup per instrument: while one is OPEN, a new confirmation is tracked, not published.
   const sym = String(signal.symbol || '').toUpperCase();
@@ -459,6 +484,7 @@ router.get('/:symbol', async (req,res)=>{
       // Gemini consumes the Engine-owned structural map; it does not generate a competing map.
       engineZones: { ...(dataFeed.zoneRegistry || {}), SUPPORT_RESISTANCE: [...(dataFeed.zoneRegistry?.SUPPORT_RESISTANCE || []), ...(staticSR?.weekly || []).map(z=>({...z,category:'SUPPORT_RESISTANCE',owner:'ENGINE',tf:z.tf||'1W'})), ...(staticSR?.daily || []).map(z=>({...z,category:'SUPPORT_RESISTANCE',owner:'ENGINE',tf:z.tf||'1D'})), ...(staticSR?.h1 || []).map(z=>({...z,category:'SUPPORT_RESISTANCE',owner:'ENGINE',tf:z.tf||'1H'}))] },
       engineZoneSource: 'ENGINE_ZONE_REGISTRY',
+      strictRules: { requireHTFAlignment: settings.requireHTFAlignment !== false, requireSweep: settings.requireSweep === true, requireDisplacement: settings.requireDisplacement === true, requireFreshZone: settings.requireFreshZone !== false },
       htfBias,
     };
     const geminiIndependentFeed = { symbol, tf:entryTf, entryTf, setupTf, setupLabel:dataFeed.setupLabel, price:livePrice, livePrice, system:'GEMINI', signalOrigin:'GEMINI' };
@@ -705,6 +731,7 @@ async function buildIndependentScannerResults() {
           priorConfirmed: priorConfirmedScanner,
           engineZones: { ...scannerZoneRegistry, SUPPORT_RESISTANCE: [...(scannerZoneRegistry.SUPPORT_RESISTANCE || []), ...(staticSR?.weekly || []).map(z=>({...z,category:'SUPPORT_RESISTANCE',owner:'ENGINE',tf:z.tf||'1W'})), ...(staticSR?.daily || []).map(z=>({...z,category:'SUPPORT_RESISTANCE',owner:'ENGINE',tf:z.tf||'1D'})), ...(staticSR?.h1 || []).map(z=>({...z,category:'SUPPORT_RESISTANCE',owner:'ENGINE',tf:z.tf||'1H'}))] },
           engineZoneSource: 'ENGINE_ZONE_REGISTRY',
+      strictRules: { requireHTFAlignment: settings.requireHTFAlignment !== false, requireSweep: settings.requireSweep === true, requireDisplacement: settings.requireDisplacement === true, requireFreshZone: settings.requireFreshZone !== false },
           htfBias: scannerHtfBias,
         };
         const ai = await interpretWithGemini({symbol:s,price:livePrice,livePrice,tf:'1H',entryTf:'1H',setupTf:'4H',setupLabel:'From 4H Entry on 1H',system:'GEMINI',signalOrigin:'GEMINI'}, geminiOptsScanner);

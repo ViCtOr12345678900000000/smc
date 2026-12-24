@@ -31,7 +31,6 @@ export const DEFAULT_SETTINGS = {
   requireHTFAlignment: true,
   requireFreshZone: true,
   requireHTFZone: true,
-  blockAsiaUnlessAPlus: true,
   blockNewsMinutes: 30,
   geminiEnabled: true, // default true. Only a saved false in settings.json turns it OFF.
   alertsEnabled: true,

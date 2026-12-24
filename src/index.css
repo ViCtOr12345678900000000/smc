@@ -253,7 +253,7 @@ html{font-family:var(--font-body);font-feature-settings:'ss01' on}body{font-fami
 #smc-terminal aside .text-zinc-400,#smc-terminal aside .text-zinc-500{color:var(--smc-muted)!important}
 #smc-terminal aside nav button{color:var(--smc-muted)!important;background:transparent!important;border-radius:12px!important;font-size:13px!important;padding:12px 13px!important}
 #smc-terminal aside nav button:hover{background:var(--smc-soft)!important;color:var(--smc-text)!important}
-#smc-terminal aside nav button[class*="bg-gradient"]{background:var(--smc-accent)!important;color:#fff!important;box-shadow:none!important}
+#smc-terminal aside nav button[class*="bg-gradient"]{background:var(--gradient-primary)!important;color:#fff!important;box-shadow:0 6px 18px rgba(0,0,0,.18)!important}
 #smc-terminal aside .overflow-y-auto{scrollbar-width:thin;scrollbar-color:var(--smc-border) transparent}
 #smc-terminal aside .overflow-y-auto::-webkit-scrollbar{width:6px}
 #smc-terminal aside .overflow-y-auto::-webkit-scrollbar-track{background:transparent}
@@ -269,3 +269,12 @@ html{font-family:var(--font-body);font-feature-settings:'ss01' on}body{font-fami
 :root[data-smc-theme="nordic-slate"]{color-scheme:dark;--smc-page:#0e1116;--smc-page-2:#161b22;--smc-surface:#1c232c;--smc-surface-solid:#1c232c;--smc-border:#334155;--smc-text:#e6edf3;--smc-muted:#a9b6c4;--smc-accent:#7cc4ff;--smc-accent-2:#7ee2b8;--smc-soft:#222b36;--smc-shadow:0 10px 28px rgba(0,0,0,.35)}
 :root[data-smc-theme="plum-night"]{color-scheme:dark;--smc-page:#17101d;--smc-page-2:#1f1528;--smc-surface:#241830;--smc-surface-solid:#241830;--smc-border:#4c3a5c;--smc-text:#f3e8ff;--smc-muted:#c9b6dc;--smc-accent:#e879f9;--smc-accent-2:#fbbf24;--smc-soft:#2e2040;--smc-shadow:0 10px 28px rgba(0,0,0,.35)}
 :root[data-smc-theme="forest-ember"]{color-scheme:dark;--smc-page:#0f1a14;--smc-page-2:#142119;--smc-surface:#17261d;--smc-surface-solid:#17261d;--smc-border:#2f4a38;--smc-text:#e9f5dc;--smc-muted:#b5c9a6;--smc-accent:#f59e0b;--smc-accent-2:#4ade80;--smc-soft:#1d3327;--smc-shadow:0 10px 28px rgba(0,0,0,.35)}
+
+
+/* ---- Site-wide controls: Light/Dark modes and the gradient preset apply to the whole app ----
+   Mode overrides carry three attribute selectors so they beat the per-theme blocks. */
+:root[data-smc-mode="dark"][data-smc-theme]{color-scheme:dark;--smc-page:#0e1116;--smc-page-2:#161b22;--smc-surface:#1c232c;--smc-surface-solid:#1c232c;--smc-border:#334155;--smc-text:#e6edf3;--smc-muted:#a9b6c4;--smc-soft:#222b36;--smc-shadow:0 10px 28px rgba(0,0,0,.35)}
+:root[data-smc-mode="light"][data-smc-theme]{color-scheme:light;--smc-page:#f5f7fb;--smc-page-2:#edf2fa;--smc-surface:#ffffff;--smc-surface-solid:#ffffff;--smc-border:#e2e8f0;--smc-text:#172033;--smc-muted:#59637a;--smc-soft:#f1f5f9;--smc-shadow:0 10px 28px rgba(20,30,50,.08)}
+/* Accent buttons follow the chosen gradient preset everywhere they are drawn with the gold/violet accent gradient. */
+[class*="from-[#C9A227]"]{background-image:var(--gradient-primary)!important}
+[class*="from-[#C9A227]"][class*="bg-gradient"]{background-image:var(--gradient-primary)!important}

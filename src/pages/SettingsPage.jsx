@@ -12,8 +12,8 @@ const DEFAULTS = {
   symbols: [...ALLOWED_SYMBOLS].slice(0, 6),
   minRR: 2.0, minScore: FROZEN_MIN_SCORE,
   requireDisplacement: true, requireSweep: true, requireHTFAlignment: true, requireFreshZone: true, requireHTFZone: true,
-  blockAsiaUnlessAPlus: true, blockNewsMinutes: 30,
   maxTradesPerDay: 2, maxTradesPerZone: 1,
+  blockNewsMinutes: 30,
   mode: 'GOD', rulesFrozen: true, frozenAt: null, unfrozenAt: null,
   geminiEnabled: true,
   alertsEnabled: true, alertOnTesting: false, alertOnConfirmed: true, alertOnInvalidated: true, alertOnPending: true, alertTelegram: true,
@@ -31,15 +31,18 @@ function ThemePalettePicker(){
  useEffect(()=>{const sync=()=>{const d=document.documentElement.dataset.smcTheme;if(d)setTheme(d)};const timer=setInterval(sync,60000);return()=>clearInterval(timer)},[]);
  const chooseMode=(value)=>{setMode(value);localStorage.setItem('smc-theme-mode',value);document.documentElement.dataset.smcMode=value;document.documentElement.classList.toggle('smc-dark',value==='dark'||(value==='system'&&matchMedia('(prefers-color-scheme: dark)').matches));};
  const chooseGradient=(value)=>{setGradient(value);localStorage.setItem('smc-gradient-preset',value);document.documentElement.dataset.smcGradient=value;};
+ const dayStamp=()=>{const d=new Date();return `${d.getFullYear()}-${d.getMonth()+1}-${d.getDate()}`};
+ const chooseTheme=(id)=>{setTheme(id);localStorage.setItem('smc-v7-theme',id);localStorage.setItem('smc-theme-day',dayStamp());localStorage.setItem('smc-theme-user','1');document.documentElement.dataset.smcTheme=id;};
+ const useDailyTheme=()=>{localStorage.removeItem('smc-theme-user');localStorage.removeItem('smc-theme-day');localStorage.removeItem('smc-v7-theme');location.reload();};
  const active=THEMES.find(t=>t[0]===theme)||THEMES[0];
  return <section className="theme-picker rounded-2xl border p-4 sm:p-5">
   <details className="theme-disclosure" >
-  <summary className="flex flex-wrap justify-between items-center gap-3 cursor-pointer list-none"><span><h3 className="font-bold text-base">Appearance & daily palette</h3><span className="text-sm mt-1 block opacity-75">Daily randomized theme · tap to expand controls</span></span><span className="theme-lock-badge">DAILY AUTO-ROTATION　⌄</span></summary>
+  <summary className="flex flex-wrap justify-between items-center gap-3 cursor-pointer list-none"><span><h3 className="font-bold text-base">Appearance & daily palette</h3><span className="text-sm mt-1 block opacity-75">Tap any palette to apply it everywhere · tap to expand controls</span></span><span className="theme-lock-badge">DAILY AUTO-ROTATION　⌄</span></summary>
   <div className="space-y-4 mt-4">
   <div className="theme-active-card"><span className="flex overflow-hidden rounded-lg border w-16 h-11">{active[2].map(c=><i key={c} className="flex-1" style={{background:c}}/>)}</span><span><b className="block">{active[1]}</b><small className="opacity-75">Today's selected palette</small></span><b className="ml-auto text-xs">TODAY</b></div>
   <div><label className="block text-xs font-bold uppercase tracking-wider mb-2">Display mode</label><div className="grid grid-cols-2 sm:grid-cols-4 gap-2">{[['light','Light'],['dark','Dark'],['system','System'],['therese','Therese']].map(([v,l])=><button key={v} onClick={()=>chooseMode(v)} aria-pressed={mode===v} className={`theme-mode-button ${mode===v?'is-selected':''}`}>{l}</button>)}</div><p className="text-xs opacity-70 mt-2">Therese is the signature editorial preset; its palette can be customized through the --smc-* CSS variables.</p></div>
   <div><label className="block text-xs font-bold uppercase tracking-wider mb-2">Active gradient accent</label><div className="grid grid-cols-7 gap-2">{Array.from({length:14},(_,i)=>String(i+1)).map(n=><button key={n} onClick={()=>chooseGradient(n)} aria-label={`Gradient ${n}`} aria-pressed={gradient===n} className={`gradient-swatch ${gradient===n?'is-selected':''}`} style={{background:`var(--gradient-${n})`}}/>)}</div></div>
-  <div><p className="text-xs font-bold uppercase tracking-wider mb-2">{THEMES.length}-palette library</p><div className="theme-cycle-grid">{THEMES.map(t=><div key={t[0]} className={`theme-cycle-item ${theme===t[0]?'is-today':''}`}><span className="theme-mini-swatches">{t[2].map(c=><i key={c} style={{background:c}}/>)}</span><span>{t[1]}</span>{theme===t[0]&&<b>Today</b>}</div>)}</div></div>
+  <div><p className="text-xs font-bold uppercase tracking-wider mb-2">{THEMES.length}-palette library</p><div className="theme-cycle-grid">{THEMES.map(t=><button type="button" key={t[0]} onClick={()=>chooseTheme(t[0])} aria-pressed={theme===t[0]} className={`theme-cycle-item ${theme===t[0]?'is-today':''}`}><span className="theme-mini-swatches">{t[2].map(c=><i key={c} style={{background:c}}/>)}</span><span>{t[1]}</span>{theme===t[0]&&<b>Active</b>}</button>)}</div><button type="button" onClick={useDailyTheme} className="mt-3 text-xs font-bold underline">Return to daily random theme</button></div>
   </div>
   </details>
  </section>;
@@ -69,7 +72,6 @@ export default function SettingsPage() {
         alertOnConfirmed: data.alertOnConfirmed ?? local.alertOnConfirmed ?? DEFAULTS.alertOnConfirmed,
         alertOnInvalidated: data.alertOnInvalidated ?? local.alertOnInvalidated ?? DEFAULTS.alertOnInvalidated,
         alertOnPending: data.alertOnPending ?? local.alertOnPending ?? DEFAULTS.alertOnPending,
-        blockAsiaUnlessAPlus: data.blockAsiaUnlessAPlus ?? local.blockAsiaUnlessAPlus ?? DEFAULTS.blockAsiaUnlessAPlus,
         blockNewsMinutes: data.blockNewsMinutes ?? local.blockNewsMinutes ?? DEFAULTS.blockNewsMinutes,
         maxTradesPerZone: data.maxTradesPerZone ?? local.maxTradesPerZone ?? DEFAULTS.maxTradesPerZone,
       };
@@ -78,8 +80,7 @@ export default function SettingsPage() {
         const fr = merged.frozenRules || {};
         merged.minScore = Math.max(FROZEN_MIN_SCORE, Number(fr.minScore ?? FROZEN_MIN_SCORE));
         merged.minRR = fr.minRR ?? FROZEN_MIN_RR;
-        merged.maxTradesPerDay = 2;
-        merged.requireSweep = true; merged.requireDisplacement = true; merged.requireHTFAlignment = true; merged.requireFreshZone = true;
+        // Only min score and min RR are frozen by project rule. Strict toggles and max trades per day stay as the user set them.
       }
       setS(merged);
       try { localStorage.setItem(LS_KEY, JSON.stringify(merged)); } catch {}
@@ -173,14 +174,13 @@ export default function SettingsPage() {
       </div>
       <Field label="Strict Filter — Optimise for Better, Not More" help="Tightening reduces trades but increases quality." accent="bg-gradient-to-r from-[#C9A227] to-violet-400">
         <div className="space-y-3 text-[13px] text-[#1A1815]">
-          <label className="flex items-center gap-2.5 cursor-pointer"><input type="checkbox" className="accent-[#C9A227] w-4 h-4" checked={s.requireDisplacement} disabled={s.rulesFrozen} onChange={e => update({ requireDisplacement: e.target.checked })} /> Require Displacement (no weak BOS)</label>
-          <label className="flex items-center gap-2.5 cursor-pointer"><input type="checkbox" className="accent-[#C9A227] w-4 h-4" checked={s.requireSweep} disabled={s.rulesFrozen} onChange={e => update({ requireSweep: e.target.checked })} /> Require Liquidity Sweep</label>
-          <label className="flex items-center gap-2.5 cursor-pointer"><input type="checkbox" className="accent-[#C9A227] w-4 h-4" checked={s.requireHTFAlignment} disabled={s.rulesFrozen} onChange={e => update({ requireHTFAlignment: e.target.checked })} /> Require 4H Alignment</label>
-          <label className="flex items-center gap-2.5 cursor-pointer"><input type="checkbox" className="accent-[#C9A227] w-4 h-4" checked={s.requireFreshZone} disabled={s.rulesFrozen} onChange={e => update({ requireFreshZone: e.target.checked })} /> Require Fresh Zone (no mitigated OB)</label>
-          <label className="flex items-center gap-2.5">Max Trades / Day <input type="number" min="1" max="10" value={s.maxTradesPerDay} disabled={s.rulesFrozen} onChange={e => update({ maxTradesPerDay: +e.target.value })} className="w-[64px] bg-[#FBF9F6] border border-[#EDE6D6] rounded-full px-3 py-1.5 ml-2 disabled:opacity-50 outline-none focus:border-[#C9A227]" /></label>
-          <label className="flex items-center gap-2.5">Max Trades / Zone <input type="number" min="1" max="5" value={s.maxTradesPerZone} disabled={s.rulesFrozen} onChange={e => update({ maxTradesPerZone: +e.target.value })} className="w-[64px] bg-[#FBF9F6] border border-[#EDE6D6] rounded-full px-3 py-1.5 ml-2 disabled:opacity-50 outline-none focus:border-[#C9A227]" /></label>
-          <label className="flex items-center gap-2.5 cursor-pointer"><input type="checkbox" className="accent-[#C9A227] w-4 h-4" checked={s.blockAsiaUnlessAPlus} disabled={s.rulesFrozen} onChange={e => update({ blockAsiaUnlessAPlus: e.target.checked })} /> Block Asia session unless A+ (Score 18+)</label>
-          <label className="flex items-center gap-2.5">Block News <input type="number" min="0" max="120" value={s.blockNewsMinutes} disabled={s.rulesFrozen} onChange={e => update({ blockNewsMinutes: +e.target.value })} className="w-[64px] bg-[#FBF9F6] border border-[#EDE6D6] rounded-full px-3 py-1.5 ml-2 disabled:opacity-50 outline-none focus:border-[#C9A227]" /> min before / after news</label>
+          <label className="flex items-center gap-2.5 cursor-pointer"><input type="checkbox" className="accent-[#C9A227] w-4 h-4" checked={s.requireDisplacement} onChange={e => update({ requireDisplacement: e.target.checked })} /> Require Displacement (no weak BOS)</label>
+          <label className="flex items-center gap-2.5 cursor-pointer"><input type="checkbox" className="accent-[#C9A227] w-4 h-4" checked={s.requireSweep} onChange={e => update({ requireSweep: e.target.checked })} /> Require Liquidity Sweep</label>
+          <label className="flex items-center gap-2.5 cursor-pointer"><input type="checkbox" className="accent-[#C9A227] w-4 h-4" checked={s.requireHTFAlignment} onChange={e => update({ requireHTFAlignment: e.target.checked })} /> Require 4H Alignment</label>
+          <label className="flex items-center gap-2.5 cursor-pointer"><input type="checkbox" className="accent-[#C9A227] w-4 h-4" checked={s.requireFreshZone} onChange={e => update({ requireFreshZone: e.target.checked })} /> Require Fresh Zone (no mitigated OB)</label>
+          <label className="flex items-center gap-2.5">Max Trades / Day <input type="number" min="1" max="10" value={s.maxTradesPerDay} onChange={e => update({ maxTradesPerDay: +e.target.value })} className="w-[64px] bg-[#FBF9F6] border border-[#EDE6D6] rounded-full px-3 py-1.5 ml-2 disabled:opacity-50 outline-none focus:border-[#C9A227]" /></label>
+          <label className="flex items-center gap-2.5">Max Trades / Zone <input type="number" min="1" max="5" value={s.maxTradesPerZone} onChange={e => update({ maxTradesPerZone: +e.target.value })} className="w-[64px] bg-[#FBF9F6] border border-[#EDE6D6] rounded-full px-3 py-1.5 ml-2 disabled:opacity-50 outline-none focus:border-[#C9A227]" /></label>
+          <label className="flex items-center gap-2.5">Block high-impact news ± <input type="number" min="0" max="120" value={s.blockNewsMinutes} onChange={e => update({ blockNewsMinutes: +e.target.value })} className="w-[64px] bg-[#FBF9F6] border border-[#EDE6D6] rounded-full px-3 py-1.5 ml-2 disabled:opacity-50 outline-none focus:border-[#C9A227]" /> min before / after news</label>
         </div>
       </Field>
       <Field label="100-Trade Frozen Test — GOD MODE" help="Freeze rules for 100 trades. Do NOT change algorithm mid-test." accent="bg-gradient-to-r from-violet-400 to-sky-400">
