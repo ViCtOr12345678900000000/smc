@@ -300,3 +300,10 @@ aside.fixed.left-0.top-0 button:not([class*="bg-gradient"]){color:var(--smc-text
 #smc-terminal [class*="text-zinc-"],#smc-terminal [class*="text-slate-"],#smc-terminal [class*="text-gray-"]{color:var(--emr-muted)!important}
 #smc-terminal .text-white,#smc-terminal [class*="text-white"]{color:#fff!important}
 #smc-terminal button[class*="bg-emerald-"],#smc-terminal button[class*="bg-gradient"],#smc-terminal button[class*="bg-rose-"],#smc-terminal button[class*="bg-slate-9"],#smc-terminal [class*="bg-gradient"],#smc-terminal [class*="bg-emerald-"]{color:#fff!important}
+
+/* ---- Light tiles: deep emerald text whatever the page tone ----
+   Labels are a medium emerald, values the deepest emerald, chips and other text in between. */
+#smc-terminal [class*="bg-white"],#smc-terminal [class*="bg-[#FBF9F6]"]{background-color:#f4fbf7!important}
+#smc-terminal [class*="bg-white"] *:not(svg):not(button){color:#065f46!important}
+#smc-terminal [class*="bg-white"] [class*="uppercase"]{color:#047857!important}
+#smc-terminal [class*="bg-white"] [class*="font-mono"],#smc-terminal [class*="bg-white"] [class*="font-bold"]:not([class*="uppercase"]){color:#022c22!important}

@@ -36,8 +36,13 @@ function markDeadModel(m) {
   if (n) DEAD_MODELS.set(n, Date.now());
 }
 // UPGRADED v4.6: single source of truth for the TF rule. Used in SYSTEM_PROMPT, user prompt, and candle selection.
-export function confirmationTfFor(entryTf) {
+// Allowed confirmation timeframes for each entry timeframe. The first option is the default.
+export const CONFIRMATION_TF_OPTIONS = { '1W': ['1D'], '1D': ['4H'], '4H': ['1H', '30M'], '1H': ['30M', '15M'], '30M': ['15M'] };
+export function confirmationTfFor(entryTf, overrides = {}) {
   const t = String(entryTf || '1H').toUpperCase().trim();
+  const allowed = CONFIRMATION_TF_OPTIONS[t] || ['30M'];
+  const chosen = String(overrides?.[t] || '').toUpperCase().trim();
+  if (chosen && allowed.includes(chosen)) return chosen;
   const map = { '1W': '1D', '1D': '4H', '4H': '1H', '1H': '30M', '30M': '15M' };
   return map[t] || '30M';
 }
@@ -426,6 +431,9 @@ export function enforceStructuralGate(parsed, opts = {}) {
   const side = toSide(parsed.side || parsed.direction || parsed.finalDecision);
   const entry = Number(parsed.entry);
   const sl = Number(parsed.sl);
+  if (!(Number.isFinite(entry) && entry > 0)) {
+    failures.push('MISSING ENTRY: Gemini returned no usable entry price, so there is no level to trade');
+  }
   const tp1 = Number(parsed.tp1);
   const live = Number(livePrice);
   const pa = priceAction || parsed.priceAction || null;
@@ -462,7 +470,7 @@ export function enforceStructuralGate(parsed, opts = {}) {
     failures.push(`LOW-QUALITY ZONE WITHOUT PRICE-ACTION CONFIRMATION: ${azTouches} historical touch(es), ${azStrength || azQuality || 'unrated'}`);
   }
   const confirmPA = opts.confirmationPriceAction || null;
-  if (confirmPA && side) {
+  if (confirmPA && side && rules.requireConfirmationCandle !== false) {
     const dirKey = side === 'BUY' ? 'bullish' : 'bearish';
     const hasCandle = !!(confirmPA.engulfing?.[dirKey] || confirmPA.rejection?.[dirKey]);
     if (!hasCandle) {
@@ -1249,7 +1257,7 @@ export async function interpretWithGemini(marketData, opts = {}) {
   const purpose = opts.geminiKeyPurpose || opts.geminiPurpose || 'signals';
   const geminiKey = opts.geminiKey || keyFor(purpose);
   const entryTf = String(marketData.entryTf || marketData.tf || '1H').toUpperCase();
-  const confirmTf = confirmationTfFor(entryTf);
+  const confirmTf = confirmationTfFor(entryTf, opts.confirmationTfOverrides || {});
   try {
     let chartB64 = null;
     if (purpose !== 'scanner') {
@@ -1309,7 +1317,7 @@ Return STRICT JSON ONLY:
   "independentEvidence": ["specific observed candle/structure/zone facts supporting this candidate"],
   "setupCandidates": [{"model":"LIQUIDITY_SWEEP_REVERSAL | OB_MITIGATION | FVG_RETRACEMENT | BREAKER_RETEST | SR_REJECTION | BREAKOUT_RETEST | TREND_PULLBACK_CONTINUATION | FAILED_BREAKOUT_REVERSAL","side":"BUY | SELL | null","state":"WATCHING | TESTING | CONFIRMED | INVALIDATED | NO_TRADE","evidence":["observable evidence"],"scoreBreakdown":{"htfAlignment":0,"regimeSuitability":0,"structure":0,"liquiditySweep":0,"zoneQuality":0,"fvgConfluence":0,"displacement":0,"entryConfirmation":0,"targetSpace":0,"riskReward":0},"scoreEvidence":{"htfAlignment":["specific evidence"],"regimeSuitability":["specific evidence"],"structure":["specific evidence"],"liquiditySweep":["specific evidence"],"zoneQuality":["Engine zone ID and quality evidence"],"fvgConfluence":["specific FVG evidence"],"displacement":["specific displacement evidence"],"entryConfirmation":["completed confirmation candle and trigger"],"targetSpace":["next opposing target and available space"]},"triggerConfirmed":false,"invalidation":"exact price condition","invalidationPrice":number|null,"expiresAt":number|null,"entryZone":{"low":number,"high":number}|null,"entry":null,"sl":null,"tp1":null,"missingConditions":["specific missing trigger"]}],
   "entryModel": "SR Rejection | OB Mitigation | Breaker Retest | FVG Retracement | Liquidity Sweep Reversal | Breakout Retest | Trend Pullback Continuation | Failed Breakout Reversal | null",
-  "entry": number|null, "entryZone": {"low":number,"high":number,"mid":number,"source":"identified zone id/type"}|null, "sl": number|null, "tp1": number|null, "tp2": number|null, "rr": number|null,
+  "entry": number (a real price above 0 taken from the zone; never 0; null only when there is no setup), "entryZone": {"low":number,"high":number,"mid":number,"source":"identified zone id/type"}|null, "sl": number|null, "tp1": number|null, "tp2": number|null, "rr": number|null,
   "invalidation": "exact price action that kills thesis",
   "reasoningFor": "strongest evidence FOR", "reasoningAgainst": "strongest evidence AGAINST", "missingConditions": ["..."],
   "priceActionEvidence": ["..."], "smcEvidence": ["..."],
@@ -1544,7 +1552,11 @@ Rules:
     const parsedForGate = { ...parsed, reactionZones: enrichedZones, activeZone: enrichedActiveZone, priceAction: parsed.priceAction || null };
     const confirmCandles = candles[confirmTf] || candles[confirmTf.toLowerCase()] || candles[confirmTf.toUpperCase()] || [];
     let confirmationPriceAction = null;
-    try { confirmationPriceAction = analyzePriceAction(confirmCandles, { timeframe: confirmTf }); } catch { confirmationPriceAction = null; }
+    if (confirmCandles.length >= 3) {
+      try { confirmationPriceAction = analyzePriceAction(confirmCandles, { timeframe: confirmTf }); } catch { confirmationPriceAction = null; }
+    } else {
+      console.warn(`[CONFIRMATION] ${marketData.symbol}: no ${confirmTf} candles available; confirmation candle check skipped for this run`);
+    }
     const gate = enforceStructuralGate(parsedForGate, {
       livePrice: live,
       symbol: marketData.symbol,

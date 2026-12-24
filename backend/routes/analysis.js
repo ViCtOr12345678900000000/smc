@@ -484,7 +484,7 @@ router.get('/:symbol', async (req,res)=>{
       // Gemini consumes the Engine-owned structural map; it does not generate a competing map.
       engineZones: { ...(dataFeed.zoneRegistry || {}), SUPPORT_RESISTANCE: [...(dataFeed.zoneRegistry?.SUPPORT_RESISTANCE || []), ...(staticSR?.weekly || []).map(z=>({...z,category:'SUPPORT_RESISTANCE',owner:'ENGINE',tf:z.tf||'1W'})), ...(staticSR?.daily || []).map(z=>({...z,category:'SUPPORT_RESISTANCE',owner:'ENGINE',tf:z.tf||'1D'})), ...(staticSR?.h1 || []).map(z=>({...z,category:'SUPPORT_RESISTANCE',owner:'ENGINE',tf:z.tf||'1H'}))] },
       engineZoneSource: 'ENGINE_ZONE_REGISTRY',
-      strictRules: { requireHTFAlignment: settings.requireHTFAlignment !== false, requireSweep: settings.requireSweep === true, requireDisplacement: settings.requireDisplacement === true, requireFreshZone: settings.requireFreshZone !== false },
+      strictRules: { requireHTFAlignment: settings.requireHTFAlignment !== false, requireSweep: settings.requireSweep === true, requireDisplacement: settings.requireDisplacement === true, requireFreshZone: settings.requireFreshZone !== false, requireConfirmationCandle: settings.requireConfirmationCandle !== false }, confirmationTfOverrides: settings.confirmationTfOverrides || {},
       htfBias,
     };
     const geminiIndependentFeed = { symbol, tf:entryTf, entryTf, setupTf, setupLabel:dataFeed.setupLabel, price:livePrice, livePrice, system:'GEMINI', signalOrigin:'GEMINI' };
@@ -731,7 +731,7 @@ async function buildIndependentScannerResults() {
           priorConfirmed: priorConfirmedScanner,
           engineZones: { ...scannerZoneRegistry, SUPPORT_RESISTANCE: [...(scannerZoneRegistry.SUPPORT_RESISTANCE || []), ...(staticSR?.weekly || []).map(z=>({...z,category:'SUPPORT_RESISTANCE',owner:'ENGINE',tf:z.tf||'1W'})), ...(staticSR?.daily || []).map(z=>({...z,category:'SUPPORT_RESISTANCE',owner:'ENGINE',tf:z.tf||'1D'})), ...(staticSR?.h1 || []).map(z=>({...z,category:'SUPPORT_RESISTANCE',owner:'ENGINE',tf:z.tf||'1H'}))] },
           engineZoneSource: 'ENGINE_ZONE_REGISTRY',
-      strictRules: { requireHTFAlignment: settings.requireHTFAlignment !== false, requireSweep: settings.requireSweep === true, requireDisplacement: settings.requireDisplacement === true, requireFreshZone: settings.requireFreshZone !== false },
+      strictRules: { requireHTFAlignment: settings.requireHTFAlignment !== false, requireSweep: settings.requireSweep === true, requireDisplacement: settings.requireDisplacement === true, requireFreshZone: settings.requireFreshZone !== false, requireConfirmationCandle: settings.requireConfirmationCandle !== false }, confirmationTfOverrides: settings.confirmationTfOverrides || {},
           htfBias: scannerHtfBias,
         };
         const ai = await interpretWithGemini({symbol:s,price:livePrice,livePrice,tf:'1H',entryTf:'1H',setupTf:'4H',setupLabel:'From 4H Entry on 1H',system:'GEMINI',signalOrigin:'GEMINI'}, geminiOptsScanner);
