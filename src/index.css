@@ -276,3 +276,14 @@ html{font-family:var(--font-body);font-feature-settings:'ss01' on}body{font-fami
 /* Sidebar: every colour and the logo come from the active theme (fixed colours removed). */
 #smc-terminal aside .text-\[\#1A1815\]{color:var(--smc-text)!important}
 #smc-terminal aside>div:first-child>div:first-child{background:var(--gradient-primary)!important;border-radius:13px!important}
+
+/* ---- Readability and theme-driven surfaces (all themes) ----
+   Hard-coded white cards and grey/ink text follow the active theme, so text stays readable on every palette. */
+:root[data-smc-theme="aurora"]{color-scheme:light;--smc-page:#eaf4ff;--smc-page-2:#dcebfb;--smc-surface:#ffffff;--smc-surface-solid:#ffffff;--smc-border:#d6e4f5;--smc-text:#13213a;--smc-muted:#5a6b85;--smc-accent:#2f6bff;--smc-accent-2:#16b8a6;--smc-soft:#eef5ff;--smc-shadow:0 10px 28px rgba(20,30,50,.08)}
+#smc-terminal .bg-white{background-color:var(--smc-surface)!important}
+#smc-terminal .text-\[\#1A1815\],#smc-terminal .text-zinc-900,#smc-terminal .text-slate-900{color:var(--smc-text)!important}
+#smc-terminal .text-zinc-400,#smc-terminal .text-zinc-500,#smc-terminal .text-slate-400,#smc-terminal .text-slate-500{color:var(--smc-muted)!important}
+/* Mobile drawer: same surface, text and borders as the active theme. */
+aside.fixed.left-0.top-0{background:var(--smc-surface)!important;color:var(--smc-text)!important;border-color:var(--smc-border)!important}
+aside.fixed.left-0.top-0 .text-zinc-400,aside.fixed.left-0.top-0 .text-zinc-500{color:var(--smc-muted)!important}
+aside.fixed.left-0.top-0 button:not([class*="bg-gradient"]){color:var(--smc-text)!important}
