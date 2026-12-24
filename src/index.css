@@ -80,13 +80,6 @@ html{font-family:var(--font-body);font-feature-settings:'ss01' on}body{font-fami
 :root{--smc-page:#eef2f7;--smc-page-2:#e8edf4;--smc-surface:#ffffff;--smc-border:#dce3ec;--smc-text:#142238;--smc-muted:#607087;--smc-accent:#2563eb;--smc-soft:#f3f6fa;--smc-radius:18px;--smc-shadow:0 10px 34px rgba(20,38,66,.055)}
 html{font-family:var(--font-body);font-feature-settings:'ss01' on}body{font-family:var(--font-body)}
 #smc-terminal{background:transparent;color:var(--smc-text)}
-#smc-terminal>aside{background:#101d30!important;color:#e8eff9!important;border:0!important;padding:24px 18px!important}
-#smc-terminal>aside .text-zinc-400,#smc-terminal>aside .text-zinc-500{color:#9eafc5!important}
-#smc-terminal>aside .text-\[\#1A1815\]{color:#f1f5fb!important}
-#smc-terminal>aside nav button{border-radius:12px!important;color:#b8c5d7!important;padding:12px 13px!important;font-size:13px!important}
-#smc-terminal>aside nav button:hover{background:#1c2c43!important;color:#fff!important}
-#smc-terminal>aside nav button[class*="bg-gradient"]{background:linear-gradient(110deg,#275fbd,#277e91)!important;color:#fff!important;box-shadow:0 8px 22px rgba(20,90,160,.25)!important}
-#smc-terminal>aside>div:first-child>div:first-child{background:linear-gradient(145deg,#4b9ce8,#22a89c)!important;border-radius:13px!important}
 #smc-terminal>div.flex-1>header{min-height:76px;padding:14px 28px!important;background:rgba(248,250,253,.92)!important;border-bottom:1px solid #dce3ec!important;backdrop-filter:blur(18px)}
 #smc-terminal>div.flex-1>header>div:first-of-type{max-width:520px!important;border-radius:13px!important;background:#fff!important;border-color:#dce3ec!important;box-shadow:0 2px 8px rgba(20,38,66,.035)!important}
 #smc-terminal main.smc-workspace{max-width:1600px!important;padding-top:24px!important}
@@ -278,3 +271,8 @@ html{font-family:var(--font-body);font-feature-settings:'ss01' on}body{font-fami
 /* Accent buttons follow the chosen gradient preset everywhere they are drawn with the gold/violet accent gradient. */
 [class*="from-[#C9A227]"]{background-image:var(--gradient-primary)!important}
 [class*="from-[#C9A227]"][class*="bg-gradient"]{background-image:var(--gradient-primary)!important}
+
+
+/* Sidebar: every colour and the logo come from the active theme (fixed colours removed). */
+#smc-terminal aside .text-\[\#1A1815\]{color:var(--smc-text)!important}
+#smc-terminal aside>div:first-child>div:first-child{background:var(--gradient-primary)!important;border-radius:13px!important}
