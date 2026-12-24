@@ -14,6 +14,17 @@ export function applyTheme(){
     localStorage.setItem('smc-gradient-preset',gradient);
     const root=document.documentElement; root.dataset.smcTheme=theme;root.dataset.smcMode=mode;root.dataset.smcGradient=gradient;
     const sync=()=>root.classList.toggle('smc-dark',mode==='dark'||(mode==='system'&&matchMedia('(prefers-color-scheme: dark)').matches));
-    sync(); if(mode==='system'){const mq=matchMedia('(prefers-color-scheme: dark)');mq.addEventListener?.('change',sync);}
+    sync(); syncTone(); if(mode==='system'){const mq=matchMedia('(prefers-color-scheme: dark)');mq.addEventListener?.('change',sync);}
   } catch {}
+}
+export function syncTone(){
+  try{
+    const root=document.documentElement;
+    let h=getComputedStyle(root).getPropertyValue('--smc-surface').trim().replace('#','');
+    if(h.length===3) h=h.split('').map(c=>c+c).join('');
+    if(!/^[0-9a-f]{6}$/i.test(h)){ root.dataset.smcTone='light'; return; }
+    const [r,g,b]=[0,2,4].map(i=>parseInt(h.slice(i,i+2),16)/255);
+    const lum=0.2126*r+0.7152*g+0.0722*b;
+    root.dataset.smcTone = lum<0.45 ? 'dark' : 'light';
+  }catch{}
 }

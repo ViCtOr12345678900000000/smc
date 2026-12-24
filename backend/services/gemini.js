@@ -1567,7 +1567,8 @@ Rules:
       if (gate.validatedStatus !== 'CONFIRMED') parsed.alertType = 'NO ALERT';
     } else {
       parsed.probability = gate.probability;
-      if (!hasValidScore && gate.validatedStatus !== 'CONFIRMED') { parsed.validatedStatus = gate.validatedStatus; parsed.alertType = 'NO ALERT'; }
+      // Gate status applies on every path: a CONFIRMED setup under 50% is TESTING on the site as well as on Telegram.
+      if (gate.validatedStatus !== 'CONFIRMED') { parsed.validatedStatus = gate.validatedStatus; parsed.alertType = 'NO ALERT'; }
       if (hasValidScore && parsed.scoreBreakdown) parsed.scoreBreakdown = reconcileGeminiScoreBreakdown(parsed.scoreBreakdown, parsed.score20);
     }
     if (gate.orderType) parsed.orderType = gate.orderType;

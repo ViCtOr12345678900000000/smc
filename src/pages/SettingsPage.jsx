@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { fetchSettings, saveSettings, fetchTestSetup } from '../lib/api';
+import { syncTone } from '../theme.js';
 
 const ALLOWED_SYMBOLS = ['XAUUSD', 'XAGUSD', 'BTCUSD', 'ETHUSD', 'EURUSD', 'GBPUSD', 'AUDUSD', 'USDJPY'];
 const inputCls = "bg-[#FBF9F6] border border-[#EDE6D6] rounded-full px-4 py-2.5 text-[13px] outline-none focus:bg-white focus:border-[#C9A227] focus:ring-2 focus:ring-[#C9A227]/15 disabled:opacity-50 w-full transition text-[#1A1815] placeholder:text-zinc-400";
@@ -28,6 +29,7 @@ function ThemePalettePicker(){
  const [theme,setTheme]=useState(()=>document.documentElement.dataset.smcTheme||'aurora');
  const [mode,setMode]=useState(()=>localStorage.getItem('smc-theme-mode')||'system');
  const [gradient,setGradient]=useState(()=>localStorage.getItem('smc-gradient-preset')||'1');
+ useEffect(()=>{syncTone();},[theme,mode]);
  useEffect(()=>{const sync=()=>{const d=document.documentElement.dataset.smcTheme;if(d)setTheme(d)};const timer=setInterval(sync,60000);return()=>clearInterval(timer)},[]);
  const chooseMode=(value)=>{setMode(value);localStorage.setItem('smc-theme-mode',value);document.documentElement.dataset.smcMode=value;document.documentElement.classList.toggle('smc-dark',value==='dark'||(value==='system'&&matchMedia('(prefers-color-scheme: dark)').matches));};
  const chooseGradient=(value)=>{setGradient(value);localStorage.setItem('smc-gradient-preset',value);document.documentElement.dataset.smcGradient=value;};

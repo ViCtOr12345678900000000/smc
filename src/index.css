@@ -287,3 +287,16 @@ html{font-family:var(--font-body);font-feature-settings:'ss01' on}body{font-fami
 aside.fixed.left-0.top-0{background:var(--smc-surface)!important;color:var(--smc-text)!important;border-color:var(--smc-border)!important}
 aside.fixed.left-0.top-0 .text-zinc-400,aside.fixed.left-0.top-0 .text-zinc-500{color:var(--smc-muted)!important}
 aside.fixed.left-0.top-0 button:not([class*="bg-gradient"]){color:var(--smc-text)!important}
+
+/* ---- Emerald text, graded by role and tuned to the active tone (light or dark surface) ----
+   Headings darkest, body next, labels softest. Text on coloured buttons and badges stays white. */
+:root[data-smc-tone="light"] #smc-terminal{--emr-h1:#022c22;--emr-h2:#064e3b;--emr-body:#065f46;--emr-muted:#047857}
+:root[data-smc-tone="dark"] #smc-terminal{--emr-h1:#ecfdf5;--emr-h2:#d1fae5;--emr-body:#a7f3d0;--emr-muted:#6ee7b7}
+#smc-terminal [class*="bg-white"],#smc-terminal [class*="bg-[#FBF9F6]"],#smc-terminal [class*="bg-white/"]{background-color:var(--smc-surface)!important}
+#smc-terminal h1{color:var(--emr-h1)!important}
+#smc-terminal h2{color:var(--emr-h2)!important}
+#smc-terminal h3,#smc-terminal h4,#smc-terminal b,#smc-terminal strong{color:var(--emr-h2)!important}
+#smc-terminal :is(p,span,div,td,th,li,label,small,dt,dd){color:var(--emr-body)!important}
+#smc-terminal [class*="text-zinc-"],#smc-terminal [class*="text-slate-"],#smc-terminal [class*="text-gray-"]{color:var(--emr-muted)!important}
+#smc-terminal .text-white,#smc-terminal [class*="text-white"]{color:#fff!important}
+#smc-terminal button[class*="bg-emerald-"],#smc-terminal button[class*="bg-gradient"],#smc-terminal button[class*="bg-rose-"],#smc-terminal button[class*="bg-slate-9"],#smc-terminal [class*="bg-gradient"],#smc-terminal [class*="bg-emerald-"]{color:#fff!important}

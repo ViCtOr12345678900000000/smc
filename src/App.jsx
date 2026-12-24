@@ -59,6 +59,7 @@ function Badge({ children, tone }) {
   return <span className={`px-2.5 py-1 text-[11px] font-bold border rounded-full whitespace-nowrap ${c}`}>{children}</span>;
 }
 // Resolve score ownership before rendering; never treat an Engine score as Gemini.
+function probLabel(sig) { const v = Number(sig?.probability ?? sig?.gemini?.probability); return Number.isFinite(v) ? `${Math.round(v)}%` : '—'; }
 function scoreLabel(d) { const system = identifyScoreSystem(d); if (!system) return '—'; const score = selectSystemScore(d, system); return score == null ? '—' : `${score}/20`; }
 function geminiStatus(r) { return r?.validatedStatus || r?.status || 'WAITING'; }
 function isPendingStatus(v) { return String(v?.validatedStatus || v?.status || v || '').toUpperCase().startsWith('PENDING_'); }
@@ -122,7 +123,7 @@ function SignalCard({ s, onOpen }) {
         <span className="flex items-center gap-1 text-[11px] text-zinc-400 font-semibold">Details <ChevronRight size={13} className="group-hover:translate-x-0.5 transition" /></span>
       </div>
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-5">
-        {[['Entry', fmt(s.symbol, s.entry)], ['Stop Loss', fmt(s.symbol, s.sl)], ['TP1 / TP2', `${fmt(s.symbol, s.tp1)} / ${fmt(s.symbol, s.tp2)}`], ['R:R • Score', `${s.rr}R • ${scoreLabel(s)}`]].map(([l, v]) => (
+        {[['Entry', fmt(s.symbol, s.entry)], ['Stop Loss', fmt(s.symbol, s.sl)], ['TP1 / TP2', `${fmt(s.symbol, s.tp1)} / ${fmt(s.symbol, s.tp2)}`], ['R:R • Score • Chance', `${s.rr}R • ${scoreLabel(s)} • ${probLabel(s)}`]].map(([l, v]) => (
           <div key={l} className="bg-[#FBF9F6] border border-[#EDE6D6] rounded-2xl px-3.5 py-3"><p className="text-[11px] uppercase tracking-wider text-zinc-400 font-bold">{l}</p><p className="font-mono font-bold text-[13px] text-[#1A1815] mt-1 tabular">{v}</p></div>
         ))}
       </div>
@@ -502,7 +503,7 @@ export default function App() {
             <div className="h-[3px] bg-gradient-to-r from-[#C9A227] via-sky-400 to-violet-400" />
             <div className="flex justify-between items-center p-4 border-b border-[#F3EEE2]"><div className="flex items-center gap-2 flex-wrap"><span className="font-bold text-[16px] text-[#1A1815]">{openSignal.symbol}</span><Badge tone={signalSide(openSignal) === 'LONG' ? 'green' : signalSide(openSignal) === 'SHORT' ? 'red' : 'gray'}>{signalSide(openSignal) === 'LONG' ? 'LONG' : signalSide(openSignal) === 'SHORT' ? 'SHORT' : '—'}</Badge><Badge tone={isPendingStatus(openSignal) ? 'amber' : 'green'}>{isPendingStatus(openSignal) ? `⏳ ${String(openSignal.validatedStatus || openSignal.status).replace('PENDING_', 'PENDING ')}` : (openSignal.validatedStatus || openSignal.status)}</Badge></div><button onClick={() => setOpenSignal(null)} className="p-2 rounded-full hover:bg-[#FBF9F6] text-zinc-400"><X size={18} /></button></div>
             <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-3 break-words">
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-[12px]">{[['Entry', fmt(openSignal.symbol, openSignal.entry)], ['SL', fmt(openSignal.symbol, openSignal.sl)], ['TP1 / TP2', `${fmt(openSignal.symbol, openSignal.tp1)} / ${fmt(openSignal.symbol, openSignal.tp2)}`], ['R:R • Score', `${openSignal.rr}R • ${scoreLabel(openSignal)}`]].map(([l, v]) => <div key={l} className="bg-[#FBF9F6] border border-[#EDE6D6] rounded-2xl px-3 py-3"><p className="text-zinc-400 text-[11px] uppercase tracking-wider font-bold">{l}</p><p className="font-mono font-bold tabular text-[#1A1815] mt-1">{v}</p></div>)}</div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-[12px]">{[['Entry', fmt(openSignal.symbol, openSignal.entry)], ['SL', fmt(openSignal.symbol, openSignal.sl)], ['TP1 / TP2', `${fmt(openSignal.symbol, openSignal.tp1)} / ${fmt(openSignal.symbol, openSignal.tp2)}`], ['R:R • Score • Chance', `${openSignal.rr}R • ${scoreLabel(openSignal)} • ${probLabel(openSignal)}`]].map(([l, v]) => <div key={l} className="bg-[#FBF9F6] border border-[#EDE6D6] rounded-2xl px-3 py-3"><p className="text-zinc-400 text-[11px] uppercase tracking-wider font-bold">{l}</p><p className="font-mono font-bold tabular text-[#1A1815] mt-1">{v}</p></div>)}</div>
               <p className="text-[13px] leading-relaxed whitespace-pre-wrap break-words text-zinc-700">{openSignal.aiExplanation || openSignal.explanation}</p>
               {openSignal.reasoningFor && <p className="text-[12px] text-emerald-700"><b>For:</b> <span className="text-zinc-600">{openSignal.reasoningFor}</span></p>}
               {openSignal.reasoningAgainst && <p className="text-[12px] text-rose-700"><b>Against:</b> <span className="text-zinc-600">{openSignal.reasoningAgainst}</span></p>}
