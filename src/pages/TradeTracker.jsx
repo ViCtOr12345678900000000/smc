@@ -1,5 +1,5 @@
 import { useEffect, useState, useRef } from 'react';
-import { fetchHistory } from '../lib/api';
+import { fetchHistory, closeHistoryTrade, cancelHistoryTrade } from '../lib/api';
 const API = import.meta.env.VITE_API_URL || '';
 const LS_KEY = 'smc-tracker-manual-trades';
 function signalSide(t) {
@@ -21,15 +21,21 @@ export default function TradeTracker() {
   const [savingManual, setSavingManual] = useState(false);
   const [manual, setManual] = useState({ symbol: 'BTCUSD', side: 'SELL', direction: 'SELL', entry: '56170', sl: '57150', tp1: '53500', tp2: '', status: 'CONFIRMED', signalOrigin: 'GEMINI' });
   const pasteRef = useRef(null);
+  const [syncedIds, setSyncedIds] = useState(() => new Set());
+  const [busy, setBusy] = useState(false);
   const loadHistory = async () => {
     let backendTrades = [];
     try { const h = await fetchHistory(); backendTrades = Array.isArray(h) ? h : (h?.trades || h?.data || h?.history || []); } catch {}
     let local = [];
     try { const parsed = JSON.parse(localStorage.getItem(LS_KEY) || '[]'); local = Array.isArray(parsed) ? parsed : []; } catch {}
     if (!Array.isArray(backendTrades)) backendTrades = [];
+    const ids = new Set(backendTrades.map(t => t.id));
+    setSyncedIds(ids);
+    local = local.filter(t => !ids.has(t.id));
     const seen = new Set();
     const merged = [...backendTrades, ...local].filter(t => { const k = `${String(t.signalOrigin || 'GEMINI').toUpperCase()}-${t.symbol}-${t.entry}-${t.sl}`; if (seen.has(k)) return false; seen.add(k); return true; });
     setHistory(merged);
+    setSelected(cur => (cur && merged.find(t => t.id === cur.id)) || cur);
   };
   useEffect(() => { loadHistory(); }, []);
   const saveManual = async () => {
@@ -64,6 +70,32 @@ export default function TradeTracker() {
     } finally {
       setSavingManual(false);
     }
+  };
+  const markTrade = async (outcome) => {
+    const t = selected;
+    if (outcome === 'CANCEL') {
+      if (!window.confirm('Cancel this trade? It will not count as a win or loss.')) return;
+    } else {
+      const status = String(t.validatedStatus || t.status || '').toUpperCase();
+      if ((status.startsWith('PENDING_') || t.isPending) && !window.confirm(`This trade is ${status}. The candle has not closed, so the outcome is not confirmed. Close it anyway?`)) return;
+      if (!window.confirm(`Mark this trade as a ${outcome === 'WIN' ? 'profit' : 'loss'}?`)) return;
+    }
+    setBusy(true); setFormError('');
+    try {
+      let result;
+      if (outcome === 'CANCEL') result = await cancelHistoryTrade(t.id);
+      else {
+        const entry = Number(t.entry), sl = Number(t.sl);
+        const exitPrice = Number(outcome === 'WIN' ? t.tp1 : t.sl);
+        const risk = Math.abs(entry - sl);
+        // A stop already moved to breakeven has no risk distance: a loss there is 0R.
+        const pnlR = outcome === 'WIN' ? (risk > 0 ? Number((Math.abs(exitPrice - entry) / risk).toFixed(2)) : Number(t.rr) || 1) : (risk > 0 ? -1 : 0);
+        result = await closeHistoryTrade(t.id, { exitPrice, pnlR });
+      }
+      if (result?.error) throw new Error(result.error);
+      await loadHistory();
+    } catch (e) { setFormError(e.message || 'The trade action failed.'); }
+    finally { setBusy(false); }
   };
   const handlePaste = (e) => {
     const item = [...(e.clipboardData?.items || [])].find(i => i.type.startsWith('image/'));
@@ -115,7 +147,7 @@ export default function TradeTracker() {
             <label className="text-[12px] text-zinc-500 font-medium">SYSTEM ORIGIN<select value={manual.signalOrigin} onChange={e=>setManual({...manual,signalOrigin:e.target.value})} className="w-full mt-1.5 bg-[#FBF9F6] border border-[#EDE6D6] rounded-xl px-3.5 py-2.5 text-[13px] text-black"><option value="ENGINE">SMC Engine</option><option value="GEMINI">Gemini</option></select></label>
             {['symbol', 'direction', 'entry', 'sl', 'tp1', 'tp2'].map(k => (
               <label key={k} className="text-[12px] text-zinc-500 font-medium">{k.toUpperCase()}
-                <input value={manual[k]} onChange={e => setManual({ ...manual, [k]: e.target.value, side: e.target.value })} className="w-full mt-1.5 bg-[#FBF9F6] border border-[#EDE6D6] rounded-xl px-3.5 py-2.5 text-[13px] text-black outline-none focus:border-[#C9A227] focus:bg-white transition" />
+                <input value={manual[k]} onChange={e => setManual({ ...manual, [k]: e.target.value, ...(k === 'direction' ? { side: e.target.value } : {}) })} className="w-full mt-1.5 bg-[#FBF9F6] border border-[#EDE6D6] rounded-xl px-3.5 py-2.5 text-[13px] text-black outline-none focus:border-[#C9A227] focus:bg-white transition" />
               </label>
             ))}
           </div>
@@ -130,7 +162,7 @@ export default function TradeTracker() {
           const active = selected && (selected.id === t.id || (selected.symbol === t.symbol && String(selected.entry) === String(t.entry)));
           return (
             <button key={key} onClick={() => { setSelected(t); setReview(null); setImage(null); }} className={`text-left p-4 rounded-[18px] border flex flex-wrap gap-3 items-center transition ${active ? 'border-[#C9A227] bg-white shadow-[0_4px_20px_rgba(201,162,39,0.15)] ring-1 ring-[#C9A227]/20' : 'border-[#EDE6D6] bg-white hover:border-[#C9A227]/30 hover:shadow-sm'}`}>
-              <span className="font-bold text-[#1A1815]">{t.symbol}</span><span className={`text-[10px] px-2 py-1 rounded-full font-bold ${String(t.signalOrigin||'GEMINI').toUpperCase()==='ENGINE'?'bg-violet-50 text-violet-700':'bg-amber-50 text-amber-800'}`}>{String(t.signalOrigin||'GEMINI').toUpperCase()==='ENGINE'?'SMC ENGINE':'GEMINI'}</span>
+              <span className="font-bold text-[#1A1815]">{t.symbol}</span><span className={`text-[10px] px-2 py-1 rounded-full font-bold ${String(t.signalOrigin||'GEMINI').toUpperCase()==='ENGINE'?'bg-violet-50 text-violet-700':'bg-amber-50 text-amber-800'}`}>{String(t.signalOrigin||'GEMINI').toUpperCase()==='ENGINE'?'SMC ENGINE':String(t.signalOrigin||'').toUpperCase()==='MANUAL'?'MANUAL':'GEMINI'}</span>
               <span className={`text-[12px] px-2.5 py-1 rounded-full font-bold border ${signalSide(t) === 'SHORT' ? 'bg-rose-50 text-rose-700 border-rose-200' : 'bg-emerald-50 text-emerald-700 border-emerald-200'}`}>{signalSide(t)}</span>
               <span className="text-[12px] text-zinc-500">Entry <span className="text-black font-semibold">{t.entry}</span></span>
               <span className="text-[12px] text-zinc-500">SL <span className="text-black font-semibold">{t.sl}</span></span>
@@ -145,6 +177,15 @@ export default function TradeTracker() {
         <div className="bg-white border border-[#EDE6D6] rounded-[22px] p-5 space-y-4 shadow-[0_4px_24px_rgba(0,0,0,0.04)] overflow-hidden relative">
           <div className="absolute top-0 left-0 right-0 h-[3px] bg-gradient-to-r from-[#C9A227] via-sky-400 to-violet-400" />
           <h2 className="font-bold text-[#1A1815]">{selected.symbol} {signalSide(selected)} @ {selected.entry} <span className="text-zinc-500 text-[13px] font-normal">— SL {selected.sl} • TP1 {selected.tp1} • TP2 {selected.tp2}</span></h2>
+          <div className="flex flex-wrap items-center gap-2">
+            {!syncedIds.has(selected.id) ? <p className="text-[12px] text-amber-800">This trade is not on the server, so it cannot be marked yet.</p>
+              : selected.result && selected.result !== 'OPEN' ? <p className="text-[13px] font-bold text-[#1A1815]">Result: {selected.result}</p>
+              : <>
+                <button type="button" disabled={busy} onClick={() => markTrade('WIN')} className="px-4 py-2.5 rounded-full bg-emerald-600 text-white text-[12px] font-bold disabled:opacity-50">Mark profit</button>
+                <button type="button" disabled={busy} onClick={() => markTrade('LOSS')} className="px-4 py-2.5 rounded-full bg-rose-600 text-white text-[12px] font-bold disabled:opacity-50">Mark loss</button>
+                <button type="button" disabled={busy} onClick={() => markTrade('CANCEL')} className="px-4 py-2.5 rounded-full bg-white border border-[#EDE6D6] text-[12px] font-bold disabled:opacity-50">Cancel trade</button>
+              </>}
+          </div>
           <div ref={pasteRef} onPaste={handlePaste} tabIndex={0} onClick={() => pasteRef.current?.focus()} className="border-2 border-dashed border-[#EDE6D6] hover:border-sky-400 rounded-[18px] p-6 text-center cursor-pointer outline-none focus:border-[#C9A227] bg-[#FBF9F6] transition">
             {image ? <img src={image} alt="trade screenshot" className="max-h-[320px] mx-auto rounded-xl shadow" /> : <div><p className="text-[14px] font-medium text-[#1A1815]">📸 Click here then press <b>Ctrl+V</b> to paste your broker screenshot</p><p className="text-[12px] text-zinc-500 mt-1">Include readable candles, timeframe, price scale and broker price/P&amp;L if available (max 5 MB).</p></div>}
           </div>

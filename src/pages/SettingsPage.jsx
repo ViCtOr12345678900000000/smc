@@ -12,7 +12,7 @@ const FROZEN_MIN_RR = 2.0;
 const DEFAULTS = {
   symbols: [...ALLOWED_SYMBOLS].slice(0, 6),
   minRR: 2.0, minScore: FROZEN_MIN_SCORE,
-  requireDisplacement: true, requireSweep: true, requireHTFAlignment: true, requireFreshZone: true, requireHTFZone: true, requireConfirmationCandle: true, confirmationTfOverrides: {},
+  requireDisplacement: true, requireSweep: true, requireHTFAlignment: true, requireFreshZone: true, requireHTFZone: true, requireConfirmationCandle: true, confirmationTfOverrides: {}, usePatterns: true, patternBoost: true, blockPatternConflict: false,
   maxTradesPerDay: 2, maxTradesPerZone: 1,
   blockNewsMinutes: 30,
   mode: 'GOD', rulesFrozen: true, frozenAt: null, unfrozenAt: null,
@@ -77,6 +77,9 @@ export default function SettingsPage() {
         blockNewsMinutes: data.blockNewsMinutes ?? local.blockNewsMinutes ?? DEFAULTS.blockNewsMinutes,
         requireConfirmationCandle: data.requireConfirmationCandle ?? local.requireConfirmationCandle ?? DEFAULTS.requireConfirmationCandle,
         confirmationTfOverrides: data.confirmationTfOverrides ?? local.confirmationTfOverrides ?? DEFAULTS.confirmationTfOverrides,
+        usePatterns: data.usePatterns ?? local.usePatterns ?? DEFAULTS.usePatterns,
+        patternBoost: data.patternBoost ?? local.patternBoost ?? DEFAULTS.patternBoost,
+        blockPatternConflict: data.blockPatternConflict ?? local.blockPatternConflict ?? DEFAULTS.blockPatternConflict,
         maxTradesPerZone: data.maxTradesPerZone ?? local.maxTradesPerZone ?? DEFAULTS.maxTradesPerZone,
       };
       // Keep the configured Engine minimum at 15/20 after reload, even if older local settings contain 12.
@@ -184,6 +187,9 @@ export default function SettingsPage() {
           <label className="flex items-center gap-2.5 cursor-pointer"><input type="checkbox" className="accent-[#C9A227] w-4 h-4" checked={s.requireFreshZone} onChange={e => update({ requireFreshZone: e.target.checked })} /> Require Fresh Zone (no mitigated OB)</label>
           <label className="flex items-center gap-2.5 cursor-pointer"><input type="checkbox" className="accent-[#C9A227] w-4 h-4" checked={s.requireConfirmationCandle} onChange={e => update({ requireConfirmationCandle: e.target.checked })} /> Require a confirmation candle on the confirmation timeframe (off = allow wick-only setups)</label>
           <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-[12px] pl-6"><span className="font-bold">Confirm 1H entries on</span><select value={(s.confirmationTfOverrides||{})["1H"]||"30M"} onChange={e => update({ confirmationTfOverrides: { ...(s.confirmationTfOverrides||{}), "1H": e.target.value } })} className="rounded-lg border px-2 py-1"><option value="30M">30M (default)</option><option value="15M">15M</option></select><span className="font-bold">Confirm 4H entries on</span><select value={(s.confirmationTfOverrides||{})["4H"]||"1H"} onChange={e => update({ confirmationTfOverrides: { ...(s.confirmationTfOverrides||{}), "4H": e.target.value } })} className="rounded-lg border px-2 py-1"><option value="1H">1H (default)</option><option value="30M">30M</option></select></div>
+          <label className="flex items-center gap-2.5 cursor-pointer"><input type="checkbox" className="accent-[#C9A227] w-4 h-4" checked={s.usePatterns} onChange={e => update({ usePatterns: e.target.checked })} /> Use chart patterns and trendlines (shown on cards and in scoring)</label>
+          <label className="flex items-center gap-2.5 cursor-pointer"><input type="checkbox" className="accent-[#C9A227] w-4 h-4" checked={s.patternBoost} onChange={e => update({ patternBoost: e.target.checked })} /> Add one point when a confirmed pattern agrees with the trade</label>
+          <label className="flex items-center gap-2.5 cursor-pointer"><input type="checkbox" className="accent-[#C9A227] w-4 h-4" checked={s.blockPatternConflict} onChange={e => update({ blockPatternConflict: e.target.checked })} /> Block a setup when a confirmed pattern points against it (off by default)</label>
           <label className="flex items-center gap-2.5">Max Trades / Day <input type="number" min="1" max="10" value={s.maxTradesPerDay} onChange={e => update({ maxTradesPerDay: +e.target.value })} className="w-[64px] bg-[#FBF9F6] border border-[#EDE6D6] rounded-full px-3 py-1.5 ml-2 disabled:opacity-50 outline-none focus:border-[#C9A227]" /></label>
           <label className="flex items-center gap-2.5">Max Trades / Zone <input type="number" min="1" max="5" value={s.maxTradesPerZone} onChange={e => update({ maxTradesPerZone: +e.target.value })} className="w-[64px] bg-[#FBF9F6] border border-[#EDE6D6] rounded-full px-3 py-1.5 ml-2 disabled:opacity-50 outline-none focus:border-[#C9A227]" /></label>
           <label className="flex items-center gap-2.5">Block high-impact news ± <input type="number" min="0" max="120" value={s.blockNewsMinutes} onChange={e => update({ blockNewsMinutes: +e.target.value })} className="w-[64px] bg-[#FBF9F6] border border-[#EDE6D6] rounded-full px-3 py-1.5 ml-2 disabled:opacity-50 outline-none focus:border-[#C9A227]" /> min before / after news</label>

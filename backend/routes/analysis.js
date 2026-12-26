@@ -25,6 +25,7 @@ import { recordSystemEvaluation } from '../services/evaluations.js';
 import { publishQualifiedSignal, retryFailedDeliveries } from '../services/signalPublisher.js';
 import { publishConfirmedGeminiSignal, confirmedSetupBlockReason } from './confirmedPublication.js';
 import { newsBlackoutReason } from '../services/newsBlackout.js';
+import { analyzeStructure } from '../engine/patterns.js';
 import { normalizeDirection, isDirectionAligned } from '../engine/direction.js';
 import { canonicalGeminiScore } from '../engine/scoring.js';
 import { saveStaticSR, saveZoneSnapshot, saveZoneRegistry, loadZoneRegistry, saveScanner, loadStaticSR, loadZoneSnapshot, loadScanner, claimSignalPublication, updateSignalPublication, loadRecoverablePublications, claimSignalDelivery, claimPublicationRecovery, stableOpportunityId } from '../services/persist.js';
@@ -484,7 +485,7 @@ router.get('/:symbol', async (req,res)=>{
       // Gemini consumes the Engine-owned structural map; it does not generate a competing map.
       engineZones: { ...(dataFeed.zoneRegistry || {}), SUPPORT_RESISTANCE: [...(dataFeed.zoneRegistry?.SUPPORT_RESISTANCE || []), ...(staticSR?.weekly || []).map(z=>({...z,category:'SUPPORT_RESISTANCE',owner:'ENGINE',tf:z.tf||'1W'})), ...(staticSR?.daily || []).map(z=>({...z,category:'SUPPORT_RESISTANCE',owner:'ENGINE',tf:z.tf||'1D'})), ...(staticSR?.h1 || []).map(z=>({...z,category:'SUPPORT_RESISTANCE',owner:'ENGINE',tf:z.tf||'1H'}))] },
       engineZoneSource: 'ENGINE_ZONE_REGISTRY',
-      strictRules: { requireHTFAlignment: settings.requireHTFAlignment !== false, requireSweep: settings.requireSweep === true, requireDisplacement: settings.requireDisplacement === true, requireFreshZone: settings.requireFreshZone !== false, requireConfirmationCandle: settings.requireConfirmationCandle !== false }, confirmationTfOverrides: settings.confirmationTfOverrides || {},
+      strictRules: { requireHTFAlignment: settings.requireHTFAlignment !== false, requireSweep: settings.requireSweep === true, requireDisplacement: settings.requireDisplacement === true, requireFreshZone: settings.requireFreshZone !== false, requireConfirmationCandle: settings.requireConfirmationCandle !== false, usePatterns: settings.usePatterns !== false, patternBoost: settings.patternBoost !== false, blockPatternConflict: settings.blockPatternConflict === true }, confirmationTfOverrides: settings.confirmationTfOverrides || {}, structure: analyzeStructure(mtf?.[entryTf] || []),
       htfBias,
     };
     const geminiIndependentFeed = { symbol, tf:entryTf, entryTf, setupTf, setupLabel:dataFeed.setupLabel, price:livePrice, livePrice, system:'GEMINI', signalOrigin:'GEMINI' };
@@ -731,7 +732,7 @@ async function buildIndependentScannerResults() {
           priorConfirmed: priorConfirmedScanner,
           engineZones: { ...scannerZoneRegistry, SUPPORT_RESISTANCE: [...(scannerZoneRegistry.SUPPORT_RESISTANCE || []), ...(staticSR?.weekly || []).map(z=>({...z,category:'SUPPORT_RESISTANCE',owner:'ENGINE',tf:z.tf||'1W'})), ...(staticSR?.daily || []).map(z=>({...z,category:'SUPPORT_RESISTANCE',owner:'ENGINE',tf:z.tf||'1D'})), ...(staticSR?.h1 || []).map(z=>({...z,category:'SUPPORT_RESISTANCE',owner:'ENGINE',tf:z.tf||'1H'}))] },
           engineZoneSource: 'ENGINE_ZONE_REGISTRY',
-      strictRules: { requireHTFAlignment: settings.requireHTFAlignment !== false, requireSweep: settings.requireSweep === true, requireDisplacement: settings.requireDisplacement === true, requireFreshZone: settings.requireFreshZone !== false, requireConfirmationCandle: settings.requireConfirmationCandle !== false }, confirmationTfOverrides: settings.confirmationTfOverrides || {},
+      strictRules: { requireHTFAlignment: settings.requireHTFAlignment !== false, requireSweep: settings.requireSweep === true, requireDisplacement: settings.requireDisplacement === true, requireFreshZone: settings.requireFreshZone !== false, requireConfirmationCandle: settings.requireConfirmationCandle !== false, usePatterns: settings.usePatterns !== false, patternBoost: settings.patternBoost !== false, blockPatternConflict: settings.blockPatternConflict === true }, confirmationTfOverrides: settings.confirmationTfOverrides || {}, structure: analyzeStructure(h1 || []),
           htfBias: scannerHtfBias,
         };
         const ai = await interpretWithGemini({symbol:s,price:livePrice,livePrice,tf:'1H',entryTf:'1H',setupTf:'4H',setupLabel:'From 4H Entry on 1H',system:'GEMINI',signalOrigin:'GEMINI'}, geminiOptsScanner);

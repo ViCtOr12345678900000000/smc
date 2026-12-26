@@ -9,6 +9,7 @@
 
 import { renderChartImage } from './chartImage.js';
 import { analyzePriceAction } from '../engine/priceAction.js';
+import { structureAlignment } from '../engine/patterns.js';
 import { geminiRoutingConfig, describeGeminiFailure } from './geminiModelManager.js';
 import { loadDailyGeminiMarketMap, saveDailyGeminiMarketMap } from './dailyGeminiMarketMap.js';
 import { INSTITUTIONAL_SCORE_MAXIMA, normalizeInstitutionalScoreBreakdown } from '../engine/scoring.js';
@@ -38,6 +39,11 @@ function markDeadModel(m) {
 // UPGRADED v4.6: single source of truth for the TF rule. Used in SYSTEM_PROMPT, user prompt, and candle selection.
 // Allowed confirmation timeframes for each entry timeframe. The first option is the default.
 export const CONFIRMATION_TF_OPTIONS = { '1W': ['1D'], '1D': ['4H'], '4H': ['1H', '30M'], '1H': ['30M', '15M'], '30M': ['15M'] };
+// When the user switches the confirmation-candle requirement off, Gemini is told so in the prompt itself.
+export function candleRelaxNote(strictRules = {}, confirmTf = '30M') {
+  if (strictRules?.requireConfirmationCandle !== false) return '';
+  return `\n\nUSER SETTING OVERRIDE (authoritative; overrides any earlier instruction in this prompt): the completed-candle confirmation requirement is DISABLED. Do not require a ${confirmTf} engulfing or rejection candle before giving CONFIRMED. CONFIRMED may rest on structure, zone reaction, sweep, displacement and entry location, as long as every other rule and the risk geometry hold.`;
+}
 export function confirmationTfFor(entryTf, overrides = {}) {
   const t = String(entryTf || '1H').toUpperCase().trim();
   const allowed = CONFIRMATION_TF_OPTIONS[t] || ['30M'];
@@ -550,6 +556,9 @@ export function enforceStructuralGate(parsed, opts = {}) {
   else if (failures.length) score = Math.min(score, 14);
 
   score = Math.max(0, Math.min(20, Math.round(score)));
+  const structurePatt = rules.usePatterns !== false ? structureAlignment(opts.structure, side) : { aligned: false, conflict: false, patterns: [] };
+  if (structurePatt.aligned && rules.patternBoost !== false && score < 20) score = Math.min(20, score + 1);
+  if (structurePatt.conflict && rules.blockPatternConflict === true) failures.push('PATTERN CONFLICT: a confirmed chart pattern points against this trade');
   let prob = 35;
   if (score >= 19) prob = 74;
   else if (score >= 18) prob = 70;
@@ -1364,7 +1373,7 @@ Rules:
 - 4) SL ALREADY AT PRICE: If live price is within 0.3% of SL, trade is already invalidated. Status = TESTING / INVALIDATED, never CONFIRMED.
 - 5) ENTRY FAR — SPLIT BY ORDER TYPE: Compute orderType from numbers: BUY+entry>live=BUY STOP, BUY+entry<live=BUY LIMIT, SELL+entry<live=SELL STOP, SELL+entry>live=SELL LIMIT. LIMIT max: 1.5% crypto / 0.8% forex. STOP max: 3% crypto / 1.5% forex. HARD KILL: 5% crypto / 2% forex = INVALIDATED for any type. Do not chase a LIMIT that is too far.
 - 6) SCORE MUST MATCH REASONING: If you list strong evidence AGAINST (weak zone, TP blocked, SL inside zone), you MUST score <=12, EXCEPT HTF conflict alone — a counter-trend trade with displacement/sweep CAN score 17-18 even with HTF bearish in reasoningAgainst. You CANNOT print 16/20 + "weak zone" or "TP blocked" in the same reply. Score and reasoningAgainst must agree.
-- 7) SCORE BREAKDOWN MUST SUM TO score20: score20 = sum of all 10 breakdown fields. If breakdown sums to 13, score20 = 13, not 16. Check your math before returning.
+- 7) SCORE BREAKDOWN IS MANDATORY: scoreBreakdown must be present with all 10 fields every time; a reply without it is rejected and the setup cannot be confirmed. SCORE BREAKDOWN MUST SUM TO score20: score20 = sum of all 10 breakdown fields. If breakdown sums to 13, score20 = 13, not 16. Check your math before returning.
 - Return up to 8 evidence-backed reactionZones, including fresh zones when their origin is valid. Include quality and freshness separately. Do not fabricate touches; use 0 or null when unknown. Sort by relevance, then distance. Zones within 2% of live price (5% BTC/ETH).
 - activeZone = the specific location currently being tested/rejected/broken, otherwise nearest relevant location. Report lifecycle state accurately. No confirmed location interaction = no CONFIRMED signal.
 - If no mapped zone interaction exists, other independently valid setup families (liquidity sweep reversal, OB mitigation, FVG retracement, failed breakout or trend pullback) may still qualify on their own completed-candle trigger. Do not force WAITING solely because BOS/CHOCH is absent.
@@ -1386,7 +1395,7 @@ Rules:
     for (const model of tryOrder) {
       let gotIt = false;
       for (const key of keyPool) {
-        try { rawText = await callGemini(SYSTEM_PROMPT, prompt, chartB64, model, key, purpose); usedModel = model; usedKey = key; gotIt = true; break; }
+        try { rawText = await callGemini(SYSTEM_PROMPT, prompt + candleRelaxNote(opts.strictRules, confirmTf), chartB64, model, key, purpose); usedModel = model; usedKey = key; gotIt = true; break; }
         catch (e) {
           lastError = e; allErrors.push(`${model}: ${e.message.slice(0, 200)}`);
           if (isDeadError(e.message)) { markDeadModel(model); break; }
@@ -1402,7 +1411,7 @@ Rules:
     catch (parseErr) {
       const repairIdx = Math.min(tryOrder.indexOf(usedModel) + 1, tryOrder.length - 1);
       const repairModel = tryOrder[repairIdx] || usedModel;
-      const repairText = await callGemini(SYSTEM_PROMPT, prompt + `\n\nIMPORTANT: Your last reply was INVALID JSON (${parseErr.message.slice(0, 150)}). Return STRICT JSON ONLY, no markdown, no trailing commas. Keep reactionZones to max 2 zones.`, chartB64, repairModel, usedKey || keyPool[0] || geminiKey, purpose);
+      const repairText = await callGemini(SYSTEM_PROMPT, prompt + candleRelaxNote(opts.strictRules, confirmTf) + `\n\nIMPORTANT: Your last reply was INVALID JSON (${parseErr.message.slice(0, 150)}). Return STRICT JSON ONLY, no markdown, no trailing commas. Keep reactionZones to max 2 zones.`, chartB64, repairModel, usedKey || keyPool[0] || geminiKey, purpose);
       rawText = repairText;
       usedModel = repairModel;
       try { parsed = safeParseGeminiJSON(rawText); } catch (e2) { throw new Error(`Gemini returned broken JSON [${usedModel}]: ${e2.message}`); }
@@ -1566,6 +1575,7 @@ Rules:
       confirmationPriceAction,
       confirmationTf: confirmTf,
       strictRules: opts.strictRules || {},
+      structure: opts.structure || null,
     });
     if (gate.structuralFailures.length > 0) {
       console.log(`[StructuralGate] ${marketData.symbol} ${parsed.score20} -> ${gate.score20} | ${parsed.validatedStatus} -> ${gate.validatedStatus} | ${gate.structuralFailures.join(' | ')}`);
@@ -1573,12 +1583,12 @@ Rules:
       if (hasValidScore && parsed.scoreBreakdown) parsed.scoreBreakdown = reconcileGeminiScoreBreakdown(parsed.scoreBreakdown, parsed.score20);
       parsed.validatedStatus = gate.validatedStatus;
       if (gate.validatedStatus === 'WATCHING') { parsed.entry = null; parsed.sl = null; parsed.tp1 = null; parsed.tp2 = null; parsed.rr = null; }
-      parsed.probability = gate.probability;
+      parsed.probability = hasValidScore ? gate.probability : null; parsed.structure = opts.structure || null;
       parsed.structuralFailures = gate.structuralFailures;
       parsed.missingConditions = [...(parsed.missingConditions || []), ...gate.structuralFailures];
       if (gate.validatedStatus !== 'CONFIRMED') parsed.alertType = 'NO ALERT';
     } else {
-      parsed.probability = gate.probability;
+      parsed.probability = hasValidScore ? gate.probability : null; parsed.structure = opts.structure || null;
       // Gate status applies on every path: a CONFIRMED setup under 50% is TESTING on the site as well as on Telegram.
       if (gate.validatedStatus !== 'CONFIRMED') { parsed.validatedStatus = gate.validatedStatus; parsed.alertType = 'NO ALERT'; }
       if (hasValidScore && parsed.scoreBreakdown) parsed.scoreBreakdown = reconcileGeminiScoreBreakdown(parsed.scoreBreakdown, parsed.score20);

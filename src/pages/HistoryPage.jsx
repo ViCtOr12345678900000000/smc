@@ -309,6 +309,7 @@ export default function HistoryPage() {
           <p className="mt-1 max-w-xl text-[12px] leading-relaxed text-slate-300">Every tracked setup, its outcome and its R result, by day and by month.</p>
         </div>
         <div className="flex flex-wrap gap-2">
+          <button type="button" onClick={() => { setShowAdd(v => !v); setAddError(''); }} aria-expanded={showAdd} className="inline-flex min-h-10 items-center gap-2 rounded-xl bg-blue-600 px-4 text-[12px] font-bold text-white transition hover:bg-blue-500"><Plus size={14}/> Add trade</button>
           <button type="button" onClick={() => load()} disabled={refreshing} className="inline-flex min-h-10 items-center gap-2 rounded-xl border border-white/15 bg-white/10 px-4 text-[12px] font-bold text-white transition hover:bg-white/15 disabled:opacity-60"><RefreshCw size={14} className={refreshing ? 'animate-spin' : ''}/> Refresh</button>
           <button type="button" onClick={cleanDuplicates} className="inline-flex min-h-10 items-center gap-2 rounded-xl border border-rose-300/25 bg-rose-400/10 px-4 text-[12px] font-bold text-rose-100 transition hover:bg-rose-400/20"><Trash2 size={14}/> Clean duplicates</button>
         </div>
@@ -316,6 +317,26 @@ export default function HistoryPage() {
     </header>
 
     {error && <div role="alert" className="flex items-start gap-3 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-[12px] font-semibold text-rose-800"><ShieldAlert size={17} className="mt-0.5 shrink-0"/><span className="min-w-0 break-words">{error}</span><button type="button" onClick={() => setError('')} aria-label="Dismiss error" className="ml-auto rounded-lg p-1 hover:bg-rose-100"><XCircle size={16}/></button></div>}
+
+    {showAdd && <form onSubmit={submitManual} className="rounded-[24px] border border-slate-200/80 bg-white p-4 shadow-[0_8px_24px_rgba(15,23,42,.045)] sm:p-5">
+      <h2 className="text-[15px] font-extrabold text-slate-900">Add trade manually</h2>
+      <p className="text-[11px] text-slate-500">After saving, use Mark win, Mark loss or Cancel on the trade record.</p>
+      <div className="mt-3 grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <Field label="Symbol"><select value={addForm.symbol} onChange={setField('symbol')} className={inputCls}>{Object.keys(DECIMALS).map(s => <option key={s} value={s}>{s}</option>)}</select></Field>
+        <Field label="Direction"><select value={addForm.side} onChange={setField('side')} className={inputCls}><option value="BUY">Buy</option><option value="SELL">Sell</option></select></Field>
+        <Field label="Entry"><input type="number" step="any" value={addForm.entry} onChange={setField('entry')} className={inputCls}/></Field>
+        <Field label="Stop loss"><input type="number" step="any" value={addForm.sl} onChange={setField('sl')} className={inputCls}/></Field>
+        <Field label="Target 1"><input type="number" step="any" value={addForm.tp1} onChange={setField('tp1')} className={inputCls}/></Field>
+        <Field label="Target 2 (optional)"><input type="number" step="any" value={addForm.tp2} onChange={setField('tp2')} className={inputCls}/></Field>
+        <Field label="Date and time"><input type="datetime-local" max={nowLocal()} value={addForm.when} onChange={setField('when')} className={inputCls}/></Field>
+        <Field label="Notes (optional)"><input type="text" value={addForm.notes} onChange={setField('notes')} className={inputCls}/></Field>
+      </div>
+      {addError && <p role="alert" className="mt-3 text-[12px] font-semibold text-rose-700">{addError}</p>}
+      <div className="mt-4 flex flex-wrap gap-2">
+        <button type="submit" disabled={addBusy} className="inline-flex min-h-10 items-center gap-2 rounded-xl bg-slate-900 px-4 text-[12px] font-bold text-white disabled:opacity-50"><Save size={14}/> {addBusy ? 'Saving…' : 'Save trade'}</button>
+        <button type="button" onClick={() => { setShowAdd(false); setAddForm(emptyAdd); setAddError(''); }} className="min-h-10 rounded-xl border border-slate-200 px-4 text-[12px] font-bold text-slate-600">Close</button>
+      </div>
+    </form>}
 
     <section className="rounded-[24px] border border-slate-200/80 bg-white p-4 shadow-[0_8px_24px_rgba(15,23,42,.045)] sm:p-5">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -404,7 +425,7 @@ export default function HistoryPage() {
         {visibleTrades.map(t => {
           const isLong = t.side === 'LONG';
           const resultTone = t.resultLabel === 'WIN' ? 'green' : t.resultLabel === 'LOSS' ? 'red' : 'blue';
-          const score = `${t.scoreTotal}/${t.scoreMax}`;
+          const score = t.scoreTotal == null ? '—' : `${t.scoreTotal}/${t.scoreMax}`;
           return <article key={t.id ?? `${t.symbol}-${t.entry}-${t.date?.getTime()}`} className="p-4 transition hover:bg-slate-50/70 sm:px-5">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div className="flex min-w-0 flex-wrap items-center gap-2"><span className="text-[15px] font-extrabold tracking-tight text-slate-950">{t.symbol || 'Unknown'}</span><Pill tone={isLong ? 'green' : t.side === 'SHORT' ? 'red' : 'slate'}>{isLong ? <><ArrowUpRight size={11} className="mr-1"/> LONG</> : t.side === 'SHORT' ? <><ArrowDownRight size={11} className="mr-1"/> SHORT</> : 'DIRECTION —'}</Pill><Pill tone={toneForStatus(t)}>{t.isPending ? t.status.replace('PENDING_', 'PENDING ') : t.status}</Pill><Pill tone={resultTone}>{t.resultLabel}</Pill></div>

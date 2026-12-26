@@ -119,6 +119,9 @@ function SignalCard({ s, onOpen }) {
           <Badge tone={isLong ? 'green' : isShort ? 'red' : 'gray'}>{isLong ? '▲ LONG' : isShort ? '▼ SHORT' : '—'}</Badge>
           <Badge tone={s.signalOrigin==='ENGINE'?'violet':'gold'}>{s.signalOrigin==='ENGINE'?'SMC ENGINE':'GEMINI'}</Badge><Badge tone={isPending ? 'amber' : st === 'CONFIRMED' ? 'green' : 'gray'}>{isPending ? `⏳ ${st.replace('PENDING_', 'PENDING ')}` : (s.validatedStatus || s.status)}</Badge>
           {s.srConfluence?.atSR && <Badge tone="gold">★ SR Confluence</Badge>}
+          {s.structure?.trend && s.structure.trend !== 'RANGE' && <Badge tone="gray">{s.structure.trend === 'UP' ? '↗ Uptrend' : '↘ Downtrend'}</Badge>}
+          {(s.structure?.patterns || []).filter(p => p.status === 'CONFIRMED').map(p => <Badge key={p.name} tone={p.bias === 'BULLISH' ? 'green' : 'red'}>{p.name}</Badge>)}
+          {(s.missingConditions || []).some(m => /breakdown is missing/i.test(String(m))) && <Badge tone="amber">Breakdown missing</Badge>}
         </div>
         <span className="flex items-center gap-1 text-[11px] text-zinc-400 font-semibold">Details <ChevronRight size={13} className="group-hover:translate-x-0.5 transition" /></span>
       </div>
