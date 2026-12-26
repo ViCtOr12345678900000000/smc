@@ -69,6 +69,10 @@ export function runRegimeEngine({ candles1H = [], candles4H = [], candles1D = []
   const volatility = volRatio > 1.2 ? 'EXPANDING' : volRatio < 0.8 ? 'CONTRACTING' : 'NORMAL';
 
   const bias = last > first ? 'BULLISH' : 'BEARISH';
+  // Recent bias for a RANGE trend: the last close vs the close about 20 bars back (roughly 3 days on 4H).
+  // A RANGE used to fall back to the whole-window endpoints, so a 20-day decline could read bearish during a rally.
+  const recentRef = closes.length >= 21 ? closes[closes.length - 21] : first;
+  const recentBias = last > recentRef ? 'BULLISH' : 'BEARISH';
 
   // FIXED: was first-vs-last only. Now ADX + swing trend + net ATR move must agree.
   let regime = 'RANGING';
@@ -118,7 +122,7 @@ export function runRegimeEngine({ candles1H = [], candles4H = [], candles1D = []
     regimeClass,
     phase,
     rangePosition: +rangePosition.toFixed(2),
-    directionalBias: directional || bias,
+    directionalBias: directional || (trend === 'RANGE' ? recentBias : bias),
     trendStrength,
     pullback: !!pullback,
     lowerTimeframeRetracement: !!lowerTimeframeRetracement,
