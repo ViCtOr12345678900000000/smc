@@ -344,11 +344,11 @@ export function enrichZonesWithStrength(zones, candles) {
     return (q[b.quality] ?? 0) - (q[a.quality] ?? 0) || (Number(a.distanceToPrice ?? 1e9) - Number(b.distanceToPrice ?? 1e9));
   });
 }
-function resolveActiveZone(parsed, enrichedZones) {
+export function resolveActiveZone(parsed, enrichedZones) {
   if (!parsed?.activeZone) return null;
   const id = parsed.activeZone.id, name = parsed.activeZone.name;
   const type = String(parsed.activeZone.type || '').toUpperCase().replace(/\s+/g, '_');
-  const found = enrichedZones.find(z => (id && z.id === id) || (name && z.name === name));
+  const found = (id ? enrichedZones.find(z => z.id === id) : null) || (name ? enrichedZones.find(z => z.name === name) : null);
   if (found) return found;
   // Engine-owned zones are resolved by their authoritative ID, not Gemini's zone arrays.
   if (parsed.activeZone.owner === 'ENGINE' && Number.isFinite(Number(parsed.activeZone.low)) && Number.isFinite(Number(parsed.activeZone.high))) return parsed.activeZone;

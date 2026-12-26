@@ -405,7 +405,8 @@ router.get('/:symbol', async (req,res)=>{
     }catch(e){ console.log('Engine context fallback:',e.message); }
     const htfZone=setupResult?.orderBlocks?.[0]||null;
     const htfDirection=setupResult?.direction||htfResult?.direction||'Neutral';
-    const htfBias=(htfResult?.direction && htfResult.direction !== 'Neutral') ? htfResult.direction : (htfResult?.marketRegime?.directionalBias || htfResult?.trend || 'Neutral');
+    const htfRegimeLabel = String(htfResult?.marketRegime?.regime || '');
+    const htfBias=(htfResult?.direction && htfResult.direction !== 'Neutral') ? htfResult.direction : (/^TRENDING_(BULLISH|BEARISH)$/.test(htfRegimeLabel) ? htfRegimeLabel : (htfResult?.marketRegime?.directionalBias || htfResult?.trend || 'Neutral'));
     // Independent engine decision: no Gemini response or confidence is used.
     const engineSignal = engineCandidate(engineContext, symbol, entryTf, livePrice, brokerPrice, staticSR, htfBias);
     // Engine candidate is diagnostic/context only. Engine-originated trades are never published.
