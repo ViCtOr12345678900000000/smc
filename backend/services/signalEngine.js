@@ -394,6 +394,7 @@ async function _generateSignal(symbol, tf = '1H', opts = {}) {
     liquidityLabel: liqItems.find(i => i?.ok)?.label || liqItems[0]?.label || ai.liquidity?.swept || '—',
     signalType: ai.signalType || null,
     alertType: validatedStatus === 'CONFIRMED' ? (ai.alertType || 'NO ALERT') : 'NO ALERT', alertReason: ai.alertReason || '',
+    geminiZones: ai.geminiZones || [], professionalTake: ai.professionalTake || null,
     geminiMTF: ai.geminiMTF || null, geminiSMC: ai.geminiSMC || null, geminiSR: ai.geminiSR || null, dailyGeminiMarketMap: ai.dailyGeminiMarketMap || null, mtf: ai.geminiMTF || null,
     geminiEntryFar, geminiEntryDistPct,
     currentPrice: +currentPrice.toFixed(dec), price: +currentPrice.toFixed(dec),

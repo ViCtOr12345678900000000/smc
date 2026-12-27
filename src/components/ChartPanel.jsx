@@ -19,9 +19,16 @@ function normalizeTf(tf) {
 function fmt(symbol, price) { if (price === null || price === undefined || isNaN(Number(price))) return '—'; return Number(price).toFixed(DECIMALS[symbol] ?? 2); }
 function toSeconds(t) { const n = Number(t); if (!n) return 0; return n > 1e11 ? Math.floor(n / 1000) : Math.floor(n); }
 function strengthFromTouches(touches) { if (touches >= 5) return 'VERY STRONG'; if (touches >= 3) return 'STRONG'; if (touches === 2) return 'MEDIUM'; return 'WEAK'; }
-function zoneColor(isBullish, strength, isActive) {
-  if (isActive) return '#FFFFFF';
-  return isBullish ? '#2563EB' : '#DC2626';
+// One colour pair per zone type, so each kind of zone is recognisable at a glance.
+const ZONE_PALETTE = {
+  REACTION: { bull: '#2563EB', bear: '#DC2626' },      // institutional reaction zones: blue / red
+  GEMINI: { bull: '#14B8A6', bear: '#9F1239' },        // Gemini's own saved zones: teal / maroon
+  ORDER_BLOCK: { bull: '#7C3AED', bear: '#DB2777' },   // order blocks: violet / pink
+  FVG: { bull: '#6B7280', bear: '#374151' },           // fair value gaps: gray / charcoal
+  SR: { support: '#16A34A', resistance: '#EA580C' },   // support / resistance lines: green / orange
+};
+function zoneColor(isBullish, palette) {
+  return isBullish ? palette.bull : palette.bear;
 }
 function isBullishZone(z) { return /BULL|DEMAND|SUPPORT/i.test(String(z?.currentType || z?.type || z?.direction || '')); }
 function institutionalConfluenceRank(z, currentPrice) {
@@ -63,7 +70,7 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '4H', analysis, onT
   const [showGeminiZones, setShowGeminiZones] = useState(true); const [showGeminiSR, setShowGeminiSR] = useState(true); const [showEngineSR, setShowEngineSR] = useState(true); const [systemOverlayMode, setSystemOverlayMode] = useState(false);
   const [showOverlayControls, setShowOverlayControls] = useState(false);
   // One chart source at a time: Gemini is the default; Engine is the deliberate fallback.
-  const [chartSource, setChartSource] = useState('ENGINE');
+  const [chartSource, setChartSource] = useState('GEMINI');
   const overlayStorageKey = 'smc.chart.overlayVisibility.v2';
   const [overlayVisibility, setOverlayVisibility] = useState(() => { const defaults = { SUPPORT_RESISTANCE: true, REACTION: true, ORDER_BLOCK: false, FVG: false, ENTRY: false, STOP: false, TARGETS: false }; try { const saved = JSON.parse(localStorage.getItem(overlayStorageKey) || 'null'); return saved && typeof saved === 'object' ? { ...defaults, ...saved, SUPPORT_RESISTANCE: saved.SUPPORT_RESISTANCE !== false, REACTION: saved.REACTION !== false } : defaults; } catch { return defaults; } });
   useEffect(() => { try { localStorage.setItem(overlayStorageKey, JSON.stringify(overlayVisibility)); } catch {} }, [overlayVisibility]);
@@ -168,19 +175,8 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '4H', analysis, onT
     const status = String(source?.validatedStatus || source?.status || '').toUpperCase();
     const signal = sourceAvailable ? source : analysis;
     const price = Number(displayPrice || analysis?.price || 0);
-    const dailyMap = gem?.dailyGeminiMarketMap || analysis?.dailyGeminiMarketMap || null;
-    const geminiDailyPair = dailyMap?.pair || {};
-    const rawGeminiReactionZones = Array.isArray(gem?.reactionZones) ? gem.reactionZones : (Array.isArray(analysis?.reactionZones) ? analysis.reactionZones : []);
-    const is4HZone = z => String(z?.timeframe || z?.tf || '4H').toUpperCase() === '4H';
-    const isBullZone = z => /BULL|DEMAND|SUPPORT/i.test(String(z?.direction || z?.type || z?.currentType || ''));
-    const isBearZone = z => /BEAR|SUPPLY|RESISTANCE/i.test(String(z?.direction || z?.type || z?.currentType || ''));
-    const chooseZone = predicate => rawGeminiReactionZones.filter(z => is4HZone(z) && predicate(z) && !['BROKEN','INVALIDATED','EXPIRED'].includes(String(z?.lifecycle || z?.status || '').toUpperCase()))
-      .sort((a,b) => Number(b?.quality === 'HIGH') - Number(a?.quality === 'HIGH') || Number(a?.distanceToPrice ?? 1e9) - Number(b?.distanceToPrice ?? 1e9))[0] || null;
-    // If Supabase returned today's locked pair, display exactly that pair. Do not
-    // stack fresh intraday candidates or registry duplicates on top of it.
-    const geminiZones = dailyMap?.pair
-      ? [geminiDailyPair.bullish, geminiDailyPair.bearish].filter(Boolean).map(z => ({ ...z, source: 'DAILY_GEMINI_MARKET_MAP', status: z.status || z.lifecycle || 'DAILY_LOCKED' }))
-      : [chooseZone(isBullZone), chooseZone(isBearZone)].filter(Boolean);
+    // Saved Gemini zones (Supabase) are the persistent map on the chart.
+    const geminiZones = gem?.geminiZones || analysis?.geminiZones || [];
     const geminiSRRaw = gem?.geminiSR ?? analysis?.geminiSR ?? [];
     const asLevels = (value) => Array.isArray(value) ? value : Array.isArray(value?.levels) ? value.levels : Array.isArray(value?.zones) ? value.zones : [];
     const geminiSR = asLevels(geminiSRRaw);
@@ -208,7 +204,7 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '4H', analysis, onT
     const tp1Value = Number(signal?.tp1 ?? analysis?.tp1);
     const tp2Value = Number(signal?.tp2 ?? analysis?.tp2);
     const levelsKey = [chartSource, JSON.stringify(overlayVisibility), status, entryValue, slValue, tp1Value, tp2Value,
-      geminiZones.length, geminiSR.length, engineSR.length, engineReaction.length, institutionalZones.length, gemOBs.length, gemFVGs.length,
+      geminiZones.map(z => z.id).join(','), geminiSR.length, engineSR.length, engineReaction.length, institutionalZones.length, gemOBs.length, gemFVGs.length,
       analysis?.zoneRegistry?.updatedAt || ''].join('|');
     if (levelsKey === lastLevelsKey.current) return;
     lastLevelsKey.current = levelsKey;
@@ -220,7 +216,7 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '4H', analysis, onT
       const line = seriesRef.current.createPriceLine({ price: value, color, lineWidth, lineStyle, axisLabelVisible: true, title });
       priceLinesRef.current.push(line);
     };
-    const drawZones = (zones, label, color, max = 5) => {
+    const drawZones = (zones, label, palette, max = 5) => {
       const seen = new Set();
       zones.slice(0, max).forEach(z => {
         const low = Number(z?.low ?? z?.bottom ?? z?.price);
@@ -232,7 +228,7 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '4H', analysis, onT
         const state = String(z?.lifecycle || z?.status || 'ACTIVE').toUpperCase();
         if (['BROKEN','INVALIDATED','EXPIRED'].includes(state)) return;
         const title = `${label} ${z?.currentType || z?.type || z?.direction || ''} ${state}`.trim().slice(0, 34);
-        const zoneTint = zoneColor(isBullishZone(z), z?.strength || z?.quality, false);
+        const zoneTint = zoneColor(isBullishZone(z), palette);
         add(hi, `${title} HIGH`, zoneTint, 2, 1);
         if (hi !== lo) add((hi + lo) / 2, title, zoneTint, 0, 2);
         if (hi !== lo) add(lo, `${title} LOW`, zoneTint, 2, 1);
@@ -240,18 +236,16 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '4H', analysis, onT
     };
     // Strict source isolation: only the selected provider is drawn. No mixed Gemini+Engine stack.
     if (chartSource === 'GEMINI') {
-      if (overlayVisibility.REACTION) drawZones(geminiZones, 'GEMINI 4H REACTION', '#0F9D8A', 2);
+      if (overlayVisibility.REACTION) drawZones(geminiZones, 'GEMINI', ZONE_PALETTE.GEMINI, 6);
       if (overlayVisibility.SUPPORT_RESISTANCE) {
-        geminiSR.slice(0, 6).forEach(z => add(z.price, `GEMINI ${z.tf || z.timeframe || ''} ${String(z.type || '').toUpperCase()}`, z.type === 'SUPPORT' ? '#38BDF8' : '#A78BFA', 2, 1));
-        engineSR.filter(z => String(z.tf || z.timeframe || '').toUpperCase() === '4H').slice(0, 6).forEach(z => add(z.price, `ENGINE 4H ${String(z.type || 'S/R').toUpperCase()}`, z.type === 'SUPPORT' ? '#0D9488' : '#D97706', 2, 1));
+        geminiSR.slice(0, 6).forEach(z => add(z.price, `GEMINI ${z.tf || z.timeframe || ''} ${String(z.type || '').toUpperCase()}`, z.type === 'SUPPORT' ? ZONE_PALETTE.SR.support : ZONE_PALETTE.SR.resistance, 2, 1));
+        engineSR.filter(z => String(z.tf || z.timeframe || '').toUpperCase() === '4H').slice(0, 6).forEach(z => add(z.price, `ENGINE 4H ${String(z.type || 'S/R').toUpperCase()}`, z.type === 'SUPPORT' ? ZONE_PALETTE.SR.support : ZONE_PALETTE.SR.resistance, 2, 1));
       }
-      if (overlayVisibility.ORDER_BLOCK) drawZones(gemOBs, 'GEMINI OB', '#A78BFA', 4);
-      if (overlayVisibility.FVG) drawZones(gemFVGs, 'GEMINI FVG', '#94A3B8', 4);
     } else {
-      if (overlayVisibility.SUPPORT_RESISTANCE) engineSR.slice(0, 12).forEach(z => { const bull = /SUPPORT|BULL/i.test(String(z.currentType || z.type || z.direction || '')); add(z.price, `ENGINE ${z.tf || ''} ${z.type || 'S/R'}`, bull ? '#2563EB' : '#DC2626', 2, 1); });
-      if (overlayVisibility.REACTION) drawZones(institutionalZones, 'INSTITUTIONAL 4H', '#2563EB', 4);
-      if (overlayVisibility.ORDER_BLOCK) drawZones(engineOBs, 'ENGINE OB', '#2563EB', 8);
-      if (overlayVisibility.FVG) drawZones(engineFVGs, 'ENGINE FVG', '#2563EB', 8);
+      if (overlayVisibility.SUPPORT_RESISTANCE) engineSR.slice(0, 12).forEach(z => { const bull = /SUPPORT|BULL/i.test(String(z.currentType || z.type || z.direction || '')); add(z.price, `ENGINE ${z.tf || ''} ${z.type || 'S/R'}`, bull ? ZONE_PALETTE.SR.support : ZONE_PALETTE.SR.resistance, 2, 1); });
+      if (overlayVisibility.REACTION) drawZones(institutionalZones, 'INSTITUTIONAL 4H', ZONE_PALETTE.REACTION, 4);
+      if (overlayVisibility.ORDER_BLOCK) drawZones(engineOBs, 'ENGINE OB', ZONE_PALETTE.ORDER_BLOCK, 8);
+      if (overlayVisibility.FVG) drawZones(engineFVGs, 'ENGINE FVG', ZONE_PALETTE.FVG, 8);
     }
     // Draw trade levels from the selected source when prices exist, including TESTING ideas.
     // TESTING labels remain explicitly provisional; they are not an execution signal.
@@ -311,9 +305,9 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '4H', analysis, onT
             <div className="flex gap-1.5"><button type="button" onClick={() => setOverlayVisibility(Object.fromEntries(Object.keys(overlayVisibility).map(k => [k, true])))} className="px-2.5 py-1 rounded-lg border bg-white text-[10px] font-bold">Show all</button><button type="button" onClick={() => setOverlayVisibility(Object.fromEntries(Object.keys(overlayVisibility).map(k => [k, ['REACTION','SUPPORT_RESISTANCE'].includes(k)])))} className="px-2.5 py-1 rounded-lg border bg-white text-[10px] font-bold">Hide all</button></div>
           </div>
           <div className="flex flex-wrap gap-2 mb-3">
-            <button type="button" onClick={() => setChartSource('GEMINI')} className={`px-3 py-2 rounded-lg border text-[11px] font-bold ${chartSource === 'GEMINI' ? 'bg-violet-600 text-white border-violet-600' : 'bg-white text-zinc-600 border-zinc-200'}`}>Gemini analysis</button>
-            <button type="button" onClick={() => setChartSource('ENGINE')} className={`px-3 py-2 rounded-lg border text-[11px] font-bold ${chartSource === 'ENGINE' ? 'bg-amber-500 text-white border-amber-500' : 'bg-white text-zinc-600 border-zinc-200'}`}>Engine zones (primary)</button>
-            <span className="self-center text-[10px] text-zinc-500">Showing {chartSource === 'GEMINI' ? 'Gemini analysis overlays' : 'Engine-owned structural zones'} — Engine map is authoritative.</span>
+            <button type="button" onClick={() => setChartSource('GEMINI')} className={`px-3 py-2 rounded-lg border text-[11px] font-bold ${chartSource === 'GEMINI' ? 'bg-violet-600 text-white border-violet-600' : 'bg-white text-zinc-600 border-zinc-200'}`}>Gemini zones (primary)</button>
+            <button type="button" onClick={() => setChartSource('ENGINE')} className={`px-3 py-2 rounded-lg border text-[11px] font-bold ${chartSource === 'ENGINE' ? 'bg-amber-500 text-white border-amber-500' : 'bg-white text-zinc-600 border-zinc-200'}`}>Engine zones</button>
+            <span className="self-center text-[10px] text-zinc-500">Showing {chartSource === 'GEMINI' ? 'Gemini’s saved zones' : 'Engine zones (reference only)'}</span>
           </div>
           {chartSource === 'ENGINE' && (
             <div className={`mb-3 rounded-xl border px-3 py-2 text-[11px] ${engineInstitutionalZones.length ? 'border-emerald-200 bg-emerald-50 text-emerald-800' : 'border-amber-200 bg-amber-50 text-amber-900'}`}>
@@ -386,7 +380,7 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '4H', analysis, onT
       <div className="flex flex-wrap gap-4 px-4 py-2.5 text-[11px] text-zinc-500 border-t border-[#F3EEE2] bg-[#FBF9F6]">
         <span><i className="text-[#C9A227] not-italic font-bold">■</i> Entry (Gemini)</span>
         <span><i className="text-rose-500 not-italic font-bold">■</i> SL / Invalidation</span>
-        <span><i className="text-blue-600 not-italic font-bold">■</i> ▭ Bullish blue / bearish red zones — 1x WEAK faded | 3x STRONG bright | 5x+ VERY STRONG ⭐ thickest</span>
+        <span><i className="text-blue-600 not-italic font-bold">■</i> Reaction zones: blue bullish / red bearish · <i className="text-teal-500 not-italic font-bold">■</i> Gemini zones: teal / maroon · <i className="text-violet-600 not-italic font-bold">■</i> Order blocks: violet / pink · <i className="text-gray-500 not-italic font-bold">■</i> FVG: gray · <i className="text-green-600 not-italic font-bold">■</i> Support: green · <i className="text-orange-600 not-italic font-bold">■</i> Resistance: orange</span>
         <span><i className="text-blue-600 not-italic font-bold">■</i> — Bullish</span>
         <span><i className="text-red-600 not-italic font-bold">■</i> — Bearish</span>
         <span>White = Active Zone</span>

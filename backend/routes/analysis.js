@@ -7,6 +7,7 @@ import { calcATR } from '../engine/zones.js';
 import { hasAllowedIndependentTrigger, qualifyGeminiPublication } from '../engine/publicationQualification.js';
 import { getEMAAlignment, getSession } from '../engine/structure.js';
 import { interpretWithGemini } from '../services/gemini.js';
+import { loadGeminiZones } from '../services/geminiZones.js';
 import { addTrade, getOpenGeminiSetup, resolveOpenGeminiSetups } from '../services/history.js';
 import { reviewTrackedSetup, notifySuppressedSetup } from '../services/openTradeReview.js';
 import { getSettings } from '../services/settings.js';
@@ -488,7 +489,7 @@ router.get('/:symbol', async (req,res)=>{
 
     if(!settings.geminiEnabled){
       const geminiSystem={system:'GEMINI',signalOrigin:'GEMINI',symbol,tf:entryTf,status:'OFF',validatedStatus:'OFF',direction:'Neutral',score20:null,entry:null,sl:null,tp1:null,tp2:null,rr:null,reason:'Gemini is disabled in settings.',alertType:'NO ALERT'};
-      const out={...dataFeed,systemResults:{ENGINE:engineSystem,GEMINI:geminiSystem},systems:{engine:engineSystem,gemini:geminiSystem},status:'WAITING',validatedStatus:'WAITING',source:'v7-independent-dual',signalOrigin:null,engineSignal,geminiStatus:'OFF',aiExplanation:'The SMC engine and Gemini operate independently. Gemini is currently disabled; the SMC engine continues running.',score20:null,entry:null,sl:null,tp1:null,tp2:null,rr:null,alertType:'NO ALERT'};
+      const out={...dataFeed,geminiZones:await loadGeminiZones(symbol),systemResults:{ENGINE:engineSystem,GEMINI:geminiSystem},systems:{engine:engineSystem,gemini:geminiSystem},status:'WAITING',validatedStatus:'WAITING',source:'v7-independent-dual',signalOrigin:null,engineSignal,geminiStatus:'OFF',aiExplanation:'The SMC engine and Gemini operate independently. Gemini is currently disabled; the SMC engine continues running.',score20:null,entry:null,sl:null,tp1:null,tp2:null,rr:null,alertType:'NO ALERT'};
       await runOpenTradeChecks(symbol, livePrice, entryTf, htfBias, mtf);
       setCached(cacheKey,entryTf,out); return res.json(out);
     }
@@ -504,7 +505,7 @@ router.get('/:symbol', async (req,res)=>{
       // Gemini consumes the Engine-owned structural map; it does not generate a competing map.
       engineZones: { ...(dataFeed.zoneRegistry || {}), SUPPORT_RESISTANCE: [...(dataFeed.zoneRegistry?.SUPPORT_RESISTANCE || []), ...(staticSR?.weekly || []).map(z=>({...z,category:'SUPPORT_RESISTANCE',owner:'ENGINE',tf:z.tf||'1W'})), ...(staticSR?.daily || []).map(z=>({...z,category:'SUPPORT_RESISTANCE',owner:'ENGINE',tf:z.tf||'1D'})), ...(staticSR?.h1 || []).map(z=>({...z,category:'SUPPORT_RESISTANCE',owner:'ENGINE',tf:z.tf||'1H'}))] },
       engineZoneSource: 'ENGINE_ZONE_REGISTRY',
-      strictRules: { requireHTFAlignment: settings.requireHTFAlignment !== false, requireSweep: settings.requireSweep === true, requireDisplacement: settings.requireDisplacement === true, requireFreshZone: settings.requireFreshZone !== false, requireConfirmationCandle: settings.requireConfirmationCandle !== false, usePatterns: settings.usePatterns !== false, patternBoost: settings.patternBoost !== false, blockPatternConflict: settings.blockPatternConflict === true }, confirmationTfOverrides: settings.confirmationTfOverrides || {}, structure: analyzeStructure(mtf?.[entryTf] || []),
+      strictRules: { requireHTFAlignment: settings.requireHTFAlignment !== false, requireSweep: settings.requireSweep === true, requireDisplacement: settings.requireDisplacement === true, requireFreshZone: settings.requireFreshZone !== false, blockNewsMinutes: settings.blockNewsMinutes ?? 30, requireConfirmationCandle: settings.requireConfirmationCandle !== false, usePatterns: settings.usePatterns !== false, patternBoost: settings.patternBoost !== false, blockPatternConflict: settings.blockPatternConflict === true }, confirmationTfOverrides: settings.confirmationTfOverrides || {}, structure: analyzeStructure(mtf?.[entryTf] || []),
       htfBias,
     };
     const geminiIndependentFeed = { symbol, tf:entryTf, entryTf, setupTf, setupLabel:dataFeed.setupLabel, price:livePrice, livePrice, system:'GEMINI', signalOrigin:'GEMINI' };
@@ -514,7 +515,7 @@ router.get('/:symbol', async (req,res)=>{
     if(!ai || ai.geminiError || ai.validatedStatus==='UNAVAILABLE'){
       await runOpenTradeChecks(symbol, livePrice, entryTf, htfBias, mtf);
       const geminiSystem={system:'GEMINI',signalOrigin:'GEMINI',symbol,tf:entryTf,status:'UNAVAILABLE',validatedStatus:'UNAVAILABLE',direction:'Neutral',score20:null,entry:null,sl:null,tp1:null,tp2:null,rr:null,reason:ai?.geminiError||'Gemini request failed.',error:ai?.geminiError||'Gemini request failed.',alertType:'NO ALERT'};
-      const out={...dataFeed,systemResults:{ENGINE:engineSystem,GEMINI:geminiSystem},systems:{engine:engineSystem,gemini:geminiSystem},status:'WAITING',validatedStatus:'WAITING',aiExplanation:'Gemini is unavailable. The independent SMC engine remains active.',source:'v7-independent-dual',geminiError:ai?.geminiError||'failed',engineSignal,score20:null,entry:null,sl:null,tp1:null,tp2:null,rr:null,alertType:'NO ALERT',mtf:summarizeMTF(mtf)};
+      const out={...dataFeed,geminiZones:await loadGeminiZones(symbol),systemResults:{ENGINE:engineSystem,GEMINI:geminiSystem},systems:{engine:engineSystem,gemini:geminiSystem},status:'WAITING',validatedStatus:'WAITING',aiExplanation:'Gemini is unavailable. The independent SMC engine remains active.',source:'v7-independent-dual',geminiError:ai?.geminiError||'failed',engineSignal,score20:null,entry:null,sl:null,tp1:null,tp2:null,rr:null,alertType:'NO ALERT',mtf:summarizeMTF(mtf)};
       setCached(cacheKey,entryTf,out); return res.json(out);
     }
 
@@ -597,7 +598,7 @@ router.get('/:symbol', async (req,res)=>{
       geminiMTF:ai.geminiMTF||null, geminiSMC:ai.geminiSMC||null, geminiSR:ai.geminiSR||null,
       brokerPrice:brokerPrice||null, staticSR, priceAction, reactionZone, regime, breakout,
       aiExplanation:ai.aiExplanation||'', finalDecision:ai.finalDecision||null, entryModel:ai.entryModel||null,
-      geminiEntryFar, geminiEntryDistPct, orderType, zoneSource:'ENGINE-ZONE-REGISTRY',
+      geminiEntryFar, geminiEntryDistPct, orderType, zoneSource:'GEMINI_SAVED_ZONES', geminiZones:ai.geminiZones||[], professionalTake:ai.professionalTake||null,
       htfSRBlocked, htfSRBlockingZone, srWarning,
       probability:calcProbability({livePrice, brokerPrice:brokerPrice||null, side, entry:deterministicLevels?.entry, sl:deterministicLevels?.sl, tp1:deterministicLevels?.tp1}),
       priceGap:brokerPrice?Math.abs(brokerPrice-livePrice):null,
@@ -611,8 +612,10 @@ router.get('/:symbol', async (req,res)=>{
     finalResult.promotedCandidateId=ai.promotedCandidateId||null;
     finalResult.promotedCandidateModel=ai.promotedCandidateModel||null;
     finalResult.triggerConfirmed=!!ai.triggerConfirmed;
-    finalResult.orderBlocks=dataFeed.zoneRegistry?.ORDER_BLOCK||[];
-    finalResult.fvgs=dataFeed.zoneRegistry?.FVG||[];
+    finalResult.orderBlocks=ai.orderBlocks||[];
+    finalResult.fvgs=ai.fvgs||[];
+    finalResult.geminiZones=ai.geminiZones||await loadGeminiZones(symbol);
+    finalResult.professionalTake=ai.professionalTake||null;
     try {
       const registry = await saveZoneRegistry(symbol, { timeframe: entryTf, candles, atr, categories: {
         SUPPORT_RESISTANCE: [...(staticSR?.weekly||[]), ...(staticSR?.daily||[]), ...(staticSR?.h4||[]), ...(staticSR?.h1||[])].map(z => ({ ...z, owner: 'ENGINE' })),
@@ -660,6 +663,7 @@ router.get('/:symbol', async (req,res)=>{
     const geminiSystem={...geminiOnly,system:'GEMINI',signalOrigin:'GEMINI',score20:ai.score20??null,score:{total:ai.score20??null,grade:ai.grade||null,breakdown:ai.scoreBreakdown||null},scoreBreakdown:ai.scoreBreakdown||null};
     const out={
       ...finalResult, engineSignal, systemResults:{ENGINE:engineSystem,GEMINI:geminiSystem}, systems:{engine:engineSystem,gemini:geminiSystem},
+      geminiZones: finalResult.geminiZones, professionalTake: finalResult.professionalTake,
       geminiMTF: finalResult.geminiMTF, geminiSMC: finalResult.geminiSMC, geminiSR: finalResult.geminiSR,
       aiExplanation: finalResult.aiExplanation, finalDecision: finalResult.finalDecision,
       side, direction: side, source: finalResult.source, status: finalResult.status, validatedStatus: finalResult.status,
@@ -752,7 +756,7 @@ async function buildIndependentScannerResults() {
           priorConfirmed: priorConfirmedScanner,
           engineZones: { ...scannerZoneRegistry, SUPPORT_RESISTANCE: [...(scannerZoneRegistry.SUPPORT_RESISTANCE || []), ...(staticSR?.weekly || []).map(z=>({...z,category:'SUPPORT_RESISTANCE',owner:'ENGINE',tf:z.tf||'1W'})), ...(staticSR?.daily || []).map(z=>({...z,category:'SUPPORT_RESISTANCE',owner:'ENGINE',tf:z.tf||'1D'})), ...(staticSR?.h1 || []).map(z=>({...z,category:'SUPPORT_RESISTANCE',owner:'ENGINE',tf:z.tf||'1H'}))] },
           engineZoneSource: 'ENGINE_ZONE_REGISTRY',
-      strictRules: { requireHTFAlignment: settings.requireHTFAlignment !== false, requireSweep: settings.requireSweep === true, requireDisplacement: settings.requireDisplacement === true, requireFreshZone: settings.requireFreshZone !== false, requireConfirmationCandle: settings.requireConfirmationCandle !== false, usePatterns: settings.usePatterns !== false, patternBoost: settings.patternBoost !== false, blockPatternConflict: settings.blockPatternConflict === true }, confirmationTfOverrides: settings.confirmationTfOverrides || {}, structure: analyzeStructure(h1 || []),
+      strictRules: { requireHTFAlignment: settings.requireHTFAlignment !== false, requireSweep: settings.requireSweep === true, requireDisplacement: settings.requireDisplacement === true, requireFreshZone: settings.requireFreshZone !== false, blockNewsMinutes: settings.blockNewsMinutes ?? 30, requireConfirmationCandle: settings.requireConfirmationCandle !== false, usePatterns: settings.usePatterns !== false, patternBoost: settings.patternBoost !== false, blockPatternConflict: settings.blockPatternConflict === true }, confirmationTfOverrides: settings.confirmationTfOverrides || {}, structure: analyzeStructure(h1 || []),
           htfBias: scannerHtfBias,
         };
         const ai = weekendLockReason(s) ? { validatedStatus: 'WATCHING', status: 'WATCHING', score20: null, direction: 'Neutral', marketClosed: true } : await interpretWithGemini({symbol:s,price:livePrice,livePrice,tf:'1H',entryTf:'1H',setupTf:'4H',setupLabel:'From 4H Entry on 1H',system:'GEMINI',signalOrigin:'GEMINI'}, geminiOptsScanner);
