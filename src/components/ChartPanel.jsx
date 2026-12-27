@@ -228,7 +228,9 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '4H', analysis, onT
         const state = String(z?.lifecycle || z?.status || 'ACTIVE').toUpperCase();
         if (['BROKEN','INVALIDATED','EXPIRED'].includes(state)) return;
         const title = `${label} ${z?.currentType || z?.type || z?.direction || ''} ${state}`.trim().slice(0, 34);
-        const zoneTint = zoneColor(isBullishZone(z), palette);
+        const basis = String(z?.basis || '').toUpperCase();
+        const kindPalette = basis.includes('FVG') ? ZONE_PALETTE.FVG : basis.includes('ORDER_BLOCK') ? ZONE_PALETTE.ORDER_BLOCK : palette;
+        const zoneTint = zoneColor(isBullishZone(z), kindPalette);
         add(hi, `${title} HIGH`, zoneTint, 2, 1);
         if (hi !== lo) add((hi + lo) / 2, title, zoneTint, 0, 2);
         if (hi !== lo) add(lo, `${title} LOW`, zoneTint, 2, 1);
@@ -236,10 +238,15 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '4H', analysis, onT
     };
     // Strict source isolation: only the selected provider is drawn. No mixed Gemini+Engine stack.
     if (chartSource === 'GEMINI') {
-      if (overlayVisibility.REACTION) drawZones(geminiZones, 'GEMINI', ZONE_PALETTE.GEMINI, 6);
+      const kindOf = z => String(z?.basis || '').toUpperCase();
+      const gemReaction = geminiZones.filter(z => !kindOf(z).includes('ORDER_BLOCK') && !kindOf(z).includes('FVG'));
+      const gemOB = geminiZones.filter(z => kindOf(z).includes('ORDER_BLOCK'));
+      const gemFVG = geminiZones.filter(z => kindOf(z).includes('FVG'));
+      if (overlayVisibility.REACTION) drawZones(gemReaction, 'GEMINI', ZONE_PALETTE.GEMINI, 6);
+      if (overlayVisibility.ORDER_BLOCK) drawZones(gemOB, 'GEMINI OB', ZONE_PALETTE.ORDER_BLOCK, 6);
+      if (overlayVisibility.FVG) drawZones(gemFVG, 'GEMINI FVG', ZONE_PALETTE.FVG, 6);
       if (overlayVisibility.SUPPORT_RESISTANCE) {
         geminiSR.slice(0, 6).forEach(z => add(z.price, `GEMINI ${z.tf || z.timeframe || ''} ${String(z.type || '').toUpperCase()}`, z.type === 'SUPPORT' ? ZONE_PALETTE.SR.support : ZONE_PALETTE.SR.resistance, 2, 1));
-        engineSR.filter(z => String(z.tf || z.timeframe || '').toUpperCase() === '4H').slice(0, 6).forEach(z => add(z.price, `ENGINE 4H ${String(z.type || 'S/R').toUpperCase()}`, z.type === 'SUPPORT' ? ZONE_PALETTE.SR.support : ZONE_PALETTE.SR.resistance, 2, 1));
       }
     } else {
       if (overlayVisibility.SUPPORT_RESISTANCE) engineSR.slice(0, 12).forEach(z => { const bull = /SUPPORT|BULL/i.test(String(z.currentType || z.type || z.direction || '')); add(z.price, `ENGINE ${z.tf || ''} ${z.type || 'S/R'}`, bull ? ZONE_PALETTE.SR.support : ZONE_PALETTE.SR.resistance, 2, 1); });
@@ -307,7 +314,7 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '4H', analysis, onT
           <div className="flex flex-wrap gap-2 mb-3">
             <button type="button" onClick={() => setChartSource('GEMINI')} className={`px-3 py-2 rounded-lg border text-[11px] font-bold ${chartSource === 'GEMINI' ? 'bg-violet-600 text-white border-violet-600' : 'bg-white text-zinc-600 border-zinc-200'}`}>Gemini zones (primary)</button>
             <button type="button" onClick={() => setChartSource('ENGINE')} className={`px-3 py-2 rounded-lg border text-[11px] font-bold ${chartSource === 'ENGINE' ? 'bg-amber-500 text-white border-amber-500' : 'bg-white text-zinc-600 border-zinc-200'}`}>Engine zones</button>
-            <span className="self-center text-[10px] text-zinc-500">Showing {chartSource === 'GEMINI' ? 'Gemini’s saved zones' : 'Engine zones (reference only)'}</span>
+            <span className="self-center text-[10px] text-zinc-500">Showing {chartSource === 'GEMINI' ? `Gemini’s saved zones (${(analysis?.systems?.gemini?.geminiZones || analysis?.geminiZones || []).length} active)` : 'Engine zones (reference only)'}</span>
           </div>
           {chartSource === 'ENGINE' && (
             <div className={`mb-3 rounded-xl border px-3 py-2 text-[11px] ${engineInstitutionalZones.length ? 'border-emerald-200 bg-emerald-50 text-emerald-800' : 'border-amber-200 bg-amber-50 text-amber-900'}`}>
