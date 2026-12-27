@@ -26,6 +26,7 @@ import { publishQualifiedSignal, retryFailedDeliveries } from '../services/signa
 import { publishConfirmedGeminiSignal, confirmedSetupBlockReason } from './confirmedPublication.js';
 import { newsBlackoutReason } from '../services/newsBlackout.js';
 import { analyzeStructure } from '../engine/patterns.js';
+import { weekendLockReason } from '../services/marketHours.js';
 import { normalizeDirection, isDirectionAligned } from '../engine/direction.js';
 import { canonicalGeminiScore } from '../engine/scoring.js';
 import { saveStaticSR, saveZoneSnapshot, saveZoneRegistry, loadZoneRegistry, saveScanner, loadStaticSR, loadZoneSnapshot, loadScanner, claimSignalPublication, updateSignalPublication, loadRecoverablePublications, claimSignalDelivery, claimPublicationRecovery, stableOpportunityId } from '../services/persist.js';
@@ -136,6 +137,21 @@ function engineCandidate(engine, symbol, tf, livePrice, brokerPrice, staticSR, h
   });
   const key = `${symbol}:${tf}:${side}:${opportunityId}`;
   return { id:`ENGINE-${key}`, opportunityId, opportunityEvent, source:'ENGINE_INDEPENDENT', signalOrigin:'ENGINE', symbol, tf, entryTf:tf, side, direction:side, bias:engine.direction, status:'CONFIRMED', validatedStatus:'CONFIRMED', entry, sl, tp1, tp2:engine.tp2 ?? null, rr:+rr.toFixed(2), score20:Number(engine.score.total), score:{total:Number(engine.score.total),grade:engine.grade,breakdown:engine.score.breakdown}, marketContextScore:engine.marketContextScore||null, grade:engine.grade, entryModel:engine.entryModel, setupCategory:engine.setupCategory||null, triggerEvidence:engine.triggerEvidence||null, triggerConfirmed:!!engine.triggerConfirmed, activeZone:engine.activeZone, reactionEvent:engine.reactionEvent, reactionZones:engine.reactionZones, marketLocations:engine.marketLocations, orderBlocks:engine.orderBlocks, liquidity:engine.liquidity, structure:engine.structure, displacement:engine.displacement, livePrice, brokerPrice:brokerPrice||null, distanceFromEntryPct:+distance.toFixed(3), probability:null, alertType:`ENGINE ${side} SIGNAL`, reason:`Independent SMC engine: ${engine.reason}`, aiExplanation:`Independent SMC engine: ${engine.reason}`, confirmedAt:new Date().toISOString(), lifecycle:'LIVE', engineMinScore:ENGINE_MIN_SCORE, counterTrendQualified, candidateModels:engine.candidateModels||[], rejectionDiagnostics:engine.rejectionDiagnostics||null, continuationContext:engine.continuationContext||{}, marketRegime:engine.marketRegime||null, staticSR };
+}
+// Tracks the open setup on an instrument and runs its review. Runs even when Gemini is unavailable,
+// because the review falls back to code checks (4H direction and distance to the stop).
+async function runOpenTradeChecks(symbol, livePrice, entryTf, htfBias, mtf) {
+  try {
+    const closed = await resolveOpenGeminiSetups(symbol, livePrice);
+    if (closed.length) { clearPriorConfirmed(symbol, entryTf); console.log(`[SETUP TRACKER] ${symbol}: closed ${closed.map(c => `${c.id} ${c.outcome}`).join(', ')}`); }
+    const open = await getOpenGeminiSetup(symbol);
+    if (open) {
+      reviewTrackedSetup(open, { livePrice, htfBias, htfCandles: mtf?.['4H'] || [], entryCandles: mtf?.[entryTf] || [] })
+        .catch(e => console.error(`[OPEN TRADE REVIEW] ${symbol}: ${e.message}`));
+    }
+  } catch (e) {
+    console.error(`[OPEN TRADE REVIEW] ${symbol}: open-trade checks failed (${e.message})`);
+  }
 }
 async function publishGeminiSignal(signal) {
   if (!signal?.id) return false;
@@ -364,6 +380,7 @@ router.get('/:symbol', async (req,res)=>{
   }
   try{
     const settings=await getSettings();
+    const marketLock = settings.weekendLock !== false ? weekendLockReason(symbol) : null;
     const dec=decimalsFor(symbol);
     const brokerPrice=req.query.brokerPrice?Number(req.query.brokerPrice):null;
     const [setupCandles,candles,h1Candles,h4Candles,dailyCandles,weeklyCandles,m15Candles]=await Promise.all([
@@ -472,6 +489,7 @@ router.get('/:symbol', async (req,res)=>{
     if(!settings.geminiEnabled){
       const geminiSystem={system:'GEMINI',signalOrigin:'GEMINI',symbol,tf:entryTf,status:'OFF',validatedStatus:'OFF',direction:'Neutral',score20:null,entry:null,sl:null,tp1:null,tp2:null,rr:null,reason:'Gemini is disabled in settings.',alertType:'NO ALERT'};
       const out={...dataFeed,systemResults:{ENGINE:engineSystem,GEMINI:geminiSystem},systems:{engine:engineSystem,gemini:geminiSystem},status:'WAITING',validatedStatus:'WAITING',source:'v7-independent-dual',signalOrigin:null,engineSignal,geminiStatus:'OFF',aiExplanation:'The SMC engine and Gemini operate independently. Gemini is currently disabled; the SMC engine continues running.',score20:null,entry:null,sl:null,tp1:null,tp2:null,rr:null,alertType:'NO ALERT'};
+      await runOpenTradeChecks(symbol, livePrice, entryTf, htfBias, mtf);
       setCached(cacheKey,entryTf,out); return res.json(out);
     }
 
@@ -490,10 +508,11 @@ router.get('/:symbol', async (req,res)=>{
       htfBias,
     };
     const geminiIndependentFeed = { symbol, tf:entryTf, entryTf, setupTf, setupLabel:dataFeed.setupLabel, price:livePrice, livePrice, system:'GEMINI', signalOrigin:'GEMINI' };
-    const ai = await interpretWithGemini(geminiIndependentFeed, geminiOpts);
+    const ai = marketLock ? { validatedStatus: 'WATCHING', status: 'WATCHING', score20: null, direction: 'Neutral', marketClosed: marketLock, geminiError: null } : await interpretWithGemini(geminiIndependentFeed, geminiOpts);
     Object.assign(ai, canonicalGeminiScore(ai)); // headline and breakdown come from the same shared rubric
 
     if(!ai || ai.geminiError || ai.validatedStatus==='UNAVAILABLE'){
+      await runOpenTradeChecks(symbol, livePrice, entryTf, htfBias, mtf);
       const geminiSystem={system:'GEMINI',signalOrigin:'GEMINI',symbol,tf:entryTf,status:'UNAVAILABLE',validatedStatus:'UNAVAILABLE',direction:'Neutral',score20:null,entry:null,sl:null,tp1:null,tp2:null,rr:null,reason:ai?.geminiError||'Gemini request failed.',error:ai?.geminiError||'Gemini request failed.',alertType:'NO ALERT'};
       const out={...dataFeed,systemResults:{ENGINE:engineSystem,GEMINI:geminiSystem},systems:{engine:engineSystem,gemini:geminiSystem},status:'WAITING',validatedStatus:'WAITING',aiExplanation:'Gemini is unavailable. The independent SMC engine remains active.',source:'v7-independent-dual',geminiError:ai?.geminiError||'failed',engineSignal,score20:null,entry:null,sl:null,tp1:null,tp2:null,rr:null,alertType:'NO ALERT',mtf:summarizeMTF(mtf)};
       setCached(cacheKey,entryTf,out); return res.json(out);
@@ -612,7 +631,7 @@ router.get('/:symbol', async (req,res)=>{
     // Track the open setup on this instrument before deciding whether a new one may be published.
     let trackedOpen = null;
     try {
-      const closed = await resolveOpenGeminiSetups(symbol, livePrice);
+      const closed = marketLock ? [] : await resolveOpenGeminiSetups(symbol, livePrice);
       if (closed.length) { clearPriorConfirmed(symbol, entryTf); console.log(`[SETUP TRACKER] ${symbol}: closed ${closed.map(c => `${c.id} ${c.outcome}`).join(', ')}`); }
       trackedOpen = await getOpenGeminiSetup(symbol);
     } catch (e) {
@@ -623,7 +642,7 @@ router.get('/:symbol', async (req,res)=>{
     if(finalResult.status==='CONFIRMED') setPriorConfirmed(symbol, entryTf, finalResult);
     else if(finalResult.status==='INVALIDATED'||finalResult.status==='EXPIRED') clearPriorConfirmed(symbol, entryTf);
     // Re-judge the open trade on this instrument (throttled). Runs in the background so the response is not delayed.
-    if (trackedOpen && trackedOpen.id !== 'UNREADABLE') {
+    if (trackedOpen && trackedOpen.id !== 'UNREADABLE' && !marketLock) {
       reviewTrackedSetup(trackedOpen, { livePrice, htfBias, htfCandles: mtf?.['4H'] || [], entryCandles: mtf?.[entryTf] || [] })
         .catch(e => console.error(`[OPEN TRADE REVIEW] ${symbol}: ${e.message}`));
     }
@@ -736,7 +755,7 @@ async function buildIndependentScannerResults() {
       strictRules: { requireHTFAlignment: settings.requireHTFAlignment !== false, requireSweep: settings.requireSweep === true, requireDisplacement: settings.requireDisplacement === true, requireFreshZone: settings.requireFreshZone !== false, requireConfirmationCandle: settings.requireConfirmationCandle !== false, usePatterns: settings.usePatterns !== false, patternBoost: settings.patternBoost !== false, blockPatternConflict: settings.blockPatternConflict === true }, confirmationTfOverrides: settings.confirmationTfOverrides || {}, structure: analyzeStructure(h1 || []),
           htfBias: scannerHtfBias,
         };
-        const ai = await interpretWithGemini({symbol:s,price:livePrice,livePrice,tf:'1H',entryTf:'1H',setupTf:'4H',setupLabel:'From 4H Entry on 1H',system:'GEMINI',signalOrigin:'GEMINI'}, geminiOptsScanner);
+        const ai = weekendLockReason(s) ? { validatedStatus: 'WATCHING', status: 'WATCHING', score20: null, direction: 'Neutral', marketClosed: true } : await interpretWithGemini({symbol:s,price:livePrice,livePrice,tf:'1H',entryTf:'1H',setupTf:'4H',setupLabel:'From 4H Entry on 1H',system:'GEMINI',signalOrigin:'GEMINI'}, geminiOptsScanner);
         Object.assign(ai, canonicalGeminiScore(ai)); // headline and breakdown come from the same shared rubric
         if(!ai || ai.geminiError || ai.validatedStatus==='UNAVAILABLE'){
           const geminiUnavailable={system:'GEMINI',signalOrigin:'GEMINI',status:'UNAVAILABLE',validatedStatus:'UNAVAILABLE',score20:null,reason:ai?.geminiError||'Gemini unavailable'}; await recordSystemEvaluation('GEMINI',{...geminiUnavailable,symbol:s,tf:'1H',livePrice}); list.push({symbol:s,price:livePrice,status:'WAITING',validatedStatus:'WAITING',lifecycle:'LIVE',systems:{engine:scannerEngineSignal,gemini:geminiUnavailable},systemResults:{ENGINE:scannerEngineSignal,GEMINI:geminiUnavailable},engineSignal:scannerEngineSignal,marketContextScore:scannerEngineSignal.marketContextScore||null,staticSR,priceAction,regime,breakout,source:'v7-independent-dual',geminiError:ai?.geminiError});

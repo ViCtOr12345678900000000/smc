@@ -6,6 +6,7 @@ const META = {
   live: ['CHART WORKSPACE', 'Market Workbench', 'Inspect structure, reaction zones, support and resistance, and multi-timeframe context.'],
   signals: ['TRADE CANDIDATES', 'Signal Desk', 'Review live, testing and resolved setups without merging the two independent systems.'],
   news: ['MACRO INTELLIGENCE', 'News & Event Risk', 'Know what is scheduled, which markets may be affected, and whether protection is active.'],
+  attention: ['ATTENTION CENTER', 'Attention Center', 'Protection, the economic calendar and which markets are open.'],
   'dual-lab': ['MODEL COMPARISON', 'Engine vs Gemini', 'Compare the two independent decision systems using their own signal and outcome records.'],
   backtest: ['HISTORICAL VALIDATION', 'Strategy Replay', 'Replay closed-candle history and inspect the evidence behind each result.'],
   optimization: ['RESEARCH WORKSPACE', 'Optimization Lab', 'Evaluate robustness and trade quality using historical outcomes.'],

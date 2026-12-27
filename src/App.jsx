@@ -1,4 +1,6 @@
 import { useState, useEffect, useMemo } from 'react';
+import { syncTone } from './theme.js';
+import { fetchAttentionCount } from './lib/attention';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { LayoutDashboard, ScanSearch, CandlestickChart, Zap, BarChart3, History, Settings, Search, CircleDot, Check, X, AlertTriangle, Menu, ChevronRight, ArrowUpRight, TrendingUp, Activity, FlaskConical, GitCompare, CalendarDays } from 'lucide-react';
 import Scanner from './components/Scanner';
@@ -14,6 +16,7 @@ import TradeTracker from './pages/TradeTracker';
 import DualSystemDashboard from './pages/DualSystemDashboard';
 import BacktestPage from './pages/BacktestPage';
 import NewsPage from './pages/NewsPage';
+import AttentionPage from './pages/AttentionPage';
 import OptimizationPage from './pages/OptimizationPage';
 import { useLiveAnalysis } from './hooks/useLiveAnalysis';
 import { fetchScanner, fetchHistory, connectLivePrices, fetchSettings } from './lib/api';
@@ -27,7 +30,7 @@ const NAV_TRADE = [
 ];
 const NAV_INTELLIGENCE = [
   { id: 'dual-lab', label: 'Engine vs Gemini', icon: GitCompare },
-  { id: 'news', label: 'Macro & News', icon: CalendarDays },
+  { id: 'attention', label: 'Attention Center', icon: CalendarDays },
   { id: 'backtest', label: 'Strategy Replay', icon: FlaskConical },
   { id: 'optimization', label: 'Optimization Lab', icon: TrendingUp },
 ];
@@ -135,7 +138,7 @@ function SignalCard({ s, onOpen }) {
   );
 }
 
-const PAGE_PATHS = { overview: '/overview', scanner: '/scanner', live: '/workbench', signals: '/signals', 'dual-lab': '/dual-lab', news: '/news', backtest: '/backtest', optimization: '/optimization', history: '/history', tracker: '/tracker', analytics: '/analytics', settings: '/settings' };
+const PAGE_PATHS = { overview: '/overview', scanner: '/scanner', live: '/workbench', signals: '/signals', 'dual-lab': '/dual-lab', news: '/news', attention: '/attention', backtest: '/backtest', optimization: '/optimization', history: '/history', tracker: '/tracker', analytics: '/analytics', settings: '/settings' };
 // Keep legacy analysis URLs working while the canonical route remains /workbench.
 const PATH_PAGES = { ...Object.fromEntries(Object.entries(PAGE_PATHS).map(([page, path]) => [path, page])), '/analysis': 'live', '/live-analysis': 'live' };
 
@@ -155,6 +158,9 @@ export default function App() {
   const [search, setSearch] = useState('');
   const [now, setNow] = useState(() => new Date());
   useEffect(() => { const t = setInterval(() => setNow(new Date()), 60000); return () => clearInterval(t); }, []);
+  const [attentionCount, setAttentionCount] = useState(0);
+  useEffect(() => { let alive = true; const run = async () => { const n = await fetchAttentionCount(); if (alive) setAttentionCount(n); }; run(); const t = setInterval(run, 60000); return () => { alive = false; clearInterval(t); }; }, []);
+  useEffect(() => { syncTone(); }, [location.pathname]);
   const session = getSession(now);
   const shouldLoadLive = page === 'live';
   // Gemini's independent market-map scan remains anchored to 4H even while the chart is viewed on another timeframe.
@@ -289,7 +295,7 @@ export default function App() {
   const NavGroup = ({ title, items }) => (
     <div>
       <p className="px-3 text-[10px] font-bold tracking-[0.18em] text-zinc-400 uppercase mb-2">{title}</p>
-      <nav className="space-y-1">{items.map(n => { const Icon = n.icon; const badge = n.id === 'signals' ? signalsLive.filter(s => isConfirmedStatus(s)).length : n.id === 'scanner' ? activeCount : null; const active = page === n.id; return (
+      <nav className="space-y-1">{items.map(n => { const Icon = n.icon; const badge = n.id === 'signals' ? signalsLive.filter(s => isConfirmedStatus(s)).length : n.id === 'scanner' ? activeCount : n.id === 'attention' ? attentionCount : null; const active = page === n.id; return (
         <button key={n.id} onClick={() => go(n.id)} className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-[13.5px] font-semibold transition ${active ? 'bg-gradient-to-r from-[#C9A227] to-[#E7C95C] text-white shadow-[0_4px_16px_rgba(201,162,39,0.35)]' : 'text-zinc-500 hover:text-[#1A1815] hover:bg-[#FBF9F6]'}`}>
           <Icon size={17} />{n.label}
           {badge ? <span className={`ml-auto text-[11px] font-bold px-2 py-0.5 rounded-full ${active ? 'bg-white text-[#1A1815]' : 'bg-[#1A1815] text-white'}`}>{badge}</span> : null}
@@ -335,7 +341,6 @@ export default function App() {
           <div className="w-9 h-9 shrink-0 rounded-full bg-gradient-to-br from-sky-400 to-violet-400 flex items-center justify-center text-white text-[13px] font-bold">V</div>
         </header>
         <main className={`smc-workspace page-${page} p-3 sm:p-4 lg:p-7 pb-24 lg:pb-7 max-w-[1600px] mx-auto space-y-6 min-w-0`}>
-          <NewsProtectionBanner onOpenNews={() => setPage('news')} />
           {page === 'overview' && (
             <div className="overview-redesign space-y-6">
               <section className="overview-hero">
@@ -343,7 +348,7 @@ export default function App() {
                   <div className="overview-eyebrow"><span className="overview-live-dot"/> MARKET INTELLIGENCE / COMMAND</div>
                   <h1>{greetingFor(now)}, Victor<span>.</span></h1>
                   <p>Your trading desk at a glance. Independent Engine and Gemini analysis, live market opportunities, and execution readiness.</p>
-                  <div className="overview-hero-actions"><button onClick={() => go('scanner')}>Explore opportunities <ArrowUpRight size={16}/></button><button className="overview-secondary" onClick={() => go('news')}>Economic calendar <CalendarDays size={16}/></button></div>
+                  <div className="overview-hero-actions"><button onClick={() => go('scanner')}>Explore opportunities <ArrowUpRight size={16}/></button><button className="overview-secondary" onClick={() => go('attention')}>Economic calendar <CalendarDays size={16}/></button></div>
                 </div>
                 <div className="overview-hero-side"><div className="overview-session-label">CURRENT SESSION</div><div className="overview-session-value">{session.label}</div><div className="overview-feed-state"><span className={live?'is-live':''}/>{live?'Live market feed':'Feed in fallback mode'}</div><div className="overview-hero-time">{now.toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit'})} <small>LOCAL</small></div></div>
               </section>
@@ -373,6 +378,7 @@ export default function App() {
             </div>
           )}
           {page === 'news' && <WorkspacePage page="news"><NewsPage /></WorkspacePage>}
+          {page === 'attention' && <WorkspacePage page="attention"><AttentionPage /></WorkspacePage>}
           {page === 'scanner' && <WorkspacePage page="scanner"><Scanner onSelect={handleSelect} selected={selected} /></WorkspacePage>}
           {page === 'live' && (
             <WorkspacePage page="live">
@@ -495,8 +501,9 @@ export default function App() {
           <p className="text-center text-[11px] text-zinc-400 pb-4">SMC V7 • Independent Engine + Gemini • Paper-analysis mode</p>
         </main>
       </div>
-      <nav className="fixed bottom-0 left-0 right-0 z-40 lg:hidden bg-white/95 backdrop-blur border-t border-[#EDE6D6] px-2 py-2 flex justify-around shadow-[0_-4px_20px_rgba(0,0,0,0.05)]">
+      <nav className="fixed bottom-3 left-3 right-3 z-40 lg:hidden bg-white/95 backdrop-blur border border-[#EDE6D6] px-3 py-2 rounded-full flex justify-around shadow-[0_8px_24px_rgba(0,0,0,0.12)]">
         {NAV_TRADE.slice(0, 4).map(n => { const Icon = n.icon; const active = page === n.id; return <button key={n.id} onClick={() => go(n.id)} className={`flex flex-col items-center gap-0.5 px-2 py-1.5 rounded-xl text-[10px] font-bold ${active ? 'text-[#1A1815] bg-[#FEF9E7]' : 'text-zinc-400'}`}><Icon size={20} />{n.label.split(' ')[0]}</button>; })}
+        <button onClick={() => go('attention')} className={`flex flex-col items-center gap-0.5 px-2 py-1.5 rounded-xl text-[10px] font-bold ${page === 'attention' ? 'text-[#1A1815]' : 'text-zinc-400'}`}><span className="relative"><CalendarDays size={20} />{attentionCount > 0 && <span className="absolute -top-1 -right-2 min-w-[16px] h-4 px-1 rounded-full bg-rose-600 text-white text-[9px] font-bold flex items-center justify-center">{attentionCount}</span>}</span>AC</button>
         <button onClick={() => setMenuOpen(true)} className="flex flex-col items-center gap-0.5 px-2 py-1.5 rounded-xl text-[10px] font-bold text-zinc-400"><Menu size={20} />More</button>
       </nav>
       {openSignal && (

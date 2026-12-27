@@ -36,6 +36,7 @@ export const DEFAULT_SETTINGS = {
   usePatterns: true,
   patternBoost: true,
   blockPatternConflict: false,
+  weekendLock: true,
   blockNewsMinutes: 30,
   geminiEnabled: true, // default true. Only a saved false in settings.json turns it OFF.
   alertsEnabled: true,
@@ -102,7 +103,7 @@ function cleanSettings(s) {
   out.minScore = Math.min(20, Math.max(FROZEN_MIN_SCORE, Number.isFinite(Number(out.minScore)) ? Math.max(FROZEN_MIN_SCORE, Number(out.minScore)) : FROZEN_MIN_SCORE));
   out.minScore20 = Math.min(20, Math.max(FROZEN_MIN_SCORE, Number.isFinite(Number(out.minScore20 ?? out.minScore)) ? Math.max(FROZEN_MIN_SCORE, Number(out.minScore20 ?? out.minScore)) : FROZEN_MIN_SCORE));
   out.maxTradesPerDay = Math.min(10, Math.max(1, Number(out.maxTradesPerDay) || 3));
-  for (const k of ['requireSweep', 'requireDisplacement', 'requireHTFAlignment', 'requireFreshZone', 'requireConfirmationCandle', 'usePatterns', 'patternBoost', 'blockPatternConflict', 'geminiEnabled', 'rulesFrozen']) {
+  for (const k of ['requireSweep', 'requireDisplacement', 'requireHTFAlignment', 'requireFreshZone', 'requireConfirmationCandle', 'usePatterns', 'patternBoost', 'blockPatternConflict', 'weekendLock', 'geminiEnabled', 'rulesFrozen']) {
     if (typeof out[k] !== 'boolean') out[k] = !!DEFAULT_SETTINGS[k];
   }
   // Never drop string settings on a partial save.

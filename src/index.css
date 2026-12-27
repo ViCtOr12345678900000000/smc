@@ -265,9 +265,7 @@ html{font-family:var(--font-body);font-feature-settings:'ss01' on}body{font-fami
 
 
 /* ---- Site-wide controls: Light/Dark modes and the gradient preset apply to the whole app ----
-   Mode overrides carry three attribute selectors so they beat the per-theme blocks. */
-:root[data-smc-mode="dark"][data-smc-theme]{color-scheme:dark;--smc-page:#0e1116;--smc-page-2:#161b22;--smc-surface:#1c232c;--smc-surface-solid:#1c232c;--smc-border:#334155;--smc-text:#e6edf3;--smc-muted:#a9b6c4;--smc-soft:#222b36;--smc-shadow:0 10px 28px rgba(0,0,0,.35)}
-:root[data-smc-mode="light"][data-smc-theme]{color-scheme:light;--smc-page:#f5f7fb;--smc-page-2:#edf2fa;--smc-surface:#ffffff;--smc-surface-solid:#ffffff;--smc-border:#e2e8f0;--smc-text:#172033;--smc-muted:#59637a;--smc-soft:#f1f5f9;--smc-shadow:0 10px 28px rgba(20,30,50,.08)}
+   Mode no longer overrides palettes, so each theme shows its own colours. */
 /* Accent buttons follow the chosen gradient preset everywhere they are drawn with the gold/violet accent gradient. */
 [class*="from-[#C9A227]"]{background-image:var(--gradient-primary)!important}
 [class*="from-[#C9A227]"][class*="bg-gradient"]{background-image:var(--gradient-primary)!important}
@@ -307,3 +305,20 @@ aside.fixed.left-0.top-0 button:not([class*="bg-gradient"]){color:var(--smc-text
 #smc-terminal [class*="bg-white"] *:not(svg):not(button){color:#065f46!important}
 #smc-terminal [class*="bg-white"] [class*="uppercase"]{color:#047857!important}
 #smc-terminal [class*="bg-white"] [class*="font-mono"],#smc-terminal [class*="bg-white"] [class*="font-bold"]:not([class*="uppercase"]){color:#022c22!important}
+
+/* Command hero follows the active theme: surface, text and accent come from the theme variables. */
+.overview-hero{background:var(--smc-surface)!important;border:1px solid var(--smc-border)!important;box-shadow:var(--smc-shadow)!important}
+.overview-hero:after{border-color:var(--smc-border)!important;box-shadow:0 0 0 36px rgba(0,0,0,.02)!important}
+.overview-eyebrow,.overview-card-index{color:var(--smc-muted)!important}
+.overview-hero h1{color:var(--smc-text)!important}
+.overview-hero h1 span{color:var(--smc-accent)!important}
+.overview-hero-copy>p{color:var(--smc-muted)!important}
+
+/* Command hero: higher-specificity overrides so they beat the older hero rules and the emerald text rules. */
+#smc-terminal .overview-redesign .overview-hero{background:var(--smc-surface)!important;border:1px solid var(--smc-border)!important;box-shadow:var(--smc-shadow)!important}
+#smc-terminal .overview-redesign .overview-hero:after{border-color:var(--smc-border)!important}
+#smc-terminal .overview-redesign .overview-hero .overview-eyebrow{color:var(--smc-muted)!important}
+#smc-terminal .overview-redesign .overview-hero h1{color:var(--smc-text)!important}
+#smc-terminal .overview-redesign .overview-hero h1 span{color:var(--smc-accent)!important}
+#smc-terminal .overview-redesign .overview-hero-copy>p{color:var(--smc-muted)!important}
+#smc-terminal .overview-redesign .overview-hero .overview-hero-copy span,#smc-terminal .overview-redesign .overview-hero-side *{color:var(--smc-text)!important}
