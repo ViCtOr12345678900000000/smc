@@ -7,7 +7,7 @@ import { calcATR } from '../engine/zones.js';
 import { hasAllowedIndependentTrigger, qualifyGeminiPublication } from '../engine/publicationQualification.js';
 import { getEMAAlignment, getSession } from '../engine/structure.js';
 import { interpretWithGemini } from '../services/gemini.js';
-import { loadGeminiZones } from '../services/geminiZones.js';
+import { loadGeminiZones, loadGeminiZoneStatus } from '../services/geminiZones.js';
 import { addTrade, getOpenGeminiSetup, resolveOpenGeminiSetups } from '../services/history.js';
 import { reviewTrackedSetup, notifySuppressedSetup } from '../services/openTradeReview.js';
 import { getSettings } from '../services/settings.js';
@@ -489,7 +489,7 @@ router.get('/:symbol', async (req,res)=>{
 
     if(!settings.geminiEnabled){
       const geminiSystem={system:'GEMINI',signalOrigin:'GEMINI',symbol,tf:entryTf,status:'OFF',validatedStatus:'OFF',direction:'Neutral',score20:null,entry:null,sl:null,tp1:null,tp2:null,rr:null,reason:'Gemini is disabled in settings.',alertType:'NO ALERT'};
-      const out={...dataFeed,geminiZones:await loadGeminiZones(symbol),systemResults:{ENGINE:engineSystem,GEMINI:geminiSystem},systems:{engine:engineSystem,gemini:geminiSystem},status:'WAITING',validatedStatus:'WAITING',source:'v7-independent-dual',signalOrigin:null,engineSignal,geminiStatus:'OFF',aiExplanation:'The SMC engine and Gemini operate independently. Gemini is currently disabled; the SMC engine continues running.',score20:null,entry:null,sl:null,tp1:null,tp2:null,rr:null,alertType:'NO ALERT'};
+      const out={...dataFeed,geminiZones:await loadGeminiZones(symbol), geminiZoneStatus:await loadGeminiZoneStatus(symbol),systemResults:{ENGINE:engineSystem,GEMINI:geminiSystem},systems:{engine:engineSystem,gemini:geminiSystem},status:'WAITING',validatedStatus:'WAITING',source:'v7-independent-dual',signalOrigin:null,engineSignal,geminiStatus:'OFF',aiExplanation:'The SMC engine and Gemini operate independently. Gemini is currently disabled; the SMC engine continues running.',score20:null,entry:null,sl:null,tp1:null,tp2:null,rr:null,alertType:'NO ALERT'};
       await runOpenTradeChecks(symbol, livePrice, entryTf, htfBias, mtf);
       setCached(cacheKey,entryTf,out); return res.json(out);
     }
@@ -515,7 +515,7 @@ router.get('/:symbol', async (req,res)=>{
     if(!ai || ai.geminiError || ai.validatedStatus==='UNAVAILABLE'){
       await runOpenTradeChecks(symbol, livePrice, entryTf, htfBias, mtf);
       const geminiSystem={system:'GEMINI',signalOrigin:'GEMINI',symbol,tf:entryTf,status:'UNAVAILABLE',validatedStatus:'UNAVAILABLE',direction:'Neutral',score20:null,entry:null,sl:null,tp1:null,tp2:null,rr:null,reason:ai?.geminiError||'Gemini request failed.',error:ai?.geminiError||'Gemini request failed.',alertType:'NO ALERT'};
-      const out={...dataFeed,geminiZones:await loadGeminiZones(symbol),systemResults:{ENGINE:engineSystem,GEMINI:geminiSystem},systems:{engine:engineSystem,gemini:geminiSystem},status:'WAITING',validatedStatus:'WAITING',aiExplanation:'Gemini is unavailable. The independent SMC engine remains active.',source:'v7-independent-dual',geminiError:ai?.geminiError||'failed',engineSignal,score20:null,entry:null,sl:null,tp1:null,tp2:null,rr:null,alertType:'NO ALERT',mtf:summarizeMTF(mtf)};
+      const out={...dataFeed,geminiZones:await loadGeminiZones(symbol), geminiZoneStatus:await loadGeminiZoneStatus(symbol),systemResults:{ENGINE:engineSystem,GEMINI:geminiSystem},systems:{engine:engineSystem,gemini:geminiSystem},status:'WAITING',validatedStatus:'WAITING',aiExplanation:'Gemini is unavailable. The independent SMC engine remains active.',source:'v7-independent-dual',geminiError:ai?.geminiError||'failed',engineSignal,score20:null,entry:null,sl:null,tp1:null,tp2:null,rr:null,alertType:'NO ALERT',mtf:summarizeMTF(mtf)};
       setCached(cacheKey,entryTf,out); return res.json(out);
     }
 

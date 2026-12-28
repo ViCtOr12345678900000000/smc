@@ -115,7 +115,7 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '4H', analysis, onT
     const chart = createChart(containerRef.current, {
       layout: { background: { type: ColorType.Solid, color: '#FFFFFF' }, textColor: '#475569', fontFamily: 'Inter, system-ui' },
       grid: { vertLines: { color: '#EEF1F5' }, horzLines: { color: '#EEF1F5' } },
-      width: containerRef.current.clientWidth || 800, height: 460,
+      width: containerRef.current.clientWidth || Math.max(280, Math.min(800, window.innerWidth - 48)), height: 460,
       rightPriceScale: { borderColor: '#D7DEE8', entireText: true, scaleMargins: { top: 0.1, bottom: 0.1 } },
       // v4.7 INTEGRATED — SCROLLBACK: was default (rightOffset 0, last candle glued to edge).
       // Now: 12 bars of empty space on right so last candle is never cut off, and barSpacing lets you scroll far left.
@@ -285,6 +285,12 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '4H', analysis, onT
   const toggleCls = (on) => on ? 'bg-[#1A1815] text-white border-[#1A1815] font-bold' : 'border-[#EDE6D6] text-zinc-400 line-through bg-white';
   return (
     <div className="bg-white border border-[#EDE6D6] rounded-[24px] overflow-hidden shadow-[0_4px_24px_rgba(0,0,0,0.04)]">
+      {chartSource === 'GEMINI' && (analysis?.geminiZones || []).length === 0 && (() => {
+        const st = analysis?.geminiZoneStatus;
+        if (!st) return <div className="px-4 py-2 text-[12px] font-semibold bg-amber-50 text-amber-800">Gemini has no saved zones for this instrument yet. No scan has been recorded.</div>;
+        const why = Object.entries(st.rejected || {}).map(([k, v]) => `${k.replace(/_/g, ' ')} ${v}`).join(', ') || 'none';
+        return <div className="px-4 py-2 text-[12px] font-semibold bg-amber-50 text-amber-800">Gemini has no saved zones. Last scan {new Date(st.at).toUTCString()}: {st.h4Candles} 4H candles, {st.proposed} proposed, {st.accepted} accepted. Rejected: {why}.{st.error ? ` Error: ${st.error}` : ''}</div>;
+      })()}
       <div className="h-[3px] bg-gradient-to-r from-[#C9A227] via-sky-400 to-violet-400" />
       <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-b border-[#F3EEE2]">
         <div className="flex items-center gap-2 flex-wrap">

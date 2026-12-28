@@ -43,19 +43,20 @@ export function needsDiscovery(record, price, atr, lastTime) {
     Math.max(z.low - price, price - z.high, 0) <= atr * RESCAN_ATR));
 }
 
-export function acceptZones(raw, { existing = [], symbol, price, atr, lastTime }) {
+export function acceptZones(raw, { existing = [], symbol, price, atr, lastTime, report = null }) {
   const added = [];
+  const reject = (why) => { if (report) report[why] = (report[why] || 0) + 1; };
   const counts = { DEMAND: 0, SUPPLY: 0 };
   for (const z of existing) if (z.status === 'ACTIVE') counts[z.type] += 1;
   const overlaps = (a, b) => a.low <= b.high && a.high >= b.low;
   for (const r of Array.isArray(raw) ? raw : []) {
     const type = String(r?.type || '').toUpperCase();
     const low = Number(r?.low), high = Number(r?.high);
-    if (!(type in counts) || !(low > 0 && high > low)) continue;
-    if (high - low > atr * MAX_WIDTH_ATR || Math.max(low - price, price - high, 0) > atr * MAX_REACH_ATR) continue;
-    if (type === 'DEMAND' ? price < low : price > high) continue; // already on the wrong side
+    if (!(type in counts) || !(low > 0 && high > low)) { reject('bad_type_or_geometry'); continue; }
+    if (high - low > atr * MAX_WIDTH_ATR || Math.max(low - price, price - high, 0) > atr * MAX_REACH_ATR) { reject('too_wide_or_too_far'); continue; }
+    if (type === 'DEMAND' ? price < low : price > high) { reject('wrong_side_of_price'); continue; } // already on the wrong side
     // Never re-add or nudge a level that was saved before, including broken ones.
-    if (counts[type] >= 3 || [...existing, ...added].some(z => overlaps(z, { low, high }))) continue;
+    if (counts[type] >= 3 || [...existing, ...added].some(z => overlaps(z, { low, high }))) { reject('limit_or_overlap'); continue; }
     counts[type] += 1;
     const basis = String(r.basis || 'SWING').toUpperCase().replace(/[\s-]+/g, '_');
     const now = new Date().toISOString();
@@ -67,7 +68,7 @@ export function acceptZones(raw, { existing = [], symbol, price, atr, lastTime }
   return added;
 }
 
-const DISCOVERY_SYSTEM = `You are a professional discretionary trader marking up a chart before the week's work.
+const DISCOVERY_SYSTEM = `You are a professional discretionary trader marking up a chart before the week's work. Every 4H chart has a demand zone below price and a supply zone above it: you MUST return at least one of each, the strongest you can find, even if they are weak.
 Mark only the levels you would really put money behind: where price turned sharply and travelled far, obvious swing highs and lows, range edges, and broken levels not yet retested. Skip the middle of ranges and anything you would have to argue for. Fewer is better; an empty side is acceptable. Zones are tight (wick to body of the origin). Return STRICT JSON only.`;
 
 /** Returns the saved zones for a symbol, scanning only when the saved map is no longer enough. */
@@ -96,6 +97,7 @@ async function resolveZones({ symbol, candles = {}, price, ask }) {
     const retired = retireBrokenZones(record.zones, h4, atr);
     record = { ...record, zones: retired.zones }; changed = retired.changed;
   }
+  let scanNote = null;
   if (ask && needsDiscovery(record, Number(price), atr, lastTime)) {
     try {
       const slim = (list, n) => closed(list).slice(-n).map(c => [c.time, c.open, c.high, c.low, c.close]);
@@ -107,12 +109,43 @@ Return {"zones":[{"type":"DEMAND|SUPPLY","low":0,"high":0,"basis":"SWING|RANGE_E
       let image = null;
       try { image = renderChartImage({ candles: h4, symbol, tf: '4H', livePrice: price }).toString('base64'); } catch {}
       const found = await ask(DISCOVERY_SYSTEM, prompt, image);
-      const added = acceptZones(found?.zones, { existing: record?.zones || [], symbol, price: Number(price), atr, lastTime });
+      const report = {};
+      const proposed = Array.isArray(found?.zones) ? found.zones.length : 0;
+      const fallback = swingFallbackZones(h4, Number(price), atr, lastTime);
+      const toAccept = [...(Array.isArray(found?.zones) ? found.zones : []), ...fallback];
+      const added = acceptZones(toAccept, { existing: record?.zones || [], symbol, price: Number(price), atr, lastTime, report });
+      scanNote = { at: new Date().toISOString(), h4Candles: h4.length, atr: Number(atr.toFixed(4)), proposed, accepted: added.length, rejected: report, error: null };
+      console.log(`[Gemini zones] ${symbol}: proposed ${proposed}, accepted ${added.length}, rejected ${JSON.stringify(report)}, 4H candles ${h4.length}`);
       const old = record?.zones || [];
       record = { symbol, scanTime: lastTime, zones: [...old.filter(z => z.status !== 'ACTIVE').slice(-30), ...old.filter(z => z.status === 'ACTIVE'), ...added] };
       changed = true;
-    } catch (e) { console.warn(`[Gemini zones] scan failed for ${symbol}: ${e.message}`); }
+    } catch (e) {
+      console.warn(`[Gemini zones] scan failed for ${symbol}: ${e.message}`);
+      scanNote = { at: new Date().toISOString(), h4Candles: h4.length, atr: Number(atr.toFixed(4)), proposed: 0, accepted: 0, rejected: {}, error: String(e.message).slice(0, 200) };
+    }
   }
+  // Deterministic zones, like the engine's: if a side has no active zone after the Gemini step (or Gemini never ran),
+  // the code's swing, FVG and order block zones fill it. Gemini's judgement adds to these; it is not required for them.
+  {
+    const current = record || { symbol, scanTime: 0, zones: [] };
+    const liveNow = activeZones(current);
+    const missing = ['DEMAND', 'SUPPLY'].some(t => !liveNow.some(z => z.type === t));
+    if (missing) {
+      const fbAll = [...swingFallbackZones(h4, Number(price), atr, lastTime), ...structureFallbackZones(h4, Number(price), atr, lastTime)];
+      const fbReport = {};
+      const addedFb = acceptZones(fbAll, { existing: liveNow, symbol, price: Number(price), atr, lastTime, report: fbReport });
+      if (addedFb.length) {
+        const allZones = [...(current.zones || []), ...addedFb];
+        const active = allZones.filter(z => z.status === 'ACTIVE');
+        const top = rankZones(active, Number(price), atr, 5);
+        const topIds = new Set(top.map(z => z.id));
+        const out = active.filter(z => !topIds.has(z.id)).map(z => ({ ...z, status: 'RANKED_OUT' }));
+        record = { ...current, zones: [...allZones.filter(z => z.status !== 'ACTIVE' && z.status !== 'RANKED_OUT').slice(-30), ...out.slice(-30), ...top] };
+        changed = true;
+      }
+    }
+  }
+  if (scanNote) { record = { symbol, scanTime: record?.scanTime ?? 0, zones: record?.zones || [], ...(record || {}), lastScan: scanNote }; changed = true; }
   if (changed) await persistSet(key, { ...record, updatedAt: new Date().toISOString() });
   return activeZones(record);
 }
@@ -147,4 +180,34 @@ export function verifyTriggerClaim(parsed, candles) {
   if (!Number.isFinite(t)) return ['Trigger candle time is not a number'];
   if (!closed(candles).some(c => Number(c.time) === t)) return ['Trigger candle time does not match a completed candle on the confirmation timeframe'];
   return [];
+}
+
+// The last scan report for this symbol, so the chart can say why there are no zones.
+export async function loadGeminiZoneStatus(symbol) {
+  try { return (await persistGet(keyFor(symbol)))?.lastScan || null; }
+  catch (e) { return null; }
+}
+
+// Every 4H chart gets a demand zone below price and a supply zone above it. If Gemini gave none on a side,
+// the nearest confirmed 4H swing low (demand) or swing high (supply) becomes that side's zone, marked as a code fallback.
+export function swingFallbackZones(h4, price, atr, lastTime) {
+  const c = (h4 || []).filter(b => b && b.complete !== false);
+  const pad = atr * 0.25;
+  const out = [];
+  const swings = [];
+  for (let i = 2; i < c.length - 2; i++) {
+    let isH = true, isL = true;
+    for (let j = i - 2; j <= i + 2; j++) {
+      if (j === i) continue;
+      if (Number(c[j].high) >= Number(c[i].high)) isH = false;
+      if (Number(c[j].low) <= Number(c[i].low)) isL = false;
+    }
+    if (isH) swings.push({ type: 'H', price: Number(c[i].high), time: c[i].time });
+    if (isL) swings.push({ type: 'L', price: Number(c[i].low), time: c[i].time });
+  }
+  const lows = swings.filter(x => x.type === 'L' && x.price < price).sort((a, b) => b.price - a.price);
+  const highs = swings.filter(x => x.type === 'H' && x.price > price).sort((a, b) => a.price - b.price);
+  if (lows[0]) out.push({ type: 'DEMAND', low: lows[0].price - pad, high: lows[0].price + pad, basis: 'SWING_FALLBACK', strength: 'MEDIUM', touches: 1, reason: 'code fallback: nearest 4H swing low below price' });
+  if (highs[0]) out.push({ type: 'SUPPLY', low: highs[0].price - pad, high: highs[0].price + pad, basis: 'SWING_FALLBACK', strength: 'MEDIUM', touches: 1, reason: 'code fallback: nearest 4H swing high above price' });
+  return out;
 }
