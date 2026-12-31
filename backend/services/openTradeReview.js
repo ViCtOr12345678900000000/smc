@@ -1,6 +1,9 @@
 // Reviews OPEN Gemini trades: Gemini judges the thesis, code checks the hard facts (4H trend, price vs stop),
 // and Telegram gets a message when the recommended action changes or every 1 hour 30 minutes.
 import { reviewOpenTradeWithGemini } from './gemini.js';
+import { evaluateThesis } from './thesisRules.js';
+
+const WEAKEN_CONFIRM_REVIEWS = 2; // WEAKENED must be seen on two reviews in a row before a WARN
 import { sendTelegram, escapeHtml, fmt } from './telegram.js';
 
 export const REVIEW_INTERVAL_MS = 30 * 60 * 1000;   // at most one Gemini review per open trade per 30 min
@@ -11,15 +14,15 @@ const sideOf = t => String(t.direction || t.side || '').toUpperCase().startsWith
 const dirOf = v => { const s = String(v || '').toUpperCase(); return s.includes('BULL') ? 'BULLISH' : s.includes('BEAR') ? 'BEARISH' : 'NEUTRAL'; };
 
 // Pure decision: code facts first, Gemini's thesis second.
-export function decideAction({ trade, livePrice, htfBias, thesis }) {
+export function decideAction({ trade, livePrice, htfBias, thesis, nearStop }) {
   const side = sideOf(trade);
   const htf = dirOf(htfBias);
   const against = (side === 'BUY' && htf === 'BEARISH') || (side === 'SELL' && htf === 'BULLISH');
   const risk = Math.abs(Number(trade.entry) - Number(trade.sl));
   const price = Number(livePrice);
-  const nearStop = risk > 0 && Number.isFinite(price) && Math.abs(price - Number(trade.sl)) <= 0.25 * risk;
+  const nearStopFinal = nearStop ?? (risk > 0 && Number.isFinite(price) && Math.abs(price - Number(trade.sl)) <= 0.25 * risk);
   if (against || thesis === 'FAILED') return 'CLOSE_OR_REANALYSE';
-  if (htf === 'NEUTRAL' || thesis === 'WEAKENED' || nearStop) return 'WARN';
+  if (htf === 'NEUTRAL' || thesis === 'WEAKENED' || nearStopFinal) return 'WARN';
   return 'HOLD';
 }
 
@@ -40,17 +43,17 @@ const ACTION_TEXT = {
   CLOSE_OR_REANALYSE: '🔴 CLOSE OR RE-ANALYSE: the thesis has failed',
 };
 
-export function formatReviewMessage({ trade, action, review, facts, livePrice, openedAt }) {
+export function formatReviewMessage({ trade, action, review, facts, livePrice, openedAt, reviewError = null, manual = false, thesis = null }) {
   const sym = escapeHtml(trade.symbol);
   const lines = [
-    `<b>📌 OPEN TRADE CHECK — ${sym} ${sideOf(trade)}</b>`,
+    `<b>${manual ? '🔎 MANUAL CHECK' : '📌 OPEN TRADE CHECK'} — ${sym} ${sideOf(trade)}</b>`,
     `Entry ${escapeHtml(fmt(trade.symbol, trade.entry))} · SL ${escapeHtml(fmt(trade.symbol, trade.sl))} · TP1 ${escapeHtml(fmt(trade.symbol, trade.tp1))}`,
     `Live ${escapeHtml(fmt(trade.symbol, livePrice))}${openedAt ? ` · open since ${escapeHtml(new Date(openedAt).toUTCString())}` : ''}`,
     '',
     `<b>${ACTION_TEXT[action]}</b>`,
   ];
-  if (review) lines.push(`Thesis: ${escapeHtml(review.thesis)}`);
-  else lines.push('Gemini review unavailable this run; decision based on code checks only.');
+  lines.push(`Rule check: ${escapeHtml(thesis || 'UNKNOWN')}`);
+  if (!review) lines.push(`Gemini explanation unavailable this run${reviewError ? ` (${String(reviewError).slice(0, 140)})` : ''}; verdict is from code rules only.`);
   const holding = review?.holding || [];
   const failing = [...facts, ...(review?.failing || [])];
   if (holding.length) lines.push('', '<b>Still holding because</b>', ...holding.map(h => `• ${escapeHtml(h)}`));
@@ -83,27 +86,37 @@ export async function notifySuppressedSetup(trade, candidate = {}, deps = {}) {
 }
 
 // Main entry. Deps are injectable for tests.
+// Verdict: fixed code rules (thesisRules.js). WEAKENED needs two reviews in a row. Gemini only explains.
 export async function reviewTrackedSetup(trade, ctx = {}, deps = {}) {
   const review = deps.review || reviewOpenTradeWithGemini;
   const send = deps.send || (msg => sendTelegram(msg));
   const now = deps.now ?? Date.now();
-  const s = state.get(trade.id) || { lastReviewAt: -Infinity, lastAction: null, lastSentAt: 0 };
-  if (now - s.lastReviewAt < REVIEW_INTERVAL_MS) return { skipped: true, action: s.lastAction };
+  const force = deps.force === true; // manual check: bypass the throttle and always send
+  const s = state.get(trade.id) || { lastReviewAt: -Infinity, lastAction: null, lastSentAt: 0, weakStreak: 0 };
+  if (!force && now - s.lastReviewAt < REVIEW_INTERVAL_MS) return { skipped: true, action: s.lastAction };
 
-  let geminiReview = null;
-  try { geminiReview = await review(trade, ctx); }
-  catch (e) { console.warn(`[OPEN TRADE REVIEW] ${trade.symbol} ${trade.id}: Gemini review failed (${e.message}); using code checks`); }
+  const rule = evaluateThesis({ trade, candles: ctx.entryCandles, htfBias: ctx.htfBias });
+  const weakStreak = rule.rule === 'WEAKENED' ? (s.weakStreak || 0) + 1 : 0;
+  const thesis = rule.rule === 'FAILED' ? 'FAILED'
+    : rule.rule === 'WEAKENED' && weakStreak >= WEAKEN_CONFIRM_REVIEWS ? 'WEAKENED'
+    : rule.rule === 'UNKNOWN' ? 'UNKNOWN'
+    : 'STILL_VALID';
 
-  const action = decideAction({ trade, livePrice: ctx.livePrice, htfBias: ctx.htfBias, thesis: geminiReview?.thesis || 'UNKNOWN' });
-  const facts = codeFacts({ trade, livePrice: ctx.livePrice, htfBias: ctx.htfBias });
+  let explanation = null;
+  let reviewError = null;
+  try { explanation = await review(trade, { ...ctx, rule }); }
+  catch (e) { reviewError = e.message; console.warn(`[OPEN TRADE REVIEW] ${trade.symbol} ${trade.id}: Gemini explanation failed (${e.message}); verdict from code rules`); }
+
+  const action = decideAction({ trade, livePrice: ctx.livePrice, htfBias: ctx.htfBias, thesis, nearStop: rule.nearStop });
+  const facts = [...codeFacts({ trade, livePrice: ctx.livePrice, htfBias: ctx.htfBias }), ...rule.reasons];
   const changed = action !== s.lastAction;
   const heartbeatDue = now - s.lastSentAt >= HEARTBEAT_MS;
   let sent = false;
-  if (changed || heartbeatDue || s.lastAction === null) {
-    await send(formatReviewMessage({ trade, action, review: geminiReview, facts, livePrice: ctx.livePrice, openedAt: trade.createdAt }));
+  if (force || changed || heartbeatDue || s.lastAction === null) {
+    await send(formatReviewMessage({ trade, action, review: explanation, facts, livePrice: ctx.livePrice, openedAt: trade.createdAt, reviewError, manual: force, thesis }));
     sent = true;
   }
-  state.set(trade.id, { lastReviewAt: now, lastAction: action, lastSentAt: sent ? now : s.lastSentAt });
-  console.log(`[OPEN TRADE REVIEW] ${trade.symbol} ${trade.id}: ${action}${sent ? ' (sent to Telegram)' : ''}`);
-  return { action, sent, thesis: geminiReview?.thesis || null };
+  state.set(trade.id, { lastReviewAt: now, lastAction: action, lastSentAt: sent ? now : s.lastSentAt, weakStreak });
+  console.log(`[OPEN TRADE REVIEW] ${trade.symbol} ${trade.id}: ${action} (rule ${rule.rule}${sent ? ', sent to Telegram' : ''})`);
+  return { action, sent, thesis, rule: rule.rule, reasons: rule.reasons };
 }

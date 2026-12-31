@@ -6,11 +6,15 @@ import http from 'http';
 import fs from 'fs';
 import path from 'path';
 import analysisRouter from './routes/analysis.js';
+import advisorRouter from './routes/advisor.js';
 import backtestRouter from './routes/backtest.js';
 import historyRouter from './routes/history.js';
 import settingsRouter from './routes/settings.js';
 import optimizationRouter from './routes/optimization.js';
 import tradeReviewRouter from './routes/tradeReview.js';
+import openTradeCheckRouter from './routes/openTradeCheck.js';
+import thesisReplayRouter from './routes/thesisReplay.js';
+import analysisTestingRouter from './routes/analysisTesting.js';
 import { getCandles } from './services/marketData.js';
 import * as EngineModule from './engine/index.js';
 const runSMCEngine = EngineModule.runSMCEngine || EngineModule.default || EngineModule.runEngine || EngineModule.runSMC || null;
@@ -21,7 +25,7 @@ import { startPriceWS, onPriceTick, getPriceFeedHealth } from './services/priceW
 import { getSettings } from './services/settings.js';
 import { renderChartImage } from './services/chartImage.js';
 import { getSystemEvaluations } from './services/evaluations.js';
-import { getDailyNews, getNewsSnapshot } from './services/news.js';
+import { getDailyNews, getNewsSnapshot, checkUpcomingNewsAlerts } from './services/news.js';
 import { persistSet, loadServerAlertState, saveServerAlertState, isSupabaseConfigured } from './services/persist.js';
 import { startGeminiAutonomousMonitor, stopGeminiAutonomousMonitor, getGeminiMonitorStatus, runGeminiMonitorOnce } from './services/geminiAutonomousMonitor.js';
 
@@ -295,6 +299,7 @@ app.get('/api/candles/:symbol', async (req, res) => {
 
 app.use('/api/optimization', optimizationRouter);
 app.use('/api/analysis', analysisRouter);
+app.use('/api/advisor', advisorRouter);
 // V7 scanner uses the same independent dual-system pipeline as single-symbol analysis.
 app.use('/api/scanner', analysisRouter);
 app.use('/api/backtest', backtestRouter);
@@ -334,6 +339,9 @@ app.post('/api/monitor/run-once', requireMonitorKey, async (_req, res) => {
   catch (error) { res.status(502).json({ error: error.message }); }
 });
 app.use(tradeReviewRouter);
+app.use(openTradeCheckRouter);
+app.use(thesisReplayRouter);
+app.use(analysisTestingRouter);
 
 app.post('/api/broker-price', (req, res) => {
   const sym = normalizeSymbol(req.body?.symbol || req.query.symbol || '');
@@ -438,6 +446,8 @@ async function bootstrapPersistentState() {
   }
 }
 bootstrapPersistentState().finally(() => {
+setInterval(() => { checkUpcomingNewsAlerts().catch(e => console.error('[News] alert check failed:', e.message)); }, 60_000);
+
   server.listen(PORT, () => {
     console.log(`✅ SMC Backend on http://localhost:${PORT} | V7 independent SMC Engine + Gemini | Manual Exness outcome tracking`);
     startPriceWS();

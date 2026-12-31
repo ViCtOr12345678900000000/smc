@@ -62,6 +62,26 @@ function selectInstitutionalDisplayZones(zones, currentPrice) {
     .slice(0, 2));
 }
 function zoneWidth(strength, isActive) { if (isActive) return 3; if (strength === 'VERY STRONG') return 3; if (strength === 'STRONG') return 2; return 1; }
+const TF_MS = { '30m': 30 * 60 * 1000, '1H': 60 * 60 * 1000, '4H': 4 * 60 * 60 * 1000 };
+// Time left until the current candle closes. Candles are assumed to align to UTC boundaries.
+function CandleCountdown({ tf }) {
+  const ms = TF_MS[tf] || TF_MS['4H'];
+  const [left, setLeft] = useState(() => ms - (Date.now() % ms));
+  useEffect(() => {
+    const tick = () => setLeft(ms - (Date.now() % ms));
+    tick();
+    const t = setInterval(tick, 1000);
+    return () => clearInterval(t);
+  }, [ms]);
+  const total = Math.max(0, Math.floor(left / 1000));
+  const h = Math.floor(total / 3600), m = Math.floor((total % 3600) / 60), sec = total % 60;
+  const pad = n => String(n).padStart(2, '0');
+  const text = ms >= TF_MS['1H'] ? `${pad(h)}:${pad(m)}:${pad(sec)}` : `${pad(m)}:${pad(sec)}`;
+  return (
+    <span title="Time until this candle closes" className="text-[11px] px-2 py-0.5 rounded-full bg-[var(--smc-subtle)] text-[var(--smc-accent-text)] border border-[var(--smc-border)] font-bold tabular-nums">⏱ {text}</span>
+  );
+}
+
 export default function ChartPanel({ symbol = 'XAUUSD', tf = '4H', analysis, onTfChange, enabledSymbols = [], onSymbolChange }) {
   const containerRef = useRef(null); const chartRef = useRef(null); const seriesRef = useRef(null);
   const priceLinesRef = useRef([]); const lastLevelsKey = useRef(''); const lastCandleKey = useRef('');
@@ -112,20 +132,35 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '4H', analysis, onT
   }, [symbolTfKey]);
   useEffect(() => {
     if (!containerRef.current) return;
-    const chart = createChart(containerRef.current, {
+    // Isolate the chart's internal table/canvas from the dashboard's global CSS.
+    // The host remains responsive; the chart owns every pixel inside the shadow root.
+    const host = containerRef.current;
+    const shadow = host.shadowRoot || host.attachShadow({ mode: 'open' });
+    const chartElement = document.createElement('div');
+    chartElement.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;overflow:hidden;';
+    shadow.replaceChildren(chartElement);
+    const chart = createChart(chartElement, {
       layout: { background: { type: ColorType.Solid, color: '#FFFFFF' }, textColor: '#475569', fontFamily: 'Inter, system-ui' },
       grid: { vertLines: { color: '#EEF1F5' }, horzLines: { color: '#EEF1F5' } },
-      width: containerRef.current.clientWidth || Math.max(280, Math.min(800, window.innerWidth - 48)), height: 460,
-      rightPriceScale: { borderColor: '#D7DEE8', entireText: true, scaleMargins: { top: 0.1, bottom: 0.1 } },
+      width: host.clientWidth, height: host.clientHeight,
+      rightPriceScale: { visible: true, autoScale: true, minimumWidth: 72, borderVisible: true, borderColor: '#D7DEE8', entireText: true, scaleMargins: { top: 0.1, bottom: 0.1 } },
       // v4.7 INTEGRATED — SCROLLBACK: was default (rightOffset 0, last candle glued to edge).
       // Now: 12 bars of empty space on right so last candle is never cut off, and barSpacing lets you scroll far left.
       timeScale: { borderColor: '#D7DEE8', timeVisible: true, secondsVisible: false, rightOffset: 12, barSpacing: 6, minBarSpacing: 2 },
     });
     const series = chart.addCandlestickSeries({ upColor: '#16A34A', downColor: '#DC2626', wickUpColor: '#16A34A', wickDownColor: '#DC2626', borderVisible: false });
     chartRef.current = chart; seriesRef.current = series;
-    const ro = new ResizeObserver(() => { if (containerRef.current && containerRef.current.clientWidth > 0) chart.applyOptions({ width: containerRef.current.clientWidth }); });
+    const resizeChart = () => {
+      const el = containerRef.current;
+      if (!el) return;
+      const width = el.clientWidth;
+      const height = el.clientHeight;
+      if (width > 0 && height > 0) chart.applyOptions({ width, height });
+    };
+    const ro = new ResizeObserver(resizeChart);
     ro.observe(containerRef.current);
-    return () => { ro.disconnect(); chart.remove(); chartRef.current = null; seriesRef.current = null; };
+    resizeChart();
+    return () => { ro.disconnect(); chart.remove(); shadow.replaceChildren(); chartRef.current = null; seriesRef.current = null; };
   }, []);
   useEffect(() => {
     let dead = false;
@@ -176,7 +211,8 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '4H', analysis, onT
     const signal = sourceAvailable ? source : analysis;
     const price = Number(displayPrice || analysis?.price || 0);
     // Saved Gemini zones (Supabase) are the persistent map on the chart.
-    const geminiZones = gem?.geminiZones || analysis?.geminiZones || [];
+    // Saved zones plus the zones Gemini marked itself on this reply.
+    const geminiZones = [...(gem?.geminiZones || analysis?.geminiZones || []), ...(Array.isArray(gem?.reactionZones) ? gem.reactionZones : [])];
     const geminiSRRaw = gem?.geminiSR ?? analysis?.geminiSR ?? [];
     const asLevels = (value) => Array.isArray(value) ? value : Array.isArray(value?.levels) ? value.levels : Array.isArray(value?.zones) ? value.zones : [];
     const geminiSR = asLevels(geminiSRRaw);
@@ -198,7 +234,7 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '4H', analysis, onT
     const engineFVGs = asLevels(analysis?.zoneRegistry?.FVG || eng?.fvgs || eng?.smc?.fvgs || analysis?.fvgs);
     const gemSMC = gem?.smc || gem?.geminiSMC || {};
     const gemOBs = asLevels(gem?.orderBlocks || gemSMC?.orderBlocks || gem?.obZones || analysis?.orderBlocks);
-    const gemFVGs = asLevels(gem?.fvgs || gemSMC?.fvgs || gem?.fvgZones || analysis?.fvgs);
+    const gemFVGs = asLevels(gem?.fairValueGaps || gem?.fvgs || gemSMC?.fvgs || gem?.fvgZones || analysis?.fvgs);
     const entryValue = Number(signal?.entry ?? analysis?.entry);
     const slValue = Number(signal?.sl ?? analysis?.sl ?? analysis?.invalidation);
     const tp1Value = Number(signal?.tp1 ?? analysis?.tp1);
@@ -282,48 +318,49 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '4H', analysis, onT
   const regimeLabel = analysis?.regime?.regime || analysis?.regime?.summary || 'Unknown';
   const zoneStatusLabel = analysis?.reactionZone?.activeZone?.status || analysis?.activeZone?.status || 'No active zone';
   const paConfirmation = pa.engulfing?.type || pa.rejection?.type || (pa.followThrough?.confirmed ? `${pa.followThrough.direction} follow-through` : null) || (pa.failedBreakout?.detected ? `Failed breakout ${pa.failedBreakout.direction}` : null) || 'No completed-candle trigger';
-  const toggleCls = (on) => on ? 'bg-[#1A1815] text-white border-[#1A1815] font-bold' : 'border-[#EDE6D6] text-zinc-400 line-through bg-white';
+  const toggleCls = (on) => on ? 'smc-btn-blue bg-blue-600 text-white border-blue-600 font-bold' : 'border-[var(--smc-border)] text-zinc-400 line-through bg-[var(--smc-surface)]';
   return (
-    <div className="bg-white border border-[#EDE6D6] rounded-[24px] overflow-hidden shadow-[0_4px_24px_rgba(0,0,0,0.04)]">
+    <div className="min-w-0 w-full max-w-full bg-[var(--smc-surface)] border border-[var(--smc-border)] rounded-[24px] overflow-hidden shadow-[0_4px_24px_rgba(0,0,0,0.04)]">
       {chartSource === 'GEMINI' && (analysis?.geminiZones || []).length === 0 && (() => {
         const st = analysis?.geminiZoneStatus;
-        if (!st) return <div className="px-4 py-2 text-[12px] font-semibold bg-amber-50 text-amber-800">Gemini has no saved zones for this instrument yet. No scan has been recorded.</div>;
+        if (!st) return <div className="px-4 py-2 text-[12px] font-semibold bg-[var(--smc-subtle)] text-amber-800">Gemini has no saved zones for this instrument yet. No scan has been recorded.</div>;
         const why = Object.entries(st.rejected || {}).map(([k, v]) => `${k.replace(/_/g, ' ')} ${v}`).join(', ') || 'none';
-        return <div className="px-4 py-2 text-[12px] font-semibold bg-amber-50 text-amber-800">Gemini has no saved zones. Last scan {new Date(st.at).toUTCString()}: {st.h4Candles} 4H candles, {st.proposed} proposed, {st.accepted} accepted. Rejected: {why}.{st.error ? ` Error: ${st.error}` : ''}</div>;
+        return <div className="px-4 py-2 text-[12px] font-semibold bg-[var(--smc-subtle)] text-amber-800">Gemini has no saved zones. Last scan {new Date(st.at).toUTCString()}: {st.h4Candles} 4H candles, {st.proposed} proposed, {st.accepted} accepted. Rejected: {why}.{st.error ? ` Error: ${st.error}` : ''}</div>;
       })()}
-      <div className="h-[3px] bg-gradient-to-r from-[#C9A227] via-sky-400 to-violet-400" />
-      <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-b border-[#F3EEE2]">
+      <div className="h-[3px] bg-gradient-to-r from-[var(--smc-accent)] via-sky-400 to-violet-400" />
+      <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-b border-[var(--smc-border)]">
         <div className="flex items-center gap-2 flex-wrap">
-          <span className="font-bold text-[14px] text-[#1A1815]">{symbol}</span>
-          {enabledSymbols?.length > 0 && <label className="flex items-center gap-1.5 text-[11px] font-semibold text-zinc-500"><span>Instrument</span><select aria-label="Chart instrument" value={symbol} onChange={e => onSymbolChange?.(e.target.value)} className="border border-[#D7DEE8] rounded-lg bg-white text-[#1A1815] px-2 py-1.5 text-[12px] font-bold">{enabledSymbols.map(sym => <option key={sym} value={sym}>{sym}</option>)}</select></label>}
+          <span className="font-bold text-[14px] text-[var(--smc-text)]">{symbol}</span>
+          {enabledSymbols?.length > 0 && <label className="flex items-center gap-1.5 text-[11px] font-semibold text-zinc-500"><span>Instrument</span><select aria-label="Chart instrument" value={symbol} onChange={e => onSymbolChange?.(e.target.value)} className="border border-[var(--smc-border)] rounded-lg bg-[var(--smc-surface)] text-[var(--smc-text)] px-2 py-1.5 text-[12px] font-bold">{enabledSymbols.map(sym => <option key={sym} value={sym}>{sym}</option>)}</select></label>}
           <span className="text-[12px] text-zinc-500">{displayPrice ? fmt(symbol, displayPrice) : '—'} • {effectiveStatus || 'Loading...'}</span>
-          <span className="text-[11px] px-2 py-0.5 rounded-full bg-sky-50 text-sky-700 border border-sky-200 font-bold">● LIVE</span>
-          {isVision && <span className="text-[11px] px-2 py-0.5 rounded-full bg-violet-100 text-violet-700 border border-violet-200 font-bold">👁 Gemini Vision</span>}
-          {isPending && <span className="text-[11px] px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-200 font-bold">⏳ PENDING — wick touched, waiting for candle close</span>}
-          {isLegitTrade && srConfluence?.atSR && <span className="text-[11px] px-2 py-0.5 rounded-full bg-[#FEF9E7] text-[#8A6D1B] border border-[#F3D97A]/60 font-bold">★ SR + OB Confluence ({srConfluence.touches}x)</span>}
-          {isLegitTrade && htfBlocked && <span className="text-[11px] px-2 py-0.5 rounded-full bg-rose-50 text-rose-700 border border-rose-200 font-bold">⛔ HTF SR Blocks TP</span>}
-          {isLegitTrade && analysis?.htfSRConfluence && <span className="text-[11px] px-2 py-0.5 rounded-full bg-sky-50 text-sky-700 border border-sky-200 font-bold">HTF SR in Favor</span>}
+          <span className="text-[11px] px-2 py-0.5 rounded-full bg-[var(--smc-subtle)] text-[var(--smc-accent-text)] border border-sky-200 font-bold">● LIVE</span>
+          <CandleCountdown tf={effectiveTf} />
+          {isVision && <span className="text-[11px] px-2 py-0.5 rounded-full bg-[var(--smc-subtle)] text-violet-700 border border-violet-200 font-bold">👁 Gemini Vision</span>}
+          {isPending && <span className="text-[11px] px-2 py-0.5 rounded-full bg-[var(--smc-subtle)] text-amber-800 border border-amber-200 font-bold">⏳ PENDING — wick touched, waiting for candle close</span>}
+          {isLegitTrade && srConfluence?.atSR && <span className="text-[11px] px-2 py-0.5 rounded-full bg-[var(--smc-surface)] text-[var(--smc-accent-text)] border border-[var(--smc-accent)]/60 font-bold">★ SR + OB Confluence ({srConfluence.touches}x)</span>}
+          {isLegitTrade && htfBlocked && <span className="text-[11px] px-2 py-0.5 rounded-full bg-[var(--smc-subtle)] text-rose-700 border border-rose-200 font-bold">⛔ HTF SR Blocks TP</span>}
+          {isLegitTrade && analysis?.htfSRConfluence && <span className="text-[11px] px-2 py-0.5 rounded-full bg-[var(--smc-subtle)] text-[var(--smc-accent-text)] border border-sky-200 font-bold">HTF SR in Favor</span>}
         </div>
         <div className="flex gap-1 text-[12px]">
-          {TF_OPTIONS.map(opt => { const active = normalizeTf(opt.value) === effectiveTf; return (<button key={opt.value} onClick={() => setTf(opt.value)} className={`px-2.5 py-1.5 rounded-lg border font-bold transition ${active ? 'bg-[#1A1815] text-white border-[#1A1815]' : 'border-[#EDE6D6] text-zinc-500 bg-white hover:text-black'}`}>{opt.label}</button>); })}
+          {TF_OPTIONS.map(opt => { const active = normalizeTf(opt.value) === effectiveTf; return (<button key={opt.value} onClick={() => setTf(opt.value)} className={`px-2.5 py-1.5 rounded-lg border font-bold transition ${active ? 'smc-btn-blue bg-blue-600 text-white border-blue-600' : 'border-[var(--smc-border)] text-zinc-500 bg-[var(--smc-surface)] hover:text-black'}`}>{opt.label}</button>); })}
         </div>
         <div className="flex gap-1.5 text-[12px]">
-          <button onClick={() => setShowOverlayControls(v => !v)} aria-expanded={showOverlayControls} className={`px-3 py-1.5 border rounded-lg font-bold ${showOverlayControls ? 'bg-violet-600 text-white border-violet-600' : 'border-violet-200 text-violet-700 bg-violet-50'}`}>⚙ Chart layers</button>
+          <button onClick={() => setShowOverlayControls(v => !v)} aria-expanded={showOverlayControls} className={`px-3 py-1.5 border rounded-lg font-bold ${showOverlayControls ? 'bg-violet-600 text-white border-violet-600' : 'border-violet-200 text-violet-700 bg-[var(--smc-subtle)]'}`}>⚙ Chart layers</button>
         </div>
       </div>
       {showOverlayControls && (
         <div className="px-4 py-3 border-b border-violet-100 bg-gradient-to-r from-violet-50 via-white to-sky-50">
           <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
             <div><p className="text-[12px] font-extrabold text-zinc-800">Chart layer controls</p><p className="text-[10px] text-zinc-500">Choose one source at a time, then control each chart category independently.</p></div>
-            <div className="flex gap-1.5"><button type="button" onClick={() => setOverlayVisibility(Object.fromEntries(Object.keys(overlayVisibility).map(k => [k, true])))} className="px-2.5 py-1 rounded-lg border bg-white text-[10px] font-bold">Show all</button><button type="button" onClick={() => setOverlayVisibility(Object.fromEntries(Object.keys(overlayVisibility).map(k => [k, ['REACTION','SUPPORT_RESISTANCE'].includes(k)])))} className="px-2.5 py-1 rounded-lg border bg-white text-[10px] font-bold">Hide all</button></div>
+            <div className="flex gap-1.5"><button type="button" onClick={() => setOverlayVisibility(Object.fromEntries(Object.keys(overlayVisibility).map(k => [k, true])))} className="px-2.5 py-1 rounded-lg border bg-[var(--smc-surface)] text-[10px] font-bold">Show all</button><button type="button" onClick={() => setOverlayVisibility(Object.fromEntries(Object.keys(overlayVisibility).map(k => [k, ['REACTION','SUPPORT_RESISTANCE'].includes(k)])))} className="px-2.5 py-1 rounded-lg border bg-[var(--smc-surface)] text-[10px] font-bold">Hide all</button></div>
           </div>
           <div className="flex flex-wrap gap-2 mb-3">
-            <button type="button" onClick={() => setChartSource('GEMINI')} className={`px-3 py-2 rounded-lg border text-[11px] font-bold ${chartSource === 'GEMINI' ? 'bg-violet-600 text-white border-violet-600' : 'bg-white text-zinc-600 border-zinc-200'}`}>Gemini zones (primary)</button>
-            <button type="button" onClick={() => setChartSource('ENGINE')} className={`px-3 py-2 rounded-lg border text-[11px] font-bold ${chartSource === 'ENGINE' ? 'bg-amber-500 text-white border-amber-500' : 'bg-white text-zinc-600 border-zinc-200'}`}>Engine zones</button>
+            <button type="button" onClick={() => setChartSource('GEMINI')} className={`px-3 py-2 rounded-lg border text-[11px] font-bold ${chartSource === 'GEMINI' ? 'bg-violet-600 text-white border-violet-600' : 'bg-[var(--smc-surface)] text-zinc-600 border-zinc-200'}`}>Gemini zones (primary)</button>
+            <button type="button" onClick={() => setChartSource('ENGINE')} className={`px-3 py-2 rounded-lg border text-[11px] font-bold ${chartSource === 'ENGINE' ? 'bg-amber-500 text-white border-amber-500' : 'bg-[var(--smc-surface)] text-zinc-600 border-zinc-200'}`}>Engine zones</button>
             <span className="self-center text-[10px] text-zinc-500">Showing {chartSource === 'GEMINI' ? `Gemini’s saved zones (${(analysis?.systems?.gemini?.geminiZones || analysis?.geminiZones || []).length} active)` : 'Engine zones (reference only)'}</span>
           </div>
           {chartSource === 'ENGINE' && (
-            <div className={`mb-3 rounded-xl border px-3 py-2 text-[11px] ${engineInstitutionalZones.length ? 'border-emerald-200 bg-emerald-50 text-emerald-800' : 'border-amber-200 bg-amber-50 text-amber-900'}`}>
+            <div className={`mb-3 rounded-xl border px-3 py-2 text-[11px] ${engineInstitutionalZones.length ? 'border-emerald-200 bg-[var(--smc-subtle)] text-[var(--smc-accent-text)]' : 'border-amber-200 bg-[var(--smc-subtle)] text-amber-900'}`}>
               <b>Engine 4H reaction zones:</b> {engineInstitutionalZones.length ? `${engineInstitutionalZones.length} qualifying zone(s) found` : 'No qualifying fresh zones in the current 4H candle history.'}
               {missingEngineDirections.length > 0 && <span> Missing: {missingEngineDirections.join(' and ')}.</span>}
               {engineZoneDiagnostics?.reason && <span> {String(engineZoneDiagnostics.reason).replaceAll('_', ' ').toLowerCase()}.</span>}
@@ -334,67 +371,67 @@ export default function ChartPanel({ symbol = 'XAUUSD', tf = '4H', analysis, onT
             {[
               ['SUPPORT_RESISTANCE','S/R lines'],['REACTION','Reaction zones'],['ORDER_BLOCK','Order blocks'],['FVG','Fair value gaps'],
               ['ENTRY','Entry level'],['STOP','Stop-loss / invalidation'],['TARGETS','Take-profit levels'],
-            ].map(([key,label]) => <label key={key} className="flex items-center gap-2 rounded-xl border border-white bg-white/90 px-3 py-2 text-[11px] font-semibold text-zinc-700 shadow-sm cursor-pointer"><input type="checkbox" checked={!!overlayVisibility[key]} onChange={e => setOverlay(key,e.target.checked)} className="accent-violet-600 h-4 w-4"/><span>{label}</span></label>)}
+            ].map(([key,label]) => <label key={key} className="flex items-center gap-2 rounded-xl border border-white bg-[var(--smc-surface)] px-3 py-2 text-[11px] font-semibold text-zinc-700 shadow-sm cursor-pointer"><input type="checkbox" checked={!!overlayVisibility[key]} onChange={e => setOverlay(key,e.target.checked)} className="accent-violet-600 h-4 w-4"/><span>{label}</span></label>)}
           </div>
         </div>
       )}
       {entry ? (
-        <div className="flex flex-wrap items-center gap-3 px-4 py-3 bg-gradient-to-r from-[#FEF9E7] via-sky-50 to-violet-50 border-b border-[#F3EEE2]">
+        <div className="flex flex-wrap items-center gap-3 px-4 py-3 bg-gradient-to-r from-[var(--smc-surface)] via-sky-50 to-violet-50 border-b border-[var(--smc-border)]">
           <div className="flex items-center gap-2"><span className={`text-[12px] font-bold px-2.5 py-1 rounded-lg ${direction === 'SELL' ? 'bg-rose-500 text-white' : 'bg-emerald-500 text-white'}`}>{direction || 'TRADE'}</span><span className="text-[11px] text-zinc-500">Place limit at:</span></div>
           <div className="flex flex-wrap gap-4 text-[13px]">
-            <span><span className="text-zinc-400 text-[11px] font-bold">ENTRY </span><b className="text-[#A68A2E] text-[16px]">{fmt(symbol, entry)}</b></span>
+            <span><span className="text-zinc-400 text-[11px] font-bold">ENTRY </span><b className="text-[var(--smc-accent-text)] text-[16px]">{fmt(symbol, entry)}</b></span>
             {sl && <span><span className="text-zinc-400 text-[11px] font-bold">SL </span><b className="text-rose-600">{fmt(symbol, sl)}</b></span>}
-            {tp1 && <span><span className="text-zinc-400 text-[11px] font-bold">TP1 </span><b className="text-emerald-600">{fmt(symbol, tp1)}</b></span>}
-            {tp2 && <span><span className="text-zinc-400 text-[11px] font-bold">TP2 </span><b className="text-emerald-600">{fmt(symbol, tp2)}</b></span>}
+            {tp1 && <span><span className="text-zinc-400 text-[11px] font-bold">TP1 </span><b className="text-[var(--smc-accent-text)]">{fmt(symbol, tp1)}</b></span>}
+            {tp2 && <span><span className="text-zinc-400 text-[11px] font-bold">TP2 </span><b className="text-[var(--smc-accent-text)]">{fmt(symbol, tp2)}</b></span>}
           </div>
-          {isPending && <span className="text-[11px] px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 font-bold">⏳ PENDING — wick touched, waiting for candle close</span>}
+          {isPending && <span className="text-[11px] px-2 py-0.5 rounded-full bg-[var(--smc-subtle)] text-amber-800 font-bold">⏳ PENDING — wick touched, waiting for candle close</span>}
           {distLabel && <span className="text-[11px] text-zinc-600 ml-auto font-medium">{distLabel}</span>}
-          <button onClick={goToEntry} className="text-[11px] px-3 py-1.5 rounded-full bg-[#1A1815] text-white font-bold hover:bg-black transition">⌖ Go to Entry</button>
+          <button onClick={goToEntry} className="text-[11px] px-3 py-1.5 rounded-full smc-btn-blue bg-blue-600 text-white font-bold hover:bg-blue-500 transition">⌖ Go to Entry</button>
         </div>
-      ) : (<div className="px-4 py-2.5 text-[12px] text-zinc-500 border-b border-[#F3EEE2]">{effectiveStatus === 'TESTING' ? `TESTING — idea only, zones shown, no trade yet. Waiting for CONFIRMED.` : `No CONFIRMED entry right now — ${effectiveStatus || 'WAITING'}. Don't place a trade, wait for the gold ENTRY line.`}</div>)}
-      <div className="relative w-full h-[460px] bg-white">
-        <div ref={containerRef} className="w-full h-[460px]" />
-        {isLoading && (<div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-white/80 pointer-events-none"><div className="w-6 h-6 border-2 border-slate-200 border-t-[#C9A227] rounded-full animate-spin" /><span className="text-[12px] text-slate-500">Loading {symbol} {effectiveTf} chart...</span></div>)}
-        {entry && (<div className="absolute top-3 left-3 pointer-events-none bg-gradient-to-r from-[#C9A227] to-[#E7C95C] text-white text-[12px] font-bold px-2.5 py-1.5 rounded-lg shadow-lg">★ ENTRY {direction} @ {fmt(symbol, entry)}</div>)}
+      ) : (<div className="px-4 py-2.5 text-[12px] text-zinc-500 border-b border-[var(--smc-border)]">{effectiveStatus === 'TESTING' ? `TESTING — idea only, zones shown, no trade yet. Waiting for CONFIRMED.` : `No CONFIRMED entry right now — ${effectiveStatus || 'WAITING'}. Don't place a trade, wait for the gold ENTRY line.`}</div>)}
+      <div className="smc-chart-host relative w-full min-w-0 max-w-full h-[460px] overflow-hidden bg-[var(--smc-surface)]">
+        <div ref={containerRef} className="absolute inset-0 w-full min-w-0 overflow-hidden" style={{ height: '100%', maxWidth: '100%', padding: 0, margin: 0, border: 0 }} />
+        {isLoading && (<div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-[var(--smc-surface)] pointer-events-none"><div className="w-6 h-6 border-2 border-slate-200 border-t-[#C9A227] rounded-full animate-spin" /><span className="text-[12px] text-slate-500">Loading {symbol} {effectiveTf} chart...</span></div>)}
+        {entry && (<div className="absolute top-3 left-3 pointer-events-none bg-gradient-to-r from-[var(--smc-accent)] to-[var(--smc-accent)] text-white text-[12px] font-bold px-2.5 py-1.5 rounded-lg shadow-lg">★ ENTRY {direction} @ {fmt(symbol, entry)}</div>)}
       </div>
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-3 p-4 border-t border-[#F3EEE2] bg-white">
-        <div className="rounded-2xl border border-[#EDE6D6] bg-[#FBF9F6] p-3">
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-3 p-4 border-t border-[var(--smc-border)] bg-[var(--smc-surface)]">
+        <div className="rounded-2xl border border-[var(--smc-border)] bg-[var(--smc-surface)] p-3">
           <p className="text-[10px] font-bold uppercase tracking-[0.14em] text-zinc-400">Market regime</p>
-          <p className="mt-1 text-[13px] font-bold text-[#1A1815]">{String(regimeLabel).replaceAll('_', ' ')}</p>
+          <p className="mt-1 text-[13px] font-bold text-[var(--smc-text)]">{String(regimeLabel).replaceAll('_', ' ')}</p>
           <p className="mt-1 text-[11px] text-zinc-500">{analysis?.regime?.volatility ? `Volatility ${analysis.regime.volatility}` : 'Regime is contextual, not an entry trigger.'}{analysis?.regime?.adx != null ? ` • ADX proxy ${analysis.regime.adx}` : ''}</p>
         </div>
-        <div className="rounded-2xl border border-[#EDE6D6] bg-[#FBF9F6] p-3">
+        <div className="rounded-2xl border border-[var(--smc-border)] bg-[var(--smc-surface)] p-3">
           <p className="text-[10px] font-bold uppercase tracking-[0.14em] text-zinc-400">Price Action confirmation</p>
-          <p className="mt-1 text-[13px] font-bold text-[#1A1815]">{paConfirmation}</p>
+          <p className="mt-1 text-[13px] font-bold text-[var(--smc-text)]">{paConfirmation}</p>
           <p className="mt-1 text-[11px] text-zinc-500">{paPatterns.length ? paPatterns.join(' • ') : pa.slimHints?.candlePatterns || 'No additional candle pattern detected'}{pa.lastClosedCandleTime ? ` • Last candle ${new Date(Number(pa.lastClosedCandleTime) > 1e11 ? Number(pa.lastClosedCandleTime) : Number(pa.lastClosedCandleTime) * 1000).toLocaleTimeString()}` : ''}</p>
         </div>
-        <div className="rounded-2xl border border-[#EDE6D6] bg-[#FBF9F6] p-3">
+        <div className="rounded-2xl border border-[var(--smc-border)] bg-[var(--smc-surface)] p-3">
           <p className="text-[10px] font-bold uppercase tracking-[0.14em] text-zinc-400">Reaction zone monitor</p>
-          <p className="mt-1 text-[13px] font-bold text-[#1A1815]">{zoneStatusLabel}</p>
+          <p className="mt-1 text-[13px] font-bold text-[var(--smc-text)]">{zoneStatusLabel}</p>
           <p className="mt-1 text-[11px] text-zinc-500">{analysis?.reactionZone?.summary || 'Monitoring identified zones; a zone touch alone is not a trade signal.'}</p>
         </div>
       </div>
       {reactionZones.length > 0 && (
-        <div className="px-4 pb-4 bg-white">
+        <div className="px-4 pb-4 bg-[var(--smc-surface)]">
           <div className="flex items-center justify-between mb-2"><p className="text-[10px] font-bold uppercase tracking-[0.14em] text-zinc-400">Top institutional reaction zones</p><span className="text-[10px] text-zinc-400">Location ≠ confirmation</span></div>
           <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-2">
             {reactionZones.map((z, i) => {
               const active = z.id && z.id === analysis?.activeZone?.id;
               const bull = String(z.currentType || z.type || z.direction || '').toLowerCase().includes('bull') || String(z.currentType || z.type || '').toLowerCase().includes('demand') || String(z.currentType || z.type || '').toLowerCase().includes('support');
-              return <div key={z.id || `${z.type}-${i}`} className={`rounded-xl border p-2.5 ${active ? 'border-[#C9A227] bg-[#FEF9E7]' : 'border-[#EDE6D6] bg-[#FBF9F6]'}`}>
-                <div className="flex items-center justify-between gap-2"><span className="text-[11px] font-bold text-[#1A1815] truncate">{z.name || z.type || 'Reaction zone'}</span><span className={`text-[9px] font-bold ${bull ? 'text-blue-700' : 'text-red-700'}`}>{bull ? 'Bullish' : 'Bearish'}</span></div>
-                <p className="text-[12px] font-mono font-bold text-[#1A1815] mt-1">{fmt(symbol, z.low)} – {fmt(symbol, z.high)}</p>
+              return <div key={z.id || `${z.type}-${i}`} className={`rounded-xl border p-2.5 ${active ? 'border-[var(--smc-accent)] bg-[var(--smc-surface)]' : 'border-[var(--smc-border)] bg-[var(--smc-surface)]'}`}>
+                <div className="flex items-center justify-between gap-2"><span className="text-[11px] font-bold text-[var(--smc-text)] truncate">{z.name || z.type || 'Reaction zone'}</span><span className={`text-[9px] font-bold ${bull ? 'text-[var(--smc-accent-text)]' : 'text-red-700'}`}>{bull ? 'Bullish' : 'Bearish'}</span></div>
+                <p className="text-[12px] font-mono font-bold text-[var(--smc-text)] mt-1">{fmt(symbol, z.low)} – {fmt(symbol, z.high)}</p>
                 <p className="text-[10px] text-zinc-500 mt-1">{z.timeframe || z.tf || '4H'} • Confluence {institutionalConfluenceRank(z, displayPrice)} • {z.freshness || `${z.touches ?? 0} touches`} • {z.status || z.lifecycle || 'FRESH'}</p>
               </div>;
             })}
           </div>
         </div>
       )}
-      <div className="flex flex-wrap gap-4 px-4 py-2.5 text-[11px] text-zinc-500 border-t border-[#F3EEE2] bg-[#FBF9F6]">
-        <span><i className="text-[#C9A227] not-italic font-bold">■</i> Entry (Gemini)</span>
+      <div className="flex flex-wrap gap-4 px-4 py-2.5 text-[11px] text-zinc-500 border-t border-[var(--smc-border)] bg-[var(--smc-surface)]">
+        <span><i className="text-[var(--smc-accent-text)] not-italic font-bold">■</i> Entry (Gemini)</span>
         <span><i className="text-rose-500 not-italic font-bold">■</i> SL / Invalidation</span>
-        <span><i className="text-blue-600 not-italic font-bold">■</i> Reaction zones: blue bullish / red bearish · <i className="text-teal-500 not-italic font-bold">■</i> Gemini zones: teal / maroon · <i className="text-violet-600 not-italic font-bold">■</i> Order blocks: violet / pink · <i className="text-gray-500 not-italic font-bold">■</i> FVG: gray · <i className="text-green-600 not-italic font-bold">■</i> Support: green · <i className="text-orange-600 not-italic font-bold">■</i> Resistance: orange</span>
-        <span><i className="text-blue-600 not-italic font-bold">■</i> — Bullish</span>
+        <span><i className="text-[var(--smc-accent-text)] not-italic font-bold">■</i> Reaction zones: blue bullish / red bearish · <i className="text-teal-500 not-italic font-bold">■</i> Gemini zones: teal / maroon · <i className="text-violet-600 not-italic font-bold">■</i> Order blocks: violet / pink · <i className="text-gray-500 not-italic font-bold">■</i> FVG: gray · <i className="text-green-600 not-italic font-bold">■</i> Support: green · <i className="text-orange-600 not-italic font-bold">■</i> Resistance: orange</span>
+        <span><i className="text-[var(--smc-accent-text)] not-italic font-bold">■</i> — Bullish</span>
         <span><i className="text-red-600 not-italic font-bold">■</i> — Bearish</span>
         <span>White = Active Zone</span>
         <span className="ml-auto text-zinc-400">Chart timeframe is view-only; Engine owns the structural zone map</span>

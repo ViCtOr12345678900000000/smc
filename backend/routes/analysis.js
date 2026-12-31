@@ -6,9 +6,9 @@ const runSMCEngine = EngineModule.runSMCEngine || EngineModule.default || Engine
 import { calcATR } from '../engine/zones.js';
 import { hasAllowedIndependentTrigger, qualifyGeminiPublication } from '../engine/publicationQualification.js';
 import { getEMAAlignment, getSession } from '../engine/structure.js';
-import { interpretWithGemini } from '../services/gemini.js';
+import { interpretWithGemini, friendlyGeminiMessage } from '../services/gemini.js';
 import { loadGeminiZones, loadGeminiZoneStatus } from '../services/geminiZones.js';
-import { addTrade, getOpenGeminiSetup, resolveOpenGeminiSetups } from '../services/history.js';
+import { addTrade, getOpenGeminiSetup, getOpenManualSetups, resolveOpenGeminiSetups } from '../services/history.js';
 import { reviewTrackedSetup, notifySuppressedSetup } from '../services/openTradeReview.js';
 import { getSettings } from '../services/settings.js';
 import { getTradesToday, getTradesForZone } from '../services/history.js';
@@ -21,6 +21,9 @@ import { runBreakoutEngine } from '../engine/breakout.js';
 import { buildStaticSR } from '../engine/srLevels.js';
 import { detectInstitutional4HReactionZones } from '../engine/institutionalReactionZones.js';
 import { sendTradeAlert } from '../services/telegram.js';
+import { alertTestingSetups, alertableTesting } from '../services/testingAlerts.js';
+import { persistGet, persistSet } from '../services/persist.js';
+import { rememberTesting } from '../services/analysisTesting.js';
 import { getLatestPrice } from '../services/priceWS.js';
 import { recordSystemEvaluation } from '../services/evaluations.js';
 import { publishQualifiedSignal, retryFailedDeliveries } from '../services/signalPublisher.js';
@@ -600,7 +603,7 @@ router.get('/:symbol', async (req,res)=>{
       aiExplanation:ai.aiExplanation||'', finalDecision:ai.finalDecision||null, entryModel:ai.entryModel||null,
       geminiEntryFar, geminiEntryDistPct, orderType, zoneSource:'GEMINI_SAVED_ZONES', geminiZones:ai.geminiZones||[], professionalTake:ai.professionalTake||null,
       htfSRBlocked, htfSRBlockingZone, srWarning,
-      probability:calcProbability({livePrice, brokerPrice:brokerPrice||null, side, entry:deterministicLevels?.entry, sl:deterministicLevels?.sl, tp1:deterministicLevels?.tp1}),
+      probability: ai.probability ?? calcProbability({score20:ai.score20, livePrice, brokerPrice:brokerPrice||null, side, entry:deterministicLevels?.entry, sl:deterministicLevels?.sl, tp1:deterministicLevels?.tp1}),
       priceGap:brokerPrice?Math.abs(brokerPrice-livePrice):null,
       distanceFromEntryPct:deterministicLevels?.entry?(Math.abs(livePrice-deterministicLevels.entry)/livePrice*100):null,
       confirmedAt:finalStatus==='CONFIRMED'?new Date().toISOString():null,
@@ -635,6 +638,13 @@ router.get('/:symbol', async (req,res)=>{
     let trackedOpen = null;
     try {
       const closed = marketLock ? [] : await resolveOpenGeminiSetups(symbol, livePrice);
+      // Manual trades get the same stop and target checks, and a code-only review (no Gemini tokens).
+      if (!marketLock) {
+        for (const m of await getOpenManualSetups(symbol)) {
+          reviewTrackedSetup(m, { livePrice, htfBias, htfCandles: mtf?.['4H'] || [], entryCandles: mtf?.[entryTf] || [] }, { review: async () => null })
+            .catch(e => console.error(`[OPEN TRADE REVIEW] manual ${symbol}: ${e.message}`));
+        }
+      }
       if (closed.length) { clearPriorConfirmed(symbol, entryTf); console.log(`[SETUP TRACKER] ${symbol}: closed ${closed.map(c => `${c.id} ${c.outcome}`).join(', ')}`); }
       trackedOpen = await getOpenGeminiSetup(symbol);
     } catch (e) {
@@ -677,6 +687,16 @@ router.get('/:symbol', async (req,res)=>{
     };
     // WATCHING (and anything else not CONFIRMED/TESTING) carries no entry/SL/TP: it is never an executable instruction.
     if(out.status!=='CONFIRMED'&&out.status!=='TESTING'){ out.entry=null; out.sl=null; out.tp1=null; out.tp2=null; out.entryModel=null; }
+    try {
+      const gem = out.systems?.gemini || {};
+      const row = { symbol, systems: { gemini: { ...gem, status: gem.status || gem.validatedStatus, side: gem.side || gem.direction || out.side, entry: gem.entry ?? out.entry, sl: gem.sl ?? out.sl, tp1: gem.tp1 ?? out.tp1, rr: gem.rr ?? out.rr ?? null, score20: gem.score20 ?? out.score20 ?? null } } };
+      if (alertableTesting(row)) {
+        const tagged = { ...row, origin: 'ANALYSIS PAGE' };
+        await rememberTesting(alertableTesting(tagged));
+        const cfg = await getSettings().catch(() => ({}));
+        await alertTestingSetups([tagged], cfg.testingAlerts !== false);
+      }
+    } catch (e) { console.warn('[Testing alerts] analysis check failed:', e.message); }
     setCached(cacheKey,entryTf,out); res.json(out);
   }catch(e){ console.error(e); res.status(500).json({error:e.message}); }
 });
@@ -790,7 +810,7 @@ async function buildIndependentScannerResults() {
             rr:scannerLevels?.rr??null,
             entryModel:ai.entryModel||null,entry:scannerLevels?.entry??null,sl:scannerLevels?.sl??null,tp1:scannerLevels?.tp1??null,tp2:scannerLevels?.tp2??null,
             entryZone:buildEntryZone({...ai,entry:scannerLevels?.entry,sl:scannerLevels?.sl,tp1:scannerLevels?.tp1,entryZone:ai.entryZone||null,activeZone:ai.activeZone||null}),
-            probability:calcProbability({livePrice,side,entry:scannerLevels?.entry,sl:scannerLevels?.sl,tp1:scannerLevels?.tp1}),
+            probability: ai.probability ?? calcProbability({score20:ai.score20,livePrice,side,entry:scannerLevels?.entry,sl:scannerLevels?.sl,tp1:scannerLevels?.tp1}),
             reactionZones:[],activeZone:ai.activeZone||null, zoneRegistry:scannerZoneRegistry, persistentZones:Object.values(scannerZoneRegistry).flat(), zoneSource:'ENGINE-ZONE-REGISTRY',
             signalType:ai.signalType||null,alertType:ai.alertType||'NO ALERT',alertReason:ai.alertReason||'',
             finalDecision:ai.finalDecision||null,aiExplanation:ai.aiExplanation||'',source:ai.source||'gemini-independent-v7',
@@ -809,7 +829,9 @@ async function buildIndependentScannerResults() {
     }
   }
   list.sort((a,b)=>{ const rank={CONFIRMED:0,TESTING:1,WAITING:2,INVALIDATED:3,NO_TRADE:4}; if(rank[a.status]!==rank[b.status]) return rank[a.status]-rank[b.status]; if((b.score20??0)!==(a.score20??0)) return (b.score20??0)-(a.score20??0); return (b.rr||0)-(a.rr||0); });
-  return list.slice(0,20);
+  const top = list.slice(0,20);
+  try { await alertTestingSetups(top, settings.testingAlerts !== false); } catch (e) { console.warn('[Testing alerts] failed:', e.message); }
+  return top;
 }
 
 router.get('/', async (req,res)=>{
@@ -844,11 +866,11 @@ router.get('/', async (req,res)=>{
   if (scannerInFlight) {
     // No cache exists yet; wait for the first scan, but do not start another one.
     try { const result = await scannerInFlight; return res.json({data:result,cached:false,stale:false,generatedAt:Date.now()}); }
-    catch(e) { return res.status(502).json({error:e.message || 'Scanner refresh failed'}); }
+    catch(e) { return res.status(502).json({error:friendlyGeminiMessage(e.message) || 'Scanner refresh failed'}); }
   }
   const job = buildIndependentScannerResults(); scannerInFlight = job;
   try { const result = await job; scannerCache=result; scannerCacheAt=Date.now(); try { await saveScanner({ data: result, timestamp: scannerCacheAt }); } catch (persistError) { console.error('[Scanner persistence]', persistError.message); } return res.json({data:result,cached:false,stale:false,generatedAt:scannerCacheAt}); }
-  catch(e) { console.error('[V7 SCANNER]',e); return res.status(502).json({error:e.message}); }
+  catch(e) { console.error('[V7 SCANNER]',e); return res.status(502).json({error:friendlyGeminiMessage(e.message)}); }
   finally { if (scannerInFlight === job) scannerInFlight=null; }
 });
 export default router;

@@ -1,6 +1,9 @@
 import { useState, useEffect, useMemo } from 'react';
+import RecentTestingSetups from './components/RecentTestingSetups';
 import { syncTone } from './theme.js';
 import { fetchAttentionCount } from './lib/attention';
+import { RollingValue } from './lib/rollingValue';
+import { API_URL } from './lib/api';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { LayoutDashboard, ScanSearch, CandlestickChart, Zap, BarChart3, History, Settings, Search, CircleDot, Check, X, AlertTriangle, Menu, ChevronRight, ArrowUpRight, TrendingUp, Activity, FlaskConical, GitCompare, CalendarDays } from 'lucide-react';
 import Scanner from './components/Scanner';
@@ -51,18 +54,28 @@ function fmt(symbol, price) {
 }
 function Badge({ children, tone }) {
   const c = {
-    green: 'bg-emerald-50 text-emerald-700 border-emerald-200',
-    red: 'bg-rose-50 text-rose-700 border-rose-200',
-    amber: 'bg-[#FEF9E7] text-[#8A6D1B] border-[#F3D97A]/60',
-    violet: 'bg-violet-50 text-violet-700 border-violet-200',
-    sky: 'bg-sky-50 text-sky-700 border-sky-200',
-    gold: 'bg-[#FEF9E7] text-[#8A6D1B] border-[#C9A227]/30',
-    gray: 'bg-[#FBF9F6] text-zinc-500 border-[#EDE6D6]',
+    green: 'bg-[var(--smc-subtle)] text-[var(--smc-accent-text)] border-emerald-200',
+    red: 'bg-[var(--smc-subtle)] text-rose-700 border-rose-200',
+    amber: 'bg-[var(--smc-surface)] text-[var(--smc-accent-text)] border-[var(--smc-accent)]/60',
+    violet: 'bg-[var(--smc-subtle)] text-violet-700 border-violet-200',
+    sky: 'bg-[var(--smc-subtle)] text-[var(--smc-accent-text)] border-sky-200',
+    gold: 'bg-[var(--smc-surface)] text-[var(--smc-accent-text)] border-[var(--smc-accent)]/30',
+    gray: 'bg-[var(--smc-surface)] text-zinc-500 border-[var(--smc-border)]',
   }[tone || 'gray'];
   return <span className={`px-2.5 py-1 text-[11px] font-bold border rounded-full whitespace-nowrap ${c}`}>{children}</span>;
 }
 // Resolve score ownership before rendering; never treat an Engine score as Gemini.
-function probLabel(sig) { const v = Number(sig?.probability ?? sig?.gemini?.probability); return Number.isFinite(v) ? `${Math.round(v)}%` : '—'; }
+// Chance is derived from the same score the card displays, using the Gemini gate's table, so card and Telegram agree.
+// First structural failure that stopped this setup from being published, or null.
+function blockReason(s) {
+  const f = s?.structuralFailures ?? s?.gemini?.structuralFailures ?? s?.systems?.gemini?.structuralFailures;
+  return Array.isArray(f) && f.length ? String(f[0]) : null;
+}
+function probLabel(sig) {
+  // Stored probability is the gated value (capped when a structural failure exists).
+  const v = Number(sig?.probability ?? sig?.gemini?.probability);
+  return Number.isFinite(v) ? `${Math.round(v)}%` : '—';
+}
 function scoreLabel(d) { const system = identifyScoreSystem(d); if (!system) return '—'; const score = selectSystemScore(d, system); return score == null ? '—' : `${score}/20`; }
 function geminiStatus(r) { return r?.validatedStatus || r?.status || 'WAITING'; }
 function isPendingStatus(v) { return String(v?.validatedStatus || v?.status || v || '').toUpperCase().startsWith('PENDING_'); }
@@ -115,12 +128,12 @@ function SignalCard({ s, onOpen }) {
   const isPending = isPendingStatus(s) || !!s.isPending;
   if (!isConfirmedStatus(s) && !isPending) return null;
   return (
-    <button onClick={() => onOpen(s)} className={`w-full text-left bg-white border rounded-[22px] p-5 hover:border-[#C9A227]/40 hover:shadow-[0_8px_30px_rgba(201,162,39,0.10)] transition cursor-pointer group ${isPending ? 'border-amber-300 border-l-4 border-l-amber-400' : 'border-[#EDE6D6]'}`}>
+    <button onClick={() => onOpen(s)} className={`w-full text-left bg-[var(--smc-surface)] border rounded-[22px] p-5 hover:border-[var(--smc-accent)]/40 hover:shadow-[0_8px_30px_rgba(201,162,39,0.10)] transition cursor-pointer group ${isPending ? 'border-amber-300 border-l-4 border-l-amber-400' : 'border-[var(--smc-border)]'}`}>
       <div className="flex flex-wrap gap-2 justify-between items-center">
         <div className="flex items-center gap-2 flex-wrap">
-          <span className="text-[16px] font-bold tracking-tight text-[#1A1815]">{s.symbol}</span>
+          <span className="text-[16px] font-bold tracking-tight text-[var(--smc-text)]">{s.symbol}</span>
           <Badge tone={isLong ? 'green' : isShort ? 'red' : 'gray'}>{isLong ? '▲ LONG' : isShort ? '▼ SHORT' : '—'}</Badge>
-          <Badge tone={s.signalOrigin==='ENGINE'?'violet':'gold'}>{s.signalOrigin==='ENGINE'?'SMC ENGINE':'GEMINI'}</Badge><Badge tone={isPending ? 'amber' : st === 'CONFIRMED' ? 'green' : 'gray'}>{isPending ? `⏳ ${st.replace('PENDING_', 'PENDING ')}` : (s.validatedStatus || s.status)}</Badge>
+          <Badge tone={s.signalOrigin==='ENGINE'?'violet':'gold'}>{s.signalOrigin==='ENGINE'?'SMC ENGINE':'GEMINI'}</Badge>{!isPending && blockReason(s) ? <Badge tone="amber">NOT PUBLISHED</Badge> : <Badge tone={isPending ? 'amber' : st === 'CONFIRMED' ? 'green' : 'gray'}>{isPending ? `⏳ ${st.replace('PENDING_', 'PENDING ')}` : (s.validatedStatus || s.status)}</Badge>}
           {s.srConfluence?.atSR && <Badge tone="gold">★ SR Confluence</Badge>}
           {s.structure?.trend && s.structure.trend !== 'RANGE' && <Badge tone="gray">{s.structure.trend === 'UP' ? '↗ Uptrend' : '↘ Downtrend'}</Badge>}
           {(s.structure?.patterns || []).filter(p => p.status === 'CONFIRMED').map(p => <Badge key={p.name} tone={p.bias === 'BULLISH' ? 'green' : 'red'}>{p.name}</Badge>)}
@@ -128,9 +141,10 @@ function SignalCard({ s, onOpen }) {
         </div>
         <span className="flex items-center gap-1 text-[11px] text-zinc-400 font-semibold">Details <ChevronRight size={13} className="group-hover:translate-x-0.5 transition" /></span>
       </div>
+      {!isPending && blockReason(s) && <p className="mt-2 text-[12px] font-semibold text-amber-700">Not published: {blockReason(s)}</p>}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-5">
         {[['Entry', fmt(s.symbol, s.entry)], ['Stop Loss', fmt(s.symbol, s.sl)], ['TP1 / TP2', `${fmt(s.symbol, s.tp1)} / ${fmt(s.symbol, s.tp2)}`], ['R:R • Score • Chance', `${s.rr}R • ${scoreLabel(s)} • ${probLabel(s)}`]].map(([l, v]) => (
-          <div key={l} className="bg-[#FBF9F6] border border-[#EDE6D6] rounded-2xl px-3.5 py-3"><p className="text-[11px] uppercase tracking-wider text-zinc-400 font-bold">{l}</p><p className="font-mono font-bold text-[13px] text-[#1A1815] mt-1 tabular">{v}</p></div>
+          <div key={l} className="bg-[var(--smc-surface)] border border-[var(--smc-border)] rounded-2xl px-3.5 py-3"><p className="text-[11px] uppercase tracking-wider text-zinc-400 font-bold">{l}</p><p className="font-mono font-bold text-[13px] text-[var(--smc-text)] mt-1 tabular">{v}</p></div>
         ))}
       </div>
       <p className="text-[13.5px] text-zinc-600 mt-4 leading-relaxed line-clamp-2">{s.aiExplanation || s.explanation || s.reason}</p>
@@ -149,8 +163,12 @@ export default function App() {
   const setPage = (nextPage) => navigate(PAGE_PATHS[nextPage] || PAGE_PATHS.overview);
   useEffect(() => { if (!PATH_PAGES[location.pathname.replace(/\/$/, '')]) navigate(PAGE_PATHS.overview, { replace: true }); }, [location.pathname, navigate]);
   const [menuOpen, setMenuOpen] = useState(false);
-  const [selected, setSelected] = useState({ symbol: 'XAUUSD', price: 2648 });
-  const [tf, setTf] = useState('4H');
+  // Remember the instrument and timeframe on this device so a page refresh keeps the workbench on the same instrument.
+  const SELECTION_KEY = 'smc-market-selection-v1';
+  const savedSelection = (() => { try { return JSON.parse(localStorage.getItem(SELECTION_KEY)) || {}; } catch { return {}; } })();
+  const [selected, setSelected] = useState({ symbol: savedSelection.symbol || 'XAUUSD', price: Number(savedSelection.price) || 2648 });
+  const [tf, setTf] = useState(savedSelection.tf || '4H');
+  useEffect(() => { try { localStorage.setItem(SELECTION_KEY, JSON.stringify({ symbol: selected.symbol, price: selected.price, tf })); } catch {} }, [selected.symbol, selected.price, tf]);
   const [enabledSymbols, setEnabledSymbols] = useState(FALLBACK_SYMBOLS);
   const [openSignal, setOpenSignal] = useState(null);
   // INTEGRATED FIX: was 'PREVIOUSLY_CONFIRMED' — you landed on history, not Live. Now Live is default, matching Scanner.
@@ -158,6 +176,15 @@ export default function App() {
   const [search, setSearch] = useState('');
   const [now, setNow] = useState(() => new Date());
   useEffect(() => { const t = setInterval(() => setNow(new Date()), 60000); return () => clearInterval(t); }, []);
+  // Keep-alive: while the tab is open, ping the backend every nine minutes (and when the tab returns) so a free host does not spin down mid-session.
+  useEffect(() => {
+    const ping = () => { if (document.visibilityState === 'visible') fetch(`${API_URL}/api/health`, { cache: 'no-store' }).catch(() => {}); };
+    ping();
+    const t = setInterval(ping, 9 * 60 * 1000);
+    const onVisible = () => { if (document.visibilityState === 'visible') ping(); };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => { clearInterval(t); document.removeEventListener('visibilitychange', onVisible); };
+  }, []);
   const [attentionCount, setAttentionCount] = useState(0);
   useEffect(() => { let alive = true; const run = async () => { const n = await fetchAttentionCount(); if (alive) setAttentionCount(n); }; run(); const t = setInterval(run, 60000); return () => { alive = false; clearInterval(t); }; }, []);
   useEffect(() => { syncTone(); }, [location.pathname]);
@@ -268,8 +295,10 @@ export default function App() {
   const watchingCount = scannerRows.reduce((n,r)=>n+['engine','gemini'].filter(k=>String(r.systems?.[k]?.validatedStatus||r.systems?.[k]?.status||'').toUpperCase()==='WATCHING').length,0);
   const confirmedCount = scannerRows.reduce((n,r)=>n+['engine','gemini'].filter(k=>String(r.systems?.[k]?.validatedStatus||r.systems?.[k]?.status||'').toUpperCase()==='CONFIRMED').length,0);
   const wins = historyStats.wins ?? history.filter(t => t.result === 'WIN').length;
-  const totalTrades = historyStats.closed ?? history.filter(t => ['WIN','LOSS'].includes(t.result)).length;
-  const wrLabel = totalTrades > 0 ? `${((wins / totalTrades) * 100).toFixed(1)}% WR` : 'No live trades yet';
+  // Win rate counts decided trades only (wins + losses). BE is excluded, matching the Performance card.
+  const losses = historyStats.losses ?? history.filter(t => t.result === 'LOSS').length;
+  const decidedTrades = wins + losses;
+  const wrLabel = decidedTrades > 0 ? `${((wins / decidedTrades) * 100).toFixed(1)}% WR` : 'No live trades yet';
   const historyRRs = history.filter(t => typeof t.rr === 'number' && t.rr > 0).map(t => t.rr);
   const confirmedRRs = scannerRows.flatMap(r=>['engine','gemini'].map(k=>r.systems?.[k]).filter(x=>String(x?.validatedStatus||x?.status||'').toUpperCase()==='CONFIRMED').map(x=>Number(x.rr))).filter(v=>Number.isFinite(v)&&v>0);
   const rrs = historyRRs.length ? historyRRs : confirmedRRs;
@@ -281,11 +310,11 @@ export default function App() {
   const bearCount = scannerRows.reduce((n,r)=>n+['engine','gemini'].filter(k=>normalizeDir(r.systems?.[k]?.bias||r.systems?.[k]?.direction)==='Bearish').length,0);
   const sentiment = bullCount > bearCount ? 'Bullish' : bearCount > bullCount ? 'Bearish' : 'Neutral';
   const stats = [
-    ['Markets', String(displayRows.length || 6), 'Monitored', 'scanner', TrendingUp, 'from-[#C9A227] to-[#E7C95C]'],
+    ['Markets', String(displayRows.length || 6), 'Monitored', 'scanner', TrendingUp, 'from-[var(--smc-accent)] to-[var(--smc-accent)]'],
     ['Active Setups', String(activeCount), activeCount ? 'Live now' : 'No setup', 'scanner', Activity, 'from-sky-400 to-sky-300'],
     ['Confirmed', String(confirmedCount), 'Across both systems', 'signals', Zap, 'from-violet-400 to-violet-300'],
-    ['Win Rate', totalTrades ? `${wins} / ${totalTrades}` : '0 / 0', wrLabel, 'history', Check, 'from-emerald-400 to-emerald-300'],
-    ['Avg R:R', avgRR, avgRRSub, 'analytics', BarChart3, 'from-[#C9A227] to-violet-400'],
+    ['Win Rate', decidedTrades ? `${wins} / ${decidedTrades}` : '0 / 0', wrLabel, 'history', Check, 'from-emerald-400 to-emerald-300'],
+    ['Avg R:R', avgRR, avgRRSub, 'analytics', BarChart3, 'from-[var(--smc-accent)] to-violet-400'],
     ['Sentiment', sentiment, `${bullCount} Bull / ${bearCount} Bear`, 'scanner', CircleDot, 'from-sky-400 to-violet-400'],
   ];
   const filteredScanner = search ? displayRows.filter(r => r.symbol.includes(search.toUpperCase())) : displayRows;
@@ -296,46 +325,46 @@ export default function App() {
     <div>
       <p className="px-3 text-[10px] font-bold tracking-[0.18em] text-zinc-400 uppercase mb-2">{title}</p>
       <nav className="space-y-1">{items.map(n => { const Icon = n.icon; const badge = n.id === 'signals' ? signalsLive.filter(s => isConfirmedStatus(s)).length : n.id === 'scanner' ? activeCount : n.id === 'attention' ? attentionCount : null; const active = page === n.id; return (
-        <button key={n.id} onClick={() => go(n.id)} className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-[13.5px] font-semibold transition ${active ? 'bg-gradient-to-r from-[#C9A227] to-[#E7C95C] text-white shadow-[0_4px_16px_rgba(201,162,39,0.35)]' : 'text-zinc-500 hover:text-[#1A1815] hover:bg-[#FBF9F6]'}`}>
+        <button key={n.id} onClick={() => go(n.id)} className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-[13.5px] font-semibold transition ${active ? 'bg-gradient-to-r from-[var(--smc-accent)] to-[var(--smc-accent)] text-white shadow-[0_4px_16px_rgba(201,162,39,0.35)]' : 'text-zinc-500 hover:text-[var(--smc-text)] hover:bg-[var(--smc-surface)]'}`}>
           <Icon size={17} />{n.label}
-          {badge ? <span className={`ml-auto text-[11px] font-bold px-2 py-0.5 rounded-full ${active ? 'bg-white text-[#1A1815]' : 'bg-[#1A1815] text-white'}`}>{badge}</span> : null}
+          {badge ? <span className={`ml-auto text-[11px] font-bold px-2 py-0.5 rounded-full ${active ? 'bg-[var(--smc-surface)] text-[var(--smc-text)]' : 'bg-[var(--smc-ink)] text-white'}`}>{badge}</span> : null}
         </button>); })}</nav>
     </div>
   );
   const sidebarContent = (
     <>
       <div className="flex items-center gap-3 px-1">
-        <div className="w-10 h-10 bg-gradient-to-br from-cyan-400 to-teal-500 rounded-[13px] flex items-center justify-center font-black text-slate-950 text-[19px] shadow-lg shadow-cyan-500/20">S</div>
-        <div className="flex-1"><p className="font-bold text-[16px] leading-none tracking-tight text-[#1A1815]">SMC V7</p><p className="text-[11.5px] text-zinc-400 mt-1">Market Intelligence Terminal</p></div>
-        <button onClick={() => setMenuOpen(false)} className="lg:hidden p-2 rounded-full hover:bg-[#FBF9F6] text-zinc-400"><X size={18} /></button>
+        <img src="/logo.svg" alt="SMC logo" className="w-10 h-10 rounded-[12px] shadow-lg shadow-amber-500/20" />
+        <div className="flex-1"><p className="font-bold text-[16px] leading-none tracking-tight text-[var(--smc-text)]">SMC V7</p><p className="text-[11.5px] text-zinc-400 mt-1">Market Intelligence Terminal</p></div>
+        <button onClick={() => setMenuOpen(false)} className="lg:hidden p-2 rounded-full hover:bg-[var(--smc-surface)] text-zinc-400"><X size={18} /></button>
       </div>
       <div className="mt-7 space-y-6 flex-1 overflow-y-auto pr-1"><NavGroup title="Trade Desk" items={NAV_TRADE} /><NavGroup title="Intelligence" items={NAV_INTELLIGENCE} /><NavGroup title="Portfolio & Review" items={NAV_MANAGE} /></div>
-      <div className="space-y-3 border-t border-[#EDE6D6] pt-4 text-[12px]">
-        <div className="flex justify-between items-center"><span className="text-zinc-400">API</span><span className={`flex items-center gap-1.5 font-semibold ${live ? 'text-emerald-600' : 'text-[#A68A2E]'}`}><CircleDot size={11} />{live ? 'Live' : 'Mock'}</span></div>
-        <div className="flex justify-between"><span className="text-zinc-400">Gemini AI</span><span className="text-[#1A1815] font-semibold">Independent trader{isVision ? ' • Chart analysis' : ''}</span></div>
-        <div className="flex justify-between"><span className="text-zinc-400">Decision</span><span className="text-[#1A1815] font-semibold text-right truncate max-w-[120px]">{liveData?.source || '—'}</span></div>
+      <div className="space-y-3 border-t border-[var(--smc-border)] pt-4 text-[12px]">
+        <div className="flex justify-between items-center"><span className="text-zinc-400">API</span><span className={`flex items-center gap-1.5 font-semibold ${live ? 'text-[var(--smc-accent-text)]' : 'text-[var(--smc-accent-text)]'}`}><CircleDot size={11} />{live ? 'Live' : 'Mock'}</span></div>
+        <div className="flex justify-between"><span className="text-zinc-400">Gemini AI</span><span className="text-[var(--smc-text)] font-semibold">Independent trader{isVision ? ' • Chart analysis' : ''}</span></div>
+        <div className="flex justify-between"><span className="text-zinc-400">Decision</span><span className="text-[var(--smc-text)] font-semibold text-right truncate max-w-[120px]">{liveData?.source || '—'}</span></div>
         <div className="flex items-center gap-2.5 pt-1">
           <div className="w-8 h-8 rounded-full bg-gradient-to-br from-sky-400 to-violet-400 flex items-center justify-center text-[12px] text-white font-bold">V</div>
-          <div><p className="leading-none font-semibold text-[#1A1815] text-[13px]">Victor Verde</p><p className="text-[11px] text-zinc-400 mt-0.5">Analyst</p></div>
+          <div><p className="leading-none font-semibold text-[var(--smc-text)] text-[13px]">Victor Verde</p><p className="text-[11px] text-zinc-400 mt-0.5">Analyst</p></div>
           <span className="ml-auto text-zinc-400 text-[11px]">v1.0.0</span>
         </div>
       </div>
     </>
   );
   return (
-    <div id="smc-terminal" className="min-h-screen bg-[#FBF9F6] text-[#1A1815] flex font-sans pb-20 lg:pb-0">
-      <aside className="hidden lg:flex w-[264px] shrink-0 flex-col bg-white border-r border-[#EDE6D6] p-5 sticky top-0 h-screen">{sidebarContent}</aside>
-      {menuOpen && (<><div className="fixed inset-0 bg-black/40 backdrop-blur-sm z-40 lg:hidden" onClick={() => setMenuOpen(false)} /><aside className="fixed left-0 top-0 bottom-0 w-[280px] max-w-[85vw] bg-white z-50 p-5 flex flex-col lg:hidden shadow-2xl border-r border-[#EDE6D6]">{sidebarContent}</aside></>)}
+    <div id="smc-terminal" className="min-h-screen bg-[var(--smc-surface)] text-[var(--smc-text)] flex font-sans pb-20 lg:pb-0">
+      <aside className="hidden lg:flex w-[264px] shrink-0 flex-col bg-[var(--smc-surface)] border-r border-[var(--smc-border)] p-5 sticky top-0 h-screen">{sidebarContent}</aside>
+      {menuOpen && (<><div className="fixed inset-0 bg-black/40 backdrop-blur-sm z-40 lg:hidden" onClick={() => setMenuOpen(false)} /><aside className="fixed left-0 top-0 bottom-0 w-[280px] max-w-[85vw] bg-[var(--smc-surface)] z-50 p-5 flex flex-col lg:hidden shadow-2xl border-r border-[var(--smc-border)]">{sidebarContent}</aside></>)}
       <div className="flex-1 min-w-0 overflow-x-clip">
-        <header className="sticky top-0 z-30 bg-[#FBF9F6]/85 backdrop-blur-xl border-b border-[#EDE6D6] px-3 sm:px-4 lg:px-6 py-3.5 flex items-center gap-2 sm:gap-3">
-          <button onClick={() => setMenuOpen(true)} className="lg:hidden w-9 h-9 shrink-0 flex items-center justify-center rounded-full bg-white border border-[#EDE6D6]"><Menu size={18} /></button>
-          <div className="flex items-center gap-2 bg-white border border-[#EDE6D6] rounded-full px-3.5 py-2.5 flex-1 max-w-[440px] min-w-0 focus-within:border-[#C9A227]/50 focus-within:ring-2 focus-within:ring-[#C9A227]/10 transition shadow-sm">
+        <header className="sticky top-0 z-30 bg-[var(--smc-surface)]/85 backdrop-blur-xl border-b border-[var(--smc-border)] px-3 sm:px-4 lg:px-6 py-3.5 flex items-center gap-2 sm:gap-3">
+          <button onClick={() => setMenuOpen(true)} className="lg:hidden w-9 h-9 shrink-0 flex items-center justify-center rounded-full bg-[var(--smc-surface)] border border-[var(--smc-border)]"><Menu size={18} /></button>
+          <div className="flex items-center gap-2 bg-[var(--smc-surface)] border border-[var(--smc-border)] rounded-full px-3.5 py-2.5 flex-1 max-w-[440px] min-w-0 focus-within:border-[var(--smc-accent)]/50 focus-within:ring-2 focus-within:ring-[var(--smc-accent)]/10 transition shadow-sm">
             <Search size={16} className="text-zinc-400 shrink-0" />
-            <input value={search} onChange={e => { setSearch(e.target.value); if (e.target.value && page !== 'scanner') setPage('scanner'); }} placeholder="Search markets..." className="bg-transparent outline-none text-[13.5px] w-full placeholder:text-zinc-400 text-[#1A1815]" />
+            <input value={search} onChange={e => { setSearch(e.target.value); if (e.target.value && page !== 'scanner') setPage('scanner'); }} placeholder="Search markets..." className="bg-transparent outline-none text-[13.5px] w-full placeholder:text-zinc-400 text-[var(--smc-text)]" />
           </div>
           <div className="hidden md:flex items-center gap-2 text-[12px]">
-            <span className="px-3 py-1.5 bg-gradient-to-r from-[#C9A227] to-[#E7C95C] text-white rounded-full font-bold whitespace-nowrap shadow">{session.label}</span>
-            <span className={`flex items-center gap-2 px-3 py-1.5 rounded-full border font-semibold whitespace-nowrap ${live ? 'bg-white border-[#EDE6D6] text-[#1A1815]' : 'bg-[#FEF9E7] border-[#F3D97A]/50 text-[#8A6D1B]'}`}><span className="w-2 h-2 bg-emerald-500 rounded-full animate-pulse" />{live ? 'Live • OANDA + Binance' : 'Mock Feed'}</span>
+            <span className="px-3 py-1.5 bg-gradient-to-r from-[var(--smc-accent)] to-[var(--smc-accent)] text-white rounded-full font-bold whitespace-nowrap shadow">{session.label}</span>
+            <span className={`flex items-center gap-2 px-3 py-1.5 rounded-full border font-semibold whitespace-nowrap ${live ? 'bg-[var(--smc-surface)] border-[var(--smc-border)] text-[var(--smc-text)]' : 'bg-[var(--smc-surface)] border-[var(--smc-accent)]/50 text-[var(--smc-accent-text)]'}`}><span className="w-2 h-2 bg-emerald-500 rounded-full animate-pulse" />{live ? 'Live • OANDA + Binance' : 'Mock Feed'}</span>
           </div>
           <div className="ml-auto shrink-0"><AlertBell symbol={selected.symbol} scannerRows={scannerRows} liveData={liveData} onOpenSignal={(a) => { setSelected({ symbol: a.symbol, price: a.entry || a.price || selected.price }); setOpenSignal(null); setPage('live'); window.scrollTo({ top: 0 }); }} /></div>
           <div className="w-9 h-9 shrink-0 rounded-full bg-gradient-to-br from-sky-400 to-violet-400 flex items-center justify-center text-white text-[13px] font-bold">V</div>
@@ -356,7 +385,7 @@ export default function App() {
                 {stats.map(([l, v, sub, target, Icon], index) => (
                   <button key={l} onClick={() => go(target)} className={`overview-metric metric-${index}`}>
                     <div className="overview-metric-top"><span>{l}</span><Icon size={17}/></div>
-                    <strong>{v}</strong><small>{sub}</small><span className="overview-metric-arrow"><ArrowUpRight size={15}/></span>
+                    <strong><RollingValue value={v}/></strong><small>{sub}</small><span className="overview-metric-arrow"><ArrowUpRight size={15}/></span>
                   </button>
                 ))}
               </section>
@@ -388,36 +417,36 @@ export default function App() {
               </div>
               <div className="grid grid-cols-1 gap-4">
                 <div className="min-w-0">
-                  {!liveData && loading ? <div className="bg-white border border-[#EDE6D6] rounded-[24px] h-[360px] sm:h-[460px] flex items-center justify-center text-zinc-500 text-[13px] px-4 text-center">Loading live candles from {selected.symbol}...</div> : <ChartPanel symbol={selected.symbol} tf={tf} onTfChange={setTf} analysis={liveData} enabledSymbols={enabledSymbols} onSymbolChange={(symbol) => { const row = displayRows.find(r => r.symbol === symbol); handleSelect({ symbol, price: row?.price ?? row?.currentPrice ?? 0 }); }} />}
+                  {!liveData && loading ? <div className="bg-[var(--smc-surface)] border border-[var(--smc-border)] rounded-[24px] h-[360px] sm:h-[460px] flex items-center justify-center text-zinc-500 text-[13px] px-4 text-center">Loading live candles from {selected.symbol}...</div> : <ChartPanel symbol={selected.symbol} tf={tf} onTfChange={setTf} analysis={liveData} enabledSymbols={enabledSymbols} onSymbolChange={(symbol) => { const row = displayRows.find(r => r.symbol === symbol); handleSelect({ symbol, price: row?.price ?? row?.currentPrice ?? 0 }); }} />}
                   {liveData?.reactionZones?.length > 0 && (
-                    <details className="bg-white border border-[#EDE6D6] rounded-[24px] p-5 mt-4 group shadow-sm" open>
+                    <details className="bg-[var(--smc-surface)] border border-[var(--smc-border)] rounded-[24px] p-5 mt-4 group shadow-sm" open>
                       <summary className="flex justify-between items-center cursor-pointer list-none"><span className="font-bold text-[15px] tracking-tight">Reaction Zones — Live</span>{liveData?.alertType && liveData.alertType !== 'NO ALERT' && <Badge tone={liveData.alertType.includes('BULLISH') || liveData.alertType === 'BUY SIGNAL' ? 'green' : 'amber'}>{liveData.alertType}</Badge>}</summary>
                       {liveData?.alertReason && <p className="text-[12px] text-zinc-500 mt-2 leading-relaxed">{liveData.alertReason}</p>}
                       <p className="text-[10.5px] text-zinc-400 mt-2">Zone location is not a trade signal. Wait for directional price-action confirmation and a valid risk/reward setup.</p>
                       <div className="mt-3 space-y-2">{liveData.reactionZones.map(z => (
-                        <div key={z.id} className={`flex justify-between gap-3 border rounded-2xl p-3.5 text-[12px] ${liveData.activeZone?.id === z.id ? 'border-[#C9A227]/50 bg-[#FEF9E7]' : 'border-[#EDE6D6] bg-[#FBF9F6]'}`}>
-                          <div className="min-w-0"><p className="font-bold text-[#1A1815] truncate">{z.name} <span className="text-zinc-400 font-normal">• {z.timeframe}</span></p><p className="text-zinc-500 mt-0.5 truncate">{z.whyItMatters}</p><p className="text-[11px] text-zinc-400 mt-0.5">Touches: {z.touches ?? 0} • {z.freshness || 'Freshness unknown'} • Edge distance: {fmt(selected.symbol, z.distanceToPrice)}{z.distanceATR != null ? ` (${z.distanceATR} ATR)` : ''}</p></div>
-                          <div className="text-right shrink-0"><Badge tone={z.direction === 'Bullish' ? 'green' : z.direction === 'Bearish' ? 'red' : 'gray'}>{z.status}</Badge><p className="font-mono tabular mt-1.5 text-[#1A1815]">{fmt(selected.symbol, z.low)} — {fmt(selected.symbol, z.high)}</p><p className="text-[11px] text-zinc-400">{z.quality || (z.qualityScore != null ? `Zone quality ${z.qualityScore}/12` : 'Quality not scored')} • Mid {fmt(selected.symbol, z.midpoint)}</p></div>
+                        <div key={z.id} className={`flex justify-between gap-3 border rounded-2xl p-3.5 text-[12px] ${liveData.activeZone?.id === z.id ? 'border-[var(--smc-accent)]/50 bg-[var(--smc-surface)]' : 'border-[var(--smc-border)] bg-[var(--smc-surface)]'}`}>
+                          <div className="min-w-0"><p className="font-bold text-[var(--smc-text)] truncate">{z.name} <span className="text-zinc-400 font-normal">• {z.timeframe}</span></p><p className="text-zinc-500 mt-0.5 truncate">{z.whyItMatters}</p><p className="text-[11px] text-zinc-400 mt-0.5">Touches: {z.touches ?? 0} • {z.freshness || 'Freshness unknown'} • Edge distance: {fmt(selected.symbol, z.distanceToPrice)}{z.distanceATR != null ? ` (${z.distanceATR} ATR)` : ''}</p></div>
+                          <div className="text-right shrink-0"><Badge tone={z.direction === 'Bullish' ? 'green' : z.direction === 'Bearish' ? 'red' : 'gray'}>{z.status}</Badge><p className="font-mono tabular mt-1.5 text-[var(--smc-text)]">{fmt(selected.symbol, z.low)} — {fmt(selected.symbol, z.high)}</p><p className="text-[11px] text-zinc-400">{z.quality || (z.qualityScore != null ? `Zone quality ${z.qualityScore}/12` : 'Quality not scored')} • Mid {fmt(selected.symbol, z.midpoint)}</p></div>
                         </div>
                       ))}</div>
                     </details>
                   )}
                 </div>
                 <div className="space-y-4">
-                  <div className="bg-white border border-[#EDE6D6] rounded-[24px] p-5 shadow-sm"><h3 className="font-bold text-[15px] tracking-tight">Multi-Timeframe {isGeminiMTF && <span className="text-[11px] text-violet-600 font-bold">• Gemini Vision</span>}</h3>
+                  <div className="bg-[var(--smc-surface)] border border-[var(--smc-border)] rounded-[24px] p-5 shadow-sm"><h3 className="font-bold text-[15px] tracking-tight">Multi-Timeframe {isGeminiMTF && <span className="text-[11px] text-violet-600 font-bold">• Gemini Vision</span>}</h3>
                     <div className="mt-4 space-y-3">{mtfData ? Object.entries(mtfData).map(([tfName, r]) => (
-                      <div key={tfName} className="border border-[#EDE6D6] rounded-2xl p-3.5 bg-[#FBF9F6]"><div className="flex justify-between items-center"><span className="font-bold text-[13px] text-[#1A1815]">{tfName}</span><Badge tone={r.direction === 'Bullish' ? 'green' : r.direction === 'Bearish' ? 'red' : 'gray'}>{r.direction || '—'}</Badge></div><p className="text-[12px] text-zinc-500 mt-1.5">{r.trend || '—'} • {r.structure || '—'}</p>{r.note ? <p className="text-[11px] text-zinc-500 mt-1 leading-relaxed">{r.note}</p> : <p className="text-[11px] text-zinc-400 mt-1 tabular">{isGeminiMTF ? 'Gemini — from chart' : `Engine hint — Score: ${r.score ?? 0}/20`}</p>}</div>
+                      <div key={tfName} className="border border-[var(--smc-border)] rounded-2xl p-3.5 bg-[var(--smc-surface)]"><div className="flex justify-between items-center"><span className="font-bold text-[13px] text-[var(--smc-text)]">{tfName}</span><Badge tone={r.direction === 'Bullish' ? 'green' : r.direction === 'Bearish' ? 'red' : 'gray'}>{r.direction || '—'}</Badge></div><p className="text-[12px] text-zinc-500 mt-1.5">{r.trend || '—'} • {r.structure || '—'}</p>{r.note ? <p className="text-[11px] text-zinc-500 mt-1 leading-relaxed">{r.note}</p> : <p className="text-[11px] text-zinc-400 mt-1 tabular">{isGeminiMTF ? 'Gemini — from chart' : `Engine hint — Score: ${r.score ?? 0}/20`}</p>}</div>
                     )) : <p className="text-[12px] text-zinc-500 mt-3">Gemini is reading the chart...</p>}</div>
                   </div>
-                  <div className="bg-white border border-[#EDE6D6] rounded-[24px] p-5 shadow-sm"><h3 className="font-bold text-[15px] tracking-tight">Support / Resistance — Independent Systems</h3>
-                    {isLegit && liveData?.htfSRBlocked && <div className="mt-3 p-3 bg-rose-50 border border-rose-200 rounded-2xl text-[12px] text-rose-700 font-medium">⛔ {liveData.srWarning || 'HTF SR blocks TP - DO NOT TAKE'}</div>}
-                    {isLegit && liveData?.srConfluence?.atSR && <div className="mt-3 p-3 bg-emerald-50 border border-emerald-200 rounded-2xl text-[12px] text-emerald-700 font-medium">★ SR + OB Confluence: {liveData.srConfluence.type} {fmt(selected.symbol, liveData.srConfluence.zone?.price)} ({liveData.srConfluence.touches}x {liveData.srConfluence.strength})</div>}
+                  <div className="bg-[var(--smc-surface)] border border-[var(--smc-border)] rounded-[24px] p-5 shadow-sm"><h3 className="font-bold text-[15px] tracking-tight">Support / Resistance — Independent Systems</h3>
+                    {isLegit && liveData?.htfSRBlocked && <div className="mt-3 p-3 bg-[var(--smc-subtle)] border border-rose-200 rounded-2xl text-[12px] text-rose-700 font-medium">⛔ {liveData.srWarning || 'HTF SR blocks TP - DO NOT TAKE'}</div>}
+                    {isLegit && liveData?.srConfluence?.atSR && <div className="mt-3 p-3 bg-[var(--smc-subtle)] border border-emerald-200 rounded-2xl text-[12px] text-[var(--smc-accent-text)] font-medium">★ SR + OB Confluence: {liveData.srConfluence.type} {fmt(selected.symbol, liveData.srConfluence.zone?.price)} ({liveData.srConfluence.touches}x {liveData.srConfluence.strength})</div>}
                     <div className="mt-4 grid grid-cols-1 xl:grid-cols-2 gap-3">
-                      <section className="rounded-2xl border border-violet-200 bg-violet-50/40 p-3"><div className="flex items-center justify-between mb-2"><h4 className="text-[12px] font-extrabold text-violet-800">SMC Engine S/R</h4><span className="text-[10px] font-bold text-violet-600">ENGINE-CALCULATED</span></div>
-                        {uniqueEngineSR.length ? uniqueEngineSR.map((z,i) => <div key={`e-${z.tf||'sr'}-${z.type}-${z.price}-${i}`} className="flex justify-between gap-2 py-1.5 border-t border-violet-100 text-[12px]"><span className={z.type === 'RESISTANCE' ? 'text-rose-600 font-semibold' : 'text-emerald-700 font-semibold'}>{z.tf || '1H'} {z.type || 'LEVEL'} <span className="text-zinc-400 font-normal">{z.status || 'ACTIVE'}</span></span><span className="font-mono tabular text-zinc-700 text-right">{fmt(selected.symbol, z.price)} • {z.touches || 0}x • {z.strength || '—'}</span></div>) : <p className="text-[11px] text-zinc-500">No Engine S/R levels returned for this symbol/timeframe.</p>}
+                      <section className="rounded-2xl border border-violet-200 bg-[var(--smc-subtle)]/40 p-3"><div className="flex items-center justify-between mb-2"><h4 className="text-[12px] font-extrabold text-violet-800">SMC Engine S/R</h4><span className="text-[10px] font-bold text-violet-600">ENGINE-CALCULATED</span></div>
+                        {uniqueEngineSR.length ? uniqueEngineSR.map((z,i) => <div key={`e-${z.tf||'sr'}-${z.type}-${z.price}-${i}`} className="flex justify-between gap-2 py-1.5 border-t border-violet-100 text-[12px]"><span className={z.type === 'RESISTANCE' ? 'text-rose-600 font-semibold' : 'text-[var(--smc-accent-text)] font-semibold'}>{z.tf || '1H'} {z.type || 'LEVEL'} <span className="text-zinc-400 font-normal">{z.status || 'ACTIVE'}</span></span><span className="font-mono tabular text-zinc-700 text-right">{fmt(selected.symbol, z.price)} • {z.touches || 0}x • {z.strength || '—'}</span></div>) : <p className="text-[11px] text-zinc-500">No Engine S/R levels returned for this symbol/timeframe.</p>}
                       </section>
                       <section className="rounded-2xl border border-fuchsia-200 bg-fuchsia-50/40 p-3"><div className="flex items-center justify-between mb-2"><h4 className="text-[12px] font-extrabold text-fuchsia-800">Gemini S/R</h4><span className="text-[10px] font-bold text-fuchsia-600">GEMINI-IDENTIFIED</span></div>
-                        {isGeminiSR ? srData.map((z,i) => <div key={`g-${i}`} className="flex justify-between gap-2 py-1.5 border-t border-fuchsia-100 text-[12px]"><span className={z.type === 'RESISTANCE' ? 'text-rose-600 font-semibold' : 'text-emerald-700 font-semibold'}>{z.tf || ''} {z.type}</span><span className="font-mono tabular text-zinc-700 text-right">{fmt(selected.symbol, z.price)} • {z.touches || 0}x • {z.strength || '—'}</span></div>) : <p className="text-[11px] text-zinc-500">Gemini S/R is unavailable for this analysis.</p>}
+                        {isGeminiSR ? srData.map((z,i) => <div key={`g-${i}`} className="flex justify-between gap-2 py-1.5 border-t border-fuchsia-100 text-[12px]"><span className={z.type === 'RESISTANCE' ? 'text-rose-600 font-semibold' : 'text-[var(--smc-accent-text)] font-semibold'}>{z.tf || ''} {z.type}</span><span className="font-mono tabular text-zinc-700 text-right">{fmt(selected.symbol, z.price)} • {z.touches || 0}x • {z.strength || '—'}</span></div>) : <p className="text-[11px] text-zinc-500">Gemini S/R is unavailable for this analysis.</p>}
                       </section>
                     </div>
                   </div>
@@ -425,26 +454,27 @@ export default function App() {
               </div>
               <div className="grid lg:grid-cols-[1fr_380px] gap-4">
                 <div className="space-y-3 min-w-0">
-                  {liveData && <QualityScore result={liveData} />}
-                  {showTesting && (<div className="bg-[#FEF9E7] border border-[#F3D97A]/60 rounded-[20px] p-4 text-[12px] text-[#8A6D1B] font-medium">Gemini's independent result: {liveData.status}. The SMC engine is evaluated separately in the comparison panels below.</div>)}
+                  <RecentTestingSetups />
+                  {liveData && <QualityScore result={liveData} symbol={selected.symbol} />}
+                  {showTesting && (<div className="bg-[var(--smc-surface)] border border-[var(--smc-accent)]/60 rounded-[20px] p-4 text-[12px] text-[var(--smc-accent-text)] font-medium">Gemini's independent result: {liveData.status}. The SMC engine is evaluated separately in the comparison panels below.</div>)}
                 </div>
-                <div className="bg-white border border-[#EDE6D6] rounded-[24px] p-5 h-fit shadow-sm"><h3 className="font-bold text-[15px] tracking-tight">Gemini's Independent SMC Breakdown — {selected.symbol}</h3>
+                <div className="bg-[var(--smc-surface)] border border-[var(--smc-border)] rounded-[24px] p-5 h-fit shadow-sm"><h3 className="font-bold text-[15px] tracking-tight">Gemini's Independent SMC Breakdown — {selected.symbol}</h3>
                   {isGeminiSMC ? smcData.map(group => (
-                    <div key={group.title} className="mt-5"><p className="text-[11px] uppercase tracking-[0.14em] text-zinc-400 font-bold">{group.title}</p><div className="mt-2.5 space-y-2">{(group.items || []).map(i => <div key={i.label} className="flex items-center gap-2 text-[12px]">{i.ok ? <Check size={14} className="text-emerald-600" /> : <X size={14} className="text-zinc-300" />}<span className={i.ok ? 'text-zinc-700' : 'text-zinc-400'}>{i.label}</span></div>)}</div></div>
+                    <div key={group.title} className="mt-5"><p className="text-[11px] uppercase tracking-[0.14em] text-zinc-400 font-bold">{group.title}</p><div className="mt-2.5 space-y-2">{(group.items || []).map(i => <div key={i.label} className="flex items-center gap-2 text-[12px]">{i.ok ? <Check size={14} className="text-[var(--smc-accent-text)]" /> : <X size={14} className="text-zinc-300" />}<span className={i.ok ? 'text-zinc-700' : 'text-zinc-400'}>{i.label}</span></div>)}</div></div>
                   )) : <p className="text-[12px] text-zinc-500 mt-3">Gemini has not returned its independent SMC breakdown yet.</p>}
-                  <div className="mt-5 flex gap-2 p-3 bg-sky-50 border border-sky-200 rounded-2xl text-[11px] text-sky-800 leading-relaxed"><AlertTriangle size={14} className="shrink-0 mt-0.5" /> The SMC Engine and Gemini are separate traders. Neither receives the other's proposed direction or trade levels.</div>
+                  <div className="mt-5 flex gap-2 p-3 bg-[var(--smc-subtle)] border border-sky-200 rounded-2xl text-[11px] text-[var(--smc-accent-text)] leading-relaxed"><AlertTriangle size={14} className="shrink-0 mt-0.5" /> The SMC Engine and Gemini are separate traders. Neither receives the other's proposed direction or trade levels.</div>
                 </div>
               </div>
-              <details className="bg-white border border-[#EDE6D6] rounded-[24px] p-5 shadow-sm"><summary className="cursor-pointer font-bold text-[15px] tracking-tight list-none flex justify-between">Independent Systems — SMC Engine vs Gemini <span className="text-[12px] font-sans font-medium text-zinc-400">Tap to expand ↓</span></summary><div className="mt-4"><QualityScoreList items={displayRows} selected={selected.symbol} onSelect={(symbol) => { const row = displayRows.find(r => r.symbol === symbol); handleSelect({ symbol, price: row?.price ?? row?.currentPrice ?? 0 }); }} /></div></details>
+              <details className="bg-[var(--smc-surface)] border border-[var(--smc-border)] rounded-[24px] p-5 shadow-sm"><summary className="cursor-pointer font-bold text-[15px] tracking-tight list-none flex justify-between">Independent Systems — SMC Engine vs Gemini <span className="text-[12px] font-sans font-medium text-zinc-400">Tap to expand ↓</span></summary><div className="mt-4"><QualityScoreList items={displayRows} selected={selected.symbol} onSelect={(symbol) => { const row = displayRows.find(r => r.symbol === symbol); handleSelect({ symbol, price: row?.price ?? row?.currentPrice ?? 0 }); }} /></div></details>
             </WorkspacePage>
           )}
           {page === 'signals' && (
             <WorkspacePage page="signals">
               <div className="flex flex-wrap justify-between gap-2 items-center"><h1 className="font-bold text-[22px] tracking-tight">Independent System Signals</h1><p className="text-[12px] text-zinc-500">SMC Engine and Gemini publish separate signals and outcomes.</p></div>
-              <div className="flex gap-1.5 flex-wrap">{[{ key: 'LIVE', label: `Live • ${signalsLive.length}` }, { key: 'PREVIOUSLY_CONFIRMED', label: `Previously Confirmed • ${signalsPrev.length}` }, { key: 'PREVIOUSLY_INVALIDATED', label: `Previously Invalidated • ${signalsInv.length}` }].map(t => <button key={t.key} onClick={() => setSignalsTab(t.key)} className={`px-3.5 py-2 text-[12px] font-bold rounded-full border whitespace-nowrap transition ${signalsTab === t.key ? 'bg-[#1A1815] text-white border-[#1A1815] shadow' : 'bg-white text-zinc-500 border-[#EDE6D6] hover:text-black'}`}>{t.label}</button>)}</div>
+              <div className="flex gap-1.5 flex-wrap">{[{ key: 'LIVE', label: `Live • ${signalsLive.length}` }, { key: 'PREVIOUSLY_CONFIRMED', label: `Previously Confirmed • ${signalsPrev.length}` }, { key: 'PREVIOUSLY_INVALIDATED', label: `Previously Invalidated • ${signalsInv.length}` }].map(t => <button key={t.key} onClick={() => setSignalsTab(t.key)} className={`px-3.5 py-2 text-[12px] font-bold rounded-full border whitespace-nowrap transition ${signalsTab === t.key ? 'smc-btn-blue bg-blue-600 text-white border-blue-600 shadow' : 'bg-[var(--smc-surface)] text-zinc-500 border-[var(--smc-border)] hover:text-black'}`}>{t.label}</button>)}</div>
               <p className="text-[11px] text-zinc-400">{signalsTab === 'PREVIOUSLY_CONFIRMED' ? 'TP1_HIT only — TP1 closed, tracking TP2.' : signalsTab === 'LIVE' ? 'Live CONFIRMED and TESTING results from either independent system. WATCHING items are counter-trend ideas, not trades.' : 'SL hit / TP2 hit / Expired. History only.'}</p>
               {liveData?.sideSummary && (
-                <div className="bg-white border border-[#EDE6D6] rounded-[24px] p-5 shadow-sm mb-4 space-y-3">
+                <div className="bg-[var(--smc-surface)] border border-[var(--smc-border)] rounded-[24px] p-5 shadow-sm mb-4 space-y-3">
                   <p className="text-[11px] uppercase tracking-[0.14em] text-zinc-400 font-bold">Side coverage{liveData.sideSummary.htfDirection ? ` · 4H ${liveData.sideSummary.htfDirection}` : ''}</p>
                   {[['With 4H trend', liveData.sideSummary.withTrend, 'with-trend'], ['Counter-trend (watch only)', liveData.sideSummary.counterTrend, 'counter-trend']].map(([label, c, kind]) => (
                     <div key={label} className="text-[12.5px] leading-relaxed">
@@ -462,10 +492,10 @@ export default function App() {
                 </div>
               )}
               {!signals.length ? (
-                <div className="bg-white border border-[#EDE6D6] rounded-[24px] p-8 text-center shadow-sm">
+                <div className="bg-[var(--smc-surface)] border border-[var(--smc-border)] rounded-[24px] p-8 text-center shadow-sm">
                   <p className="font-bold text-[16px] tracking-tight">{signalsTab === 'PREVIOUSLY_CONFIRMED' ? 'No TP1_HIT yet.' : signalsTab === 'LIVE' ? 'No Live setups right now.' : 'No Previously Invalidated yet.'}</p>
                   <p className="text-[12px] text-zinc-500 mt-2 leading-relaxed">{liveData?.reason || 'Both systems scan the same raw market candles independently. One system does not approve the other.'}</p>
-                  {liveData?.reasoningFor && <p className="text-[12px] mt-2 leading-relaxed text-[#A68A2E] font-medium">{liveData.reasoningFor}</p>}
+                  {liveData?.reasoningFor && <p className="text-[12px] mt-2 leading-relaxed text-[var(--smc-accent-text)] font-medium">{liveData.reasoningFor}</p>}
                   {liveData?.reasoningAgainst && <p className="text-[12px] mt-1 leading-relaxed text-rose-700/80">Against: {liveData.reasoningAgainst}</p>}
                   {liveData?.missingConditions?.length > 0 && (
                     <div className="max-w-[560px] mx-auto text-left mt-4">
@@ -480,10 +510,10 @@ export default function App() {
                   const st = String(s.validatedStatus || s.status || '').toUpperCase();
                   const isTest = st === 'TESTING';
                   if (isTest) return (
-                    <div key={`${s.symbol}-${s.entry}-${st}`} className="bg-white border border-[#EDE6D6] rounded-[22px] p-5">
+                    <div key={`${s.symbol}-${s.entry}-${st}`} className="bg-[var(--smc-surface)] border border-[var(--smc-border)] rounded-[22px] p-5">
                       <div className="flex flex-wrap gap-2 items-center"><span className="font-bold">{s.symbol}</span>{st === 'WATCHING' ? <Badge tone="gray">WATCHING — not a trade</Badge> : <Badge tone="amber">TESTING — idea only</Badge>}<Badge tone="gray">{scoreLabel(s)}</Badge></div>
                       <p className="text-[13px] text-zinc-600 mt-3 leading-relaxed">{s.aiExplanation || s.explanation || 'Watching its own validation conditions.'}</p>
-                      <button onClick={() => handleSelect({ symbol: s.symbol, price: s.price ?? s.currentPrice })} className="mt-3 text-[12px] font-bold text-sky-600 underline underline-offset-4">Open in Live Analysis →</button>
+                      <button onClick={() => handleSelect({ symbol: s.symbol, price: s.price ?? s.currentPrice })} className="mt-3 text-[12px] font-bold text-[var(--smc-accent-text)] underline underline-offset-4">Open in Live Analysis →</button>
                     </div>
                   );
                   return <SignalCard key={`${s.symbol}-${s.entry}-${st}`} s={s} onOpen={setOpenSignal} />;
@@ -501,27 +531,28 @@ export default function App() {
           <p className="text-center text-[11px] text-zinc-400 pb-4">SMC V7 • Independent Engine + Gemini • Paper-analysis mode</p>
         </main>
       </div>
-      <nav className="fixed bottom-3 left-3 right-3 z-40 lg:hidden bg-white/95 backdrop-blur border border-[#EDE6D6] px-3 py-2 rounded-full flex justify-around shadow-[0_8px_24px_rgba(0,0,0,0.12)]">
-        {NAV_TRADE.slice(0, 4).map(n => { const Icon = n.icon; const active = page === n.id; return <button key={n.id} onClick={() => go(n.id)} className={`flex flex-col items-center gap-0.5 px-2 py-1.5 rounded-xl text-[10px] font-bold ${active ? 'text-[#1A1815] bg-[#FEF9E7]' : 'text-zinc-400'}`}><Icon size={20} />{n.label.split(' ')[0]}</button>; })}
-        <button onClick={() => go('attention')} className={`flex flex-col items-center gap-0.5 px-2 py-1.5 rounded-xl text-[10px] font-bold ${page === 'attention' ? 'text-[#1A1815]' : 'text-zinc-400'}`}><span className="relative"><CalendarDays size={20} />{attentionCount > 0 && <span className="absolute -top-1 -right-2 min-w-[16px] h-4 px-1 rounded-full bg-rose-600 text-white text-[9px] font-bold flex items-center justify-center">{attentionCount}</span>}</span>AC</button>
-        <button onClick={() => setMenuOpen(true)} className="flex flex-col items-center gap-0.5 px-2 py-1.5 rounded-xl text-[10px] font-bold text-zinc-400"><Menu size={20} />More</button>
+      <nav className="fixed bottom-3 left-2 right-2 z-40 lg:hidden bg-[var(--smc-surface)] backdrop-blur border border-[var(--smc-border)] px-1.5 py-2 rounded-full flex justify-around shadow-[0_8px_24px_rgba(0,0,0,0.12)]">
+        {NAV_TRADE.slice(0, 4).map(n => { const Icon = n.icon; const active = page === n.id; return <button key={n.id} onClick={() => go(n.id)} className={`flex flex-col items-center gap-0.5 px-1 py-1.5 rounded-xl text-[9px] font-bold ${active ? 'text-[var(--smc-text)] bg-[var(--smc-surface)]' : 'text-zinc-400'}`}><Icon size={17} />{n.label.split(' ')[0]}</button>; })}
+        <button onClick={() => go('attention')} className={`flex flex-col items-center gap-0.5 px-1 py-1.5 rounded-xl text-[9px] font-bold ${page === 'attention' ? 'text-[var(--smc-text)]' : 'text-zinc-400'}`}><span className="relative"><CalendarDays size={17} />{attentionCount > 0 && <span className="absolute -top-1 -right-2 min-w-[16px] h-4 px-1 rounded-full bg-rose-600 text-white text-[9px] font-bold flex items-center justify-center">{attentionCount}</span>}</span>AC</button>
+        <button onClick={() => go('history')} className={`flex flex-col items-center gap-0.5 px-1 py-1.5 rounded-xl text-[9px] font-bold ${page === 'history' ? 'text-[var(--smc-text)]' : 'text-zinc-400'}`}><History size={17} />Journal</button>
+        <button onClick={() => setMenuOpen(true)} className="flex flex-col items-center gap-0.5 px-1 py-1.5 rounded-xl text-[9px] font-bold text-zinc-400"><Menu size={17} />More</button>
       </nav>
       {openSignal && (
         <>
           <div className="fixed inset-0 bg-black/50 backdrop-blur-sm z-50" onClick={() => setOpenSignal(null)} />
-          <div className="fixed inset-x-3 top-[5vh] bottom-[5vh] sm:left-1/2 sm:-translate-x-1/2 sm:w-[640px] bg-white border border-[#EDE6D6] z-50 rounded-[24px] flex flex-col overflow-hidden shadow-2xl">
-            <div className="h-[3px] bg-gradient-to-r from-[#C9A227] via-sky-400 to-violet-400" />
-            <div className="flex justify-between items-center p-4 border-b border-[#F3EEE2]"><div className="flex items-center gap-2 flex-wrap"><span className="font-bold text-[16px] text-[#1A1815]">{openSignal.symbol}</span><Badge tone={signalSide(openSignal) === 'LONG' ? 'green' : signalSide(openSignal) === 'SHORT' ? 'red' : 'gray'}>{signalSide(openSignal) === 'LONG' ? 'LONG' : signalSide(openSignal) === 'SHORT' ? 'SHORT' : '—'}</Badge><Badge tone={isPendingStatus(openSignal) ? 'amber' : 'green'}>{isPendingStatus(openSignal) ? `⏳ ${String(openSignal.validatedStatus || openSignal.status).replace('PENDING_', 'PENDING ')}` : (openSignal.validatedStatus || openSignal.status)}</Badge></div><button onClick={() => setOpenSignal(null)} className="p-2 rounded-full hover:bg-[#FBF9F6] text-zinc-400"><X size={18} /></button></div>
+          <div className="fixed inset-x-3 top-[5vh] bottom-[5vh] sm:left-1/2 sm:-translate-x-1/2 sm:w-[640px] bg-[var(--smc-surface)] border border-[var(--smc-border)] z-50 rounded-[24px] flex flex-col overflow-hidden shadow-2xl">
+            <div className="h-[3px] bg-gradient-to-r from-[var(--smc-accent)] via-sky-400 to-violet-400" />
+            <div className="flex justify-between items-center p-4 border-b border-[var(--smc-border)]"><div className="flex items-center gap-2 flex-wrap"><span className="font-bold text-[16px] text-[var(--smc-text)]">{openSignal.symbol}</span><Badge tone={signalSide(openSignal) === 'LONG' ? 'green' : signalSide(openSignal) === 'SHORT' ? 'red' : 'gray'}>{signalSide(openSignal) === 'LONG' ? 'LONG' : signalSide(openSignal) === 'SHORT' ? 'SHORT' : '—'}</Badge><Badge tone={isPendingStatus(openSignal) ? 'amber' : 'green'}>{isPendingStatus(openSignal) ? `⏳ ${String(openSignal.validatedStatus || openSignal.status).replace('PENDING_', 'PENDING ')}` : (openSignal.validatedStatus || openSignal.status)}</Badge></div><button onClick={() => setOpenSignal(null)} className="p-2 rounded-full hover:bg-[var(--smc-surface)] text-zinc-400"><X size={18} /></button></div>
             <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-3 break-words">
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-[12px]">{[['Entry', fmt(openSignal.symbol, openSignal.entry)], ['SL', fmt(openSignal.symbol, openSignal.sl)], ['TP1 / TP2', `${fmt(openSignal.symbol, openSignal.tp1)} / ${fmt(openSignal.symbol, openSignal.tp2)}`], ['R:R • Score • Chance', `${openSignal.rr}R • ${scoreLabel(openSignal)} • ${probLabel(openSignal)}`]].map(([l, v]) => <div key={l} className="bg-[#FBF9F6] border border-[#EDE6D6] rounded-2xl px-3 py-3"><p className="text-zinc-400 text-[11px] uppercase tracking-wider font-bold">{l}</p><p className="font-mono font-bold tabular text-[#1A1815] mt-1">{v}</p></div>)}</div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-[12px]">{[['Entry', fmt(openSignal.symbol, openSignal.entry)], ['SL', fmt(openSignal.symbol, openSignal.sl)], ['TP1 / TP2', `${fmt(openSignal.symbol, openSignal.tp1)} / ${fmt(openSignal.symbol, openSignal.tp2)}`], ['R:R • Score • Chance', `${openSignal.rr}R • ${scoreLabel(openSignal)} • ${probLabel(openSignal)}`]].map(([l, v]) => <div key={l} className="bg-[var(--smc-surface)] border border-[var(--smc-border)] rounded-2xl px-3 py-3"><p className="text-zinc-400 text-[11px] uppercase tracking-wider font-bold">{l}</p><p className="font-mono font-bold tabular text-[var(--smc-text)] mt-1">{v}</p></div>)}</div>
               <p className="text-[13px] leading-relaxed whitespace-pre-wrap break-words text-zinc-700">{openSignal.aiExplanation || openSignal.explanation}</p>
-              {openSignal.reasoningFor && <p className="text-[12px] text-emerald-700"><b>For:</b> <span className="text-zinc-600">{openSignal.reasoningFor}</span></p>}
+              {openSignal.reasoningFor && <p className="text-[12px] text-[var(--smc-accent-text)]"><b>For:</b> <span className="text-zinc-600">{openSignal.reasoningFor}</span></p>}
               {openSignal.reasoningAgainst && <p className="text-[12px] text-rose-700"><b>Against:</b> <span className="text-zinc-600">{openSignal.reasoningAgainst}</span></p>}
               {openSignal.invalidation && <p className="text-[12px] text-zinc-500"><b>Invalidation:</b> {openSignal.invalidation}</p>}
-              {openSignal.finalDecision && <p className="text-[12px] font-bold text-[#1A1815]">Final Decision: {openSignal.finalDecision} • Model: {openSignal.entryModel || '—'}</p>}
+              {openSignal.finalDecision && <p className="text-[12px] font-bold text-[var(--smc-text)]">Final Decision: {openSignal.finalDecision} • Model: {openSignal.entryModel || '—'}</p>}
               {openSignal.activeZone && <p className="text-[12px] text-zinc-500"><b>Zone:</b> {openSignal.activeZone.name} ({openSignal.activeZone.id}) • {openSignal.signalType || ''}</p>}
               <p className="text-[11px] text-zinc-400">Analysis only, not a recommendation.</p>
-              <button onClick={() => { setSelected({ symbol: openSignal.symbol, price: openSignal.entry }); setOpenSignal(null); setPage('live'); }} className="w-full py-3 rounded-full bg-gradient-to-r from-[#C9A227] to-[#E7C95C] text-white text-[12.5px] font-bold shadow">Open in Live Analysis →</button>
+              <button onClick={() => { setSelected({ symbol: openSignal.symbol, price: openSignal.entry }); setOpenSignal(null); setPage('live'); }} className="w-full py-3 rounded-full bg-gradient-to-r from-[var(--smc-accent)] to-[var(--smc-accent)] text-white text-[12.5px] font-bold shadow">Open in Live Analysis →</button>
             </div>
           </div>
         </>

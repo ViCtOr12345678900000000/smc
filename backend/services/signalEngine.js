@@ -133,7 +133,7 @@ function validateGeminiNumbers(ai, currentPrice, sym, minRR) {
     const rr = Math.abs(tp1 - entry) / Math.abs(entry - sl);
     if (Number.isFinite(rr) && rr < minRR) failures.push(`RR ${rr.toFixed(2)}R < minRR ${minRR} — not a valid setup`);
     if (Number.isFinite(rr) && rr > 10) failures.push(`RR ${rr.toFixed(2)}R unrealistic — Gemini hallucinated TP`);
-    if (Number.isFinite(live) && Math.abs(live - sl) / live < 0.003) failures.push(`SL already at price: live ${live} is within 0.3% of SL ${sl}`);
+    if (Number.isFinite(live) && Math.abs(live - sl) / live < 0.0005) failures.push(`SL too close to price: live ${live} is within 0.05% of SL ${sl}`);
     if (Number.isFinite(live)) {
       const distPct = Math.abs(entry - live) / live;
       const orderType = ai.orderType || getOrderType(side, entry, live);

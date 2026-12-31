@@ -39,12 +39,14 @@ function normalizeRow(t) {
     direction: normalizeDirection(t.direction || t.type || d.direction),
     entry: t.entry ?? d.entry, sl: t.sl ?? d.sl, tp1: t.tp1 ?? d.tp1, tp2: t.tp2 ?? d.tp2,
     status: t.status || d.status || 'OPEN', result: t.result || d.result || 'OPEN',
-    pnlR: t.pnl_r ?? d.pnlR ?? null, createdAt: t.created_at || d.createdAt, zoneKey: t.zone_key ?? d.zoneKey ?? d.activeZone?.id ?? null };
+    pnlR: t.pnl_r ?? d.pnlR ?? null, note: t.note ?? d.note ?? null, createdAt: t.created_at || d.createdAt, zoneKey: t.zone_key ?? d.zoneKey ?? d.activeZone?.id ?? null };
   // Scores in V7 are already normalized to /20. Never rescale a valid 0–20 score.
   const scoreCandidates = [row.score20, row.score?.total, row.scoreTotal, row.validatedScore, typeof row.score === 'number' ? row.score : null, t.score].map(num).filter(Number.isFinite);
   const raw = scoreCandidates.find(v => v > 0) ?? scoreCandidates[0] ?? null;
   const score20 = raw == null ? null : Math.max(0, Math.min(20, Math.round(raw)));
-  return { ...row, score20, score: { ...(typeof row.score === 'object' ? row.score : {}), total: score20 } };
+  // Older trades were saved before RR was stored: derive it from entry, stop and TP1 so cards and the average include them.
+  const rr = Number(row.rr) > 0 ? Number(row.rr) : plannedRR(row);
+  return { ...row, rr, score20, score: { ...(typeof row.score === 'object' ? row.score : {}), total: score20 } };
 }
 function toDb(t) {
   // Trade objects are already camelCase. Only raw database rows (created_at, no createdAt) need normalising;
@@ -58,7 +60,8 @@ function toDb(t) {
     zone_low: row.activeZone?.low ?? row.zone_low ?? null,
     zone_high: row.activeZone?.high ?? row.zone_high ?? null,
     score: Number.isFinite(num(row.score20)) ? Math.round(num(row.score20)) : null,
-    status: row.status || 'OPEN', gemini_reason: row.aiExplanation || row.explanation || row.reasoningFor || null,
+    status: row.status || 'OPEN',
+    gemini_reason: row.aiExplanation || row.explanation || row.reasoningFor || null,
     created_at: row.createdAt || row.created_at || new Date().toISOString(),
     details: row, result: row.result || 'OPEN', pnl_r: row.pnlR ?? row.pnl_r ?? null,
   };
@@ -97,6 +100,15 @@ export async function importLegacyHistory(trades = []) {
   return { imported: data?.length || payload.length, skipped: trades.length - clean.length, ids: (data || []).map(x => x.id) };
 }
 
+import { buildThesis } from './thesisRules.js';
+
+// Planned reward-to-risk from entry, stop and TP1. Used when a trade is saved without an RR.
+export function plannedRR(t = {}) {
+  const e = Number(t.entry), sl = Number(t.sl), tp = Number(t.tp1);
+  if (![e, sl, tp].every(Number.isFinite) || e === sl) return null;
+  return Math.round((Math.abs(tp - e) / Math.abs(e - sl)) * 100) / 100;
+}
+
 export async function addTrade(trade, opts = {}) {
   const origin = String(trade?.signalOrigin || (trade?.source === 'ENGINE_INDEPENDENT' ? 'ENGINE' : 'GEMINI')).toUpperCase();
   const confirmed = ['CONFIRMED','TP1_HIT'].includes(String(trade?.validatedStatus || trade?.status || '').toUpperCase()) && trade?.entry != null;
@@ -119,9 +131,11 @@ export async function addTrade(trade, opts = {}) {
     score20, score: { ...(typeof trade.score === 'object' ? trade.score : {}), ...(score20 == null ? {} : { total: score20 }) },
     session: trade.session || getSession(), status: 'OPEN', validatedStatus: trade.validatedStatus || 'CONFIRMED',
     result: 'OPEN', pnlR: null, rrAchieved: null, exitPrice: null,
+    rr: Number(trade.rr) > 0 ? Number(trade.rr) : plannedRR(trade),
     confirmedAt: trade.confirmedAt || new Date().toISOString(),
     createdAt: trade.createdAt || trade.timestamp || new Date().toISOString(),
     partials: Array.isArray(trade.partials) ? trade.partials : [],
+    thesis: trade.thesis || buildThesis(trade),
   };
   return writeRow(entry);
 }
@@ -147,7 +161,7 @@ export async function addPartialResult(id, { exitPrice, pnlR, percentClosed }) {
   });
 }
 export async function moveTradeStopToBE(id) {
-  return mutate(id, t => { t.sl=t.entry; t.stopMovedToBEAt=new Date().toISOString(); return t; });
+  return mutate(id, t => { const stamp=new Date().toISOString(); t.sl=t.entry; t.beAt=stamp; t.stopMovedToBEAt=stamp; return t; });
 }
 export async function updateTradeResult(id, result, exitPrice, pnlR, opts = {}) {
   if (result === 'EXPIRED') {
@@ -168,7 +182,8 @@ export async function updateTradeResult(id, result, exitPrice, pnlR, opts = {}) 
     const remaining=Math.max(0,100-closedPct); if(remaining<=0)throw new Error('All position size has already been closed in partial exits');
     t.exitPrice=price; t.finalLegR=finalR; t.remainingPercentClosed=remaining;
     t.pnlR=Math.round((partialR+finalR*remaining/100)*10000)/10000; t.rrAchieved=t.pnlR;
-    t.result=t.pnlR>0?'WIN':t.pnlR<0?'LOSS':'BE'; t.status=t.result; t.closedAt=new Date().toISOString(); return t;
+    // An explicit BE close always lands in the BE section, even if a partial banked profit.
+    t.result=result==='BE'?'BE':t.pnlR>0?'WIN':t.pnlR<0?'LOSS':'BE'; t.status=t.result; t.closedAt=new Date().toISOString(); return t;
   });
 }
 export async function deleteTrade(id) {
@@ -217,7 +232,7 @@ export async function resolveOpenGeminiSetups(symbol, livePrice, { now = Date.no
   const price = Number(livePrice);
   const want = String(symbol || '').toUpperCase();
   const rows = await getHistory();
-  const open = rows.filter(t => String(t.symbol || '').toUpperCase() === want && originOf(t) === 'GEMINI' && String(t.result || t.status || '').toUpperCase() === 'OPEN');
+  const open = rows.filter(t => String(t.symbol || '').toUpperCase() === want && ['GEMINI', 'MANUAL'].includes(originOf(t)) && String(t.result || t.status || '').toUpperCase() === 'OPEN');
   const resolved = [];
   for (const t of open) {
     const entry = Number(t.entry), sl = Number(t.sl), tp1 = Number(t.tp1);
@@ -232,4 +247,11 @@ export async function resolveOpenGeminiSetups(symbol, livePrice, { now = Date.no
     else if (Number.isFinite(ageHours) && ageHours >= maxAgeHours) { await updateTradeResult(t.id, 'EXPIRED', Number.isFinite(price) ? price : null, 0); resolved.push({ id: t.id, outcome: 'EXPIRED' }); }
   }
   return resolved;
+}
+
+// Open manual trades on an instrument, for the price tracker and the code-only review. They do not block Gemini.
+export async function getOpenManualSetups(symbol) {
+  const want = String(symbol || '').toUpperCase();
+  const rows = await getHistory();
+  return rows.filter(t => String(t.symbol || '').toUpperCase() === want && originOf(t) === 'MANUAL' && String(t.result || t.status || '').toUpperCase() === 'OPEN');
 }

@@ -148,8 +148,8 @@ export default function AlertBell({ symbol, scannerRows = [], liveData, onOpenSi
 
   return (
     <div className="relative">
-      <button onClick={handleOpen} className="relative w-9 h-9 flex items-center justify-center rounded-full bg-white border border-[#EDE6D6] hover:border-[#C9A227]/50 transition shadow-sm">
-        <Bell size={17} className="text-[#1A1815]" />
+      <button onClick={handleOpen} className="relative w-9 h-9 flex items-center justify-center rounded-full bg-[var(--smc-surface)] border border-[var(--smc-border)] hover:border-[var(--smc-accent)]/50 transition shadow-sm">
+        <Bell size={17} className="text-[var(--smc-text)]" />
         {badgeCount > 0 && (
           <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-red-500 text-white text-[10px] font-bold flex items-center justify-center border-2 border-white shadow">
             {badgeCount > 99 ? '99+' : badgeCount}
@@ -160,13 +160,13 @@ export default function AlertBell({ symbol, scannerRows = [], liveData, onOpenSi
       {open && (
         <>
           <div className="fixed inset-0 z-40" onClick={() => setOpen(false)} />
-          <div className="absolute right-0 top-11 w-[340px] max-w-[88vw] bg-white border border-[#EDE6D6] rounded-[20px] shadow-2xl z-50 overflow-hidden">
-            <div className="flex justify-between items-center px-4 py-3 border-b border-[#F3EEE2]">
+          <div className="absolute right-0 top-11 w-[340px] max-w-[88vw] bg-[var(--smc-surface)] border border-[var(--smc-border)] rounded-[20px] shadow-2xl z-50 overflow-hidden">
+            <div className="flex justify-between items-center px-4 py-3 border-b border-[var(--smc-border)]">
               <div className="flex items-center gap-2">
                 <span className="font-bold text-[14px]">Alerts</span>
-                <span className="px-2 py-0.5 rounded-full bg-violet-100 text-violet-700 text-[10px] font-bold">GEMINI • ALL</span>
+                <span className="px-2 py-0.5 rounded-full bg-[var(--smc-subtle)] text-violet-700 text-[10px] font-bold">GEMINI • ALL</span>
               </div>
-              <button onClick={() => setOpen(false)} className="p-1 rounded-full hover:bg-[#FBF9F6] text-zinc-400"><X size={16} /></button>
+              <button onClick={() => setOpen(false)} className="p-1 rounded-full hover:bg-[var(--smc-surface)] text-zinc-400"><X size={16} /></button>
             </div>
 
             <div className="p-3">
@@ -182,13 +182,13 @@ export default function AlertBell({ symbol, scannerRows = [], liveData, onOpenSi
                     setSampleFeedback({ ok: false, text: error.message || 'Telegram sample delivery failed.' });
                   } finally { setSampleSending(false); }
                 }}
-                className="w-full py-2.5 rounded-full bg-gradient-to-r from-[#C9A227] to-[#E7C95C] text-white text-[12px] font-bold shadow disabled:opacity-60"
+                className="w-full py-2.5 rounded-full bg-gradient-to-r from-[var(--smc-accent)] to-[var(--smc-accent)] text-white text-[12px] font-bold shadow disabled:opacity-60"
               >
                 {sampleSending ? 'Sending sample…' : '✨ Send Sample Setup'}
               </button>
-              {sampleFeedback && <p role="status" className={`mt-2 rounded-xl px-3 py-2 text-[11px] font-semibold ${sampleFeedback.ok ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-rose-50 text-rose-700 border border-rose-200'}`}>{sampleFeedback.text}</p>}
+              {sampleFeedback && <p role="status" className={`mt-2 rounded-xl px-3 py-2 text-[11px] font-semibold ${sampleFeedback.ok ? 'bg-[var(--smc-subtle)] text-[var(--smc-accent-text)] border border-emerald-200' : 'bg-[var(--smc-subtle)] text-rose-700 border border-rose-200'}`}>{sampleFeedback.text}</p>}
               <div className="flex gap-1.5 mt-3">
-                <span className="px-3 py-1.5 rounded-full bg-[#1A1815] text-white text-[11px] font-bold">ALL</span>
+                <span className="px-3 py-1.5 rounded-full bg-[var(--smc-ink)] text-white text-[11px] font-bold">ALL</span>
               </div>
             </div>
 
@@ -196,7 +196,7 @@ export default function AlertBell({ symbol, scannerRows = [], liveData, onOpenSi
               {filtered.length === 0 ? (
                 <div className="px-2 py-4 text-center">
                   <p className="text-[13px] text-zinc-500">No alerts yet. Alerts appear when Gemini changes status — TESTING → CONFIRMED → INVALIDATED — on ANY instrument.</p>
-                  <div className="mt-3 bg-[#FBF9F6] border border-[#EDE6D6] rounded-2xl p-3 text-left">
+                  <div className="mt-3 bg-[var(--smc-surface)] border border-[var(--smc-border)] rounded-2xl p-3 text-left">
                     <p className="font-bold text-[13px]">Live — still scanning</p>
                     <p className="text-[12px] text-zinc-500 mt-1 leading-relaxed">
                       {liveData?.reason || 'Executing institutional Liquidity Sweep Reversal utilizing 30m OB mitigation and 1H setup context...'}
@@ -219,11 +219,11 @@ export default function AlertBell({ symbol, scannerRows = [], liveData, onOpenSi
                   <button
                     key={a.id}
                     onClick={() => { onOpenSignal?.(a); setOpen(false); setUnread(0); }}
-                    className={`w-full text-left bg-[#FBF9F6] border rounded-2xl p-3 hover:border-[#C9A227]/40 transition ${isPending ? 'border-amber-300 border-l-4 border-l-amber-400' : 'border-[#EDE6D6]'}`}
+                    className={`w-full text-left bg-[var(--smc-surface)] border rounded-2xl p-3 hover:border-[var(--smc-accent)]/40 transition ${isPending ? 'border-amber-300 border-l-4 border-l-amber-400' : 'border-[var(--smc-border)]'}`}
                   >
                     <div className="flex justify-between items-center gap-2">
                       <span className="font-bold text-[13px]">{a.symbol}</span>
-                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${isConf ? 'bg-emerald-100 text-emerald-700' : isPending ? 'bg-amber-100 text-amber-800 border border-amber-300' : isWatch ? 'bg-sky-50 text-sky-800 border border-sky-200' : isTest ? 'bg-[#FEF9E7] text-[#8A6D1B] border border-[#F3D97A]' : 'bg-rose-100 text-rose-700'}`}>
+                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${isConf ? 'bg-[var(--smc-subtle)] text-[var(--smc-accent-text)]' : isPending ? 'bg-[var(--smc-subtle)] text-amber-800 border border-amber-300' : isWatch ? 'bg-[var(--smc-subtle)] text-[var(--smc-accent-text)] border border-sky-200' : isTest ? 'bg-[var(--smc-surface)] text-[var(--smc-accent-text)] border border-[var(--smc-accent)]' : 'bg-[var(--smc-subtle)] text-rose-700'}`}>
                         {isConf ? '✅ CONFIRMED' : isPending ? `⏳ ${st.replace('PENDING_', 'PENDING ')}` : isWatch ? '🔭 WATCHING (not a trade)' : isTest ? '👀 TESTING' : '⛔ INVALIDATED'}
                       </span>
                     </div>
@@ -242,7 +242,7 @@ export default function AlertBell({ symbol, scannerRows = [], liveData, onOpenSi
                           });
                         }}
                         onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') e.stopPropagation(); }}
-                        className="inline-block text-[11px] font-bold text-sky-600 hover:text-sky-700 mt-1 cursor-pointer"
+                        className="inline-block text-[11px] font-bold text-[var(--smc-accent-text)] hover:text-[var(--smc-accent-text)] mt-1 cursor-pointer"
                       >
                         {isOpen ? 'Show less ↑' : 'Read full message ↓'}
                       </span>

@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 import NewsPage from './NewsPage';
 import NewsProtectionBanner from '../components/NewsProtectionBanner';
+import { fetchDailyNews } from '../lib/api';
+import { saveNewsSeen } from '../lib/attention';
 
 const INSTRUMENTS = ['BTCUSD', 'ETHUSD', 'XAUUSD', 'XAGUSD', 'EURUSD', 'GBPUSD', 'AUDUSD', 'USDJPY'];
 const CRYPTO = new Set(['BTCUSD', 'ETHUSD']);
@@ -19,11 +21,12 @@ function marketState(symbol, now) {
 }
 
 export default function AttentionPage() {
+  useEffect(() => { fetchDailyNews(false).then(saveNewsSeen).catch(() => {}); }, []);
   const [now, setNow] = useState(() => new Date());
   useEffect(() => { const t = setInterval(() => setNow(new Date()), 60000); return () => clearInterval(t); }, []);
   return (
     <div className="space-y-6">
-      <section className="rounded-[24px] border border-slate-200 bg-white p-5 shadow-sm">
+      <section className="rounded-[24px] border border-slate-200 bg-[var(--smc-surface)] p-5 shadow-sm">
         <p className="text-[11px] font-bold uppercase tracking-wider text-zinc-500">Attention Center</p>
         <h2 className="text-[20px] font-extrabold mt-1">Protection, calendar and market hours</h2>
         <p className="text-[12px] text-zinc-500 mt-1">Analysis for non-crypto instruments pauses over the weekend to save API usage.</p>
@@ -33,7 +36,7 @@ export default function AttentionPage() {
             return (
               <div key={sym} className="rounded-xl border border-slate-200 p-3">
                 <p className="text-[13px] font-extrabold">{sym}</p>
-                <p className={`text-[11px] font-semibold ${st.open ? 'text-emerald-700' : 'text-amber-700'}`}>{st.note}</p>
+                <p className={`text-[11px] font-semibold ${st.open ? 'text-[var(--smc-accent-text)]' : 'text-amber-700'}`}>{st.note}</p>
               </div>
             );
           })}

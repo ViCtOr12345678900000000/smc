@@ -1,5 +1,6 @@
 // V7: Gemini remains an independent trader; Engine-owned structural zones are supplied as location data only.
 import { getSession } from '../engine/structure.js';
+import { geminiModelsFor } from './geminiModelManager.js';
 import { newsBlackoutReason } from './newsBlackout.js';
 // v4.7: FIXED DOUBLE-PENALTY + COUNTER-TREND ALLOWED
 // - enforceStructuralGate NO LONGER does score -= 6/4/3. Gemini already scored it. Gate only decides CONFIRMED vs TESTING.
@@ -19,6 +20,7 @@ import { loadDailyGeminiMarketMap, saveDailyGeminiMarketMap } from './dailyGemin
 import { INSTITUTIONAL_SCORE_MAXIMA, normalizeInstitutionalScoreBreakdown } from '../engine/scoring.js';
 import { rankGeminiCandidates } from './geminiCandidateLifecycle.js';
 import { assessAdaptiveSetup } from './geminiAdaptiveIntelligence.js';
+import { buildStaticSR } from '../engine/srLevels.js';
 
 const GEMINI_MODELS = ['gemini-3.5-flash', 'gemini-3.5-flash-lite'];
 export function keyFor(purpose) {
@@ -549,8 +551,8 @@ export function enforceStructuralGate(parsed, opts = {}) {
   if (Number.isFinite(live) && Number.isFinite(sl) && Number.isFinite(entry)) {
     const slDistPct = Math.abs(live - sl) / live;
     const entryDistPct = Math.abs(live - entry) / live;
-    if (slDistPct < 0.003) {
-      failures.push(`SL ALREADY AT PRICE: live ${live} is ${(slDistPct*100).toFixed(2)}% from SL ${sl} — trade already invalidated`);
+    if (slDistPct < 0.0005) {
+      failures.push(`SL TOO CLOSE TO PRICE: live ${live} is ${(slDistPct*100).toFixed(2)}% from SL ${sl} — stop has too little room to survive normal movement`);
     }
     const orderType = parsed.orderType || getOrderType(side, entry, live);
     const softMax = maxEntryDistFor(orderType, symbol);
@@ -637,7 +639,24 @@ export function enforceStructuralGate(parsed, opts = {}) {
   return { score20: score, validatedStatus: status, structuralFailures: failures, probability: prob, originalScore20: Number(parsed.score20 ?? 0), orderType: parsed.orderType, counterTrend: htfConflict, counterTrendRestore };
 }
 
+// Google answers 503 / "high demand" for short spikes. These are transient, unlike 429 quota errors.
+export function isTransientCapacityError(msg) {
+  const m = String(msg || '');
+  return /\b(503|500)\b|overloaded|high demand|unavailable/i.test(m) && !/429|quota|exceeded|rate limit/i.test(m);
+}
+export function friendlyGeminiMessage(msg) {
+  return isTransientCapacityError(msg) ? 'Gemini is busy right now (high demand). Try again in a minute.' : msg;
+}
 async function callGemini(systemPrompt, userPrompt, chartB64 = null, model = GEMINI_MODELS[0], apiKey = null, purpose = 'signals') {
+  for (let attempt = 0; ; attempt++) {
+    try { return await callGeminiOnce(systemPrompt, userPrompt, chartB64, model, apiKey, purpose); }
+    catch (e) {
+      if (attempt >= 1 || !isTransientCapacityError(e.message)) throw e;
+      await new Promise(resolve => setTimeout(resolve, 3000));
+    }
+  }
+}
+async function callGeminiOnce(systemPrompt, userPrompt, chartB64 = null, model = GEMINI_MODELS[0], apiKey = null, purpose = 'signals') {
   const key = apiKey || keyFor(purpose);
   if (!key) throw new Error('GEMINI_API_KEY missing in env — add GEMINI_API_KEY_SIGNALS / GEMINI_API_KEY_SCANNER in Render > Environment');
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
@@ -1329,6 +1348,20 @@ export async function interpretWithGemini(marketData, opts = {}) {
   const entryTf = String(marketData.entryTf || marketData.tf || '1H').toUpperCase();
   const confirmTf = confirmationTfFor(entryTf, opts.confirmationTfOverrides || {});
   const factsNote = await buildFactsNoteFor({ symbol: marketData.symbol, candles, entryTf, price: opts.livePrice ?? marketData.price, blockNewsMinutes: opts.strictRules?.blockNewsMinutes ?? 30 });
+  const srPrice = opts.livePrice ?? marketData.price;
+  let srLevelsForChart = [];
+  let srNote = '';
+  try {
+    const sr = buildStaticSR({
+      weekly: candles['1W'] || [], daily: candles['1D'] || [],
+      h4: candles['4H'] || candles['4h'] || [], h1: candles[entryTf] || candles['1H'] || [],
+      currentPrice: srPrice, symbol: marketData.symbol,
+    });
+    const picks = [sr.immediate?.above, sr.immediate?.below, ...Object.values(sr.nearest || {})].filter(Boolean);
+    const uniq = [...new Map(picks.map(z => [`${z.price}|${z.tf}|${z.type}`, z])).values()];
+    srLevelsForChart = uniq.map(z => ({ price: z.price, type: z.type === 'SUPPORT' ? 'SUPPORT' : 'RESISTANCE', tf: z.tf }));
+    if (uniq.length) srNote = `\n\nSTRUCTURAL S/R LEVELS (engine, drawn on chart): ${uniq.map(z => `${z.tf} ${z.type} ${Number(z.price).toFixed(4)}`).join('; ')}. Judge entry, stop and target against these levels.`;
+  } catch (e) { console.warn('[gemini] S/R build failed:', e.message); }
   try {
     let chartB64 = null;
     if (purpose !== 'scanner') {
@@ -1338,7 +1371,7 @@ export async function interpretWithGemini(marketData, opts = {}) {
         const chartBuf = renderChartImage({
           candles: chartCandles,
           zones: (await loadGeminiZones(marketData.symbol)).map(z => ({ ...z, type: z.type === 'DEMAND' ? 'SUPPORT' : 'RESISTANCE', direction: z.type === 'DEMAND' ? 'bull' : 'bear' })),
-          srZones: [],
+          srZones: srLevelsForChart,
           symbol: marketData.symbol || '', tf: marketData.entryTf || marketData.tf || '1H',
           livePrice: opts.livePrice ?? marketData.price ?? null,
           entryLines: priorIsConfirmed && prior?.entry != null ? {
@@ -1412,10 +1445,10 @@ Return STRICT JSON ONLY:
   "alertReason": "1 sentence"
 }
 Rules:
-- SAVED ZONES: Return reactionZones as [] and geminiSR as []. activeZone and selectedZoneId must use an exact saved zone id. If none is suitable, set both to null and do not confirm. CONFIRMED also requires professionalTake.wouldTake = true.
+- ALWAYS MARK YOUR OWN ZONES: on every reply, identify and return your own reactionZones (price-reaction origins), geminiSR (support/resistance), orderBlocks, breakerBlocks and fairValueGaps from the candles and chart, even when saved zones are supplied. Saved zones are reference locations; your own marks are drawn on the chart. activeZone and selectedZoneId must use an exact saved zone id or one of your own marked zone ids. If none is suitable, set both to null and do not confirm. CONFIRMED also requires professionalTake.wouldTake = true.
 - STRICT TAXONOMY: reactionZones may contain ONLY BULLISH_REACTION or BEARISH_REACTION price-reaction-origin boxes. geminiSR contains ONLY SUPPORT or RESISTANCE levels/areas. orderBlocks, breakerBlocks and fairValueGaps are separate arrays. Never place OB/BB/FVG/SR inside reactionZones, even when price boundaries overlap. A location may overlap geometrically but must retain its own category and ID.
 - ZONE METADATA: Report observed touch count only; use 0 or null when unknown. Keep freshness separate from quality. Do not label a fresh zone weak solely because it has not been retested. Evaluate origin, displacement, timeframe, mitigation and observed reactions.
-- PRIMARY LOCATION-FIRST PROCESS: select from SAVED_ZONES. Identify the first relevant saved zone price is approaching/testing, then wait for its reaction. A mapped/approached/touched zone is NOT a trade.
+- PRIMARY LOCATION-FIRST PROCESS: select from SAVED_ZONES when present, otherwise from your own marked zones. Identify the first relevant saved zone price is approaching/testing, then wait for its reaction. A mapped/approached/touched zone is NOT a trade.
 - REJECTION PATH: only evaluate a reversal setup after price reaches a mapped bullish/bearish reaction zone or S/R area and a completed ${confirmTf} candle shows directional rejection with a meaningful close/follow-through.
 - BREAKOUT PATH: if price decisively closes through support/resistance, mark the level BROKEN and wait for accepted continuation or a successful retest/hold before evaluating a breakout setup. Do not treat a single wick as a breakout.
 - ORDER BLOCK / BREAKER / FVG: identify independently as secondary confluence. Do not automatically convert OB/BB/FVG into the primary reaction-zone map, and never signal merely because price entered one. They may contribute only after price reaches the relevant area and the same rejection/acceptance + confirmation sequence is present.
@@ -1436,7 +1469,7 @@ Rules:
 - 1) SL MUST BE BEYOND STRUCTURE: For BUY, SL must be BELOW activeZone.low + buffer (10% of zone height). For SELL, SL must be ABOVE activeZone.high + buffer. If SL is inside the zone or inside noise, status = TESTING. Keep your score honest — do NOT cap to 10, the gate will handle it.
 - 2) HTF ALIGNMENT — COUNTER-TREND ALLOWED: If 4H trend fights your side, this is a COUNTER-TREND trade. You CAN confirm it, but ONLY if score >= 17 AND you have displacement confirmed OR sweep + reversal. If score < 17 or no displacement/sweep, status = TESTING. Put the conflict in reasoningAgainst, do not hide it. Do NOT cap to 10.
 - 3) ZONE QUALITY: Do NOT equate freshness with weakness. A fresh HTF OB/FVG/SR zone can be high quality if it has a valid origin and displacement. Judge origin, freshness, HTF relevance, width, mitigation and reaction evidence together. Do not require multiple historical touches for a fresh institutional zone.
-- 4) SL ALREADY AT PRICE: If live price is within 0.3% of SL, trade is already invalidated. Status = TESTING / INVALIDATED, never CONFIRMED.
+- 4) SL TOO CLOSE TO PRICE: If live price is within 0.05% of SL, the stop has no room for normal movement. Status = TESTING / INVALIDATED, never CONFIRMED.
 - 5) ENTRY FAR — SPLIT BY ORDER TYPE: Compute orderType from numbers: BUY+entry>live=BUY STOP, BUY+entry<live=BUY LIMIT, SELL+entry<live=SELL STOP, SELL+entry>live=SELL LIMIT. LIMIT max: 1.5% crypto / 0.8% forex. STOP max: 3% crypto / 1.5% forex. HARD KILL: 5% crypto / 2% forex = INVALIDATED for any type. Do not chase a LIMIT that is too far.
 - 6) SCORE MUST MATCH REASONING: If you list strong evidence AGAINST (weak zone, TP blocked, SL inside zone), you MUST score <=12, EXCEPT HTF conflict alone — a counter-trend trade with displacement/sweep CAN score 17-18 even with HTF bearish in reasoningAgainst. You CANNOT print 16/20 + "weak zone" or "TP blocked" in the same reply. Score and reasoningAgainst must agree.
 - 7) SCORE BREAKDOWN IS MANDATORY: scoreBreakdown must be present with all 10 fields every time; a reply without it is rejected and the setup cannot be confirmed. SCORE BREAKDOWN MUST SUM TO score20: score20 = sum of all 10 breakdown fields. If breakdown sums to 13, score20 = 13, not 16. Check your math before returning.
@@ -1461,7 +1494,7 @@ Rules:
     for (const model of tryOrder) {
       let gotIt = false;
       for (const key of keyPool) {
-        try { rawText = await callGemini(SYSTEM_PROMPT, prompt + candleRelaxNote(opts.strictRules, confirmTf) + factsNote, chartB64, model, key, purpose); usedModel = model; usedKey = key; gotIt = true; break; }
+        try { rawText = await callGemini(SYSTEM_PROMPT, prompt + candleRelaxNote(opts.strictRules, confirmTf) + factsNote + srNote, chartB64, model, key, purpose); usedModel = model; usedKey = key; gotIt = true; break; }
         catch (e) {
           lastError = e; allErrors.push(`${model}: ${e.message.slice(0, 200)}`);
           if (isDeadError(e.message)) { markDeadModel(model); break; }
@@ -1477,7 +1510,7 @@ Rules:
     catch (parseErr) {
       const repairIdx = Math.min(tryOrder.indexOf(usedModel) + 1, tryOrder.length - 1);
       const repairModel = tryOrder[repairIdx] || usedModel;
-      const repairText = await callGemini(SYSTEM_PROMPT, prompt + candleRelaxNote(opts.strictRules, confirmTf) + factsNote + `\n\nIMPORTANT: Your last reply was INVALID JSON (${parseErr.message.slice(0, 150)}). Return STRICT JSON ONLY, no markdown, no trailing commas. Keep reactionZones to max 2 zones.`, chartB64, repairModel, usedKey || keyPool[0] || geminiKey, purpose);
+      const repairText = await callGemini(SYSTEM_PROMPT, prompt + candleRelaxNote(opts.strictRules, confirmTf) + factsNote + srNote + `\n\nIMPORTANT: Your last reply was INVALID JSON (${parseErr.message.slice(0, 150)}). Return STRICT JSON ONLY, no markdown, no trailing commas. Keep reactionZones to max 2 zones.`, chartB64, repairModel, usedKey || keyPool[0] || geminiKey, purpose);
       rawText = repairText;
       usedModel = repairModel;
       try { parsed = safeParseGeminiJSON(rawText); } catch (e2) { throw new Error(`Gemini returned broken JSON [${usedModel}]: ${e2.message}`); }
@@ -1701,39 +1734,41 @@ Rules:
 }
 
 // ---- Open-trade review: Gemini judges whether the original thesis still holds ----
-export const OPEN_REVIEW_SYSTEM = `You review ONE trade the system already published and is still OPEN.
-Judge whether the ORIGINAL thesis still holds, using the raw candles supplied. Do not suggest a new trade.
+export const OPEN_REVIEW_SYSTEM = `You explain an OPEN trade that the system has already judged.
+The verdict is set by fixed code rules and is given to you in the RULE block. Do not change, contradict or re-judge it.
+Your job is to explain the verdict plainly, using the candles supplied.
 Return STRICT JSON ONLY, no markdown:
-{"thesis":"STILL_VALID" | "WEAKENED" | "FAILED","holding":["short reason the thesis still holds"],"failing":["short reason it is weakening or failing"],"summary":"one plain sentence"}
+{"holding":["short reason the trade still holds"],"failing":["short reason it is weakening or failing"],"summary":"one plain sentence"}
 Rules:
-- FAILED: the 4H trend now points against the trade, or price has closed beyond the invalidation area of the original zone.
-- WEAKENED: price is losing the zone, momentum has turned, or the reaction that justified the entry has not followed through.
-- STILL_VALID: price is respecting the zone and the 4H trend still agrees with the trade.
-- List only facts visible in the candles. Keep each reason under 15 words.`;
+- Use only facts visible in the candles or stated in the RULE block.
+- Each reason under 15 words.
+- If the RULE verdict is STILL_VALID, explain what supports the trade. If it is WEAKENED or FAILED, explain what broke.`;
 
 export async function reviewOpenTradeWithGemini(trade, ctx = {}) {
   const side = String(trade.direction || trade.side || '').toUpperCase().startsWith('S') ? 'SELL' : 'BUY';
   const key = keyFor('signals');
   if (!key) throw new Error('GEMINI_API_KEY missing for open-trade review');
+  const rule = ctx.rule || {};
   const prompt = [
     `OPEN TRADE: ${JSON.stringify({ symbol: trade.symbol, side, entry: trade.entry, sl: trade.sl, tp1: trade.tp1, openedAt: trade.createdAt })}`,
     `LIVE PRICE: ${ctx.livePrice}`,
     `4H TREND (engine): ${ctx.htfBias || 'unknown'}`,
+    `RULE block: ${JSON.stringify({ verdict: rule.rule || 'UNKNOWN', reasons: rule.reasons || [], originalZone: rule.zone || null })}`,
     `4H CANDLES [time, open, high, low, close], last is closed: ${JSON.stringify(compressCandles(ctx.htfCandles || [], 40))}`,
     `ENTRY-TF CANDLES [time, open, high, low, close], last is closed: ${JSON.stringify(compressCandles(ctx.entryCandles || [], 60))}`,
     'Return the JSON object only.',
   ].join('\n');
   let raw = null, lastError = null;
-  for (const model of GEMINI_MODELS) {
+  for (const model of geminiModelsFor('analysis')) {
     try { raw = await callGemini(OPEN_REVIEW_SYSTEM, prompt, null, model, key, 'signals'); break; }
     catch (e) { lastError = e; }
   }
   if (raw == null) throw lastError || new Error('Gemini review returned nothing');
   const clean = String(raw).replace(/```json|```/g, '').trim();
-  const parsed = JSON.parse(clean);
-  const thesis = ['STILL_VALID', 'WEAKENED', 'FAILED'].includes(String(parsed.thesis || '').toUpperCase()) ? String(parsed.thesis).toUpperCase() : 'WEAKENED';
+  let parsed;
+  try { parsed = JSON.parse(clean); }
+  catch { throw new Error('Gemini explanation could not be parsed'); }
   return {
-    thesis,
     holding: Array.isArray(parsed.holding) ? parsed.holding.slice(0, 4).map(String) : [],
     failing: Array.isArray(parsed.failing) ? parsed.failing.slice(0, 4).map(String) : [],
     summary: String(parsed.summary || ''),

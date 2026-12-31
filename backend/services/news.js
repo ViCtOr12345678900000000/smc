@@ -1,7 +1,9 @@
 import { persistGet, persistSet } from './persist.js';
+import { sendTelegram } from './telegram.js';
 
 const CALENDAR_URL = 'https://showmytrades.com/api/public/calendar/v1';
-const CACHE_KEY = 'smc:high-impact-news:v1';
+const CACHE_KEY = 'smc:high-impact-news:v2';
+const ALERT_KEY = 'smc:news-alerts:v1';
 const CACHE_MS = 15 * 60 * 1000;
 const CURRENCIES = 'USD,EUR,GBP,JPY,AUD,NZD,CAD,CHF,CNY';
 const INSTRUMENTS = ['XAUUSD','XAGUSD','BTCUSD','ETHUSD','EURUSD','GBPUSD','AUDUSD','USDJPY'];
@@ -10,6 +12,25 @@ let inflight = null;
 
 function dateInLagos() {
   return new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Lagos', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+}
+function withLean(x, reason, pending) {
+  const leanBias = ['BULLISH','BEARISH','NEUTRAL'].includes(String(x?.leanBias).toUpperCase()) ? String(x.leanBias).toUpperCase() : 'NEUTRAL';
+  const leanPct = Math.min(70, Math.max(50, Math.round(Number(x?.leanPct) || 50)));
+  if (!pending || (leanBias === 'NEUTRAL' && leanPct === 50)) return reason;
+  return `Pre-release lean: ${leanBias} ${leanPct}% (model estimate from forecast vs previous, not an institutional read). ${reason}`;
+}
+function normalizeEventImpacts(raw, events) {
+  const byId = new Map((Array.isArray(raw) ? raw : []).map(x => [String(x?.eventId || ''), x]));
+  return events.map(e => {
+    const list = Array.isArray(byId.get(e.id)?.instruments) ? byId.get(e.id).instruments : [];
+    const instruments = INSTRUMENTS.map(symbol => {
+      const x = list.find(i => String(i?.symbol || '').toUpperCase() === symbol) || {};
+      const bias = ['BULLISH','BEARISH','MIXED','NEUTRAL'].includes(String(x.bias).toUpperCase()) ? String(x.bias).toUpperCase() : 'NEUTRAL';
+      const confidence = ['LOW','MEDIUM','HIGH'].includes(String(x.confidence).toUpperCase()) ? String(x.confidence).toUpperCase() : 'LOW';
+      return { symbol, bias, confidence, reason: withLean(x, String(x.reason || 'No direct catalyst for this instrument.'), !e.actual) };
+    });
+    return { eventId: e.id, instruments };
+  });
 }
 function instrumentExposure(symbol) {
   const map = {
@@ -44,9 +65,9 @@ async function analyzeWithGemini(calendar) {
   const key = process.env.GEMINI_API_KEY_NEWS || process.env.GEMINI_API_KEY_SIGNALS || process.env.GEMINI_API_KEY_SCANNER || process.env.GEMINI_API_KEY;
   if (!key) throw new Error('Gemini news key missing. Set GEMINI_API_KEY_NEWS or reuse an existing Gemini key in Render.');
   const today = dateInLagos();
-  const prompt = `You are the macro-news analyst for an SMC trading terminal. Analyze ONLY the supplied verified high-impact economic calendar events for Lagos date ${today}. Do not invent headlines, results, forecasts, central-bank comments or market pricing. Return JSON only. For each instrument, state bias as BULLISH, BEARISH, MIXED or NEUTRAL, confidence LOW/MEDIUM/HIGH, and concise reasoning linked to specific events. A scheduled event with no actual is a risk/event watch, NOT a known bullish/bearish surprise. If actual and forecast exist, compare them cautiously and explain why the surprise may matter. Distinguish scheduled catalysts from released data. Mention competing drivers and uncertainty. Include event IDs in relatedEventIds. Instruments and exposure guides: ${INSTRUMENTS.map(s=>`${s}: ${instrumentExposure(s)}`).join('\n')}
+  const prompt = `You are the macro-news analyst for an SMC trading terminal. Analyze ONLY the supplied verified high-impact economic calendar events for Lagos date ${today}. Do not invent headlines, results, forecasts, central-bank comments or market pricing. Return JSON only. For each instrument, state bias as BULLISH, BEARISH, MIXED or NEUTRAL, confidence LOW/MEDIUM/HIGH, and concise reasoning linked to specific events. Use the forecast and previous values in the payload to judge what the market already expects, and label that as expectation, never as outcome. (1) If an event HAS an actual value: compare actual with forecast, and use previous for trend. If actual is above forecast, state the direction it pushes each instrument (for example a stronger USD print is usually BULLISH USDJPY and BEARISH XAUUSD). If actual is below forecast, state the reverse. If actual is in line with forecast, say so and rate NEUTRAL. Confidence is MEDIUM at most unless the surprise is large. (2) If an event has NO actual value: the current bias is NEUTRAL with LOW confidence, because the result is not out. Also give a pre-release lean for each instrument: leanBias BULLISH, BEARISH or NEUTRAL, and leanPct from 50 to 70, meaning your estimated chance the instrument moves that way on the print. Base it only on the forecast versus previous values, the previous trend, and the instrument exposure guide. Stay near 50 when the data gives no clear edge, and never go above 70. Say in the reason that this is a model estimate, not an institutional or positioning read. In the reason, also give the conditional read for each outcome, such as 'If actual beats forecast: XAUUSD BEARISH, USDJPY BULLISH. If it misses: the reverse.' (3) Distinguish scheduled catalysts from released data. Mention competing drivers and uncertainty. Include event IDs in relatedEventIds. Instruments and exposure guides: ${INSTRUMENTS.map(s=>`${s}: ${instrumentExposure(s)}`).join('\n')}
 Calendar timezone UTC; display event times to user in Africa/Lagos (WAT, UTC+1). Calendar payload: ${JSON.stringify(calendar.events)}
-Return schema: {"date":"${today}","summary":"...","instrumentBias":[{"symbol":"XAUUSD","bias":"MIXED","confidence":"LOW","reason":"...","relatedEventIds":[]}],"watchItems":["..."]}. Include all eight instruments exactly once. If no relevant events for an instrument, mark NEUTRAL/LOW and say no direct high-impact catalyst is listed.`;
+Return schema: {"date":"${today}","summary":"...","instrumentBias":[{"symbol":"XAUUSD","bias":"MIXED","confidence":"LOW","reason":"...","leanBias":"BULLISH","leanPct":58,"relatedEventIds":[]}],"watchItems":["..."],"eventImpacts":[{"eventId":"<calendar event id>","instruments":[{"symbol":"XAUUSD","bias":"MIXED","confidence":"LOW","reason":"...","leanBias":"BULLISH","leanPct":58}]}]}. Include all eight instruments exactly once in instrumentBias. In eventImpacts, give one entry for EVERY calendar event id in the payload, each with all eight instruments, stating the direction that specific event would most plausibly push each instrument (BULLISH, BEARISH, MIXED or NEUTRAL) and why, in one sentence. Scheduled events are expectations, not known outcomes. If no relevant events for an instrument, mark NEUTRAL/LOW and say no direct high-impact catalyst is listed.`;
   const models = ['gemini-3.5-flash','gemini-3.5-flash-lite'];
   let lastError;
   for (const model of models) {
@@ -63,8 +84,9 @@ Return schema: {"date":"${today}","summary":"...","instrumentBias":[{"symbol":"X
       parsed.instrumentBias = INSTRUMENTS.map(symbol => {
         const x = bySymbol.get(symbol) || {};
         const bias = ['BULLISH','BEARISH','MIXED','NEUTRAL'].includes(String(x.bias).toUpperCase()) ? String(x.bias).toUpperCase() : 'NEUTRAL';
-        return { symbol, bias, confidence: ['LOW','MEDIUM','HIGH'].includes(String(x.confidence).toUpperCase()) ? String(x.confidence).toUpperCase() : 'LOW', reason: String(x.reason || 'No supported instrument-specific assessment returned.'), relatedEventIds: Array.isArray(x.relatedEventIds) ? x.relatedEventIds : [] };
+        return { symbol, bias, confidence: ['LOW','MEDIUM','HIGH'].includes(String(x.confidence).toUpperCase()) ? String(x.confidence).toUpperCase() : 'LOW', reason: withLean(x, String(x.reason || 'No supported instrument-specific assessment returned.'), calendar.events.some(e => !e.actual)), relatedEventIds: Array.isArray(x.relatedEventIds) ? x.relatedEventIds : [] };
       });
+      parsed.eventImpacts = normalizeEventImpacts(parsed.eventImpacts, calendar.events);
       parsed.model = model; parsed.analyzedAt = new Date().toISOString();
       return parsed;
     } catch (error) { lastError = error; }
@@ -92,6 +114,32 @@ export async function getDailyNews({ force = false } = {}) {
     return value;
   })().finally(() => { inflight = null; });
   return inflight;
+}
+
+// Sends one Telegram heads-up per high-impact event, once it is within the lead window.
+export async function checkUpcomingNewsAlerts({ leadMinutes = 30 } = {}) {
+  const data = await getDailyNews();
+  const alerted = (await persistGet(ALERT_KEY).catch(() => null))?.value || {};
+  const now = Date.now();
+  let changed = false;
+  for (const e of data.calendar?.events || []) {
+    const delta = new Date(e.time).getTime() - now;
+    if (!(delta > 0 && delta <= leadMinutes * 60_000) || alerted[e.id]) continue;
+    const impacts = (data.analysis?.eventImpacts || []).find(x => x.eventId === e.id)?.instruments || [];
+    const lines = impacts.filter(x => x.bias !== 'NEUTRAL').map(x => `${x.symbol}: ${x.bias} (${x.confidence}) - ${x.reason}`);
+    const message = `HIGH-IMPACT NEWS in ${Math.max(1, Math.round(delta / 60_000))} min\n${e.currency} - ${e.title}\nForecast ${e.forecast || '-'} | Previous ${e.previous || '-'}\n\nExpected direction:\n${lines.join('\n') || 'No clear directional read from Gemini.'}\n\nScheduled event, not a released result.`;
+    try {
+      await sendTelegram(message);
+      alerted[e.id] = now;
+      changed = true;
+    } catch (error) { console.error('[News] alert send failed:', error.message); }
+  }
+  if (changed) {
+    const cutoff = now - 24 * 60 * 60_000;
+    for (const id of Object.keys(alerted)) if (alerted[id] < cutoff) delete alerted[id];
+    await persistSet(ALERT_KEY, { value: alerted }).catch(e => console.error('[News] alert save failed:', e.message));
+  }
+  return { checked: true, alerted: Object.keys(alerted).length };
 }
 
 export async function getNewsSnapshot() {

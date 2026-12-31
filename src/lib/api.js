@@ -71,19 +71,24 @@ export async function createHistoryTrade(body) {
   if (!r.ok) throw new Error(data?.error || `Save setup ${r.status}`);
   return data;
 }
+async function errorFrom(r, fallback) {
+  const data = await r.json().catch(() => ({}));
+  return new Error(data?.error || `${fallback} ${r.status}`);
+}
 export async function closeHistoryTrade(id, body) {
   const r = await fetchWithTimeout(`${BASE}/history/${id}/close`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }, 30000);
-  if (!r.ok) throw new Error(`Close ${r.status}`);
-  return r.json().catch(() => ({}));
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok || data?.error) throw new Error(data?.error || `Close ${r.status}`);
+  return data;
 }
 export async function beHistoryTrade(id) {
   const r = await fetchWithTimeout(`${BASE}/history/${id}/be`, { method: 'POST' }, 30000);
-  if (!r.ok) throw new Error(`BE ${r.status}`);
+  if (!r.ok) throw await errorFrom(r, 'BE');
   return r.json().catch(() => ({}));
 }
 export async function cancelHistoryTrade(id) {
   const r = await fetchWithTimeout(`${BASE}/history/${id}/cancel`, { method: 'POST' }, 30000);
-  if (!r.ok) throw new Error(`Cancel ${r.status}`);
+  if (!r.ok) throw await errorFrom(r, 'Cancel');
   return r.json().catch(() => ({}));
 }
 export async function deleteHistoryTrade(id) {
@@ -231,4 +236,29 @@ export async function fetchDailyNews(force = false) {
   const r = await fetchWithTimeout(`${BASE}/news/today${force ? '?refresh=true' : ''}`, {}, 60000);
   if (!r.ok) { const body = await r.json().catch(() => ({})); throw new Error(body.error || `News ${r.status}`); }
   return r.json();
+}
+
+export async function askTradeAdvisor(body) {
+  const res = await fetch(`${BASE}/advisor/ask`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+  return data.answer;
+}
+
+export async function reviewOpenTradeNow(id) {
+  const res = await fetch(`${BASE}/open-trades/${encodeURIComponent(id)}/review`, { method: 'POST', headers: { 'Content-Type': 'application/json' } });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+  return data;
+}
+
+export async function fetchRecentTesting() {
+  const res = await fetch(`${BASE}/analysis-testing/recent`);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+export async function forgetRecentTesting(id) {
+  const res = await fetch(`${BASE}/analysis-testing/recent/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
 }
