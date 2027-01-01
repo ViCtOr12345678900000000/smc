@@ -54,12 +54,12 @@ export function combineVerdict(ruleAction, geminiVerdict) {
   return SEVERITY[fromGemini] >= SEVERITY[ruleAction] ? fromGemini : ruleAction;
 }
 
-export function formatReviewMessage({ trade, action, review, facts, livePrice, openedAt, reviewError = null, manual = false, thesis = null }) {
+export function formatReviewMessage({ trade, action, review, facts, livePrice, priceSource = null, openedAt, reviewError = null, manual = false, thesis = null }) {
   const sym = escapeHtml(trade.symbol);
   const lines = [
     `<b>${manual ? '🔎 MANUAL CHECK' : '📌 OPEN TRADE CHECK'} — ${sym} ${sideOf(trade)}</b>`,
     `Entry ${escapeHtml(fmt(trade.symbol, trade.entry))} · SL ${escapeHtml(fmt(trade.symbol, trade.sl))} · TP1 ${escapeHtml(fmt(trade.symbol, trade.tp1))}`,
-    `Live ${escapeHtml(fmt(trade.symbol, livePrice))}${openedAt ? ` · open since ${escapeHtml(new Date(openedAt).toUTCString())}` : ''}`,
+    `Live ${escapeHtml(fmt(trade.symbol, livePrice))}${priceSource ? ` (${escapeHtml(priceSource)})` : ''}${openedAt ? ` · open since ${escapeHtml(new Date(openedAt).toUTCString())}` : ''}`,
     '',
     `<b>${ACTION_TEXT[action]}</b>`,
   ];
@@ -131,7 +131,7 @@ export async function reviewTrackedSetup(trade, ctx = {}, deps = {}) {
   const heartbeatDue = now - s.lastSentAt >= HEARTBEAT_MS;
   let sent = false;
   if (force || changed || heartbeatDue || s.lastAction === null) {
-    await send(formatReviewMessage({ trade, action, review: explanation, facts, livePrice: ctx.livePrice, openedAt: trade.createdAt, reviewError, manual: force, thesis }));
+    await send(formatReviewMessage({ trade, action, review: explanation, facts, livePrice: ctx.livePrice, priceSource: ctx.priceSource ?? null, openedAt: trade.createdAt, reviewError, manual: force, thesis }));
     sent = true;
   }
   state.set(trade.id, { lastReviewAt: now, lastAction: action, lastSentAt: sent ? now : s.lastSentAt, weakStreak });

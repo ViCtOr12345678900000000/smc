@@ -1,3 +1,4 @@
+import { setBrokerPrice, getBrokerPrice } from './services/reviewPrice.js';
 import 'dotenv/config';
 import express from 'express';
 import cors from 'cors';
@@ -69,7 +70,6 @@ function persistAlerts() {
 
 const _persisted = loadPersistedAlerts();
 let alertHistory = _persisted.history || [];
-const brokerPrices = new Map();
 const livePrices = new Map();
 const livePriceSources = new Map();
 
@@ -347,12 +347,12 @@ app.post('/api/broker-price', (req, res) => {
   const sym = normalizeSymbol(req.body?.symbol || req.query.symbol || '');
   const price = Number(req.body?.price ?? req.query.brokerPrice ?? req.query.price);
   if (!sym || !Number.isFinite(price)) return res.status(400).json({ error: 'symbol + price required' });
-  brokerPrices.set(sym, price);
+  setBrokerPrice(sym, price);
   res.json({ symbol: sym, brokerPrice: price, appPrice: livePrices.get(sym) ?? null });
 });
 app.get('/api/broker-price/:symbol', (req, res) => {
   const sym = normalizeSymbol(req.params.symbol);
-  res.json({ symbol: sym, brokerPrice: brokerPrices.get(sym) ?? null, appPrice: livePrices.get(sym) ?? null });
+  res.json({ symbol: sym, brokerPrice: getBrokerPrice(sym)?.price ?? null, appPrice: livePrices.get(sym) ?? null });
 });
 app.get('/api/alerts/history', (req, res) => {
   const filter = req.query.symbol ? normalizeSymbol(req.query.symbol) : null;
@@ -391,7 +391,7 @@ wss.on('connection', (ws) => {
       if (d.type === 'subscribe') {
         const sym = normalizeSymbol(d.symbol);
         client.symbols.add(sym); client.symbol = sym; client.tf = d.tf || '15m';
-        if (d.brokerPrice) brokerPrices.set(sym, Number(d.brokerPrice));
+        if (d.brokerPrice) setBrokerPrice(sym, Number(d.brokerPrice));
         const p = livePrices.get(sym);
         if (p != null) ws.send(JSON.stringify({ type: 'price', symbol: sym, price: p, priceSource: livePriceSources.get(sym) || null, time: Date.now() }));
       }

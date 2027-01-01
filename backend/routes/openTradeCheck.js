@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { getHistory } from '../services/history.js';
 import { getLatestPrice } from '../services/priceWS.js';
+import { pickReviewPrice, getBrokerPrice } from '../services/reviewPrice.js';
 import { getCandles } from '../services/marketData.js';
 import { analyzeStructure } from '../engine/patterns.js';
 import { reviewTrackedSetup } from '../services/openTradeReview.js';
@@ -22,17 +23,15 @@ router.post('/api/open-trades/:id/review', async (req, res) => {
 
     const symbol = String(trade.symbol || '').toUpperCase();
     const feed = getLatestPrice(symbol);
-    let livePrice = Number(feed?.price ?? feed?.close ?? feed?.bid) || null;
-    if (!livePrice) {
-      const last = closedOnly(await getCandles(symbol, '1H', 3)).pop();
-      livePrice = Number(last?.close) || null;
-    }
+    const lastClosed = closedOnly(await getCandles(symbol, '1H', 3)).pop();
+    const picked = pickReviewPrice({ broker: getBrokerPrice(symbol), feed, candleClose: Number(lastClosed?.close), candleTime: lastClosed?.time });
+    const livePrice = picked.price;
     const htfCandles = closedOnly(await getCandles(symbol, '4H', 120));
     const entryTf = trade.tf || trade.entryTf || '1H';
     const entryCandles = closedOnly(await getCandles(symbol, entryTf, 120));
     const htfBias = htfCandles.length >= 20 ? trendToBias(analyzeStructure(htfCandles).trend) : 'NEUTRAL';
 
-    const result = await reviewTrackedSetup(trade, { livePrice, htfBias, htfCandles, entryCandles }, { force: true });
+    const result = await reviewTrackedSetup(trade, { livePrice, priceSource: picked.source, priceStale: picked.stale, htfBias, htfCandles, entryCandles }, { force: true });
     res.json({ action: result.action, sent: !!result.sent, thesis: result.thesis || null });
   } catch (e) {
     res.status(500).json({ error: friendlyGeminiMessage(e.message) });
