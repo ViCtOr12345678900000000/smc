@@ -8,7 +8,7 @@ import {
 } from 'lucide-react';
 import {
   fetchHistory, closeHistoryTrade, cancelHistoryTrade,
-  deleteHistoryTrade, cleanHistoryDuplicates, createHistoryTrade,
+  deleteHistoryTrade, cleanHistoryDuplicates, createHistoryTrade, updateHistoryLevels,
 } from '../lib/api';
 import { selectSystemScore, identifyScoreSystem } from '../lib/scoreSelection';
 import TradeAdvisorModal from '../components/TradeAdvisorModal';
@@ -255,6 +255,34 @@ export default function HistoryPage() {
   const shiftMonth = delta => {
     const next = new Date(calendarMonth.getFullYear(), calendarMonth.getMonth() + delta, 1);
     setCalendarMonth(next); setPeriod(monthKeyOf(next)); setSelectedDay(''); setFilter('All');
+  };
+
+  // Manual correction of entry, stop, targets, exit price and note.
+  const [editId, setEditId] = useState(null);
+  const [editForm, setEditForm] = useState({ entry: '', sl: '', tp1: '', tp2: '', exitPrice: '', note: '' });
+  const [editError, setEditError] = useState('');
+  const setEdit = k => e => setEditForm(f => ({ ...f, [k]: e.target.value }));
+  const startEdit = t => {
+    setEditId(t.id);
+    setEditError('');
+    setEditForm({ entry: t.entry ?? '', sl: t.sl ?? '', tp1: t.tp1 ?? '', tp2: t.tp2 ?? '', exitPrice: t.exitPrice ?? '', note: t.note ?? t.reason ?? '' });
+  };
+  const saveEdit = async t => {
+    setBusyId(t.id);
+    setEditError('');
+    try {
+      const body = { entry: editForm.entry, sl: editForm.sl, tp1: editForm.tp1, tp2: editForm.tp2, note: editForm.note };
+      // Only send the exit price for closed trades, and only when it was actually changed.
+      if (!t.isOpen && String(editForm.exitPrice) !== String(t.exitPrice ?? '')) body.exitPrice = editForm.exitPrice;
+      const res = await updateHistoryLevels(t.id, body);
+      setEditId(null);
+      await load(true);
+      if (res?.warnings?.length) window.alert(res.warnings.join('\n'));
+    } catch (e) {
+      setEditError(e?.message || 'Could not save the correction.');
+    } finally {
+      setBusyId(null);
+    }
   };
 
   const runAction = async (id, action) => {
@@ -508,7 +536,24 @@ export default function HistoryPage() {
               {[['Entry', money(t.symbol, t.entry)], ['Stop loss', money(t.symbol, t.sl)], ['Target 1', money(t.symbol, t.tp1)], ['Gemini score', score], ['Risk / reward', t.rr != null ? `${t.rr}R` : '—']].map(([label, value], i) => <div key={label} className="min-w-0 rounded-xl bg-[var(--smc-subtle)] px-3 py-2.5"><p className="text-[9px] font-extrabold uppercase tracking-wider text-slate-400">{label}</p><p className={`mt-1 truncate text-[12px] font-extrabold tabular-nums ${i === 1 ? 'text-rose-700' : i === 2 ? 'text-[var(--smc-accent-text)]' : 'text-slate-800'}`}>{value}</p></div>)}
             </div>
             {(t.activeZone?.name || t.signalType || t.alertType) && <div className="mt-3 flex flex-wrap gap-2 text-[10px] font-semibold text-slate-500">{t.activeZone?.name && <span className="rounded-lg bg-[var(--smc-subtle)] px-2.5 py-1 text-violet-700">Zone: {t.activeZone.name}</span>}{t.signalType && <span className="rounded-lg bg-[var(--smc-subtle)] px-2.5 py-1">{t.signalType}</span>}{t.alertType && t.alertType !== 'NO ALERT' && <span className="rounded-lg bg-[var(--smc-subtle)] px-2.5 py-1 text-amber-800">{t.alertType}</span>}</div>}
-            {(t.note || t.reason) && <p className="mt-3 line-clamp-2 rounded-xl bg-[var(--smc-subtle)] px-3 py-2 text-[12px] text-slate-700"><b>Note:</b> {t.note || t.reason}</p>}
+            {(t.note || t.reason) && editId !== t.id && <div className="mt-3 max-h-36 overflow-y-auto overscroll-contain whitespace-pre-wrap break-words rounded-xl bg-[var(--smc-subtle)] px-3 py-2 text-[12px] leading-relaxed text-slate-700"><b>Note:</b> {t.note || t.reason}</div>}
+            {editId === t.id && (
+              <div className="mt-3 space-y-3 rounded-xl border border-blue-200 bg-blue-50/50 p-3" onClick={e => e.stopPropagation()}>
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                  <Field label="Entry"><input type="number" step="any" value={editForm.entry} onChange={setEdit('entry')} className={inputCls} /></Field>
+                  <Field label="Stop loss"><input type="number" step="any" value={editForm.sl} onChange={setEdit('sl')} className={inputCls} /></Field>
+                  <Field label="Target 1"><input type="number" step="any" value={editForm.tp1} onChange={setEdit('tp1')} className={inputCls} /></Field>
+                  <Field label="Target 2"><input type="number" step="any" value={editForm.tp2} onChange={setEdit('tp2')} className={inputCls} /></Field>
+                </div>
+                {!t.isOpen && <Field label="Exit price"><input type="number" step="any" value={editForm.exitPrice} onChange={setEdit('exitPrice')} className={inputCls} /></Field>}
+                <Field label="Note"><textarea rows={4} value={editForm.note} onChange={setEdit('note')} className={`${inputCls} min-h-24 resize-y py-2 font-medium`} /></Field>
+                {editError && <p className="text-[11px] font-bold text-rose-700">{editError}</p>}
+                <div className="flex flex-wrap gap-2">
+                  <button type="button" disabled={busyId === t.id} onClick={() => saveEdit(t)} className="inline-flex min-h-9 items-center gap-1.5 rounded-lg smc-btn-blue bg-blue-600 px-4 text-[11px] font-extrabold text-white disabled:opacity-50"><Save size={13}/> Save correction</button>
+                  <button type="button" onClick={() => setEditId(null)} className="min-h-9 rounded-lg border border-slate-200 bg-[var(--smc-surface)] px-4 text-[11px] font-bold text-slate-600">Cancel</button>
+                </div>
+              </div>
+            )}
             {t.isPending && <p className="mt-3 flex items-center gap-2 text-[10px] font-semibold text-amber-800"><Clock3 size={13}/> Wick touched SL/TP; awaiting candle-close validation. The trade is still being tracked.</p>}
             {!t.isOpen && <p className="mt-3 text-[11px] font-extrabold text-slate-700">Result: {t.resultLabel} · {Number(t.pnlR ?? 0).toFixed(2)}R{t.exitPrice != null ? ` · exit ${money(t.symbol, t.exitPrice)}` : ''}</p>}
             {t.isOpen && exitFor === t.id && <div className="mt-3 flex flex-wrap items-end gap-2 rounded-xl bg-[var(--smc-subtle)] p-3"><Field label="Exit price"><input type="number" step="any" value={exitPrice} onChange={e => setExitPrice(e.target.value)} className={inputCls} /></Field><span className="pb-2 text-[11px] font-bold text-slate-600">R: {signedR(t, exitPrice) ?? '—'}</span><button type="button" disabled={busyId === t.id} onClick={() => recordExit(t)} className="inline-flex min-h-10 items-center gap-1.5 rounded-lg smc-btn-blue bg-blue-600 px-4 text-[11px] font-extrabold text-white disabled:opacity-50">Save exit</button></div>}
@@ -522,6 +567,7 @@ export default function HistoryPage() {
               {t.isOpen && <><button type="button" disabled={busyId === t.id} onClick={() => closeTrade(t, 'BE')} className="min-h-9 rounded-lg border border-blue-200 bg-blue-50 px-3.5 text-[11px] font-extrabold text-[var(--smc-accent-text)] disabled:opacity-50">Move to BE</button>
               <button type="button" disabled={busyId === t.id} onClick={() => closeTrade(t, 'WIN')} className="inline-flex min-h-9 items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 text-[11px] font-extrabold text-white transition hover:bg-emerald-700 disabled:opacity-50"><Check size={13}/> Mark win</button><button type="button" disabled={busyId === t.id} onClick={() => closeTrade(t, 'LOSS')} className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-rose-200 bg-[var(--smc-surface)] px-3.5 text-[11px] font-extrabold text-rose-700 transition hover:bg-[var(--smc-subtle)] disabled:opacity-50"><XCircle size={13}/> Mark loss</button><button type="button" disabled={busyId === t.id} onClick={() => cancelTrade(t)} className="min-h-9 rounded-lg border border-slate-200 bg-[var(--smc-surface)] px-3.5 text-[11px] font-bold text-slate-600 disabled:opacity-50">Cancel</button></>}
               </div>
+              <button type="button" onClick={() => startEdit(t)} className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-[var(--smc-surface)] px-3 text-[12px] font-bold text-slate-700">Edit</button>
               <button type="button" onClick={() => setDetailId(t.id)} className="ml-auto inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-[var(--smc-surface)] px-3 text-[12px] font-bold text-slate-700">Details</button>
               <button type="button" disabled={busyId === t.id} onClick={() => deleteTrade(t)} className="inline-flex min-h-9 items-center gap-1.5 rounded-lg px-3 text-[11px] font-bold text-slate-400 transition hover:bg-[var(--smc-subtle)] hover:text-rose-700 disabled:opacity-50"><Trash2 size={13}/> Delete</button>
               {busyId === t.id && <span className="text-[10px] font-semibold text-slate-400">Updating…</span>}

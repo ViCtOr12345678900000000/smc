@@ -3,6 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { supabase } from '../lib/supabase.js';
+import { applyLevelEdit } from './historyEdit.js';
 
 const DATA_DIR = process.env.DATA_DIR || path.resolve(process.cwd(), 'data');
 const HISTORY_FILE = path.join(DATA_DIR, 'tradeHistory.json');
@@ -185,6 +186,16 @@ export async function updateTradeResult(id, result, exitPrice, pnlR, opts = {}) 
     // An explicit BE close always lands in the BE section, even if a partial banked profit.
     t.result=result==='BE'?'BE':t.pnlR>0?'WIN':t.pnlR<0?'LOSS':'BE'; t.status=t.result; t.closedAt=new Date().toISOString(); return t;
   });
+}
+// Manual correction of entry, stop, targets, exit price and note. Works on open and closed trades.
+export async function updateTradeLevels(id, body = {}) {
+  const rows = await getHistory();
+  const current = rows.find(t => String(t.id) === String(id));
+  if (!current) return null;
+  const { trade, warnings } = applyLevelEdit(current, body);
+  trade.updatedAt = new Date().toISOString();
+  const saved = await writeRow(trade);
+  return { trade: saved, warnings };
 }
 export async function deleteTrade(id) {
   const client=requireSupabase(); const {error}=await client.from(TABLE).delete().eq('id',String(id));

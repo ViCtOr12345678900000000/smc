@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { getHistory, addTrade, updateTradeResult, addPartialResult, moveTradeStopToBE, getStats, deleteTrade, deleteDuplicates, getTradesToday } from '../services/history.js';
+import { getHistory, addTrade, updateTradeResult, updateTradeLevels, addPartialResult, moveTradeStopToBE, getStats, deleteTrade, deleteDuplicates, getTradesToday } from '../services/history.js';
 import { normalizeSymbol } from '../services/alerts.js';
 import { importLegacyHistory, migrateLocalHistoryFile } from '../services/history.js';
 const router = Router();
@@ -150,6 +150,15 @@ router.post('/:id/cancel', async (req, res) => {
 router.patch('/:id', async (req, res) => {
   const { result, exitPrice, pnlR, moveSLToBE } = req.body || {};
   res.json(await updateTradeResult(req.params.id, result, exitPrice, pnlR, { moveSLToBE }) || { error: 'not found' });
+});
+router.patch('/:id/levels', async (req, res) => {
+  try {
+    const out = await updateTradeLevels(req.params.id, req.body || {});
+    if (!out) return res.status(404).json({ error: 'Trade not found' });
+    res.json(out);
+  } catch (e) {
+    res.status(400).json({ error: e.message });
+  }
 });
 router.delete('/duplicates', async (req, res) => res.json(await deleteDuplicates()));
 router.delete('/:id', async (req, res) => res.json({ trades: await deleteTrade(req.params.id) }));

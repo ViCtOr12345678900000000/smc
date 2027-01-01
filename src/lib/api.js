@@ -262,3 +262,10 @@ export async function forgetRecentTesting(id) {
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.json();
 }
+
+export async function updateHistoryLevels(id, body) {
+  const r = await fetchWithTimeout(`${BASE}/history/${id}/levels`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }, 30000);
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok || data?.error) throw new Error(data?.error || `Update ${r.status}`);
+  return data;
+}
