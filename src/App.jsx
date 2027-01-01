@@ -14,6 +14,7 @@ import AlertBell from './components/AlertBell';
 import NewsProtectionBanner from './components/NewsProtectionBanner';
 import WorkspacePage from './components/WorkspacePage';
 import HistoryPage from './pages/HistoryPage';
+import WeeklyPerformancePage from './pages/WeeklyPerformancePage';
 import SettingsPage from './pages/SettingsPage';
 import TradeTracker from './pages/TradeTracker';
 import DualSystemDashboard from './pages/DualSystemDashboard';
@@ -152,7 +153,7 @@ function SignalCard({ s, onOpen }) {
   );
 }
 
-const PAGE_PATHS = { overview: '/overview', scanner: '/scanner', live: '/workbench', signals: '/signals', 'dual-lab': '/dual-lab', news: '/news', attention: '/attention', backtest: '/backtest', optimization: '/optimization', history: '/history', tracker: '/tracker', analytics: '/analytics', settings: '/settings' };
+const PAGE_PATHS = { overview: '/overview', scanner: '/scanner', live: '/workbench', signals: '/signals', 'dual-lab': '/dual-lab', news: '/news', attention: '/attention', backtest: '/backtest', optimization: '/optimization', history: '/history', weekly: '/weekly-performance', tracker: '/tracker', analytics: '/analytics', settings: '/settings' };
 // Keep legacy analysis URLs working while the canonical route remains /workbench.
 const PATH_PAGES = { ...Object.fromEntries(Object.entries(PAGE_PATHS).map(([page, path]) => [path, page])), '/analysis': 'live', '/live-analysis': 'live' };
 
@@ -523,6 +524,7 @@ export default function App() {
           )}
           {page === 'tracker' && <WorkspacePage page="tracker"><TradeTracker /></WorkspacePage>}
           {page === 'history' && <WorkspacePage page="history"><HistoryPage /></WorkspacePage>}
+          {page === 'weekly' && <WorkspacePage page="weekly"><WeeklyPerformancePage /></WorkspacePage>}
           {page === 'settings' && <WorkspacePage page="settings"><SettingsPage /></WorkspacePage>}
           {page === 'analytics' && <WorkspacePage page="analytics"><Analytics /></WorkspacePage>}
           {page === 'dual-lab' && <WorkspacePage page="dual-lab"><DualSystemDashboard /></WorkspacePage>}

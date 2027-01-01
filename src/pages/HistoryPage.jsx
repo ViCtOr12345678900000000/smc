@@ -1,4 +1,5 @@
 import { useEffect, useState, useCallback, useMemo } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { reviewOpenTradeNow } from '../lib/api';
 import {
   Activity, ArrowDownRight, ArrowUpRight, CalendarDays, Check, ChevronLeft,
@@ -126,6 +127,7 @@ function summarize(rows) {
 }
 
 export default function HistoryPage() {
+  const navigate = useNavigate();
   const [reviewing, setReviewing] = useState(null);
   const [reviewNote, setReviewNote] = useState({});
   const runReview = async (t) => {
@@ -412,6 +414,19 @@ export default function HistoryPage() {
       <Metric label="Red days" value={periodSummary.red} note="Days in loss" icon={ArrowDownRight} tone="red"/>
     </section>
 
+    <section className="flex flex-wrap items-center justify-between gap-3 rounded-[24px] border border-slate-200/80 bg-[var(--smc-surface)] p-4 shadow-[0_8px_24px_rgba(15,23,42,.045)] sm:p-5">
+      <div className="flex items-center gap-3">
+        <span className="grid h-10 w-10 place-items-center rounded-2xl bg-blue-50 text-[var(--smc-accent-text)]"><CalendarDays size={19}/></span>
+        <div>
+          <div className="text-[11px] font-extrabold tracking-[0.18em] text-[var(--smc-accent-text)]">WEEKLY PERFORMANCE</div>
+          <div className="text-[12px] text-slate-500">Week-by-week results, risk metrics and drawdown analysis.</div>
+        </div>
+      </div>
+      <button type="button" onClick={() => navigate('/weekly-performance')} className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-4 py-2.5 text-[12px] font-bold text-white hover:bg-blue-700">
+        Open weekly performance <ArrowUpRight size={15}/>
+      </button>
+    </section>
+
     <section className="grid gap-4 xl:grid-cols-[minmax(0,1.35fr)_minmax(300px,.8fr)]">
       <div className="rounded-[24px] border border-slate-200/80 bg-[var(--smc-surface)] p-4 shadow-[0_8px_24px_rgba(15,23,42,.045)] sm:p-5">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
@@ -484,7 +499,7 @@ export default function HistoryPage() {
           const isLong = t.side === 'LONG';
           const resultTone = t.resultLabel === 'WIN' ? 'green' : t.resultLabel === 'LOSS' ? 'red' : 'blue';
           const score = t.scoreTotal == null ? '—' : `${t.scoreTotal}/${t.scoreMax}`;
-          return <article key={t.id ?? `${t.symbol}-${t.entry}-${t.date?.getTime()}`} className="rounded-2xl border border-slate-200 bg-[var(--smc-surface)] p-4 transition hover:bg-[var(--smc-subtle)]/70 sm:px-5">
+          return <article key={t.id ?? `${t.symbol}-${t.entry}-${t.date?.getTime()}`} className={`rounded-2xl border border-slate-200 p-4 transition sm:px-5 ${t.isOpen ? "smc-open-trade" : "bg-[var(--smc-surface)] hover:bg-[var(--smc-subtle)]/70"}`}>
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div className="flex min-w-0 flex-wrap items-center gap-2"><span className="text-[15px] font-extrabold tracking-tight text-slate-950">{t.symbol || 'Unknown'}</span><Pill tone={isLong ? 'green' : t.side === 'SHORT' ? 'red' : 'slate'}>{isLong ? <><ArrowUpRight size={11} className="mr-1"/> LONG</> : t.side === 'SHORT' ? <><ArrowDownRight size={11} className="mr-1"/> SHORT</> : 'DIRECTION —'}</Pill><Pill tone={toneForStatus(t)}>{t.isPending ? t.status.replace('PENDING_', 'PENDING ') : t.status}</Pill><Pill tone={resultTone}>{t.resultLabel}</Pill></div>
               <div className="text-right"><p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Recorded</p><p className="mt-0.5 text-[11px] font-bold text-slate-600">{t.date ? t.date.toLocaleString(undefined, { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : 'Date unavailable'}</p></div>

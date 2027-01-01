@@ -43,6 +43,17 @@ const ACTION_TEXT = {
   CLOSE_OR_REANALYSE: '🔴 CLOSE OR RE-ANALYSE: the thesis has failed',
 };
 
+// Hard rules set the floor: a stop breach or 4H-against closes the trade whatever Gemini says.
+// Otherwise Gemini's chart verdict sets the action, and it can make the action stricter, never looser, than the hard rules.
+const SEVERITY = { HOLD: 0, WARN: 1, CLOSE_OR_REANALYSE: 2 };
+const FROM_GEMINI = { HOLD: 'HOLD', WARN: 'WARN', CLOSE: 'CLOSE_OR_REANALYSE' };
+export function combineVerdict(ruleAction, geminiVerdict) {
+  const fromGemini = FROM_GEMINI[String(geminiVerdict || '').toUpperCase()];
+  if (!fromGemini) return ruleAction;
+  if (ruleAction === 'CLOSE_OR_REANALYSE') return ruleAction;
+  return SEVERITY[fromGemini] >= SEVERITY[ruleAction] ? fromGemini : ruleAction;
+}
+
 export function formatReviewMessage({ trade, action, review, facts, livePrice, openedAt, reviewError = null, manual = false, thesis = null }) {
   const sym = escapeHtml(trade.symbol);
   const lines = [
@@ -55,10 +66,16 @@ export function formatReviewMessage({ trade, action, review, facts, livePrice, o
   lines.push(`Rule check: ${escapeHtml(thesis || 'UNKNOWN')}`);
   if (!review) lines.push(`Gemini explanation unavailable this run${reviewError ? ` (${String(reviewError).slice(0, 140)})` : ''}; verdict is from code rules only.`);
   const holding = review?.holding || [];
+  const caveats = review?.caveats || [];
   const failing = [...facts, ...(review?.failing || [])];
-  if (holding.length) lines.push('', '<b>Still holding because</b>', ...holding.map(h => `• ${escapeHtml(h)}`));
-  if (failing.length) lines.push('', '<b>Failing / at risk because</b>', ...failing.map(f => `• ${escapeHtml(f)}`));
-  if (review?.summary) lines.push('', escapeHtml(review.summary));
+  if (review?.headline) lines.splice(lines.indexOf(`<b>${ACTION_TEXT[action]}</b>`), 1, `<b>${escapeHtml(review.headline)}</b>`);
+  const holdTitle = action === 'HOLD' ? "Why it's still valid" : action === 'WARN' ? "What's weakening" : "Why it's failing";
+  if (holding.length) lines.push('', `<b>${holdTitle}</b>`, ...holding.map(h => `• ${escapeHtml(h)}`));
+  if (caveats.length) lines.push('', "<b>What keeps it from being A+</b>", ...caveats.map(c => `• ${escapeHtml(c)}`));
+  if (failing.length && action !== 'HOLD') lines.push('', '<b>Rule and review reasons</b>', ...failing.map(f => `• ${escapeHtml(f)}`));
+  if (review?.invalidation) lines.push('', `<b>Invalidation:</b> ${escapeHtml(review.invalidation)}`);
+  if (review?.management) lines.push('', `<b>Management:</b> ${escapeHtml(review.management)}`);
+  if (review?.chartRead) lines.push('', `<b>Chart read:</b> ${escapeHtml(review.chartRead)}`);
   return lines.join('\n');
 }
 
@@ -107,7 +124,8 @@ export async function reviewTrackedSetup(trade, ctx = {}, deps = {}) {
   try { explanation = await review(trade, { ...ctx, rule }); }
   catch (e) { reviewError = e.message; console.warn(`[OPEN TRADE REVIEW] ${trade.symbol} ${trade.id}: Gemini explanation failed (${e.message}); verdict from code rules`); }
 
-  const action = decideAction({ trade, livePrice: ctx.livePrice, htfBias: ctx.htfBias, thesis, nearStop: rule.nearStop });
+  const ruleAction = decideAction({ trade, livePrice: ctx.livePrice, htfBias: ctx.htfBias, thesis, nearStop: rule.nearStop });
+  const action = combineVerdict(ruleAction, explanation?.verdict);
   const facts = [...codeFacts({ trade, livePrice: ctx.livePrice, htfBias: ctx.htfBias }), ...rule.reasons];
   const changed = action !== s.lastAction;
   const heartbeatDue = now - s.lastSentAt >= HEARTBEAT_MS;

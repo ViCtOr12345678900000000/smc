@@ -6,7 +6,8 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "test:score-integrity": "node --test src/lib/scoreSelection.test.js"
+    "test:score-integrity": "node --test src/lib/scoreSelection.test.js",
+    "test:performance": "node --test src/lib/performanceAnalytics.test.js"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.120.0",

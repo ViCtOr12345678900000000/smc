@@ -461,3 +461,23 @@ button[class*="bg-slate-8"], button[class*="bg-slate-9"], button[class*="bg-blue
 :root[data-smc-tone="light"] #smc-terminal :is([class*="text-[var(--smc-text)]"], .tabular-nums.font-extrabold, .tabular-nums.font-black):not(button):not(a):not(.bg-blue-600):not(.bg-slate-900):not([class*="bg-[var(--smc-ink)]"]) {
   color: var(--smc-accent-text) !important;
 }
+
+/* ===== Open trades in the journal: the whole card gets a purple-to-pink gradient. The thin left edge uses the Google colours. Placed last, with selectors specific enough to beat the global card rules. ===== */
+#smc-terminal main article.smc-open-trade,
+#smc-terminal article.smc-open-trade {
+  position: relative;
+  background-color: var(--smc-surface) !important;
+  background-image: linear-gradient(135deg, rgba(168, 85, 247, 0.22), rgba(236, 72, 153, 0.22)) !important;
+  border-color: rgba(168, 85, 247, 0.45) !important;
+}
+#smc-terminal main article.smc-open-trade::before,
+#smc-terminal article.smc-open-trade::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 4px;
+  border-radius: 4px 0 0 4px;
+  background: linear-gradient(180deg, #4285f4, #ea4335, #fbbc05, #34a853);
+}

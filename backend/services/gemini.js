@@ -1734,43 +1734,83 @@ Rules:
 }
 
 // ---- Open-trade review: Gemini judges whether the original thesis still holds ----
-export const OPEN_REVIEW_SYSTEM = `You explain an OPEN trade that the system has already judged.
-The verdict is set by fixed code rules and is given to you in the RULE block. Do not change, contradict or re-judge it.
-Your job is to explain the verdict plainly, using the candles supplied.
-Return STRICT JSON ONLY, no markdown:
-{"holding":["short reason the trade still holds"],"failing":["short reason it is weakening or failing"],"summary":"one plain sentence"}
+export const OPEN_REVIEW_SYSTEM = `You review ONE open trade, on the symbol given in OPEN TRADE, from the chart image and candle data.
+The image is the entry-timeframe chart with the trade's entry, stop and TP1 lines and the saved zones.
+Read it yourself: where price sits versus entry, stop, TP1 and zones; whether structure still supports the trade; whether price is accepting or rejecting at the zones.
+Hard safety rules are applied separately in code (a stop breach or a 4H trend against the trade always closes the trade).
+Return STRICT JSON ONLY, no markdown, with exactly these keys:
+{"verdict":"HOLD or WARN or CLOSE","headline":"one sentence: Yes/No, still structurally valid or not, and why, quoting the key price",
+"holding":["2 to 4 reasons it still holds, each citing a specific price level"],
+"caveats":["0 to 3 things that keep it from being clean, each citing a price or zone"],
+"failing":["reasons it is weakening or failing, only if verdict is WARN or CLOSE"],
+"invalidation":"the exact condition that invalidates it, e.g. a 30m close below 1575 or a touch of the stop 1569.00",
+"management":"one concrete action with a price, e.g. move stop to breakeven once 1605 holds on 30m, or take partial into 1620 to 1625",
+"chartRead":"two plain sentences describing what the chart shows"}
 Rules:
-- Use only facts visible in the candles or stated in the RULE block.
-- Each reason under 15 words.
-- If the RULE verdict is STILL_VALID, explain what supports the trade. If it is WEAKENED or FAILED, explain what broke.`;
+- HOLD: structure and price behaviour still support the trade. WARN: something is weakening but the stop is not threatened. CLOSE: the thesis has failed or the stop is about to be breached.
+- Use only the symbol in OPEN TRADE. Only cite prices visible in the chart or the candle data.
+- Plain language. No markdown.`;
 
 export async function reviewOpenTradeWithGemini(trade, ctx = {}) {
   const side = String(trade.direction || trade.side || '').toUpperCase().startsWith('S') ? 'SELL' : 'BUY';
   const key = keyFor('signals');
   if (!key) throw new Error('GEMINI_API_KEY missing for open-trade review');
   const rule = ctx.rule || {};
+  const symbol = String(trade.symbol || '').toUpperCase();
+  const tf = ctx.entryTf || trade.tf || trade.entryTf || '1H';
+
+  let chartB64 = null;
+  try {
+    const chartBuf = renderChartImage({
+      candles: ctx.entryCandles || [],
+      zones: (await loadGeminiZones(symbol)).map(z => ({ ...z, type: z.type === 'DEMAND' ? 'SUPPORT' : 'RESISTANCE', direction: z.type === 'DEMAND' ? 'bull' : 'bear' })),
+      srZones: [],
+      symbol, tf,
+      livePrice: ctx.livePrice ?? null,
+      entryLines: {
+        entry: Number(trade.entry), sl: Number(trade.sl), tp1: Number(trade.tp1),
+        side, status: 'CONFIRMED', priceSource: null,
+        entryZone: rule.zone ? { low: rule.zone.low, high: rule.zone.high } : null,
+      },
+    });
+    chartB64 = chartBuf.toString('base64');
+  } catch (e) {
+    console.warn('[OPEN TRADE REVIEW] chart render failed, reviewing from candles only:', e.message);
+  }
+
   const prompt = [
-    `OPEN TRADE: ${JSON.stringify({ symbol: trade.symbol, side, entry: trade.entry, sl: trade.sl, tp1: trade.tp1, openedAt: trade.createdAt })}`,
+    `OPEN TRADE: ${JSON.stringify({ symbol, side, entry: trade.entry, sl: trade.sl, tp1: trade.tp1, openedAt: trade.createdAt })}`,
     `LIVE PRICE: ${ctx.livePrice}`,
     `4H TREND (engine): ${ctx.htfBias || 'unknown'}`,
-    `RULE block: ${JSON.stringify({ verdict: rule.rule || 'UNKNOWN', reasons: rule.reasons || [], originalZone: rule.zone || null })}`,
+    `HARD RULE RESULT (applied in code): ${JSON.stringify({ rule: rule.rule || 'UNKNOWN', reasons: rule.reasons || [] })}`,
+    `ORIGINAL ZONE: ${JSON.stringify(rule.zone || null)}`,
     `4H CANDLES [time, open, high, low, close], last is closed: ${JSON.stringify(compressCandles(ctx.htfCandles || [], 40))}`,
     `ENTRY-TF CANDLES [time, open, high, low, close], last is closed: ${JSON.stringify(compressCandles(ctx.entryCandles || [], 60))}`,
+    chartB64 ? 'The attached image is the entry-timeframe chart with the trade lines and saved zones.' : 'No chart image was available; review from the candle data.',
     'Return the JSON object only.',
   ].join('\n');
+
   let raw = null, lastError = null;
   for (const model of geminiModelsFor('analysis')) {
-    try { raw = await callGemini(OPEN_REVIEW_SYSTEM, prompt, null, model, key, 'signals'); break; }
+    try { raw = await callGemini(OPEN_REVIEW_SYSTEM, prompt, chartB64, model, key, 'signals'); break; }
     catch (e) { lastError = e; }
   }
   if (raw == null) throw lastError || new Error('Gemini review returned nothing');
   const clean = String(raw).replace(/```json|```/g, '').trim();
   let parsed;
   try { parsed = JSON.parse(clean); }
-  catch { throw new Error('Gemini explanation could not be parsed'); }
+  catch { throw new Error('Gemini chart review could not be parsed'); }
+  const verdict = ['HOLD', 'WARN', 'CLOSE'].includes(String(parsed.verdict || '').toUpperCase()) ? String(parsed.verdict).toUpperCase() : null;
+  if (!verdict) throw new Error('Gemini chart review returned no valid verdict');
   return {
+    verdict,
+    headline: String(parsed.headline || '').slice(0, 300),
+    chartRead: String(parsed.chartRead || '').slice(0, 400),
     holding: Array.isArray(parsed.holding) ? parsed.holding.slice(0, 4).map(String) : [],
+    caveats: Array.isArray(parsed.caveats) ? parsed.caveats.slice(0, 3).map(String) : [],
     failing: Array.isArray(parsed.failing) ? parsed.failing.slice(0, 4).map(String) : [],
-    summary: String(parsed.summary || ''),
+    invalidation: String(parsed.invalidation || '').slice(0, 300),
+    management: String(parsed.management || '').slice(0, 300),
+    summary: String(parsed.headline || parsed.summary || ''),
   };
 }

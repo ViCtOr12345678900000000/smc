@@ -11,6 +11,7 @@ const META = {
   backtest: ['HISTORICAL VALIDATION', 'Strategy Replay', 'Replay closed-candle history and inspect the evidence behind each result.'],
   optimization: ['RESEARCH WORKSPACE', 'Optimization Lab', 'Evaluate robustness and trade quality using historical outcomes.'],
   history: ['TRADE RECORD', 'Trade Journal', 'Review completed and pending records, outcomes, and execution notes.'],
+  weekly: ['PERFORMANCE INTELLIGENCE', 'Weekly Performance', 'Week-by-week results, risk metrics, drawdown and consistency across every closed trade.'],
   tracker: ['POSITION MANAGEMENT', 'Trade Tracker', 'Track open positions and review structural decisions as a trade develops.'],
   analytics: ['PERFORMANCE INTELLIGENCE', 'Performance', 'Understand results across the Engine and Gemini without combining their ledgers.'],
   settings: ['SYSTEM CONFIGURATION', 'Settings', 'Manage markets, risk rules, alerts, integrations and appearance preferences.'],
