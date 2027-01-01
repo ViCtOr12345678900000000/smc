@@ -1,9 +1,10 @@
 // Chooses the price an open-trade review should use, and says where it came from.
-// Priority: fresh broker price → fresh live feed → recent live feed → last closed candle → no price.
-// A stale feed or candle is still returned, but flagged, so the review can say so.
+// Priority: fresh broker price → fresh live feed → recent live feed → last closed 1m candle → last closed 1H candle → none.
+// Stale values are still returned but flagged, so the review can say so.
 const BROKER_MAX_AGE_MS = 120000;     // broker quote posted by the app within 2 minutes
 const FEED_FRESH_MS = 30000;          // live tick within 30 seconds
-const FEED_RECENT_MS = 600000;        // any live tick within 10 minutes (still better than a closed candle)
+const FEED_RECENT_MS = 600000;        // any live tick within 10 minutes
+const MINUTE_FRESH_MS = 180000;       // a 1m candle that opened within the last 3 minutes is current enough
 
 const brokerPrices = new Map();
 
@@ -20,8 +21,10 @@ export function getBrokerPrice(symbol) {
 }
 
 const validPrice = p => Number.isFinite(Number(p)) && Number(p) > 0;
+const timeMs = t => (typeof t === 'number' ? t : new Date(t).getTime());
 
-export function pickReviewPrice({ broker, feed, candleClose, candleTime = null, now = Date.now() } = {}) {
+// minuteCandle / hourCandle: { close, time } for the last closed candle, where time is the candle's open time.
+export function pickReviewPrice({ broker, feed, minuteCandle = null, hourCandle = null, now = Date.now() } = {}) {
   const ageSec = t => Math.max(0, Math.round((now - t) / 1000));
   const feedName = feed?.source ? `${String(feed.source).toLowerCase()} feed` : 'live feed';
 
@@ -34,8 +37,15 @@ export function pickReviewPrice({ broker, feed, candleClose, candleTime = null, 
   if (feed && validPrice(feed.price) && now - feed.time <= FEED_RECENT_MS) {
     return { price: Number(feed.price), source: `${feedName}, ${ageSec(feed.time)}s old`, stale: true, ageSec: ageSec(feed.time) };
   }
-  if (validPrice(candleClose)) {
-    return { price: Number(candleClose), source: 'last closed 1H candle', stale: true, ageSec: candleTime ? ageSec(new Date(candleTime).getTime()) : null };
+  if (minuteCandle && validPrice(minuteCandle.close)) {
+    const t = timeMs(minuteCandle.time);
+    const age = now - t;
+    const stale = age > MINUTE_FRESH_MS;
+    return { price: Number(minuteCandle.close), source: `last closed 1m candle, ${ageSec(t)}s old`, stale, ageSec: ageSec(t) };
+  }
+  if (hourCandle && validPrice(hourCandle.close)) {
+    const t = timeMs(hourCandle.time);
+    return { price: Number(hourCandle.close), source: 'last closed 1H candle', stale: true, ageSec: ageSec(t) };
   }
   return { price: null, source: 'no price available', stale: true, ageSec: null };
 }

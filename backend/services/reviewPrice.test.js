@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { pickReviewPrice, setBrokerPrice, getBrokerPrice } from './reviewPrice.js';
 
 const NOW = 1_000_000_000_000;
+const minute = (close, ageMs) => ({ close, time: NOW - ageMs });
+const hour = (close, ageMs) => ({ close, time: NOW - ageMs });
 
 test('a fresh broker price wins over a fresh live feed', () => {
   const r = pickReviewPrice({ broker: { price: 49255.41, time: NOW - 5000 }, feed: { price: 49535, time: NOW - 1000, source: 'BINANCE' }, now: NOW });
@@ -25,9 +27,22 @@ test('a feed tick older than 30s is used but flagged as stale', () => {
   assert.match(r.source, /90s old/);
 });
 
-test('an hour-old feed falls through to the closed candle, flagged as stale', () => {
-  const r = pickReviewPrice({ feed: { price: 49500, time: NOW - 3600000, source: 'BINANCE' }, candleClose: 49100, candleTime: NOW - 3600000, now: NOW });
-  assert.equal(r.price, 49100);
+test('with no live tick, a recent closed 1m candle beats the 1H candle', () => {
+  const r = pickReviewPrice({ minuteCandle: minute(49210, 60000), hourCandle: hour(48955, 1200000), now: NOW });
+  assert.equal(r.price, 49210);
+  assert.match(r.source, /last closed 1m candle/);
+  assert.equal(r.stale, false);
+});
+
+test('a 1m candle older than 3 minutes is used but flagged as stale', () => {
+  const r = pickReviewPrice({ minuteCandle: minute(49210, 400000), now: NOW });
+  assert.equal(r.price, 49210);
+  assert.equal(r.stale, true);
+});
+
+test('with no 1m candle, the 1H candle is the last resort and flagged', () => {
+  const r = pickReviewPrice({ hourCandle: hour(48955, 1200000), now: NOW });
+  assert.equal(r.price, 48955);
   assert.equal(r.source, 'last closed 1H candle');
   assert.equal(r.stale, true);
 });

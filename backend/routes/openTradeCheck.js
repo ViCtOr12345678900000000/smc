@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { getHistory } from '../services/history.js';
 import { getLatestPrice } from '../services/priceWS.js';
 import { pickReviewPrice, getBrokerPrice } from '../services/reviewPrice.js';
-import { getCandles } from '../services/marketData.js';
+import { getCandles, getLatestProviderCandles } from '../services/marketData.js';
 import { analyzeStructure } from '../engine/patterns.js';
 import { reviewTrackedSetup } from '../services/openTradeReview.js';
 import { friendlyGeminiMessage } from '../services/gemini.js';
@@ -23,8 +23,14 @@ router.post('/api/open-trades/:id/review', async (req, res) => {
 
     const symbol = String(trade.symbol || '').toUpperCase();
     const feed = getLatestPrice(symbol);
-    const lastClosed = closedOnly(await getCandles(symbol, '1H', 3)).pop();
-    const picked = pickReviewPrice({ broker: getBrokerPrice(symbol), feed, candleClose: Number(lastClosed?.close), candleTime: lastClosed?.time });
+    const lastMinute = (await getLatestProviderCandles(symbol, '1m', 3).catch(() => [])).at(-1) || null;
+    const lastHour = closedOnly(await getCandles(symbol, '1H', 3)).pop() || null;
+    const picked = pickReviewPrice({
+      broker: getBrokerPrice(symbol),
+      feed,
+      minuteCandle: lastMinute ? { close: lastMinute.close, time: lastMinute.time } : null,
+      hourCandle: lastHour ? { close: lastHour.close, time: lastHour.time } : null,
+    });
     const livePrice = picked.price;
     const htfCandles = closedOnly(await getCandles(symbol, '4H', 120));
     const entryTf = trade.tf || trade.entryTf || '1H';

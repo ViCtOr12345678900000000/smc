@@ -215,6 +215,16 @@ export async function getCandles(symbol, tf = '30m', outputsize = 1000) {
   return promise;
 }
 
+// Most recent candles straight from the provider (Binance for BTC/ETH, OANDA otherwise), bypassing the
+// stored history, which can lag. Only closed candles are returned. Used for live-price fallbacks.
+export async function getLatestProviderCandles(symbol, tf = '1m', outputsize = 3) {
+  const sym = cleanSymbol(symbol);
+  const rows = BINANCE_MAP[sym]
+    ? await getBinanceCandles(sym, tf, outputsize)
+    : await getOandaCandles(sym, tf, outputsize);
+  return (rows || []).filter(c => c && c.complete !== false);
+}
+
 export async function getMTFCandles(symbol) {
   symbol = cleanSymbol(symbol);
   // v4.7 INTEGRATED: was 100 / 100 / 100. That's the wall — 100 x 30m = 2 days.
