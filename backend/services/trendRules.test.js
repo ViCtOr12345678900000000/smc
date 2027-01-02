@@ -58,15 +58,15 @@ test('bullish 4H: a long inside a saved zone keeps its levels', () => {
   assert.equal(p.counterTrendApproved, false);
 });
 
-test('neutral 4H: a long with a completed pullback is kept, labelled Gemini selected; a short without one is dropped', () => {
-  const p = run({ ...plan('BUY'), setupCandidates: [
+test('neutral 4H: no trade, every candidate and the plan are dropped', () => {
+  const p = run({ ...plan('BUY', { validatedStatus: 'CONFIRMED' }), setupCandidates: [
     { id: 'long', side: 'BUY', entry: 100, state: 'TESTING' },
     { id: 'short', side: 'SELL', entry: 100, state: 'TESTING' },
   ] }, 'NEUTRAL', false, BULL);
-  assert.deepEqual(p.setupCandidates.map(c => c.id), ['long']);
-  assert.match(p.trendDroppedCandidates[0].reason, /confirmation|pulled back|move away/);
-  assert.equal(p.trendMode, 'NEUTRAL_4H_GEMINI_SELECTED');
-  assert.equal(p.validatedStatus, 'TESTING');
+  assert.equal(p.setupCandidates.length, 0);
+  assert.equal(p.trendMode, 'NO_TRADE_4H_NEUTRAL');
+  assert.equal(p.validatedStatus, 'WATCHING');
+  assert.equal(p.entry, null);
 });
 
 test('with-trend plan outside a saved zone is demoted (retracement is required)', () => {

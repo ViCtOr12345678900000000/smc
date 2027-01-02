@@ -18,6 +18,7 @@ const DEFAULTS = {
   mode: 'GOD', rulesFrozen: true, frozenAt: null, unfrozenAt: null,
   geminiEnabled: true,
   counterTrendEnabled: false,
+  rangeModeEnabled: false,
   alertsEnabled: true, alertOnTesting: false, alertOnConfirmed: true, alertOnInvalidated: true, alertOnPending: true, alertTelegram: true,
   telegramBotToken: '', telegramChatId: '', telegramChannelId: '',
   frozenRules: { minRR: FROZEN_MIN_RR, minScore: FROZEN_MIN_SCORE, requireSweep: true, requireDisplacement: true, requireHTFAlignment: true, requireFreshZone: true },
@@ -191,6 +192,7 @@ export default function SettingsPage() {
       <Field label="Gemini AI" help="Gemini independently analyzes the same raw market candles. Disabling Gemini does not stop the SMC Engine." accent="bg-gradient-to-r from-violet-400 to-violet-300">
         <div className="flex items-center justify-between"><span className="text-[13px] font-medium">Gemini Independent Trader <span className="ml-1 px-2 py-0.5 rounded-full bg-[var(--smc-subtle)] text-violet-700 text-[10px] font-bold">INDEPENDENT</span></span><Toggle checked={s.geminiEnabled} onChange={v => update({ geminiEnabled: v })} /></div>
         <div className="mt-3 flex items-center justify-between"><span className="text-[13px] font-medium">Counter-trend setups <span className="ml-1 px-2 py-0.5 rounded-full bg-[var(--smc-subtle)] text-amber-700 text-[10px] font-bold">TEST</span><span className="block text-[11px] text-slate-500 font-normal">Off: no setup against the 4H trend. On: only after a 4H CHoCH, a retracement into a fresh zone, and 18+ score with 2R+.</span></span><Toggle checked={!!s.counterTrendEnabled} onChange={v => update({ counterTrendEnabled: v })} /></div>
+        <div className="mt-3 flex items-center justify-between"><span className="text-[13px] font-medium">Range mode <span className="ml-1 px-2 py-0.5 rounded-full bg-[var(--smc-subtle)] text-amber-700 text-[10px] font-bold">LABELLED</span><span className="block text-[11px] text-slate-500 font-normal">Off: no trade when the 4H is neutral. On: trade either side on a neutral 4H, labelled RANGE.</span></span><Toggle checked={!!s.rangeModeEnabled} onChange={v => update({ rangeModeEnabled: v })} /></div>
       </Field>
       <Field label="Alerts — You Control Them" help="Master switch first. Telegram is ALWAYS ON. Then pick which statuses ping you." accent="bg-gradient-to-r from-[var(--smc-accent)] to-sky-400">
         <div className="space-y-1 text-[13px]">

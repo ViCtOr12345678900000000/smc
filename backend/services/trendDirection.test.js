@@ -123,9 +123,10 @@ test('verdict: counter-trend blocked by the one-per-symbol rule or cooldown', ()
   assert.equal(v.keep, false);
 });
 
-test('verdict: neutral 4H lets either side through when it is inside a zone', () => {
-  assert.equal(candidateVerdict({ side: 'SELL', htfDir: 'NEUTRAL', hasEntry: true, inZone: true }).keep, true);
-  assert.equal(candidateVerdict({ side: 'BUY', htfDir: 'NEUTRAL', hasEntry: true, inZone: true }).keep, true);
+test('verdict: neutral 4H is no trade unless range mode is on', () => {
+  assert.equal(candidateVerdict({ side: 'SELL', htfDir: 'NEUTRAL', hasEntry: true, inZone: true }).keep, false);
+  assert.equal(candidateVerdict({ side: 'BUY', htfDir: 'NEUTRAL', hasEntry: true, inZone: true }).keep, false);
+  assert.equal(candidateVerdict({ side: 'BUY', htfDir: 'NEUTRAL', rangeMode: true, hasEntry: true, inZone: true }).keep, true);
 });
 
 test('verdict: an unknown 4H reading produces no setups', () => {

@@ -2,6 +2,7 @@
 import { getCandles, normalizeSymbol } from './marketData.js';
 import { getSettings } from './settings.js';
 import { runSMCEngine } from '../engine/index.js';
+import { fourHStructure } from './marketStructure.js';
 import { summarizeTrades, groupStats, groupStatsByScore, stressTestCosts, assessBacktestRobustness, calculateRecoveryFactor } from '../engine/performanceMetrics.js';
 import { simulateTradeOutcome, inferEntryOrderType } from '../engine/backtestSimulation.js';
 import { buildHistoricalLiquidityContexts, completedHigherTimeframeCandles } from '../engine/historicalLiquidity.js';
@@ -56,14 +57,14 @@ export async function runBacktest({ symbol, tf = '1H', limit = 2000, minScore, m
   for (let i = 50; i < candles.length; i++) {
     const slice = candles.slice(0, i + 1);
     let engine;
+    let structure = { available: false, bias: 'UNAVAILABLE' };
     try {
       const higherTf = tf === '1H' ? '4H' : tf === '4H' ? '1D' : tf === '1D' ? '1W' : null;
       const higherCandles = higherTf ? completedHigherTimeframeCandles(candles, tf, higherTf, i) : [];
-      let htfBias = 'Neutral';
-      if (higherCandles.length >= 30) {
-        const htfEngine = runSMCEngine(higherCandles, symbol, 'Neutral', higherTf);
-        htfBias = (htfEngine?.direction && htfEngine.direction !== 'Neutral') ? htfEngine.direction : (htfEngine?.marketRegime?.directionalBias || htfEngine?.trend || 'Neutral');
-      }
+      // Same 4H rule as live: the bias is the code-computed 4H structure, not the engine's reading.
+      const anchor4H = tf === '4H' ? slice : completedHigherTimeframeCandles(candles, tf, '4H', i);
+      structure = fourHStructure(anchor4H);
+      const htfBias = structure.available ? structure.bias : 'Neutral';
       const candles4H = tf === '1H' ? higherCandles : tf === '4H' ? slice : [];
       const candles1D = tf === '4H' ? higherCandles : tf === '1D' ? slice : [];
       engine = runSMCEngine(slice, symbol, htfBias, tf, { previousLevels: historicalLiquidity[i] || {}, candles4H, candles1D });
@@ -81,9 +82,10 @@ export async function runBacktest({ symbol, tf = '1H', limit = 2000, minScore, m
     const tp1 = Number(engine.tp1);
     const tp2 = Number(engine.tp2);
     const isBuy = String(engine.direction || '').toLowerCase().includes('bull') || String(engine.direction || '').toLowerCase().includes('buy');
-    // Direction rule: the 4H trend decides the side; a counter-trend trade needs the setting on.
-    const htfText = String(htfBias || '').toLowerCase();
-    const counterTrade = (isBuy && htfText.includes('bear')) || (!isBuy && htfText.includes('bull'));
+    // Trend rule (same as live): no trade without a 4H bias; neutral needs range mode; counter-trend needs its toggle.
+    const anchorBias = structure.bias;
+    if (anchorBias === 'UNAVAILABLE' || (anchorBias === 'NEUTRAL' && !settings.rangeModeEnabled)) continue;
+    const counterTrade = (isBuy && anchorBias === 'BEARISH') || (!isBuy && anchorBias === 'BULLISH');
     if (counterTrade && !settings.counterTrendEnabled) continue;
     const risk = Math.abs(entry - sl);
     if (!risk) continue;

@@ -41,6 +41,7 @@ export const DEFAULT_SETTINGS = {
   blockNewsMinutes: 30,
   geminiEnabled: true, // default true. Only a saved false in settings.json turns it OFF.
   counterTrendEnabled: false, // counter-trend (against the 4H trend) setups are OFF until you turn them on
+  rangeModeEnabled: false, // range mode: trade either side when the 4H is neutral, labelled RANGE. OFF = no trade on a neutral 4H
   alertsEnabled: true,
   alertTelegram: true,
   telegramChatId: '',

@@ -1,3 +1,4 @@
+import { fourHStructure } from './marketStructure.js';
 import { detectFourHChoch, counterTrendConfirmation, counterTrendGate, candidateVerdict, filterCandidatesByTrend, zoneContaining, referenceLevels, averageTrueRange, retraceSequence } from './trendDirection.js';
 import { counterTrendBlockFor } from './counterTrendState.js';
 // V7: Gemini remains an independent trader; Engine-owned structural zones are supplied as location data only.
@@ -478,7 +479,7 @@ export function enforceStructuralGate(parsed, opts = {}) {
   const live = Number(livePrice);
   const pa = priceAction || parsed.priceAction || null;
   const rules = opts.strictRules || {};
-  const htfDir = htfDirectionFromStructured(parsed, { htfBias });
+  const htfDir = opts.htfStructureBias ?? htfDirectionFromStructured(parsed, { htfBias });
 
   // Counter-trend setups are blocked here unless the TREND RULE approved them.
   const htfConflict = (side === 'BUY' && htfDir === 'BEARISH') || (side === 'SELL' && htfDir === 'BULLISH');
@@ -1305,20 +1306,23 @@ function validateTradeGeometry(parsed, livePrice, minRR) {
   return errors;
 }
 
-function buildTrendRuleText(htfBias, counterOn) {
+function buildTrendRuleText(htfBias, counterOn, rangeOn = false, structure = null) {
   const bias = String(htfBias || 'UNKNOWN').toUpperCase();
   const side = bias.includes('BULL') ? 'BUY only'
     : bias.includes('BEAR') ? 'SELL only'
-    : bias.includes('NEUTRAL') ? 'either side, choose the best high-probability setup'
+    : bias.includes('NEUTRAL') ? (rangeOn ? 'either side, range mode: label the setup RANGE' : 'no setups (4H neutral means no trade)')
     : 'no setups (4H reading unavailable)';
   const counter = counterOn
     ? 'COUNTER-TREND IS ENABLED: a setup against the 4H trend may be proposed only with a confirmed 4H CHoCH, a retracement into a fresh saved zone touched at most once and near a daily or weekly level, a closed 30m or 1H displacement candle beyond the 4H lower high (or higher low), score 18+ and RR 2R+.'
     : 'COUNTER-TREND IS DISABLED: do not propose any setup against the 4H trend.';
-  return `TREND RULE (hard): the 4H trend decides the side. 4H bias supplied: ${bias}. Planned side: ${side}. Every setup must wait for price to retrace into a saved zone before entry. ${counter}`;
+  const st = structure && structure.available
+    ? `4H STRUCTURE (computed in code from confirmed swings): bias ${bias}; regime ${structure.regime}; last event ${structure.lastEvent ? `${structure.lastEvent.type} at candle ${structure.lastEvent.index}` : 'none'}; protected low ${structure.protectedLow ?? 'none'}; protected high ${structure.protectedHigh ?? 'none'}. The bias changes only on a close beyond the protected level.`
+    : '4H STRUCTURE: unavailable.';
+  return `TREND RULE (hard): the 4H trend decides the side. 4H bias supplied: ${bias}. Planned side: ${side}. Every setup must wait for price to retrace into a saved zone before entry. ${st} ${counter}`;
 }
 
 // Applies the direction rules to Gemini's candidates and top-level plan. Mutates `parsed`.
-export function applyTrendDirectionRules({ parsed, candles, zones, counterTrendEnabled, htfDir, htfSource, confirmTf, symbol }) {
+export function applyTrendDirectionRules({ parsed, candles, zones, counterTrendEnabled, rangeModeEnabled = false, htfDir, htfSource, confirmTf, symbol }) {
   const h4 = candles['4H'] || candles['4h'] || [];
   const d1 = candles['1D'] || candles['1d'] || [];
   const w1 = candles['1W'] || candles['1w'] || [];
@@ -1349,7 +1353,7 @@ export function applyTrendDirectionRules({ parsed, candles, zones, counterTrendE
     const counterSide = (side === 'BUY' && htfDir === 'BEARISH') || (side === 'SELL' && htfDir === 'BULLISH');
     const useCounter = counterSide && counterTrendEnabled;
     return candidateVerdict({
-      side, htfDir: htfUnknown ? 'UNKNOWN' : htfDir, htfUnknown, counterTrendEnabled,
+      side, htfDir: htfUnknown ? 'UNKNOWN' : htfDir, htfUnknown, counterTrendEnabled, rangeMode: rangeModeEnabled,
       hasEntry, inZone: !!zone, retrace,
       counterEval: useCounter ? counterEval(side, zone, score, rr, retrace) : null,
       // One open counter-trend per symbol and the cooldown, from the journal (counterTrendState).
@@ -1363,7 +1367,7 @@ export function applyTrendDirectionRules({ parsed, candles, zones, counterTrendE
   parsed.trendDroppedCandidates = result.dropped;
   for (const d of result.dropped) console.log(`[TREND RULE] ${symbol} dropped ${d.side || '?'} ${d.id || ''}: ${d.reason}`);
 
-  parsed.trendMode = htfUnknown ? 'NO_4H_READING' : htfDir === 'NEUTRAL' ? 'NEUTRAL_4H_GEMINI_SELECTED' : 'WITH_4H_TREND';
+  parsed.trendMode = htfUnknown ? 'NO_4H_READING' : htfDir === 'NEUTRAL' ? (rangeModeEnabled ? 'RANGE_MODE' : 'NO_TRADE_4H_NEUTRAL') : 'WITH_4H_TREND';
   parsed.counterTrendApproved = false;
   const topEntry = parsed.entry;
   if (topEntry != null && Number.isFinite(Number(topEntry))) {
@@ -1388,6 +1392,9 @@ export async function interpretWithGemini(marketData, opts = {}) {
   const minRR = settings.minRR ?? 2.0;
   const minScore20 = settings.minScore20 ?? 15;
   const candles = opts.candles || {};
+  const fourHState = fourHStructure(candles['4H'] || candles['4h'] || []);
+  const structureBias = fourHState.available ? fourHState.bias : 'UNAVAILABLE';
+  console.log(`[4H STRUCTURE] ${marketData.symbol} bias=${structureBias} ${fourHState.reason || ''}`);
   const prior = opts.priorConfirmed || null;
   const purpose = opts.geminiKeyPurpose || opts.geminiPurpose || 'signals';
   const geminiKey = opts.geminiKey || keyFor(purpose);
@@ -1440,9 +1447,9 @@ export async function interpretWithGemini(marketData, opts = {}) {
       zones = await getGeminiZones({ symbol: marketData.symbol, candles, price: opts.livePrice ?? marketData.price,
         ask: async (system, user, image) => safeParseGeminiJSON(await callGeminiRouted(system, user, image, purpose, opts)) });
     } catch (e) { console.warn(`[Gemini zones] ${marketData.symbol}: ${e.message}`); }
-    const trendRuleText = buildTrendRuleText(opts.htfBias, settings.counterTrendEnabled === true);
+    const trendRuleText = buildTrendRuleText(structureBias, settings.counterTrendEnabled === true, settings.rangeModeEnabled === true, fourHState);
     const prompt = `You are an INDEPENDENT SMC + PRICE ACTION TRADING SYSTEM. Your verdict is independent, and your saved zones are the only location map.
-Independently analyse raw candles for the prevailing 4H structure, liquidity, displacement, price action and confirmation. Use ONLY the SAVED_ZONES IDs and boundaries for entry locations. The 4H structural bias supplied for context is ${opts.htfBias || 'UNKNOWN'}; verify it against the supplied 4H candles before deciding. ${trendRuleText} Then require designated lower-timeframe confirmation. If a selected zone fails, invalidate that setup and reassess the remaining saved zones and current structure. Never fabricate prices, candles, zones, touch counts or indicators. If evidence is insufficient, return WAITING / NO_TRADE.
+Independently analyse raw candles for the prevailing 4H structure, liquidity, displacement, price action and confirmation. Use ONLY the SAVED_ZONES IDs and boundaries for entry locations. The 4H structural bias, computed in code from confirmed swings, is ${structureBias}; verify it against the supplied 4H candles before deciding. ${trendRuleText} Then require designated lower-timeframe confirmation. If a selected zone fails, invalidate that setup and reassess the remaining saved zones and current structure. Never fabricate prices, candles, zones, touch counts or indicators. If evidence is insufficient, return WAITING / NO_TRADE.
 SAVED_ZONES (your own, read-only): ${JSON.stringify(zones.map(z => ({ id:z.id, type:z.type, basis:z.basis, low:z.low, high:z.high, why:z.reason })))}
 You are solely responsible for your own signal decision. Apply the objective structural and risk validation gates below; never bypass them. Your output must stand alone and must not refer to, agree with, disagree with, or copy another system.
 STRUCTURE IS NOT A GATE: Never require BOS or CHOCH before sending a WATCHING/TESTING setup. A setup may be discovered and evaluated from location + price action + liquidity/OB/FVG evidence before a structural break occurs. BOS/CHOCH is one optional confluence item; it must not be a hard prerequisite for CONFIRMED either when the setup's own completed-candle trigger, invalidation, target geometry and risk gates are satisfied. If a break forms and is later reclaimed, explicitly mark that structural break FAILED/RECLAIMED and do not keep counting it as valid directional evidence.
@@ -1697,12 +1704,12 @@ Rules:
       parsed.score20 = hasValidScore ? 0 : null;
       if (hasValidScore) parsed.scoreBreakdown = Object.fromEntries(GEMINI_SCORE_KEYS.map(key => [key, 0]));
     }
-    const htfRes = resolveHtfDirection(parsed, { htfBias: opts.htfBias || null });
+    const htfRes = structureBias === 'UNAVAILABLE' ? { direction: 'NEUTRAL', source: 'unavailable' } : { direction: structureBias, source: 'structure' };
     parsed.htfDirection = htfRes.direction;
     parsed.htfSource = htfRes.source;
     parsed.setupCandidates = tagCounterTrendCandidates(parsed.setupCandidates, htfRes.direction, parsed.priceAction || null);
     parsed.sideSummary = summarizeSides(parsed.setupCandidates, htfRes.direction, htfRes.source);
-    applyTrendDirectionRules({ parsed, candles, zones, counterTrendEnabled: settings.counterTrendEnabled === true, htfDir: htfRes.direction, htfSource: htfRes.source, confirmTf, symbol: marketData.symbol });
+    applyTrendDirectionRules({ parsed, candles, zones, counterTrendEnabled: settings.counterTrendEnabled === true, rangeModeEnabled: settings.rangeModeEnabled === true, htfDir: htfRes.direction, htfSource: htfRes.source, confirmTf, symbol: marketData.symbol });
     const parsedForGate = { ...parsed, reactionZones: enrichedZones, activeZone: enrichedActiveZone, priceAction: parsed.priceAction || null };
     const confirmCandles = candles[confirmTf] || candles[confirmTf.toLowerCase()] || candles[confirmTf.toUpperCase()] || [];
     let confirmationPriceAction = null;
@@ -1722,6 +1729,7 @@ Rules:
       strictRules: opts.strictRules || {},
       structure: opts.structure || null,
       counterTrendApproved: parsed.counterTrendApproved === true,
+      htfStructureBias: structureBias,
     });
     if (gate.structuralFailures.length > 0) {
       console.log(`[StructuralGate] ${marketData.symbol} ${parsed.score20} -> ${gate.score20} | ${parsed.validatedStatus} -> ${gate.validatedStatus} | ${gate.structuralFailures.join(' | ')}`);

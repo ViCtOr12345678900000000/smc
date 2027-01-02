@@ -174,16 +174,17 @@ export function counterTrendBlock({ openCounterTrend = false, invalidatedAt = nu
 }
 
 // Decides whether a candidate side is allowed. `counterEval` is the result of counterTrendGate for this candidate.
-export function candidateVerdict({ side, htfDir, htfUnknown = false, counterTrendEnabled = false, hasEntry = false, inZone = false, retrace = null, counterEval = null, counterBlock = null }) {
+export function candidateVerdict({ side, htfDir, htfUnknown = false, counterTrendEnabled = false, rangeMode = false, hasEntry = false, inZone = false, retrace = null, counterEval = null, counterBlock = null }) {
   if (htfUnknown || !['BULLISH', 'BEARISH', 'NEUTRAL'].includes(htfDir)) {
     return { keep: false, counter: false, reason: 'no reliable 4H trend reading' };
   }
   if (side !== 'BUY' && side !== 'SELL') return { keep: false, counter: false, reason: 'no side' };
+  if (htfDir === 'NEUTRAL' && !rangeMode) return { keep: false, counter: false, reason: '4H neutral: no trade (range mode is off)' };
   const allowed = htfDir === 'NEUTRAL' ? ['BUY', 'SELL'] : htfDir === 'BULLISH' ? ['BUY'] : ['SELL'];
   if (allowed.includes(side)) {
     if (hasEntry && !inZone) return { keep: false, counter: false, reason: 'no retracement into a saved zone yet' };
     if (hasEntry && retrace && !retrace.ok) return { keep: false, counter: false, reason: retrace.reason };
-    return { keep: true, counter: false, reason: htfDir === 'NEUTRAL' ? '4H neutral, Gemini selected' : `with 4H ${htfDir}` };
+    return { keep: true, counter: false, reason: htfDir === 'NEUTRAL' ? 'range mode (4H neutral), labelled RANGE' : `with 4H ${htfDir}` };
   }
   if (!counterTrendEnabled) return { keep: false, counter: true, reason: 'counter-trend setups are off' };
   if (counterBlock) return { keep: false, counter: true, reason: `counter-trend blocked: ${counterBlock}` };
