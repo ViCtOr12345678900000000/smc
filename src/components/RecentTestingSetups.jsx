@@ -1,5 +1,6 @@
 import { useEffect, useState, useCallback } from 'react';
 import { fetchRecentTesting, forgetRecentTesting, createHistoryTrade } from '../lib/api';
+import { selectSystemScore } from '../lib/scoreSelection';
 
 // Analysis page: Gemini testing setups kept for a few minutes. Stored on the server, so a refresh or a Gemini outage doesn't lose them.
 export default function RecentTestingSetups() {
@@ -32,7 +33,7 @@ export default function RecentTestingSetups() {
         id: `TS-${i.symbol}-${Date.now()}`, symbol: i.symbol, side: i.side, direction: i.side,
         system: 'GEMINI', signalOrigin: 'MANUAL', source: 'taken-from-analysis',
         entry: i.entry, sl: i.sl, tp1: i.tp1, tp2: null, rr: i.rr ?? null,
-        status: 'CONFIRMED', validatedStatus: 'CONFIRMED', timestamp: stamp, createdAt: stamp, reason: '',
+        status: 'CONFIRMED', validatedStatus: 'CONFIRMED', timestamp: stamp, createdAt: stamp, reason: i.reason || i.aiExplanation || '', note: i.reason || i.aiExplanation || '', score20: selectSystemScore(i, 'GEMINI') ?? i.score20 ?? null, counterTrend: i.counterTrendApproved === true, chochLevel: i.chochLevel ?? null, trendMode: i.trendMode || null,
       });
       await forgetRecentTesting(i.id).catch(() => {});
       setItems(xs => xs.filter(x => x.id !== i.id));

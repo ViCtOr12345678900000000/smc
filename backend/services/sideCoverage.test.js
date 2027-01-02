@@ -1,17 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { tagCounterTrendCandidates, summarizeSides, enforceStructuralGate, resolveHtfDirection, qualifyingReversalEvidence } from './gemini.js';
+import { tagCounterTrendCandidates, summarizeSides, enforceStructuralGate, resolveHtfDirection } from './gemini.js';
 
 const DISPLACEMENT = { displacement: { isDisplacement: true, confirmed: true }, sweepReversal: { isReversal: false }, liquidity: { isSweep: false } };
 const NO_EVIDENCE = { displacement: { isDisplacement: false, confirmed: false }, sweepReversal: { isReversal: false }, liquidity: { isSweep: false } };
 const SWEEP_REVERSAL = { displacement: { isDisplacement: false, confirmed: false }, sweepReversal: { isReversal: true }, liquidity: { isSweep: true } };
-
-test('qualifying evidence is displacement, or a sweep followed by a reversal', () => {
-  assert.equal(qualifyingReversalEvidence(DISPLACEMENT), true);
-  assert.equal(qualifyingReversalEvidence(SWEEP_REVERSAL), true);
-  assert.equal(qualifyingReversalEvidence(NO_EVIDENCE), false);
-  assert.equal(qualifyingReversalEvidence(null), false);
-});
 
 test('gate: counter-trend BUY scoring 16 is WATCHING', () => {
   const gate = enforceStructuralGate(
@@ -19,16 +12,14 @@ test('gate: counter-trend BUY scoring 16 is WATCHING', () => {
     { livePrice: 100, htfBias: 'BEARISH', candles1H: [], priceAction: DISPLACEMENT },
   );
   assert.equal(gate.counterTrend, true);
-  assert.equal(gate.counterTrendRestore, false);
   assert.equal(gate.validatedStatus, 'WATCHING');
 });
 
-test('gate: counter-trend BUY scoring 17 with qualifying evidence stays WATCHING (counter-trend is watch-only)', () => {
+test('gate: counter-trend BUY scoring 17 with displacement stays WATCHING unless the direction rules approve it', () => {
   const gate = enforceStructuralGate(
     { side: 'BUY', validatedStatus: 'CONFIRMED', score20: 17, entry: 100, sl: 98, tp1: 104, structuralFailures: [] },
     { livePrice: 100, htfBias: 'BEARISH', candles1H: [], priceAction: DISPLACEMENT },
   );
-  assert.equal(gate.counterTrendRestore, false);
   assert.notEqual(gate.validatedStatus, 'CONFIRMED');
 });
 
@@ -37,7 +28,6 @@ test('gate: counter-trend BUY scoring 17 without qualifying evidence is WATCHING
     { side: 'BUY', validatedStatus: 'CONFIRMED', score20: 17, entry: 100, sl: 98, tp1: 104, structuralFailures: [] },
     { livePrice: 100, htfBias: 'BEARISH', candles1H: [], priceAction: NO_EVIDENCE },
   );
-  assert.equal(gate.counterTrendRestore, false);
   assert.equal(gate.validatedStatus, 'WATCHING');
 });
 
@@ -50,24 +40,39 @@ test('gate: with-trend SELL on a bearish bias is not counter-trend and is not fo
   assert.notEqual(gate.validatedStatus, 'WATCHING');
 });
 
-test('tagging: counter-trend CONFIRMED at 17 without evidence becomes WATCHING', () => {
+test('tagging: counter-trend candidate is tagged, not downgraded (the direction rules decide)', () => {
   const [c] = tagCounterTrendCandidates([{ side: 'BUY', state: 'CONFIRMED', score20: 17, missingConditions: [] }], 'BEARISH', NO_EVIDENCE);
-  assert.equal(c.state, 'WATCHING');
-  assert.ok(c.missingConditions.some(m => /displacement or sweep-reversal|watch-only/.test(m)));
+  assert.equal(c.counterTrend, true);
+  assert.equal(c.state, 'CONFIRMED');
 });
 
-test('tagging: counter-trend CONFIRMED at 17 with evidence becomes WATCHING (counter-trend is watch-only)', () => {
-  const [c] = tagCounterTrendCandidates([{ side: 'BUY', state: 'CONFIRMED', score20: 17 }], 'BEARISH', DISPLACEMENT);
-  assert.equal(c.counterTrend, true);
-  assert.equal(c.state, 'WATCHING');
-  assert.ok(c.missingConditions.some(m => /watch-only/.test(m)));
+test('tagging: with-trend candidate is not tagged counter-trend', () => {
+  const [c] = tagCounterTrendCandidates([{ side: 'BUY', state: 'CONFIRMED', score20: 18 }], 'BULLISH', DISPLACEMENT);
+  assert.equal(c.counterTrend, false);
 });
 
 test('tagging and gate agree on the same inputs', () => {
   const candidate = { side: 'BUY', state: 'CONFIRMED', score20: 16 };
   const [tagged] = tagCounterTrendCandidates([candidate], 'BEARISH', DISPLACEMENT);
   const gate = enforceStructuralGate({ side: 'BUY', validatedStatus: 'CONFIRMED', score20: 16, entry: 100, sl: 98, tp1: 104, structuralFailures: [] }, { livePrice: 100, htfBias: 'BEARISH', candles1H: [], priceAction: DISPLACEMENT });
-  assert.equal(tagged.state, 'WATCHING');
+  assert.equal(tagged.counterTrend, true);
+  assert.equal(gate.validatedStatus, 'WATCHING');
+});
+
+test('gate: a counter-trend setup approved by the direction rules clears the counter-trend blocks', () => {
+  const gate = enforceStructuralGate(
+    { side: 'BUY', validatedStatus: 'CONFIRMED', score20: 18, entry: 100, sl: 98, tp1: 104, structuralFailures: [] },
+    { livePrice: 100, htfBias: 'BEARISH', candles1H: [], priceAction: DISPLACEMENT, counterTrendApproved: true },
+  );
+  assert.equal(gate.structuralFailures.some(f => /NOT ALIGNED WITH 4H|HTF CONFLICT|PA STRUCTURE CONFLICT/.test(f)), false);
+  assert.notEqual(gate.validatedStatus, 'WATCHING');
+});
+
+test('gate: without approval the same counter-trend setup is still blocked', () => {
+  const gate = enforceStructuralGate(
+    { side: 'BUY', validatedStatus: 'CONFIRMED', score20: 18, entry: 100, sl: 98, tp1: 104, structuralFailures: [] },
+    { livePrice: 100, htfBias: 'BEARISH', candles1H: [], priceAction: DISPLACEMENT },
+  );
   assert.equal(gate.validatedStatus, 'WATCHING');
 });
 

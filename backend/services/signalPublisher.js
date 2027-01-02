@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { stableOpportunityId } from './persist.js';
+import { scopeOpportunityToEntry } from './opportunityScope.js';
 
 // Deterministic fallback when a confirmed signal lacks zone/trigger timestamps.
 // Same Gemini signal id always yields the same canonical OPP- fingerprint, so dedupe still holds across restarts.
@@ -83,6 +84,8 @@ export async function publishQualifiedSignal(signal, {
     opportunityId = fallbackOpportunityId(signal);
     logger.warn?.(`[${normalizedOrigin} DEDUPE] ${error.message}; using signal-id fingerprint ${opportunityId}`);
   }
+  // Scope by entry so a new confirmed entry inside an already-published zone is not dropped as a duplicate.
+  opportunityId = scopeOpportunityToEntry(opportunityId, signal.entry);
   let publicationLease;
   let publicationClaimed = false;
   if (typeof claimPublication === 'function') {

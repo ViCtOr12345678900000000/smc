@@ -21,7 +21,7 @@ import * as EngineModule from './engine/index.js';
 const runSMCEngine = EngineModule.runSMCEngine || EngineModule.default || EngineModule.runEngine || EngineModule.runSMC || null;
 import { calcProbability, buildEntryZone, normalizeSymbol } from './services/alerts.js';
 import { sendTradeAlert } from './services/telegram.js';
-import { addTrade } from './services/history.js';
+import { addTrade, getHistory } from './services/history.js';
 import { startPriceWS, onPriceTick, getPriceFeedHealth } from './services/priceWS.js';
 import { getSettings } from './services/settings.js';
 import { renderChartImage } from './services/chartImage.js';
@@ -451,6 +451,8 @@ setInterval(() => { checkUpcomingNewsAlerts().catch(e => console.error('[News] a
   server.listen(PORT, () => {
     console.log(`✅ SMC Backend on http://localhost:${PORT} | V7 independent SMC Engine + Gemini | Manual Exness outcome tracking`);
     startPriceWS();
+    // Load the journal once at startup so counter-trend state (one open per symbol, cooldown) is known before the first analysis.
+    getHistory().catch(e => console.warn('[counter-trend state] journal not loaded at startup:', e.message));
     if (String(process.env.GEMINI_AUTONOMOUS_MONITOR_ENABLED || '').toLowerCase() === 'true') {
       const status = startGeminiAutonomousMonitor();
       console.log(`[Gemini monitor] Enabled for ${status.symbols.join(', ')} every ${Math.round(status.intervalMs / 1000)}s; analysis-only, no broker orders.`);

@@ -109,7 +109,7 @@ async function persistAnalysisLocations(symbol, staticSR, source = 'analysis') {
 const ENGINE_SENT = new Map(); // local fast-path; durable claim below is authoritative
 // Keep the Engine publication threshold at the established 15/20 project setting.
 const ENGINE_MIN_SCORE = Math.max(15, Math.min(20, Number(process.env.ENGINE_MIN_SCORE || 15)));
-function engineCandidate(engine, symbol, tf, livePrice, brokerPrice, staticSR, htfBias) {
+function engineCandidate(engine, symbol, tf, livePrice, brokerPrice, staticSR, htfBias, counterTrendEnabled = false) {
   const side = engine?.direction === 'Bullish' ? 'BUY' : engine?.direction === 'Bearish' ? 'SELL' : null;
   const entry = Number(engine?.entry), sl = Number(engine?.sl), tp1 = Number(engine?.tp1);
   const risk = Math.abs(entry - sl), reward = Math.abs(tp1 - entry);
@@ -125,7 +125,7 @@ function engineCandidate(engine, symbol, tf, livePrice, brokerPrice, staticSR, h
   const directionalContextOK = !continuation.directionGate && !continuation.higherTimeframeLocationGate && !continuation.pullbackLocationGate && (!continuation.counterTrend || (continuation.reversalEvidence && reversalRegime));
   const normalizedHTF = normalizeDirection(htfBias);
   const aligned = normalizedHTF === 'NEUTRAL' || isDirectionAligned(side, normalizedHTF);
-  const counterTrendQualified = normalizedHTF !== 'UNKNOWN' && normalizedHTF !== 'NEUTRAL' && !aligned && Number(engine?.score?.total || 0) >= 17 && (!!engine?.displacement?.isDisplacement || !!engine?.liquidity?.sweepReversal?.isReversal);
+  const counterTrendQualified = counterTrendEnabled === true && normalizedHTF !== 'UNKNOWN' && normalizedHTF !== 'NEUTRAL' && !aligned && Number(engine?.score?.total || 0) >= 17 && (!!engine?.displacement?.isDisplacement || !!engine?.liquidity?.sweepReversal?.isReversal);
   const valid = !!side && setupEvidenceOK && Number.isFinite(entry) && Number.isFinite(sl) && Number.isFinite(tp1) && risk > 0 && reward > 0 && rr >= 2 && (aligned || counterTrendQualified) && regimeOK && directionalContextOK && Number(engine?.score?.total || 0) >= ENGINE_MIN_SCORE;
   if (!valid) return null;
   // Avoid stale/chasing entries: entry must be within 0.8% of live price for FX/metals, 1.5% crypto.
@@ -429,7 +429,7 @@ router.get('/:symbol', async (req,res)=>{
     const htfRegimeLabel = String(htfResult?.marketRegime?.regime || '');
     const htfBias=(htfResult?.direction && htfResult.direction !== 'Neutral') ? htfResult.direction : (/^TRENDING_(BULLISH|BEARISH)$/.test(htfRegimeLabel) ? htfRegimeLabel : (htfResult?.marketRegime?.directionalBias || htfResult?.trend || 'Neutral'));
     // Independent engine decision: no Gemini response or confidence is used.
-    const engineSignal = engineCandidate(engineContext, symbol, entryTf, livePrice, brokerPrice, staticSR, htfBias);
+    const engineSignal = engineCandidate(engineContext, symbol, entryTf, livePrice, brokerPrice, staticSR, htfBias, settings.counterTrendEnabled === true);
     // Engine candidate is diagnostic/context only. Engine-originated trades are never published.
 
     let reactionZone=null, regime=null, breakout=null;
@@ -738,14 +738,14 @@ async function buildIndependentScannerResults() {
       const engScore20 = Number(eng?.score?.total ?? 0);
       // Scanner independently evaluates and publishes the engine's own trade candidate.
       try {
-        const engSignal = engineCandidate(eng, s, '1H', livePrice, null, staticSR, engHtf?.direction || 'Neutral');
+        const engSignal = engineCandidate(eng, s, '1H', livePrice, null, staticSR, engHtf?.direction || 'Neutral', settings.counterTrendEnabled === true);
         // Engine scanner candidate remains visible for diagnostics; it is never published.
       } catch (e) { console.warn('[ENGINE SCANNER]', e.message); }
-      const scannerEngineSignal=engineCandidate(eng,s,'1H',livePrice,null,staticSR,engHtf?.direction||'Neutral')||{system:'ENGINE',signalOrigin:'ENGINE',symbol:s,status:'WAITING',validatedStatus:'WAITING',direction:eng?.direction||'Neutral',score20:engScore20,marketContextScore:eng?.marketContextScore||null,entry:null,sl:null,tp1:null,tp2:null,rr:null,reason:eng?.reason||'No candidate passed the engine rules.',candidateModels:eng?.candidateModels||[],rejectionDiagnostics:eng?.rejectionDiagnostics||null};
+      const scannerEngineSignal=engineCandidate(eng,s,'1H',livePrice,null,staticSR,engHtf?.direction||'Neutral',settings.counterTrendEnabled===true)||{system:'ENGINE',signalOrigin:'ENGINE',symbol:s,status:'WAITING',validatedStatus:'WAITING',direction:eng?.direction||'Neutral',score20:engScore20,marketContextScore:eng?.marketContextScore||null,entry:null,sl:null,tp1:null,tp2:null,rr:null,reason:eng?.reason||'No candidate passed the engine rules.',candidateModels:eng?.candidateModels||[],rejectionDiagnostics:eng?.rejectionDiagnostics||null};
       scannerEngineSignal.marketContextScore = eng?.marketContextScore || scannerEngineSignal.marketContextScore || null;
       await recordSystemEvaluation('ENGINE', { ...scannerEngineSignal, symbol:s, tf:'1H', livePrice });
       if(!settings.geminiEnabled){
-        const independentEngine=engineCandidate(eng,s,'1H',livePrice,null,staticSR,engHtf?.direction||'Neutral')||{system:'ENGINE',signalOrigin:'ENGINE',symbol:s,status:'WAITING',validatedStatus:'WAITING',direction:eng?.direction||'Neutral',score20:engScore20,marketContextScore:eng?.marketContextScore||null,entry:null,sl:null,tp1:null,tp2:null,rr:null}; list.push({symbol:s,price:livePrice,status:'WAITING',validatedStatus:'WAITING',lifecycle:'LIVE',systems:{engine:independentEngine,gemini:{system:'GEMINI',signalOrigin:'GEMINI',status:'OFF',validatedStatus:'OFF',score20:null}},systemResults:{ENGINE:independentEngine,GEMINI:{system:'GEMINI',signalOrigin:'GEMINI',status:'OFF',validatedStatus:'OFF',score20:null}},engineSignal:independentEngine,marketContextScore:independentEngine.marketContextScore||null,staticSR,priceAction,regime,breakout,source:'v7-independent-dual'});
+        const independentEngine=engineCandidate(eng,s,'1H',livePrice,null,staticSR,engHtf?.direction||'Neutral',settings.counterTrendEnabled===true)||{system:'ENGINE',signalOrigin:'ENGINE',symbol:s,status:'WAITING',validatedStatus:'WAITING',direction:eng?.direction||'Neutral',score20:engScore20,marketContextScore:eng?.marketContextScore||null,entry:null,sl:null,tp1:null,tp2:null,rr:null}; list.push({symbol:s,price:livePrice,status:'WAITING',validatedStatus:'WAITING',lifecycle:'LIVE',systems:{engine:independentEngine,gemini:{system:'GEMINI',signalOrigin:'GEMINI',status:'OFF',validatedStatus:'OFF',score20:null}},systemResults:{ENGINE:independentEngine,GEMINI:{system:'GEMINI',signalOrigin:'GEMINI',status:'OFF',validatedStatus:'OFF',score20:null}},engineSignal:independentEngine,marketContextScore:independentEngine.marketContextScore||null,staticSR,priceAction,regime,breakout,source:'v7-independent-dual'});
       } else {
         let scannerZoneRegistry = {};
         try {

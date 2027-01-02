@@ -40,6 +40,7 @@ export const DEFAULT_SETTINGS = {
   testingAlerts: true,
   blockNewsMinutes: 30,
   geminiEnabled: true, // default true. Only a saved false in settings.json turns it OFF.
+  counterTrendEnabled: false, // counter-trend (against the 4H trend) setups are OFF until you turn them on
   alertsEnabled: true,
   alertTelegram: true,
   telegramChatId: '',

@@ -1,6 +1,8 @@
-@import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@400;500;600;700;800&family=IBM+Plex+Mono:wght@400;500;600&family=Playfair+Display:wght@500;600;700&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@400;500;600;700;800&family=IBM+Plex+Mono:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600;700&family=Playfair+Display:wght@500;600;700&display=swap');
 @import "tailwindcss";
-@theme { --font-sans: Inter, ui-sans-serif, system-ui, sans-serif; --font-mono: "JetBrains Mono", monospace; }
+@theme { --font-sans: Inter, ui-sans-serif, system-ui, sans-serif; --font-mono: "JetBrains Mono", ui-monospace, monospace; }
+
+/* ===== Part 1: full original design system (base layer) ===== */
 :root {
  color-scheme:light; font-family:Inter,ui-sans-serif,system-ui,sans-serif;
  --smc-page:#f5f7fb;--smc-page-2:#edf2fa;--smc-surface:#fff;--smc-surface-solid:#fff;--smc-border:#e2e8f0;--smc-text:#172033;--smc-muted:#59677d;--smc-accent:#315ee8;--smc-accent-2:#0f9f91;--smc-violet:#7654d6;--smc-highlight:#c18a2d;--smc-soft:#f0f4fa;--smc-shadow:0 10px 30px rgba(20,35,65,.07);--smc-radius:18px;
@@ -90,11 +92,7 @@ html{font-family:var(--font-body);font-feature-settings:'ss01' on}body{font-fami
 @media(max-width:767px){#smc-terminal>div.flex-1>header{padding:10px 12px!important;min-height:64px}#smc-terminal main.smc-workspace{padding:14px 12px calc(110px + env(safe-area-inset-bottom))!important}.overview-hero{grid-template-columns:1fr;padding:23px 20px;border-radius:21px;gap:20px}.overview-hero-side{border-left:0;border-top:1px solid rgba(255,255,255,.16);padding:16px 0 0}.overview-hero-time{margin-top:12px}.overview-metrics{grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}.overview-metric{padding:14px!important}.overview-metric>strong{font-size:23px}.overview-focus-card,.overview-markets-card{padding:16px}.overview-radar-row{grid-template-columns:19px minmax(65px,.7fr) minmax(0,1fr) 35px 12px;gap:5px}.overview-radar-systems{display:none}.overview-market-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.news-protection-banner{align-items:flex-start;padding:13px;gap:10px}.news-protection-icon{width:34px;height:34px}.news-protection-copy h2{font-size:13px}.news-protection-copy p{font-size:10px}.news-protection-action{padding:8px;font-size:9px}.news-protection-copy small{font-size:9px}#smc-terminal>aside{padding:20px 14px!important}}
 @media(prefers-reduced-motion:reduce){.news-protection-active{animation:none}}
 
-/* ──────────────────────────────────────────────────────────────────────────
-   SMC WORKSPACE RECONSTRUCTION · page-level information architecture
-   Every route now sits in a named workspace with a consistent editorial masthead,
-   responsive content canvas, elevated work surfaces and clear data hierarchy.
-   ────────────────────────────────────────────────────────────────────────── */
+/* SMC WORKSPACE RECONSTRUCTION · page-level information architecture */
 :root{--smc-ink:#142238;--smc-muted-strong:#53647b;--smc-line:#dce4ee;--smc-panel:#fff;--smc-panel-soft:#f4f7fb;--smc-blue:#2e67cf;--smc-teal:#168f91}
 .smc-page{display:block;min-width:0;color:var(--smc-text)}
 .smc-page-heading{position:relative;isolation:isolate;display:flex;align-items:flex-end;justify-content:space-between;gap:24px;min-height:154px;margin:0 0 22px;padding:25px 28px;overflow:hidden;border:1px solid color-mix(in srgb,var(--smc-accent) 16%,var(--smc-border));border-radius:24px;background:linear-gradient(115deg,color-mix(in srgb,var(--smc-accent) 9%,var(--smc-surface)) 0%,var(--smc-surface) 58%,color-mix(in srgb,var(--smc-accent-2) 8%,var(--smc-surface)) 100%);box-shadow:0 12px 30px rgba(28,48,78,.045)}
@@ -128,7 +126,6 @@ html{font-family:var(--font-body);font-feature-settings:'ss01' on}body{font-fami
 .smc-page-tracker .smc-page-heading,.smc-page-history .smc-page-heading{background:linear-gradient(115deg,#eef8f4,#fff 58%,#f2f7ff)}
 .smc-page-settings .smc-page-heading{background:linear-gradient(115deg,#f4f1ff,#fff 58%,#fff4ef)}
 .smc-page-signals .smc-page-heading{background:linear-gradient(115deg,#eff5ff,#fff 58%,#f3f1ff)}
-/* News protection is a persistent command-level status, not buried in the News route. */
 .news-protection-banner{display:grid;grid-template-columns:48px minmax(0,1fr) auto;align-items:center;gap:15px;padding:17px 20px!important;margin:0 0 18px;border:1px solid var(--smc-border)!important;border-radius:18px!important;box-shadow:0 8px 24px rgba(20,38,66,.055)!important}
 .news-protection-icon{display:grid;place-items:center;width:44px;height:44px;border-radius:14px;background:rgba(255,255,255,.55)}
 .news-protection-copy h2{margin:3px 0 4px!important;font-size:16px!important;font-weight:850!important;letter-spacing:-.03em!important}
@@ -147,18 +144,13 @@ html{font-family:var(--font-body);font-feature-settings:'ss01' on}body{font-fami
 /* SMC V4–V6: terminal-wide visual reconstruction layer */
 :root{--font-display:'Manrope',sans-serif;--font-body:'DM Sans',sans-serif;--font-mono:'IBM Plex Mono',monospace;--ink:#eaf0f7;--muted:#91a0b4;--line:rgba(148,163,184,.15);--surface:#111b2b;--surface-2:#162338;--canvas:#0a1220;--accent:#c6a66b;--gradient-1:linear-gradient(135deg,#b88a43,#f1d79b);--gradient-2:linear-gradient(135deg,#315d91,#6ab7c9);--gradient-3:linear-gradient(135deg,#533b8e,#a78bfa);--gradient-4:linear-gradient(135deg,#176b5a,#5bd3a2);--gradient-5:linear-gradient(135deg,#8a3d52,#ef9a9a);--gradient-6:linear-gradient(135deg,#283b63,#6888c7);--gradient-7:linear-gradient(135deg,#6d4a2e,#d6a56c);--gradient-8:linear-gradient(135deg,#234b59,#66c5c2);--gradient-9:linear-gradient(135deg,#5a3c72,#c49bdc);--gradient-10:linear-gradient(135deg,#3c536b,#9ab5c9);--gradient-11:linear-gradient(135deg,#765a24,#dfc16d);--gradient-12:linear-gradient(135deg,#254d43,#91c7a8);--gradient-13:linear-gradient(135deg,#4c426f,#9da4e8);--gradient-14:linear-gradient(135deg,#5c3940,#d18a83);--gradient-primary:var(--gradient-1);--gradient-calm:var(--gradient-2)}
 #smc-terminal{font-family:var(--font-body)!important;background:var(--canvas)!important;color:var(--ink)!important;min-height:100vh}#smc-terminal h1,#smc-terminal h2,#smc-terminal h3{font-family:var(--font-display)}#smc-terminal aside{background:#0e1929!important;border-color:var(--line)!important;color:var(--ink)!important}#smc-terminal aside p,#smc-terminal aside span{color:inherit}#smc-terminal header{background:rgba(10,18,32,.9)!important;border-color:var(--line)!important;color:var(--ink)!important}#smc-terminal header input{color:var(--ink)!important}#smc-terminal main{max-width:1760px!important}#smc-terminal .smc-workspace{padding-top:24px!important}#smc-terminal .smc-workspace .card,#smc-terminal .smc-workspace article:not(.news-impact-card):not(.news-event-row){background:var(--surface)!important;border-color:var(--line)!important;color:var(--ink)}#smc-terminal .smc-workspace table{color:var(--ink)}#smc-terminal .smc-workspace th{background:#17253a!important;color:#aebbd0!important}#smc-terminal .smc-workspace td{border-color:var(--line)!important}#smc-terminal .smc-workspace select,#smc-terminal .smc-workspace input,#smc-terminal .smc-workspace textarea{background:#101d30!important;color:var(--ink)!important;border-color:var(--line)!important}#smc-terminal .smc-workspace button{transition:transform .18s ease,border-color .18s ease,background .18s ease}#smc-terminal .smc-workspace button:hover{transform:translateY(-1px)}#smc-terminal .smc-workspace button:focus-visible,#smc-terminal button:focus-visible,#smc-terminal a:focus-visible{outline:3px solid #e6c77e;outline-offset:3px}#smc-terminal .text-zinc-400,#smc-terminal .text-zinc-500,#smc-terminal .text-zinc-600{color:#98a8bc!important}#smc-terminal .bg-white{background:#111e30!important}#smc-terminal .border-zinc-100,#smc-terminal .border-zinc-200{border-color:var(--line)!important}
-/* Workspace page architecture */
 .page-intro{display:flex;align-items:flex-end;justify-content:space-between;gap:20px;padding:8px 2px 22px;border-bottom:1px solid var(--line);margin-bottom:22px}.page-eyebrow{display:flex;align-items:center;gap:9px;color:#d4b879;font:700 10px var(--font-mono);letter-spacing:.15em}.page-intro h1{font:800 clamp(27px,3vw,39px)/1.12 var(--font-display);letter-spacing:-.045em;color:#f3f6fb;margin:11px 0 7px}.page-intro p{color:#91a0b4;font-size:13px;max-width:680px;line-height:1.65}.page-primary-action{display:inline-flex;align-items:center;gap:9px;padding:12px 17px;border:1px solid rgba(214,185,123,.35);border-radius:12px;background:linear-gradient(135deg,#b48b4e,#ddc18a);color:#111827;font-weight:800;font-size:12px;white-space:nowrap}.news-page{color:var(--ink)}.news-next-event{padding:23px 25px;border:1px solid rgba(212,184,121,.3);border-radius:20px;background:radial-gradient(ellipse at 90% 10%,rgba(196,155,88,.16),transparent 40%),linear-gradient(135deg,#17263b,#111c2d);box-shadow:0 20px 60px rgba(0,0,0,.18);margin-bottom:18px}.news-next-top,.news-next-footer{display:flex;align-items:center;justify-content:space-between;gap:12px;color:#aab8ca;font:700 10px var(--font-mono);letter-spacing:.1em}.news-next-top>span:first-child{display:flex;align-items:center;gap:8px;color:#e5c98d}.news-live-dot{width:7px;height:7px;border-radius:50%;background:#f3b44f;box-shadow:0 0 0 5px rgba(243,180,79,.12)}.news-next-main{display:flex;align-items:center;justify-content:space-between;gap:20px;padding:27px 0}.news-event-label{font:700 11px var(--font-mono);color:#d8bd85}.news-next-main h2{font:800 clamp(22px,3vw,32px) var(--font-display);margin:7px 0}.news-next-main p:last-child{font-size:12px;color:#91a0b4}.news-event-clock{min-width:240px;padding:17px 20px;border-radius:15px;background:rgba(5,12,23,.55);border:1px solid rgba(220,194,140,.2);text-align:center}.news-event-clock span,.news-event-countdown span{display:block;font:700 9px var(--font-mono);letter-spacing:.15em;color:#b6c0ce}.news-event-clock strong{display:block;font:700 clamp(25px,4vw,36px) var(--font-mono);color:#f0d59c;letter-spacing:-.05em;margin:7px 0}.news-event-clock small{color:#f0b75c;font-size:10px;font-weight:700}.news-next-footer{border-top:1px solid var(--line);padding-top:14px;font-size:9px;letter-spacing:.04em}.news-next-footer span{display:flex;align-items:center;gap:7px}.news-summary-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:16px 0 27px}.news-summary-card{padding:17px 18px;border:1px solid var(--line);border-radius:15px;background:linear-gradient(145deg,#15243a,#101b2c)}.news-summary-card span{display:block;color:#8fa0b5;font:700 9px var(--font-mono);letter-spacing:.13em}.news-summary-card strong{display:block;font:800 25px var(--font-display);margin:8px 0 4px;color:#f0f4f9}.news-summary-card small{color:#8999ad;font-size:10px}.news-summary-card .news-model-name{font-size:16px;overflow-wrap:anywhere}.news-section{margin:26px 0}.news-section-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:15px;margin-bottom:14px}.news-section-heading>div>span{font:700 9px var(--font-mono);letter-spacing:.16em;color:#c5a86e}.news-section-heading h2{font:800 22px var(--font-display);margin:5px 0;color:#eff3f9}.news-section-heading p{font-size:12px;color:#93a2b6;max-width:800px;line-height:1.6}.news-section-heading>svg{color:#d2b579}.news-impact-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}.news-impact-card{padding:17px!important;border:1px solid var(--line)!important;border-radius:15px!important;background:#132137!important}.news-impact-top{display:flex;align-items:center;justify-content:space-between;gap:10px}.news-impact-top h3{font:800 17px var(--font-display)}.news-bias{display:flex;align-items:center;gap:5px;padding:5px 8px;border-radius:8px;font-size:9px;font-weight:800}.news-confidence{font:700 9px var(--font-mono);letter-spacing:.08em;color:#92a2b7;margin:13px 0 8px}.news-impact-card>p:last-child{font-size:11px;line-height:1.65;color:#c0cad7}.news-event-list{border:1px solid var(--line);border-radius:17px;overflow:hidden;background:#111e30}.news-event-row{display:grid;grid-template-columns:150px minmax(180px,1fr) 190px minmax(150px,auto);align-items:center;gap:17px;padding:17px 19px;border-bottom:1px solid var(--line);background:#111e30}.news-event-row:last-child{border-bottom:0}.news-event-row.news-event-high{border-left:3px solid #c69b55}.news-event-row.news-event-imminent{background:linear-gradient(90deg,rgba(159,83,51,.22),rgba(17,30,48,.95));border-left-color:#f19b57}.news-event-time strong{display:block;font:700 12px var(--font-mono);color:#e7edf5}.news-event-time span{display:block;font:700 9px var(--font-mono);color:#aab8ca;margin-top:6px}.news-event-description h3{font-size:13px;font-weight:800;color:#edf2f8}.news-event-description p{font-size:10px;color:#899bb0;margin-top:5px}.news-event-countdown{padding:9px 11px;border-radius:10px;background:#0b1728;border:1px solid var(--line)}.news-event-countdown strong{display:block;font:700 16px var(--font-mono);color:#e5c98d;margin-top:4px}.news-event-countdown em{display:block;font-style:normal;color:#f2a76a;font-size:9px;font-weight:800;margin-top:4px}.news-event-data{font-size:10px;color:#9aa9bc;line-height:1.5}.news-empty,.news-loading{padding:30px;text-align:center;color:#91a0b4;background:#132137;border:1px dashed var(--line);border-radius:15px;font-size:12px}.news-error,.news-stale{display:flex;align-items:flex-start;gap:10px;padding:14px 16px;border:1px solid rgba(232,146,94,.3);border-radius:13px;background:rgba(151,77,42,.14);color:#f0b58b;font-size:12px;margin:14px 0}.news-error p{color:#c7a895;margin-top:4px}.news-footnote{display:flex;align-items:flex-start;gap:8px;color:#8192a8;font-size:10px;line-height:1.6;border-top:1px solid var(--line);padding:15px 2px;margin-top:22px}
-/* Global news banner: readable countdown states */
 .news-protection-banner{border-radius:16px!important;padding:17px 19px!important;gap:15px!important;box-shadow:0 12px 30px rgba(0,0,0,.16)!important}.news-protection-banner .news-protection-copy h2{font:800 15px var(--font-display)!important;color:#f3f6fb!important}.news-protection-banner .news-protection-copy p{color:#b1bfd0!important;font-size:11px!important;line-height:1.6}.news-protection-banner .news-protection-kicker{font:700 9px var(--font-mono)!important;letter-spacing:.13em}.news-protection-banner .news-protection-action{border-radius:10px!important;background:#192a40!important;color:#e8edf4!important;border:1px solid var(--line)!important;padding:9px 12px!important}.news-countdown{display:inline-block;margin-left:7px;padding:5px 9px;border-radius:8px;background:rgba(0,0,0,.25);font:700 13px var(--font-mono);font-variant-numeric:tabular-nums;color:#fff}.news-protection-imminent{border-color:rgba(242,166,95,.55)!important;background:linear-gradient(105deg,#573a2d,#292438)!important}
-/* Overview is a dashboard, not a generic stack of cards */
 .overview-redesign .overview-hero{border-radius:24px!important;background:radial-gradient(ellipse at 88% 15%,rgba(102,153,199,.22),transparent 34%),linear-gradient(120deg,#182b43,#101b2d 68%,#1d2639)!important;border:1px solid rgba(163,185,211,.18)!important;box-shadow:0 22px 65px rgba(0,0,0,.2)!important}.overview-redesign .overview-hero h1{font:800 clamp(30px,4vw,48px) var(--font-display)!important;letter-spacing:-.05em;color:#f4f7fb!important}.overview-redesign .overview-hero p{color:#a9b9cc!important}.overview-redesign .overview-hero-actions button:first-child{background:var(--gradient-1)!important;color:#172033!important;border-radius:11px!important}.overview-redesign .overview-hero-actions .overview-secondary{background:#1b2c43!important;color:#eaf0f7!important;border:1px solid var(--line)!important;border-radius:11px!important}
-/* Tables, form controls and empty/loading states */
 #smc-terminal table{border-collapse:separate;border-spacing:0}#smc-terminal th{font:700 9px var(--font-mono)!important;letter-spacing:.1em;text-transform:uppercase}#smc-terminal td{font-size:11px}#smc-terminal input,#smc-terminal select,#smc-terminal textarea{border-radius:10px!important;min-height:38px}#smc-terminal button{min-height:34px}#smc-terminal .animate-spin{animation:smc-spin 1s linear infinite}@keyframes smc-spin{to{transform:rotate(360deg)}}
 @media(max-width:900px){.news-event-row{grid-template-columns:130px 1fr 170px}.news-event-data{grid-column:2/-1}.news-summary-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:620px){#smc-terminal .smc-workspace{padding:14px 12px 90px!important}.page-intro{align-items:flex-start;flex-direction:column;padding-bottom:16px}.page-primary-action{width:100%;justify-content:center}.news-next-event{padding:17px}.news-next-main{align-items:stretch;flex-direction:column;padding:20px 0}.news-event-clock{min-width:0}.news-next-footer{align-items:flex-start;flex-direction:column}.news-summary-grid{gap:8px}.news-summary-card{padding:13px}.news-summary-card strong{font-size:21px}.news-event-row{grid-template-columns:1fr 1fr;gap:10px;padding:14px}.news-event-description{grid-column:1/-1;grid-row:2}.news-event-countdown{grid-column:2;grid-row:1}.news-event-data{grid-column:1/-1}.news-protection-banner{align-items:flex-start!important;flex-wrap:wrap!important}.news-protection-banner .news-protection-copy{min-width:0;flex:1}.news-protection-banner .news-protection-action{margin-left:48px}.overview-redesign .overview-hero{padding:22px!important}}
 @media(prefers-reduced-motion:reduce){#smc-terminal *,#smc-terminal *::before,#smc-terminal *::after{animation-duration:.01ms!important;transition-duration:.01ms!important;scroll-behavior:auto!important}}
-
 
 /* V6.1 corrective patch: honor the selected theme instead of forcing a dark palette. */
 #smc-terminal{--canvas:var(--smc-page);--surface:var(--smc-surface);--surface-2:var(--smc-soft);--ink:var(--smc-text);--muted:var(--smc-muted);--line:var(--smc-border);--accent:var(--smc-accent);background:var(--smc-page)!important;color:var(--smc-text)!important}
@@ -179,7 +171,6 @@ html{font-family:var(--font-body);font-feature-settings:'ss01' on}body{font-fami
 #smc-terminal .news-next-event :is(h2,p,span,strong,small),#smc-terminal .news-summary-card :is(span,strong,small),#smc-terminal .news-event-row :is(h3,p,span,strong,small){color:inherit}
 #smc-terminal .news-event-clock,#smc-terminal .news-event-countdown{background:var(--smc-soft)!important;border-color:var(--smc-border)!important}
 #smc-terminal .news-event-clock strong,#smc-terminal .news-event-countdown strong{color:var(--smc-text)!important}
-/* Keep the chart's original 460px plotting height and let it use the full workbench width. */
 #smc-terminal .smc-page-live .smc-page-content>.grid{grid-template-columns:minmax(0,1fr)!important}
 #smc-terminal .smc-page-live .smc-page-content>div.grid>div{min-width:0;width:100%}
 #smc-terminal .smc-page-live .smc-page-content>.grid.trade-card-grid{grid-template-columns:minmax(0,1fr)!important}
@@ -187,49 +178,21 @@ html{font-family:var(--font-body);font-feature-settings:'ss01' on}body{font-fami
 #smc-terminal .smc-page-live .smc-page-content [class*="h-[460px]"]{height:460px!important;min-height:460px!important}
 @media(max-width:767px){#smc-terminal .smc-page-live .smc-page-content [class*="h-[460px]"]{height:420px!important;min-height:420px!important}}
 
-
 /* FINAL CONTRAST + CHART WIDTH CORRECTION (theme-token driven) */
-#smc-terminal>div.flex-1>header{
-  background:color-mix(in srgb,var(--smc-surface) 96%,transparent)!important;
-  color:var(--smc-text)!important;
-  border-bottom:1px solid var(--smc-border)!important;
-}
-#smc-terminal>div.flex-1>header button,
-#smc-terminal>div.flex-1>header button svg,
-#smc-terminal>div.flex-1>header a,
-#smc-terminal>div.flex-1>header a svg{
-  color:var(--smc-text)!important;
-}
-#smc-terminal>div.flex-1>header button{
-  background:var(--smc-surface)!important;
-  border-color:var(--smc-border)!important;
-}
+#smc-terminal>div.flex-1>header{background:color-mix(in srgb,var(--smc-surface) 96%,transparent)!important;color:var(--smc-text)!important;border-bottom:1px solid var(--smc-border)!important}
+#smc-terminal>div.flex-1>header button,#smc-terminal>div.flex-1>header button svg,#smc-terminal>div.flex-1>header a,#smc-terminal>div.flex-1>header a svg{color:var(--smc-text)!important}
+#smc-terminal>div.flex-1>header button{background:var(--smc-surface)!important;border-color:var(--smc-border)!important}
 #smc-terminal>div.flex-1>header button:hover{background:var(--smc-soft)!important}
-:root.smc-dark #smc-terminal>div.flex-1>header button,
-:root[data-smc-theme="classic-black"] #smc-terminal>div.flex-1>header button{
-  color:#f7f9fc!important;
-  background:#202b3a!important;
-  border-color:#46556a!important;
-}
-:root.smc-dark #smc-terminal>div.flex-1>header button svg,
-:root:not(.smc-dark):not([data-smc-theme="classic-black"]) #smc-terminal>div.flex-1>header button svg{color:var(--smc-text)!important;stroke:currentColor!important}
-/* The chart component itself remains the original project file. Only its responsive
-   host sizing is corrected so Lightweight Charts receives the real mobile width. */
-#smc-terminal .smc-page-live,
-#smc-terminal .smc-page-live .smc-page-content,
-#smc-terminal .smc-page-live .smc-page-content>div,
-#smc-terminal .smc-page-live .smc-page-content>div>div{min-width:0!important;max-width:100%!important;width:100%}
+:root.smc-dark #smc-terminal>div.flex-1>header button,:root[data-smc-theme="classic-black"] #smc-terminal>div.flex-1>header button{color:#f7f9fc!important;background:#202b3a!important;border-color:#46556a!important}
+:root.smc-dark #smc-terminal>div.flex-1>header button svg,:root:not(.smc-dark):not([data-smc-theme="classic-black"]) #smc-terminal>div.flex-1>header button svg{color:var(--smc-text)!important;stroke:currentColor!important}
+#smc-terminal .smc-page-live,#smc-terminal .smc-page-live .smc-page-content,#smc-terminal .smc-page-live .smc-page-content>div,#smc-terminal .smc-page-live .smc-page-content>div>div{min-width:0!important;max-width:100%!important;width:100%}
 #smc-terminal .smc-page-live .smc-page-content [class*="rounded-[24px]"]{min-width:0!important;max-width:100%!important;width:100%!important}
 #smc-terminal .smc-page-live .smc-page-content [class*="h-[460px]"]{width:100%!important;max-width:100%!important;min-width:0!important;overflow:hidden!important}
 #smc-terminal .smc-page-live .smc-page-content [class*="h-[460px]"]>div{width:100%!important;max-width:100%!important;min-width:0!important}
 #smc-terminal .smc-page-live canvas{max-width:100%!important}
-@media(max-width:767px){
-  #smc-terminal .smc-page-live .smc-page-content{padding-inline:0!important}
-  #smc-terminal .smc-page-live .smc-page-content [class*="h-[460px]"]{height:460px!important;min-height:460px!important}
-}
+@media(max-width:767px){#smc-terminal .smc-page-live .smc-page-content{padding-inline:0!important}#smc-terminal .smc-page-live .smc-page-content [class*="h-[460px]"]{height:460px!important;min-height:460px!important}}
 
-/* Sidebar follows the active theme (surface, text, border) and uses a slim scrollbar.
-   Placed last so it overrides the older forced-dark sidebar rules above. */
+/* Sidebar follows the active theme and uses a slim scrollbar. */
 #smc-terminal aside{background:var(--smc-surface)!important;color:var(--smc-text)!important;border-color:var(--smc-border)!important;box-shadow:none!important;padding:24px 18px!important}
 #smc-terminal aside .text-zinc-400,#smc-terminal aside .text-zinc-500{color:var(--smc-muted)!important}
 #smc-terminal aside nav button{color:var(--smc-muted)!important;background:transparent!important;border-radius:12px!important;font-size:13px!important;padding:12px 13px!important}
@@ -241,33 +204,16 @@ html{font-family:var(--font-body);font-feature-settings:'ss01' on}body{font-fami
 #smc-terminal aside .overflow-y-auto::-webkit-scrollbar-thumb{background:var(--smc-border);border-radius:999px}
 #smc-terminal aside .overflow-y-auto::-webkit-scrollbar-button{display:none}
 
-
-/* Additional themes: each has its own text colour, checked at 4.5:1 or better on its surface. */
-
-
-/* ---- Site-wide controls: Light/Dark modes and the gradient preset apply to the whole app ----
-   Mode no longer overrides palettes, so each theme shows its own colours. */
-/* Accent buttons follow the chosen gradient preset everywhere they are drawn with the gold/violet accent gradient. */
 [class*="from-[#C9A227]"]{background-image:var(--gradient-primary)!important}
 [class*="from-[#C9A227]"][class*="bg-gradient"]{background-image:var(--gradient-primary)!important}
-
-
-/* Sidebar: every colour and the logo come from the active theme (fixed colours removed). */
 #smc-terminal aside .text-\[\#1A1815\]{color:var(--smc-text)!important}
 #smc-terminal aside>div:first-child>div:first-child{background:var(--gradient-primary)!important;border-radius:13px!important}
-
-/* ---- Readability and theme-driven surfaces (all themes) ----
-   Hard-coded white cards and grey/ink text follow the active theme, so text stays readable on every palette. */
 #smc-terminal .bg-white{background-color:var(--smc-surface)!important}
 #smc-terminal .text-\[\#1A1815\],#smc-terminal .text-zinc-900,#smc-terminal .text-slate-900{color:var(--smc-text)!important}
 #smc-terminal .text-zinc-400,#smc-terminal .text-zinc-500,#smc-terminal .text-slate-400,#smc-terminal .text-slate-500{color:var(--smc-muted)!important}
-/* Mobile drawer: same surface, text and borders as the active theme. */
 aside.fixed.left-0.top-0{background:var(--smc-surface)!important;color:var(--smc-text)!important;border-color:var(--smc-border)!important}
 aside.fixed.left-0.top-0 .text-zinc-400,aside.fixed.left-0.top-0 .text-zinc-500{color:var(--smc-muted)!important}
 aside.fixed.left-0.top-0 button:not([class*="bg-gradient"]){color:var(--smc-text)!important}
-
-/* ---- Emerald text, graded by role and tuned to the active tone (light or dark surface) ----
-   Headings darkest, body next, labels softest. Text on coloured buttons and badges stays white. */
 :root[data-smc-tone="light"] #smc-terminal{--emr-h1:var(--smc-text);--emr-h2:var(--smc-text);--emr-body:var(--smc-accent-text);--emr-muted:var(--smc-accent-text)}
 :root[data-smc-tone="dark"] #smc-terminal{--emr-h1:var(--smc-text);--emr-h2:var(--smc-text);--emr-body:var(--smc-accent-text);--emr-muted:var(--smc-accent-text)}
 #smc-terminal [class*="bg-white"],#smc-terminal [class*="bg-[#FBF9F6]"],#smc-terminal [class*="bg-white/"]{background-color:var(--smc-surface)!important}
@@ -278,23 +224,16 @@ aside.fixed.left-0.top-0 button:not([class*="bg-gradient"]){color:var(--smc-text
 #smc-terminal [class*="text-zinc-"],#smc-terminal [class*="text-slate-"],#smc-terminal [class*="text-gray-"]{color:var(--emr-muted)!important}
 #smc-terminal .text-white,#smc-terminal [class*="text-white"]{color:#fff!important}
 #smc-terminal button[class*="bg-emerald-"],#smc-terminal button[class*="bg-gradient"],#smc-terminal button[class*="bg-rose-"],#smc-terminal button[class*="bg-slate-9"],#smc-terminal [class*="bg-gradient"],#smc-terminal [class*="bg-emerald-"]{color:#fff!important}
-
-/* ---- Light tiles: deep emerald text whatever the page tone ----
-   Labels are a medium emerald, values the deepest emerald, chips and other text in between. */
 #smc-terminal [class*="bg-white"],#smc-terminal [class*="bg-[#FBF9F6]"]{background-color:#f4fbf7!important}
 #smc-terminal [class*="bg-white"] *:not(svg):not(button){color:var(--smc-accent-text)!important}
 #smc-terminal [class*="bg-white"] [class*="uppercase"]{color:var(--smc-accent-text)!important}
 #smc-terminal [class*="bg-white"] [class*="font-mono"],#smc-terminal [class*="bg-white"] [class*="font-bold"]:not([class*="uppercase"]){color:var(--smc-text)!important}
-
-/* Command hero follows the active theme: surface, text and accent come from the theme variables. */
 .overview-hero{background:var(--smc-surface)!important;border:1px solid var(--smc-border)!important;box-shadow:var(--smc-shadow)!important}
 .overview-hero:after{border-color:var(--smc-border)!important;box-shadow:0 0 0 36px rgba(0,0,0,.02)!important}
 .overview-eyebrow,.overview-card-index{color:var(--smc-muted)!important}
 .overview-hero h1{color:var(--smc-text)!important}
 .overview-hero h1 span{color:var(--smc-accent-text)!important}
 .overview-hero-copy>p{color:var(--smc-muted)!important}
-
-/* Command hero: higher-specificity overrides so they beat the older hero rules and the emerald text rules. */
 #smc-terminal .overview-redesign .overview-hero{background:var(--smc-surface)!important;border:1px solid var(--smc-border)!important;box-shadow:var(--smc-shadow)!important}
 #smc-terminal .overview-redesign .overview-hero:after{border-color:var(--smc-border)!important}
 #smc-terminal .overview-redesign .overview-hero .overview-eyebrow{color:var(--smc-muted)!important}
@@ -305,37 +244,33 @@ aside.fixed.left-0.top-0 button:not([class*="bg-gradient"]){color:var(--smc-text
 #smc-terminal .news-event-impacts{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
 #smc-terminal .news-event-impacts span{font-size:11px;font-weight:600;padding:3px 8px;border-radius:999px;background:rgba(15,23,42,.06);color:var(--smc-text)}
 
-/* ===== Two themes only: Light and Dark. Apple/Google-style, no gradients on surfaces. ===== */
+/* ===== Part 2: Light and Dark only, black/white/gold/sky. This layer wins over Part 1 on conflicts. ===== */
 :root {
   color-scheme: light;
   --smc-page:#ffffff; --smc-page-2:#ffffff; --smc-surface:#ffffff; --smc-surface-solid:#ffffff;
-  --smc-subtle:#f4f4f4; --smc-border:#e2e2e2; --smc-text:#000000; --smc-muted:#5c5c5c; --smc-faint:#8a8a8a;
-  --smc-accent:#0284c7; --smc-accent-text:#a67c00; --smc-ink:#000000; --smc-on-ink:#ffffff;
-  --font-display:Inter,-apple-system,BlinkMacSystemFont,"SF Pro Display",system-ui,sans-serif;
-  --font-body:Inter,-apple-system,BlinkMacSystemFont,"SF Pro Text",system-ui,sans-serif;
+  --smc-subtle:#f4f4f4; --smc-border:#e2e2e2; --smc-text:#000000; --smc-muted:rgba(0,0,0,.68); --smc-faint:rgba(0,0,0,.48);
+  --smc-accent:#0284c7; --smc-accent-text:#a67c00; --smc-ink:#000000; --smc-on-ink:#ffffff; --smc-on-gold:#000000; --smc-on-sky:#000000;
+  --smc-shadow:0 20px 50px rgba(15,23,42,.06);
+  --font-display:-apple-system,BlinkMacSystemFont,"SF Pro Display",Inter,system-ui,sans-serif;
+  --font-body:-apple-system,BlinkMacSystemFont,"SF Pro Text",Inter,system-ui,sans-serif;
 }
 :root.smc-dark {
   color-scheme: dark;
   --smc-page:#000000; --smc-page-2:#000000; --smc-surface:#0a0a0a; --smc-surface-solid:#0a0a0a;
-  --smc-subtle:#141414; --smc-border:#2a2a2a; --smc-text:#ffffff; --smc-muted:#a3a3a3; --smc-faint:#7a7a7a;
-  --smc-accent:#38bdf8; --smc-accent-text:#e8c25a; --smc-ink:#000000; --smc-on-ink:#ffffff;
+  --smc-subtle:#141414; --smc-border:#2a2a2a; --smc-text:#ffffff; --smc-muted:rgba(255,255,255,.68); --smc-faint:rgba(255,255,255,.48);
+  --smc-accent:#38bdf8; --smc-accent-text:#e8c25a; --smc-ink:#000000; --smc-on-ink:#ffffff; --smc-on-gold:#000000; --smc-on-sky:#000000;
 }
-html, body, button, input, select, textarea { font-family: Inter,-apple-system,BlinkMacSystemFont,"SF Pro Text",system-ui,sans-serif; }
+html, body, button, input, select, textarea { font-family: -apple-system,BlinkMacSystemFont,"SF Pro Text",Inter,system-ui,sans-serif; }
 body { background: var(--smc-page); color: var(--smc-text); }
-.font-serif { font-family: Inter,-apple-system,BlinkMacSystemFont,"SF Pro Display",system-ui,sans-serif !important; letter-spacing: -0.01em; }
-/* Gradients: none on surfaces or backgrounds. Gradient text (bg-clip-text) is kept on purpose. */
+.font-serif { font-family: -apple-system,BlinkMacSystemFont,"SF Pro Display",Inter,system-ui,sans-serif !important; letter-spacing: -0.01em; }
 [class*="bg-gradient-"]:not([class*="bg-clip-text"]) { background-image: none !important; background-color: transparent; }
 [class*="h-[3px]"][class*="bg-gradient-"] { background-color: var(--smc-accent-text) !important; }
 [style*="linear-gradient"]:not([style*="background-clip"]) { background-image: none !important; }
-/* Tailwind palette classes in dark mode */
 .smc-dark .bg-white, .smc-dark .bg-zinc-50, .smc-dark .bg-slate-50, .smc-dark .bg-gray-50 { background-color: var(--smc-surface) !important; }
 .smc-dark .bg-slate-100, .smc-dark .bg-zinc-100, .smc-dark .bg-gray-100 { background-color: var(--smc-subtle) !important; }
 .smc-dark .text-zinc-900, .smc-dark .text-slate-900, .smc-dark .text-slate-800, .smc-dark .text-slate-700, .smc-dark .text-zinc-700, .smc-dark .text-gray-900 { color: var(--smc-text) !important; }
 .smc-dark .text-zinc-500, .smc-dark .text-zinc-400, .smc-dark .text-slate-500, .smc-dark .text-slate-400, .smc-dark .text-gray-500 { color: var(--smc-muted) !important; }
 .smc-dark .border-zinc-200, .smc-dark .border-zinc-100, .smc-dark .border-slate-200, .smc-dark .border-slate-100, .smc-dark .border-gray-200 { border-color: var(--smc-border) !important; }
-
-/* ===== Final colour pass: black, white, light gold and sky blue only. Overrides legacy light-only rules. ===== */
-/* Surfaces: cards, metric tiles, page headings and the search box follow the theme. */
 .card, .overview-metric, .overview-focus-card, .overview-card, .smc-page-heading, .news-protection-icon,
 #smc-terminal>div.flex-1>header>div:first-of-type, #smc-terminal>div.flex-1>header { background-color: var(--smc-surface) !important; background-image: none !important; }
 #smc-terminal>div.flex-1>header { background-color: var(--smc-page) !important; }
@@ -344,53 +279,30 @@ body { background: var(--smc-page); color: var(--smc-text); }
 .smc-page-settings .smc-page-heading, .smc-page-signals .smc-page-heading { background-image: none !important; background-color: var(--smc-surface) !important; }
 .smc-dark [class*="bg-white"], .smc-dark [class*="bg-emerald-50"], .smc-dark [class*="bg-rose-50"], .smc-dark [class*="bg-amber-50"],
 .smc-dark [class*="bg-violet-50"], .smc-dark [class*="bg-sky-50"], .smc-dark [class*="bg-slate-50"], .smc-dark [class*="bg-slate-100"] { background-color: var(--smc-surface) !important; }
-/* Text: green and emerald text becomes sky blue; hardcoded light text becomes theme text. */
 [class*="text-green"], [class*="text-teal"], .overview-eyebrow, .overview-card-index, .overview-section-heading>div>span,
 .overview-hero h1 span, .news-protection-kicker { color: var(--smc-accent-text) !important; }
 .overview-metric strong, .overview-metric small, .overview-hero h1, .overview-hero-copy>p, .overview-metric span, .overview-card h2,
 .overview-card h3, .smc-page-heading h1, .smc-page-heading h2, .smc-page-heading p, #smc-terminal h1, #smc-terminal h2, #smc-terminal h3 { color: var(--smc-text) !important; }
 .overview-metric small, .overview-hero-copy>p, .smc-page-heading p { color: var(--smc-muted) !important; }
-/* Buttons: black with white text in both modes (on-ink tokens). Selected pills and active nav match. */
 .bg-\[var\(--smc-ink\)\], .theme-mode-button.is-selected, .gradient-swatch.is-selected, button[class*="gradient"], button[style*="linear-gradient"] {
   background-color: var(--smc-ink) !important; background-image: none !important; color: var(--smc-on-ink) !important; border-color: var(--smc-border) !important;
 }
 .bg-\[var\(--smc-ink\)\] *:not(svg):not(path), .theme-mode-button.is-selected *:not(svg), button[class*="gradient"] *:not(svg) { color: inherit !important; }
 .smc-dark .theme-mode-button:not(.is-selected), .smc-dark button.theme-mode-button { background-color: var(--smc-surface) !important; color: var(--smc-text) !important; }
-
-/* ===== Text colour roles: black, white, light gold and sky blue only ===== */
-/* Tokens: body and secondary text are the primary colour at reduced opacity, so no grey is introduced. */
-:root {
-  --smc-muted: rgba(0,0,0,.68); --smc-faint: rgba(0,0,0,.48);
-  --smc-accent: #0284c7; --smc-accent-text: #a67c00;
-  --smc-on-ink: #ffffff; --smc-on-gold: #000000; --smc-on-sky: #000000;
-}
-:root.smc-dark {
-  --smc-muted: rgba(255,255,255,.68); --smc-faint: rgba(255,255,255,.48);
-  --smc-accent: #38bdf8; --smc-accent-text: #e8c25a;
-  --smc-on-ink: #ffffff; --smc-on-gold: #000000; --smc-on-sky: #000000;
-}
-/* Headings: full primary colour. */
 #smc-terminal h1, #smc-terminal h2, #smc-terminal h3, #smc-terminal h4 { color: var(--smc-text) !important; }
-/* Body and secondary text (grey Tailwind classes) use the muted primary. */
 [class*="text-zinc"], [class*="text-slate"], [class*="text-gray"], [class*="text-neutral"], [class*="text-stone"],
 .text-\[\#5A7A5A\], .text-\[\#8E3B3B\], .text-\[\#6B655A\], .text-\[\#9A948A\], .text-\[\#A8A094\] { color: var(--smc-muted) !important; }
-/* Signals. Positive, active, and informational: sky blue. Pending and warning: light gold. Negative: primary colour, shown by sign and weight. */
 [class*="text-green"], [class*="text-teal"], [class*="text-sky"], [class*="text-cyan"], [class*="text-blue"],
 [class*="text-violet"], [class*="text-purple"], [class*="text-indigo"], [class*="text-lime"] { color: var(--smc-accent-text) !important; }
 [class*="text-amber"], [class*="text-yellow"], [class*="text-orange"], .text-\[\#8A6D1B\], .text-\[\#A68A2E\], .text-\[\#92752F\], .text-\[\#A98A4A\], .text-\[\#C9A227\] { color: var(--smc-accent-text) !important; }
 [class*="text-rose"], [class*="text-red"], .text-\[\#9F1239\] { color: var(--smc-text) !important; }
-.overview-eyebrow, .overview-card-index, .overview-section-heading>div>span, .news-protection-kicker, .overview-hero h1 span { color: var(--smc-accent-text) !important; }
 .news-protection-clear { color: var(--smc-accent-text) !important; }
 .news-protection-active { color: var(--smc-text) !important; }
 .news-protection-pending, .news-protection-caution { color: var(--smc-accent-text) !important; }
-/* Button text: white on black fills, black on sky blue and light gold fills, primary colour on plain buttons. */
 button { color: var(--smc-text); }
 .bg-\[var\(--smc-ink\)\], .theme-mode-button.is-selected, .gradient-swatch.is-selected, button[class*="gradient"], button[style*="linear-gradient"] { color: var(--smc-on-ink) !important; }
-.bg-\[var\(--smc-ink\)\] *:not(svg):not(path), .theme-mode-button.is-selected *:not(svg), button[class*="gradient"] *:not(svg) { color: inherit !important; }
 button[class*="bg-\[var\(--smc-accent\)\]"], button[class*="bg-sky"], button[class*="bg-cyan"], button[class*="bg-blue-100"], button[class*="bg-sky-100"] { color: var(--smc-on-sky) !important; }
 button[class*="bg-\[var\(--smc-accent-text\)\]"], button[class*="bg-amber"], button[class*="bg-yellow"] { color: var(--smc-on-gold) !important; }
-
-/* ===== Backgrounds follow the theme. Gradients and light panels in legacy styles are replaced with theme tokens. ===== */
 body, #root, #smc-terminal, html { background-image: none !important; }
 body, #smc-terminal { background-color: var(--smc-page) !important; }
 #smc-terminal aside, aside.fixed, #smc-terminal header, #smc-terminal>div.flex-1>header, #smc-terminal>div.flex-1>header>div:first-of-type,
@@ -408,9 +320,6 @@ body, #smc-terminal { background-color: var(--smc-page) !important; }
 button[class*="bg-slate-8"], button[class*="bg-slate-9"], button[class*="bg-blue-9"], button[class*="bg-sky-9"], button[class*="bg-indigo-9"] {
   background-color: var(--smc-ink) !important; color: var(--smc-on-ink) !important;
 }
-[style*="linear-gradient"]:not([style*="background-clip"]) { background-image: none !important; }
-
-/* ===== Inputs, headings, labels, buttons and page headers in both modes ===== */
 #smc-terminal input, #smc-terminal select, #smc-terminal textarea, .smc-page-content input, .smc-page-content select, .smc-page-content textarea {
   background-color: var(--smc-surface) !important; background-image: none !important; color: var(--smc-text) !important;
   border-color: var(--smc-border) !important; -webkit-text-fill-color: var(--smc-text);
@@ -418,57 +327,33 @@ button[class*="bg-slate-8"], button[class*="bg-slate-9"], button[class*="bg-blue
 #smc-terminal option { background-color: var(--smc-surface); color: var(--smc-text); }
 #smc-terminal input::placeholder, #smc-terminal textarea::placeholder { color: var(--smc-muted) !important; opacity: 1; }
 #smc-terminal main h1, #smc-terminal main h2, #smc-terminal main h3, #smc-terminal main h4, #smc-terminal main label,
-.smc-page-content h1, .smc-page-content h2, .smc-page-content h3, .smc-page-content h4, .smc-page-content label {
-  color: var(--smc-text) !important;
-}
+.smc-page-content h1, .smc-page-content h2, .smc-page-content h3, .smc-page-content h4, .smc-page-content label { color: var(--smc-text) !important; }
 #smc-terminal main section, #smc-terminal main article, .smc-page-content section, .smc-page-content article { background-image: none !important; }
 #smc-terminal main button[class*="bg-blue"]:not(.smc-add-trade):not(.smc-btn-blue), #smc-terminal main button[class*="bg-indigo"], #smc-terminal main button[class*="bg-sky-6"],
 #smc-terminal main button[class*="bg-sky-5"], #smc-terminal main button[class*="bg-violet"] {
   background-color: var(--smc-ink) !important; background-image: none !important; color: var(--smc-on-ink) !important;
 }
-
-/* ===== Add trade button stays blue ===== */
 #smc-terminal button.smc-add-trade, #smc-terminal main button.smc-add-trade { background-color: #2563eb !important; background-image: none !important; color: #ffffff !important; }
 #smc-terminal button.smc-add-trade:hover:not(:disabled) { background-color: #3b82f6 !important; }
-/* ===== Add trade form: light placeholders on dark fields, white entered text ===== */
-#smc-terminal form.smc-add-trade-form input, #smc-terminal form.smc-add-trade-form select {
-  background-color: #0f172a !important; color: #ffffff !important; -webkit-text-fill-color: #ffffff; border-color: #1e293b !important;
-}
+#smc-terminal form.smc-add-trade-form input, #smc-terminal form.smc-add-trade-form select { background-color: #0f172a !important; color: #ffffff !important; -webkit-text-fill-color: #ffffff; border-color: #1e293b !important; }
 #smc-terminal form.smc-add-trade-form input::placeholder { color: #e8c25a !important; opacity: 1; }
-
-/* ===== Buttons: no black fills. Active and action buttons are blue in both themes. ===== */
 #smc-terminal button.smc-btn-blue, #smc-terminal main button.smc-btn-blue { background-color: #2563eb !important; background-image: none !important; color: #ffffff !important; border-color: #2563eb !important; }
 #smc-terminal button.smc-btn-blue:hover:not(:disabled) { background-color: #3b82f6 !important; }
 #smc-terminal button.smc-btn-blue *:not(svg):not(path) { color: #ffffff !important; }
-/* ===== Drawdown tiles: blue-tinted surface, never black ===== */
 #smc-terminal .smc-drawdown { background-color: color-mix(in srgb, var(--smc-accent) 14%, var(--smc-surface)) !important; background-image: none !important; border-color: color-mix(in srgb, var(--smc-accent) 45%, transparent) !important; }
-
-/* ===== Light mode: headings and dark display text render in gold (buttons keep their own colors) ===== */
-:root[data-smc-tone="light"] #smc-terminal :is(h1,h2,h3,.text-slate-900,.text-zinc-900):not(button):not(a):not(.bg-blue-600):not(.bg-slate-900) {
-  color: var(--smc-accent-text) !important;
-}
-
-/* ===== Light mode: Command page values, session name and clock stay gold before and after loading ===== */
+:root[data-smc-tone="light"] #smc-terminal :is(h1,h2,h3,.text-slate-900,.text-zinc-900):not(button):not(a):not(.bg-blue-600):not(.bg-slate-900) { color: var(--smc-accent-text) !important; }
 :root[data-smc-tone="light"] #smc-terminal .overview-metric strong,
 :root[data-smc-tone="light"] #smc-terminal .overview-metric strong *,
 :root[data-smc-tone="light"] #smc-terminal .overview-session-value,
 :root[data-smc-tone="light"] #smc-terminal .overview-hero-time,
-:root[data-smc-tone="light"] #smc-terminal .overview-hero-time * {
-  color: var(--smc-accent-text) !important;
-}
-
-/* ===== Light mode, all pages: dark text values and figures render in gold (buttons keep their colors) ===== */
-:root[data-smc-tone="light"] #smc-terminal :is([class*="text-[var(--smc-text)]"], .tabular-nums.font-extrabold, .tabular-nums.font-black):not(button):not(a):not(.bg-blue-600):not(.bg-slate-900):not([class*="bg-[var(--smc-ink)]"]) {
-  color: var(--smc-accent-text) !important;
-}
-
-/* ===== Open trades in the journal: the whole card gets a purple-to-pink gradient. The thin left edge uses the Google colours. Placed last, with selectors specific enough to beat the global card rules. ===== */
+:root[data-smc-tone="light"] #smc-terminal .overview-hero-time * { color: var(--smc-accent-text) !important; }
+:root[data-smc-tone="light"] #smc-terminal :is([class*="text-[var(--smc-text)]"], .tabular-nums.font-extrabold, .tabular-nums.font-black):not(button):not(a):not(.bg-blue-600):not(.bg-slate-900):not([class*="bg-[var(--smc-ink)]"]) { color: var(--smc-accent-text) !important; }
 #smc-terminal main article.smc-open-trade,
 #smc-terminal article.smc-open-trade {
   position: relative;
-  background-color: var(--smc-surface) !important;
-  background-image: linear-gradient(135deg, rgba(168, 85, 247, 0.22), rgba(236, 72, 153, 0.22)) !important;
-  border-color: rgba(168, 85, 247, 0.45) !important;
+  background-color: #dbeafe !important;
+  background-image: none !important;
+  border-color: #60a5fa !important;
 }
 #smc-terminal main article.smc-open-trade::before,
 #smc-terminal article.smc-open-trade::before {
@@ -481,3 +366,292 @@ button[class*="bg-slate-8"], button[class*="bg-slate-9"], button[class*="bg-blue
   border-radius: 4px 0 0 4px;
   background: linear-gradient(180deg, #4285f4, #ea4335, #fbbc05, #34a853);
 }
+
+/* ===== Bottom navbar in light mode: white bar, black labels, black active pill with white text.
+   Dark mode is untouched. ===== */
+:root:not(.smc-dark) [class*="fixed"][class*="bottom-"]:not(aside):not(header),
+:root:not(.smc-dark) nav[class*="fixed"] {
+  background-color: #ffffff !important;
+  background-image: none !important;
+  border: 1px solid #e2e2e2 !important;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, .12) !important;
+}
+:root:not(.smc-dark) [class*="fixed"][class*="bottom-"]:not(aside):not(header) button,
+:root:not(.smc-dark) nav[class*="fixed"] button {
+  color: #000000 !important;
+  background-color: transparent !important;
+  background-image: none !important;
+}
+:root:not(.smc-dark) [class*="fixed"][class*="bottom-"]:not(aside):not(header) button *,
+:root:not(.smc-dark) nav[class*="fixed"] button * {
+  color: inherit !important;
+}
+:root:not(.smc-dark) [class*="fixed"][class*="bottom-"]:not(aside):not(header) button[aria-current="page"],
+:root:not(.smc-dark) [class*="fixed"][class*="bottom-"]:not(aside):not(header) button.active,
+:root:not(.smc-dark) nav[class*="fixed"] button[aria-current="page"],
+:root:not(.smc-dark) nav[class*="fixed"] button.active {
+  background-color: #000000 !important;
+  color: #ffffff !important;
+  border-radius: 999px !important;
+}
+:root:not(.smc-dark) [class*="fixed"][class*="bottom-"]:not(aside):not(header) button[aria-current="page"] *,
+:root:not(.smc-dark) [class*="fixed"][class*="bottom-"]:not(aside):not(header) button.active *,
+:root:not(.smc-dark) nav[class*="fixed"] button[aria-current="page"] *,
+:root:not(.smc-dark) nav[class*="fixed"] button.active * {
+  color: #ffffff !important;
+}
+/* ===== Part 3: high-end correction layer. Wins over Part 1 and Part 2.
+   No font-family changes. ===== */
+
+/* Headings and numbers are ink, not gold */
+:root[data-smc-tone="light"] #smc-terminal :is(h1,h2,h3,h4),
+:root[data-smc-tone="dark"] #smc-terminal :is(h1,h2,h3,h4),
+#smc-terminal h1, #smc-terminal h2, #smc-terminal h3, #smc-terminal h4 {
+  color: var(--smc-text) !important;
+}
+:root[data-smc-tone="light"] #smc-terminal .overview-metric strong,
+:root[data-smc-tone="light"] #smc-terminal .overview-session-value,
+:root[data-smc-tone="light"] #smc-terminal .overview-hero-time,
+:root[data-smc-tone="light"] #smc-terminal :is(.tabular-nums.font-extrabold,.tabular-nums.font-black) {
+  color: var(--smc-text) !important;
+}
+#smc-terminal :is(p,span,div,td,th,li,label,small,dt,dd) { color: inherit !important; }
+#smc-terminal [class*="bg-white"] { background-color: var(--smc-surface) !important; }
+#smc-terminal [class*="bg-white"] *:not(svg):not(button) { color: inherit !important; }
+#smc-terminal [class*="bg-white"] [class*="uppercase"] { color: var(--smc-muted) !important; }
+
+/* Muted text stays muted, body text stays ink */
+#smc-terminal :is(.text-slate-400,.text-zinc-400,.text-gray-400) { color: var(--smc-faint, var(--smc-muted)) !important; }
+#smc-terminal :is(.text-slate-500,.text-zinc-500,.text-gray-500) { color: var(--smc-muted) !important; }
+#smc-terminal :is(.text-slate-700,.text-slate-800,.text-slate-900,.text-zinc-700,.text-zinc-900) { color: var(--smc-text) !important; }
+
+/* Semantic colours mean something again */
+#smc-terminal :is([class*="text-emerald-"],[class*="text-green-"]) { color: #047857 !important; }
+#smc-terminal :is([class*="text-rose-"],[class*="text-red-"]) { color: #be123c !important; }
+#smc-terminal :is([class*="text-amber-"],[class*="text-yellow-"],[class*="text-orange-"]) { color: #b45309 !important; }
+:root.smc-dark #smc-terminal :is([class*="text-emerald-"],[class*="text-green-"]) { color: #34d399 !important; }
+:root.smc-dark #smc-terminal :is([class*="text-rose-"],[class*="text-red-"]) { color: #fb7185 !important; }
+:root.smc-dark #smc-terminal :is([class*="text-amber-"],[class*="text-yellow-"],[class*="text-orange-"]) { color: #fbbf24 !important; }
+#smc-terminal [class*="bg-emerald-50"] { background-color: #ecfdf5 !important; }
+#smc-terminal [class*="bg-rose-50"] { background-color: #fff1f2 !important; }
+#smc-terminal [class*="bg-amber-50"] { background-color: #fffbeb !important; }
+:root.smc-dark #smc-terminal :is([class*="bg-emerald-50"],[class*="bg-rose-50"],[class*="bg-amber-50"]) { background-color: var(--smc-subtle) !important; }
+
+/* Dark surfaces: black background, light text, always */
+#smc-terminal .bg-slate-950,
+#smc-terminal .bg-slate-900,
+#smc-terminal [class*="bg-[var(--smc-ink)]"] {
+  background-color: #020617 !important;
+  background-image: none !important;
+  color: #ffffff !important;
+}
+#smc-terminal .bg-slate-950 :is(h1,h2,h3,h4,p,span,strong,small,label),
+#smc-terminal .bg-slate-900 :is(h1,h2,h3,h4,p,span,strong,small,label) { color: #ffffff !important; }
+#smc-terminal .bg-slate-950 [class*="text-white/"] { color: rgba(255,255,255,.65) !important; }
+
+/* Sidebar: active pill is black with white text */
+#smc-terminal aside nav button { color: var(--smc-muted) !important; border-radius: 999px !important; }
+#smc-terminal aside nav button:hover { background: var(--smc-subtle) !important; color: var(--smc-text) !important; }
+#smc-terminal aside nav button.bg-slate-950,
+#smc-terminal aside nav button[class*="bg-gradient"] {
+  background: #020617 !important;
+  background-image: none !important;
+  color: #ffffff !important;
+  box-shadow: 0 12px 28px rgba(15,23,42,.25) !important;
+}
+#smc-terminal aside nav button.bg-slate-950 *,
+#smc-terminal aside nav button[class*="bg-gradient"] * { color: #ffffff !important; }
+#smc-terminal aside nav button.bg-slate-950 span[class*="bg-white"] { background: #ffffff !important; color: #020617 !important; }
+#smc-terminal aside > div:first-child > div:first-child { background: transparent !important; }
+
+/* Header: black pills and avatar stay black */
+#smc-terminal > div.flex-1 > header { background-color: color-mix(in srgb, var(--smc-page) 88%, transparent) !important; }
+#smc-terminal > div.flex-1 > header .bg-slate-950 { background-color: #020617 !important; color: #ffffff !important; }
+#smc-terminal > div.flex-1 > header .bg-slate-950 * { color: #ffffff !important; }
+#smc-terminal > div.flex-1 > header > div:first-of-type {
+  background-color: var(--smc-surface) !important;
+  border-radius: 999px !important;
+}
+#smc-terminal > div.flex-1 > header input { background: transparent !important; color: var(--smc-text) !important; -webkit-text-fill-color: var(--smc-text); }
+
+/* Bottom navbar: Part 2 white bar, but active item is the bg-white button */
+:root:not(.smc-dark) nav[class*="fixed"] button { color: rgba(0,0,0,.5) !important; }
+:root:not(.smc-dark) nav[class*="fixed"] button.bg-white {
+  background-color: #000000 !important;
+  color: #ffffff !important;
+  border-radius: 999px !important;
+}
+:root:not(.smc-dark) nav[class*="fixed"] button.bg-white * { color: #ffffff !important; }
+:root.smc-dark nav[class*="fixed"] {
+  background-color: #0a0a0a !important;
+  border: 1px solid #2a2a2a !important;
+}
+:root.smc-dark nav[class*="fixed"] button { color: rgba(255,255,255,.55) !important; background: transparent !important; }
+:root.smc-dark nav[class*="fixed"] button.bg-white { background-color: #ffffff !important; color: #000000 !important; border-radius: 999px !important; }
+:root.smc-dark nav[class*="fixed"] button.bg-white * { color: #000000 !important; }
+
+/* Overview hero: black, like the rest of the high-end shell */
+#smc-terminal .overview-redesign .overview-hero,
+.overview-hero {
+  background-color: #020617 !important;
+  background-image: none !important;
+  border: 1px solid #020617 !important;
+  border-radius: 28px !important;
+  box-shadow: 0 24px 60px rgba(15,23,42,.22) !important;
+  color: #ffffff !important;
+}
+#smc-terminal .overview-hero :is(h1,h2,h3) { color: #ffffff !important; }
+#smc-terminal .overview-hero h1 span { color: rgba(255,255,255,.35) !important; }
+#smc-terminal .overview-hero :is(p,small) { color: rgba(255,255,255,.65) !important; }
+#smc-terminal .overview-hero :is(.overview-eyebrow,.overview-session-label) { color: rgba(255,255,255,.5) !important; }
+#smc-terminal .overview-hero :is(.overview-session-value,.overview-hero-time) { color: #ffffff !important; }
+#smc-terminal .overview-hero .overview-feed-state { color: rgba(255,255,255,.65) !important; }
+#smc-terminal .overview-hero-actions button:first-child { background: #ffffff !important; color: #020617 !important; border-radius: 999px !important; }
+#smc-terminal .overview-hero-actions .overview-secondary {
+  background: rgba(255,255,255,.06) !important;
+  border: 1px solid rgba(255,255,255,.22) !important;
+  color: #ffffff !important;
+  border-radius: 999px !important;
+}
+.overview-metric:before { background: #020617 !important; background-image: none !important; }
+.overview-eyebrow, .overview-card-index, .overview-section-heading > div > span { color: var(--smc-muted) !important; }
+.overview-workbench-cta { background: #020617 !important; color: #ffffff !important; border-radius: 999px !important; }
+.overview-market-grid button.selected { background: #020617 !important; border-color: #020617 !important; }
+.overview-market-grid button.selected :is(span,strong,small) { color: #ffffff !important; }
+
+/* Page headings */
+.smc-page-heading { background-color: var(--smc-surface) !important; background-image: none !important; border-radius: 28px !important; }
+.smc-page-heading h1 { color: var(--smc-text) !important; }
+.smc-page-heading p { color: var(--smc-muted) !important; }
+.smc-page-eyebrow { color: var(--smc-muted) !important; }
+.smc-page-eyebrow:before { background: #020617 !important; background-image: none !important; }
+
+/* Open trade card: no blue, no Google strip */
+#smc-terminal main article.smc-open-trade,
+#smc-terminal article.smc-open-trade {
+  background-color: var(--smc-surface) !important;
+  border-color: var(--smc-border) !important;
+}
+#smc-terminal main article.smc-open-trade::before,
+#smc-terminal article.smc-open-trade::before { background: #020617 !important; }
+
+/* Buttons and forms: black, not blue; light inputs */
+#smc-terminal button.smc-add-trade,
+#smc-terminal button.smc-btn-blue,
+#smc-terminal main button[class*="bg-blue"],
+#smc-terminal main button[class*="bg-indigo"],
+#smc-terminal main button[class*="bg-violet"] {
+  background-color: #020617 !important;
+  background-image: none !important;
+  border-color: #020617 !important;
+  color: #ffffff !important;
+}
+#smc-terminal button.smc-add-trade:hover:not(:disabled),
+#smc-terminal button.smc-btn-blue:hover:not(:disabled) { background-color: #1e293b !important; }
+#smc-terminal form.smc-add-trade-form input,
+#smc-terminal form.smc-add-trade-form select {
+  background-color: var(--smc-surface) !important;
+  color: var(--smc-text) !important;
+  -webkit-text-fill-color: var(--smc-text);
+  border-color: var(--smc-border) !important;
+}
+#smc-terminal form.smc-add-trade-form input::placeholder { color: var(--smc-muted) !important; }
+#smc-terminal input, #smc-terminal select, #smc-terminal textarea { border-radius: 16px !important; }
+#smc-terminal input::placeholder, #smc-terminal textarea::placeholder { color: var(--smc-muted) !important; }
+
+/* Cards and focus */
+#smc-terminal section, #smc-terminal article { border-radius: 24px !important; }
+#smc-terminal section:hover, #smc-terminal article:hover { border-color: var(--smc-border) !important; }
+#smc-terminal button:focus-visible, #smc-terminal a:focus-visible,
+#smc-terminal input:focus-visible, #smc-terminal select:focus-visible,
+#smc-terminal textarea:focus-visible { outline: 2px solid var(--smc-text) !important; outline-offset: 2px; }
+::selection { background: #020617; color: #ffffff; }
+
+@media (max-width: 767px) {
+  #smc-terminal section, #smc-terminal article { border-radius: 20px !important; }
+  .overview-hero { border-radius: 24px !important; }
+}
+
+/* ===== Part 5: white-mode calendar colours + month arrows. Append below Part 4. ===== */
+
+/* Calendar cells: green profit, red loss, amber open, in white mode */
+:root:not(.smc-dark) #smc-terminal main [class*="bg-emerald-"]:not(button),
+:root:not(.smc-dark) #smc-terminal main [class*="bg-green-"]:not(button) {
+  background-color: #d1fae5 !important;
+  border-color: #6ee7b7 !important;
+}
+:root:not(.smc-dark) #smc-terminal main [class*="bg-rose-"]:not(button),
+:root:not(.smc-dark) #smc-terminal main [class*="bg-red-"]:not(button) {
+  background-color: #ffe4e6 !important;
+  border-color: #fda4af !important;
+}
+:root:not(.smc-dark) #smc-terminal main [class*="bg-amber-"]:not(button),
+:root:not(.smc-dark) #smc-terminal main [class*="bg-yellow-"]:not(button) {
+  background-color: #fef3c7 !important;
+  border-color: #fcd34d !important;
+}
+:root:not(.smc-dark) #smc-terminal main [class*="bg-sky-"]:not(button),
+:root:not(.smc-dark) #smc-terminal main [class*="bg-blue-"]:not(button) {
+  background-color: #e0f2fe !important;
+  border-color: #7dd3fc !important;
+}
+
+/* R values inside the cells */
+:root:not(.smc-dark) #smc-terminal main :is([class*="text-emerald-"],[class*="text-green-"]) { color: #047857 !important; }
+:root:not(.smc-dark) #smc-terminal main :is([class*="text-rose-"],[class*="text-red-"]) { color: #be123c !important; }
+:root:not(.smc-dark) #smc-terminal main :is([class*="text-amber-"],[class*="text-yellow-"],[class*="text-orange-"]) { color: #b45309 !important; }
+:root:not(.smc-dark) #smc-terminal main :is([class*="text-sky-"],[class*="text-blue-"],[class*="text-cyan-"]) { color: #0369a1 !important; }
+
+/* Day numbers stay black on the coloured cells */
+:root:not(.smc-dark) #smc-terminal main [class*="bg-emerald-"] :is(span,strong,div),
+:root:not(.smc-dark) #smc-terminal main [class*="bg-rose-"] :is(span,strong,div),
+:root:not(.smc-dark) #smc-terminal main [class*="bg-amber-"] :is(span,strong,div) { color: #020617 !important; }
+:root:not(.smc-dark) #smc-terminal main [class*="bg-emerald-"] [class*="text-emerald-"] { color: #047857 !important; }
+:root:not(.smc-dark) #smc-terminal main [class*="bg-rose-"] [class*="text-rose-"] { color: #be123c !important; }
+:root:not(.smc-dark) #smc-terminal main [class*="bg-amber-"] [class*="text-amber-"] { color: #b45309 !important; }
+
+/* Legend dots: Profit / Loss / Open only / Today */
+:root:not(.smc-dark) #smc-terminal main span[class*="bg-emerald-"],
+:root:not(.smc-dark) #smc-terminal main span[class*="bg-green-"] { background-color: #10b981 !important; }
+:root:not(.smc-dark) #smc-terminal main span[class*="bg-rose-"],
+:root:not(.smc-dark) #smc-terminal main span[class*="bg-red-"] { background-color: #f43f5e !important; }
+:root:not(.smc-dark) #smc-terminal main span[class*="bg-amber-"] { background-color: #f59e0b !important; }
+
+/* Previous / next month arrows: black icon, visible border, white button */
+:root:not(.smc-dark) #smc-terminal main button:not(.bg-slate-950):not(.bg-slate-900):not([class*="bg-emerald-"]):not([class*="bg-rose-"]) {
+  color: #020617 !important;
+}
+:root:not(.smc-dark) #smc-terminal main button:not(.bg-slate-950):not(.bg-slate-900) svg {
+  color: #020617 !important;
+  stroke: currentColor !important;
+  opacity: 1 !important;
+}
+:root:not(.smc-dark) #smc-terminal main button[aria-label*="month" i],
+:root:not(.smc-dark) #smc-terminal main button[aria-label*="previous" i],
+:root:not(.smc-dark) #smc-terminal main button[aria-label*="next" i],
+:root:not(.smc-dark) #smc-terminal main button[title*="month" i] {
+  background-color: #ffffff !important;
+  border: 1px solid #cbd5e1 !important;
+  color: #020617 !important;
+  border-radius: 999px !important;
+  min-width: 36px;
+  min-height: 36px;
+}
+:root:not(.smc-dark) #smc-terminal main button[aria-label*="month" i] svg,
+:root:not(.smc-dark) #smc-terminal main button[aria-label*="previous" i] svg,
+:root:not(.smc-dark) #smc-terminal main button[aria-label*="next" i] svg {
+  color: #020617 !important;
+  stroke: #020617 !important;
+}
+
+/* Black buttons keep white icons */
+:root:not(.smc-dark) #smc-terminal main button.bg-slate-950,
+:root:not(.smc-dark) #smc-terminal main button.bg-slate-900 { color: #ffffff !important; }
+:root:not(.smc-dark) #smc-terminal main button.bg-slate-950 svg,
+:root:not(.smc-dark) #smc-terminal main button.bg-slate-900 svg { color: #ffffff !important; stroke: #ffffff !important; }
+
+/* Green days / red days counters and win-loss split bar, white mode */
+:root:not(.smc-dark) #smc-terminal main div[class*="bg-emerald-5"],
+:root:not(.smc-dark) #smc-terminal main div[class*="bg-emerald-6"] { background-color: #10b981 !important; }
+:root:not(.smc-dark) #smc-terminal main div[class*="bg-rose-5"],
+:root:not(.smc-dark) #smc-terminal main div[class*="bg-rose-6"] { background-color: #f43f5e !important; }

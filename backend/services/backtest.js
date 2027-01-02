@@ -81,6 +81,10 @@ export async function runBacktest({ symbol, tf = '1H', limit = 2000, minScore, m
     const tp1 = Number(engine.tp1);
     const tp2 = Number(engine.tp2);
     const isBuy = String(engine.direction || '').toLowerCase().includes('bull') || String(engine.direction || '').toLowerCase().includes('buy');
+    // Direction rule: the 4H trend decides the side; a counter-trend trade needs the setting on.
+    const htfText = String(htfBias || '').toLowerCase();
+    const counterTrade = (isBuy && htfText.includes('bear')) || (!isBuy && htfText.includes('bull'));
+    if (counterTrade && !settings.counterTrendEnabled) continue;
     const risk = Math.abs(entry - sl);
     if (!risk) continue;
     const rrTP1 = Math.abs(tp1 - entry) / risk; // actual TP1 reward/risk

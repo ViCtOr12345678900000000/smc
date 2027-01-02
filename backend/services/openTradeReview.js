@@ -17,7 +17,7 @@ const dirOf = v => { const s = String(v || '').toUpperCase(); return s.includes(
 export function decideAction({ trade, livePrice, htfBias, thesis, nearStop }) {
   const side = sideOf(trade);
   const htf = dirOf(htfBias);
-  const against = (side === 'BUY' && htf === 'BEARISH') || (side === 'SELL' && htf === 'BULLISH');
+  const against = !trade.counterTrend && ((side === 'BUY' && htf === 'BEARISH') || (side === 'SELL' && htf === 'BULLISH'));
   const risk = Math.abs(Number(trade.entry) - Number(trade.sl));
   const price = Number(livePrice);
   const nearStopFinal = nearStop ?? (risk > 0 && Number.isFinite(price) && Math.abs(price - Number(trade.sl)) <= 0.25 * risk);
@@ -30,7 +30,8 @@ function codeFacts({ trade, livePrice, htfBias }) {
   const side = sideOf(trade);
   const htf = dirOf(htfBias);
   const facts = [];
-  if ((side === 'BUY' && htf === 'BEARISH') || (side === 'SELL' && htf === 'BULLISH')) facts.push(`4H trend is ${htf} against this ${side}`);
+  if (!trade.counterTrend && ((side === 'BUY' && htf === 'BEARISH') || (side === 'SELL' && htf === 'BULLISH'))) facts.push(`4H trend is ${htf} against this ${side}`);
+  if (trade.counterTrend) facts.push('counter-trade: invalidated by a close beyond the 4H CHoCH level or the stop, not by the 4H trend');
   if (htf === 'NEUTRAL') facts.push('4H trend is neutral, not aligned with this trade');
   const risk = Math.abs(Number(trade.entry) - Number(trade.sl));
   if (risk > 0 && Number.isFinite(Number(livePrice)) && Math.abs(Number(livePrice) - Number(trade.sl)) <= 0.25 * risk) facts.push('price is within a quarter of the risk from the stop');

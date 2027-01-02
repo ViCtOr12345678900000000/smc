@@ -14,6 +14,7 @@ router.get('/status', async (req, res) => {
     const s = await getSettings();
     res.json({
       geminiEnabled: !!s.geminiEnabled,
+      counterTrendEnabled: !!s.counterTrendEnabled,
       symbols: s.symbols || [],
       symbolCount: (s.symbols || []).length,
       hasGeminiKey: !!(process.env.GEMINI_API_KEY || process.env.GEMINI_API_KEY_SCANNER || process.env.GEMINI_API_KEY_SIGNALS),

@@ -1,10 +1,12 @@
+import { detectFourHChoch, counterTrendConfirmation, counterTrendGate, candidateVerdict, filterCandidatesByTrend, zoneContaining, referenceLevels, averageTrueRange, retraceSequence } from './trendDirection.js';
+import { counterTrendBlockFor } from './counterTrendState.js';
 // V7: Gemini remains an independent trader; Engine-owned structural zones are supplied as location data only.
 import { getSession } from '../engine/structure.js';
 import { geminiModelsFor } from './geminiModelManager.js';
 import { newsBlackoutReason } from './newsBlackout.js';
 // v4.7: FIXED DOUBLE-PENALTY + COUNTER-TREND ALLOWED
 // - enforceStructuralGate NO LONGER does score -= 6/4/3. Gemini already scored it. Gate only decides CONFIRMED vs TESTING.
-// - HTF conflict is NOT a hard block. Counter-trend reversal is valid if score >= 17 + displacement confirmed OR sweep + reversal.
+// - Counter-trend setups are decided by the TREND RULE (applyTrendDirectionRules); this gate blocks them unless approved.
 // - Prompt hard rules 1/2/3 no longer cap to max 10. That was killing every 15-16.
 // v4.6: GENERALISED TF RULE — Entry TF is ALWAYS higher, confirmation TF is ALWAYS one step below it.
 // Never 5M / 15M for confirmation. Was hardcoded "LTF = 30M when entry is 1H" which broke for 4H / 1D entries.
@@ -430,32 +432,17 @@ export function reconcileGeminiScoreBreakdown(breakdown, finalScore) {
   return normalized;
 }
 
-// Qualifying counter-trend evidence: displacement, or a sweep followed by a reversal. Shared by the gate and tagging.
-export function qualifyingReversalEvidence(pa) {
-  return !!((pa?.displacement?.isDisplacement && pa?.displacement?.confirmed) || (pa?.sweepReversal?.isReversal && pa?.liquidity?.isSweep));
-}
-
-// Counter-trend setups are watch-only. Set true only if you want 17+ counter-trend setups with reversal evidence to confirm.
-export const COUNTER_TREND_CONFIRMATION_ENABLED = false;
 
 // Tags each candidate as with-trend or counter-trend. A counter-trend CONFIRMED candidate stays
 // CONFIRMED only with 17+ AND qualifying evidence; otherwise it becomes WATCHING with the reason.
-export function tagCounterTrendCandidates(candidates, htfDir, priceAction = null) {
+// Tags each candidate with its side relative to the 4H trend. The direction rules (applyTrendDirectionRules)
+// decide whether it is kept; this function no longer downgrades candidates on its own.
+export function tagCounterTrendCandidates(candidates, htfDir) {
   if (!Array.isArray(candidates)) return [];
-  const evidence = qualifyingReversalEvidence(priceAction);
   return candidates.map(candidate => {
     const side = toSide(candidate?.side);
     const counterTrend = (side === 'BUY' && htfDir === 'BEARISH') || (side === 'SELL' && htfDir === 'BULLISH');
-    if (counterTrend && !COUNTER_TREND_CONFIRMATION_ENABLED && candidate?.state === 'CONFIRMED') {
-      return { ...candidate, counterTrend, state: 'WATCHING', missingConditions: [...new Set([...(candidate.missingConditions || []), `COUNTER-TREND ${side} against 4H ${htfDir}: counter-trend setups are watch-only`])] };
-    }
-    if (!counterTrend || candidate?.state !== 'CONFIRMED') return { ...candidate, counterTrend };
-    const score = Number(candidate?.score20 ?? 0);
-    if (score >= 17 && evidence) return { ...candidate, counterTrend };
-    const reason = score < 17
-      ? `COUNTER-TREND ${side} against 4H ${htfDir}: needs 17+ (currently ${score})`
-      : `COUNTER-TREND ${side} against 4H ${htfDir}: needs displacement or sweep-reversal evidence`;
-    return { ...candidate, counterTrend, state: 'WATCHING', missingConditions: [...new Set([...(candidate.missingConditions || []), reason])] };
+    return { ...candidate, counterTrend };
   });
 }
 
@@ -493,17 +480,19 @@ export function enforceStructuralGate(parsed, opts = {}) {
   const rules = opts.strictRules || {};
   const htfDir = htfDirectionFromStructured(parsed, { htfBias });
 
-  // v4.7: HTF CONFLICT IS NOT A HARD BLOCK — counter-trend reversals are valid, just harder.
+  // Counter-trend setups are blocked here unless the TREND RULE approved them.
   const htfConflict = (side === 'BUY' && htfDir === 'BEARISH') || (side === 'SELL' && htfDir === 'BULLISH');
   // Hard rule: a publishable signal must align with the 4H trend. Neutral or unknown 4H is not alignment.
+  // A counter-trend setup approved by the direction rules (applyTrendDirectionRules) skips the counter-trend blocks below.
+  const approvedCounter = opts?.counterTrendApproved === true;
   const requiredHtf = side === 'BUY' ? 'BULLISH' : side === 'SELL' ? 'BEARISH' : null;
-  if (requiredHtf && htfDir !== requiredHtf && rules.requireHTFAlignment !== false) {
+  if (requiredHtf && htfDir !== requiredHtf && rules.requireHTFAlignment !== false && !approvedCounter) {
     failures.push(`NOT ALIGNED WITH 4H: ${side} needs a 4H ${requiredHtf} trend, 4H reads ${htfDir}`);
   }
-  if (htfConflict) {
-    failures.push(`HTF CONFLICT: ${side} fights 4H ${htfDir} trend — counter-trend, needs 17+ + displacement/sweep`);
+  if (htfConflict && !approvedCounter) {
+    failures.push(`HTF CONFLICT: ${side} fights 4H ${htfDir} trend — counter-trend needs TREND RULE approval`);
   }
-  if (pa?.structure?.direction) {
+  if (pa?.structure?.direction && !approvedCounter) {
     const paDir = String(pa.structure.direction).toLowerCase();
     if (side === 'BUY' && paDir.includes('bear')) {
       failures.push(`PA STRUCTURE CONFLICT: PA structure is ${pa.structure.type} ${pa.structure.direction} (${pa.structure.trend}) — fights BUY`);
@@ -593,14 +582,7 @@ export function enforceStructuralGate(parsed, opts = {}) {
   }
   // v4.7: NO score -= here. Gemini already scored it. Gate only decides CONFIRMED vs TESTING.
   // One soft cap so a trade with failures can't stay EXCEPTIONAL, but it can still be STRONG.
-  const onlyHtfConflict = failures.length === 1 && htfConflict;
-  const onlyHtfAndPa = failures.length === 2 && htfConflict && failures.some(f => f.startsWith('PA STRUCTURE CONFLICT'));
-  // Counter-trend restoration runs BEFORE the cap, so it can take effect. It needs 17+, qualifying
-  // reversal evidence, and no structural failure other than the HTF conflict itself.
-  const suppliedNum = Number(parsed.score20 ?? 0);
-  const counterTrendRestore = COUNTER_TREND_CONFIRMATION_ENABLED && htfConflict && (onlyHtfConflict || onlyHtfAndPa) && suppliedNum >= 17 && qualifyingReversalEvidence(pa);
-  if (counterTrendRestore) score = suppliedNum;
-  else if (failures.length) score = Math.min(score, 14);
+  if (failures.length) score = Math.min(score, 14);
 
   score = Math.max(0, Math.min(20, Math.round(score)));
   const structurePatt = rules.usePatterns !== false ? structureAlignment(opts.structure, side) : { aligned: false, conflict: false, patterns: [] };
@@ -616,27 +598,13 @@ export function enforceStructuralGate(parsed, opts = {}) {
   else if (score >= 8) prob = 42;
   else prob = 35;
   if (failures.length) prob = Math.min(prob, 45);
-  // Counter-trend confirmed trades keep higher prob if they passed the 17+ bar
-  if (counterTrendRestore && parsed.validatedStatus === 'CONFIRMED') prob = Math.max(prob, 58);
 
   let status = parsed.validatedStatus;
-  if (status === 'CONFIRMED') {
-    if (onlyHtfConflict || onlyHtfAndPa) {
-      const hasStrongEvidence = (pa?.displacement?.isDisplacement && pa?.displacement?.confirmed) ||
-                                (pa?.sweepReversal?.isReversal && pa?.liquidity?.isSweep);
-      if (score < 17 || !hasStrongEvidence) {
-        status = 'TESTING';
-        failures.push('COUNTER-TREND NEEDS 17+ + displacement/sweep reversal — not enough evidence');
-      }
-      // else: keep CONFIRMED. HTF conflict alone does NOT kill it.
-    } else if (failures.length > 0) {
-      status = 'TESTING';
-    }
-  }
+  if (status === 'CONFIRMED' && failures.length > 0) status = 'TESTING';
   if (status === 'CONFIRMED' && prob < 50) status = 'TESTING';
-  // Counter-trend result is WATCHING unless it is CONFIRMED through the restoration path.
-  if (htfConflict && (status !== 'CONFIRMED' || !counterTrendRestore)) status = 'WATCHING';
-  return { score20: score, validatedStatus: status, structuralFailures: failures, probability: prob, originalScore20: Number(parsed.score20 ?? 0), orderType: parsed.orderType, counterTrend: htfConflict, counterTrendRestore };
+  // A counter-trend setup stays WATCHING unless the TREND RULE approved it.
+  if (htfConflict && !approvedCounter) status = 'WATCHING';
+  return { score20: score, validatedStatus: status, structuralFailures: failures, probability: prob, originalScore20: Number(parsed.score20 ?? 0), orderType: parsed.orderType, counterTrend: htfConflict };
 }
 
 // Google answers 503 / "high demand" for short spikes. These are transient, unlike 429 quota errors.
@@ -739,7 +707,7 @@ F. Confirmation: use only completed candles on the designated confirmation timef
 G. Risk: calculate entry-to-SL and entry-to-TP1 from the proposed prices. Reject inverted geometry, zero risk, obstructed TP1, or an entry that is stale/far from live price. Do not widen targets just to manufacture the configured RR.
 H. Calibration: score only evidence that is present. Neutral/missing data is not positive evidence. Explain the strongest opposing fact. If bullish and bearish evidence are balanced, return NEUTRAL / WAITING rather than forcing a side.
 I. Candidate discipline: setupCandidates must contain genuinely distinct alternatives, not duplicates of the primary setup. For each candidate provide at least two specific evidence points when confirmed; otherwise name its exact missing trigger. Never promote a candidate solely because the primary setup failed.
-J. Side coverage: when a defensible setup exists for the 4H-trend side and for the counter-trend side, include the strongest candidate for each in setupCandidates, with side set accordingly. Do not invent a candidate for a side with no defensible setup. Counter-trend candidates are watch-only unless they score 17+ with displacement or a sweep reversal.
+J. Side coverage: only the side allowed by the TREND RULE in the interpretation prompt. In a neutral 4H, include the strongest defensible candidate on either side. Do not invent a candidate for a side with no defensible setup.
 
 2. MULTI-TIMEFRAME ANALYSIS — HIGHER TF ENTRY, LOWER TF CONFIRMATION
 
@@ -1337,6 +1305,84 @@ function validateTradeGeometry(parsed, livePrice, minRR) {
   return errors;
 }
 
+function buildTrendRuleText(htfBias, counterOn) {
+  const bias = String(htfBias || 'UNKNOWN').toUpperCase();
+  const side = bias.includes('BULL') ? 'BUY only'
+    : bias.includes('BEAR') ? 'SELL only'
+    : bias.includes('NEUTRAL') ? 'either side, choose the best high-probability setup'
+    : 'no setups (4H reading unavailable)';
+  const counter = counterOn
+    ? 'COUNTER-TREND IS ENABLED: a setup against the 4H trend may be proposed only with a confirmed 4H CHoCH, a retracement into a fresh saved zone touched at most once and near a daily or weekly level, a closed 30m or 1H displacement candle beyond the 4H lower high (or higher low), score 18+ and RR 2R+.'
+    : 'COUNTER-TREND IS DISABLED: do not propose any setup against the 4H trend.';
+  return `TREND RULE (hard): the 4H trend decides the side. 4H bias supplied: ${bias}. Planned side: ${side}. Every setup must wait for price to retrace into a saved zone before entry. ${counter}`;
+}
+
+// Applies the direction rules to Gemini's candidates and top-level plan. Mutates `parsed`.
+export function applyTrendDirectionRules({ parsed, candles, zones, counterTrendEnabled, htfDir, htfSource, confirmTf, symbol }) {
+  const h4 = candles['4H'] || candles['4h'] || [];
+  const d1 = candles['1D'] || candles['1d'] || [];
+  const w1 = candles['1W'] || candles['1w'] || [];
+  const confirmCandles = candles[confirmTf] || candles[String(confirmTf).toLowerCase()] || candles[String(confirmTf).toUpperCase()] || [];
+  const htfUnknown = htfSource === 'unavailable';
+  const levels = referenceLevels(d1, w1);
+  const atr = averageTrueRange(h4, 14);
+  const chochBySide = {};
+  const choch = side => (chochBySide[side] ??= detectFourHChoch(h4, side));
+  const counterEval = (side, zone, score, rr, retrace) => {
+    const c = choch(side);
+    return counterTrendGate({
+      score20: score, calculatedRR: rr, zone, retrace,
+      touches: zone ? countZoneTouches(h4, zone.low, zone.high, side) : 0,
+      referenceLevels: levels, atr, choch: c,
+      confirmation: c.confirmed ? counterTrendConfirmation(confirmCandles, side, c.level) : { ok: false, reason: 'no 4H CHoCH' },
+    });
+  };
+  const retraceBy = {};
+  const retraceFor = (side, zone) => {
+    const key = `${side}|${zone.low}|${zone.high}`;
+    return (retraceBy[key] ??= retraceSequence(confirmCandles, zone, side));
+  };
+  const verdictFor = (side, entry, score, rr) => {
+    const hasEntry = entry != null && Number.isFinite(Number(entry));
+    const zone = hasEntry ? zoneContaining(entry, zones) : null;
+    const retrace = zone ? retraceFor(side, zone) : null;
+    const counterSide = (side === 'BUY' && htfDir === 'BEARISH') || (side === 'SELL' && htfDir === 'BULLISH');
+    const useCounter = counterSide && counterTrendEnabled;
+    return candidateVerdict({
+      side, htfDir: htfUnknown ? 'UNKNOWN' : htfDir, htfUnknown, counterTrendEnabled,
+      hasEntry, inZone: !!zone, retrace,
+      counterEval: useCounter ? counterEval(side, zone, score, rr, retrace) : null,
+      // One open counter-trend per symbol and the cooldown, from the journal (counterTrendState).
+      counterBlock: useCounter ? counterTrendBlockFor(symbol) : null,
+    });
+  };
+
+  const result = filterCandidatesByTrend(parsed.setupCandidates || [], c =>
+    verdictFor(toSide(c?.side), c?.entry, c?.score20, c?.calculatedRR ?? c?.rr));
+  parsed.setupCandidates = result.kept.map(c => (c.counterTrend ? { ...c, chochLevel: choch(toSide(c.side)).level } : c));
+  parsed.trendDroppedCandidates = result.dropped;
+  for (const d of result.dropped) console.log(`[TREND RULE] ${symbol} dropped ${d.side || '?'} ${d.id || ''}: ${d.reason}`);
+
+  parsed.trendMode = htfUnknown ? 'NO_4H_READING' : htfDir === 'NEUTRAL' ? 'NEUTRAL_4H_GEMINI_SELECTED' : 'WITH_4H_TREND';
+  parsed.counterTrendApproved = false;
+  const topEntry = parsed.entry;
+  if (topEntry != null && Number.isFinite(Number(topEntry))) {
+    const top = verdictFor(toSide(parsed.side || parsed.direction), topEntry, parsed.score20, parsed.rr ?? parsed.calculatedRR);
+    if (top.keep) {
+      parsed.counterTrendApproved = top.counter === true;
+      if (top.counter) { parsed.counterTrend = true; parsed.chochLevel = choch(toSide(parsed.side || parsed.direction)).level; }
+    } else {
+      console.log(`[TREND RULE] ${symbol} plan dropped: ${top.reason}`);
+      parsed.validatedStatus = 'WATCHING';
+      parsed.entry = null; parsed.sl = null; parsed.tp1 = null; parsed.tp2 = null; parsed.rr = null;
+      parsed.alertType = 'NO ALERT';
+      parsed.missingConditions = [...(parsed.missingConditions || []), top.reason];
+      parsed.trendBlockReason = top.reason;
+    }
+  }
+  parsed.trendDirection = { htfDir, mode: parsed.trendMode, source: htfSource };
+}
+
 export async function interpretWithGemini(marketData, opts = {}) {
   const settings = opts.settings || {};
   const minRR = settings.minRR ?? 2.0;
@@ -1394,8 +1440,9 @@ export async function interpretWithGemini(marketData, opts = {}) {
       zones = await getGeminiZones({ symbol: marketData.symbol, candles, price: opts.livePrice ?? marketData.price,
         ask: async (system, user, image) => safeParseGeminiJSON(await callGeminiRouted(system, user, image, purpose, opts)) });
     } catch (e) { console.warn(`[Gemini zones] ${marketData.symbol}: ${e.message}`); }
+    const trendRuleText = buildTrendRuleText(opts.htfBias, settings.counterTrendEnabled === true);
     const prompt = `You are an INDEPENDENT SMC + PRICE ACTION TRADING SYSTEM. Your verdict is independent, and your saved zones are the only location map.
-Independently analyse raw candles for the prevailing 4H structure, liquidity, displacement, price action and confirmation. Use ONLY the SAVED_ZONES IDs and boundaries for entry locations. The 4H structural bias supplied for context is ${opts.htfBias || 'UNKNOWN'}; verify it against the supplied 4H candles before deciding. Prioritise continuation with the verified 4H trend, wait for retracement into a suitable saved zone, then require designated lower-timeframe confirmation. If a selected zone fails, invalidate that setup and reassess the remaining saved zones and current structure. Never fabricate prices, candles, zones, touch counts or indicators. If evidence is insufficient, return WAITING / NO_TRADE.
+Independently analyse raw candles for the prevailing 4H structure, liquidity, displacement, price action and confirmation. Use ONLY the SAVED_ZONES IDs and boundaries for entry locations. The 4H structural bias supplied for context is ${opts.htfBias || 'UNKNOWN'}; verify it against the supplied 4H candles before deciding. ${trendRuleText} Then require designated lower-timeframe confirmation. If a selected zone fails, invalidate that setup and reassess the remaining saved zones and current structure. Never fabricate prices, candles, zones, touch counts or indicators. If evidence is insufficient, return WAITING / NO_TRADE.
 SAVED_ZONES (your own, read-only): ${JSON.stringify(zones.map(z => ({ id:z.id, type:z.type, basis:z.basis, low:z.low, high:z.high, why:z.reason })))}
 You are solely responsible for your own signal decision. Apply the objective structural and risk validation gates below; never bypass them. Your output must stand alone and must not refer to, agree with, disagree with, or copy another system.
 STRUCTURE IS NOT A GATE: Never require BOS or CHOCH before sending a WATCHING/TESTING setup. A setup may be discovered and evaluated from location + price action + liquidity/OB/FVG evidence before a structural break occurs. BOS/CHOCH is one optional confluence item; it must not be a hard prerequisite for CONFIRMED either when the setup's own completed-candle trigger, invalidation, target geometry and risk gates are satisfied. If a break forms and is later reclaimed, explicitly mark that structural break FAILED/RECLAIMED and do not keep counting it as valid directional evidence.
@@ -1449,7 +1496,7 @@ Rules:
 - STRICT TAXONOMY: reactionZones may contain ONLY BULLISH_REACTION or BEARISH_REACTION price-reaction-origin boxes. geminiSR contains ONLY SUPPORT or RESISTANCE levels/areas. orderBlocks, breakerBlocks and fairValueGaps are separate arrays. Never place OB/BB/FVG/SR inside reactionZones, even when price boundaries overlap. A location may overlap geometrically but must retain its own category and ID.
 - ZONE METADATA: Report observed touch count only; use 0 or null when unknown. Keep freshness separate from quality. Do not label a fresh zone weak solely because it has not been retested. Evaluate origin, displacement, timeframe, mitigation and observed reactions.
 - PRIMARY LOCATION-FIRST PROCESS: select from SAVED_ZONES when present, otherwise from your own marked zones. Identify the first relevant saved zone price is approaching/testing, then wait for its reaction. A mapped/approached/touched zone is NOT a trade.
-- REJECTION PATH: only evaluate a reversal setup after price reaches a mapped bullish/bearish reaction zone or S/R area and a completed ${confirmTf} candle shows directional rejection with a meaningful close/follow-through.
+- REJECTION PATH: only evaluate a setup after price reaches a saved zone and a completed ${confirmTf} candle shows directional rejection, on a side the TREND RULE allows with a meaningful close/follow-through.
 - BREAKOUT PATH: if price decisively closes through support/resistance, mark the level BROKEN and wait for accepted continuation or a successful retest/hold before evaluating a breakout setup. Do not treat a single wick as a breakout.
 - ORDER BLOCK / BREAKER / FVG: identify independently as secondary confluence. Do not automatically convert OB/BB/FVG into the primary reaction-zone map, and never signal merely because price entered one. They may contribute only after price reaches the relevant area and the same rejection/acceptance + confirmation sequence is present.
 - SIGNAL ORIGIN: always return GEMINI. This system must make a standalone decision and must not reference another system.
@@ -1467,16 +1514,16 @@ Rules:
 - Session: infer from candle timestamps. Asia / Off-hours = max 1 for ltfConfirmation. London / London+NY / NY = up to 2. Do NOT CONFIRM an Asia chop trade on PA alone.
 - *** STRUCTURAL SOUNDNESS — HARD RULES. v4.7: NO DOUBLE-PENALTY. Score honestly, gate decides status. ***
 - 1) SL MUST BE BEYOND STRUCTURE: For BUY, SL must be BELOW activeZone.low + buffer (10% of zone height). For SELL, SL must be ABOVE activeZone.high + buffer. If SL is inside the zone or inside noise, status = TESTING. Keep your score honest — do NOT cap to 10, the gate will handle it.
-- 2) HTF ALIGNMENT — COUNTER-TREND ALLOWED: If 4H trend fights your side, this is a COUNTER-TREND trade. You CAN confirm it, but ONLY if score >= 17 AND you have displacement confirmed OR sweep + reversal. If score < 17 or no displacement/sweep, status = TESTING. Put the conflict in reasoningAgainst, do not hide it. Do NOT cap to 10.
+- 2) HTF ALIGNMENT: follow the TREND RULE above. Counter-trend is available only when the TREND RULE says it is enabled, and then only with every counter-trend condition met.
 - 3) ZONE QUALITY: Do NOT equate freshness with weakness. A fresh HTF OB/FVG/SR zone can be high quality if it has a valid origin and displacement. Judge origin, freshness, HTF relevance, width, mitigation and reaction evidence together. Do not require multiple historical touches for a fresh institutional zone.
 - 4) SL TOO CLOSE TO PRICE: If live price is within 0.05% of SL, the stop has no room for normal movement. Status = TESTING / INVALIDATED, never CONFIRMED.
 - 5) ENTRY FAR — SPLIT BY ORDER TYPE: Compute orderType from numbers: BUY+entry>live=BUY STOP, BUY+entry<live=BUY LIMIT, SELL+entry<live=SELL STOP, SELL+entry>live=SELL LIMIT. LIMIT max: 1.5% crypto / 0.8% forex. STOP max: 3% crypto / 1.5% forex. HARD KILL: 5% crypto / 2% forex = INVALIDATED for any type. Do not chase a LIMIT that is too far.
-- 6) SCORE MUST MATCH REASONING: If you list strong evidence AGAINST (weak zone, TP blocked, SL inside zone), you MUST score <=12, EXCEPT HTF conflict alone — a counter-trend trade with displacement/sweep CAN score 17-18 even with HTF bearish in reasoningAgainst. You CANNOT print 16/20 + "weak zone" or "TP blocked" in the same reply. Score and reasoningAgainst must agree.
+- 6) SCORE MUST MATCH REASONING: If you list strong evidence AGAINST (weak zone, TP blocked, SL inside zone), you MUST score <=12, EXCEPT a counter-trend setup that meets every counter-trend condition in the TREND RULE. You CANNOT print 16/20 + "weak zone" or "TP blocked" in the same reply. Score and reasoningAgainst must agree.
 - 7) SCORE BREAKDOWN IS MANDATORY: scoreBreakdown must be present with all 10 fields every time; a reply without it is rejected and the setup cannot be confirmed. SCORE BREAKDOWN MUST SUM TO score20: score20 = sum of all 10 breakdown fields. If breakdown sums to 13, score20 = 13, not 16. Check your math before returning.
 
 - activeZone = the specific location currently being tested/rejected/broken, otherwise nearest relevant location. Report lifecycle state accurately. No confirmed location interaction = no CONFIRMED signal.
-- If no mapped zone interaction exists, other independently valid setup families (liquidity sweep reversal, OB mitigation, FVG retracement, failed breakout or trend pullback) may still qualify on their own completed-candle trigger. Do not force WAITING solely because BOS/CHOCH is absent.
-- If ANY hard rule fails (except HTF conflict alone which has its own 17+ rule above) -> TESTING / WAITING / INVALIDATED, NEVER CONFIRMED. Do NOT double-count: BOS + displacement + FVG from SAME move = ONE event.
+- If no mapped zone interaction exists, other setup families (OB mitigation, FVG retracement, trend pullback) may still qualify on their own completed-candle trigger, only after the pullback into a saved zone and only on a side the TREND RULE allows. Do not force WAITING solely because BOS/CHOCH is absent.
+- If ANY hard rule fails (except a counter-trend setup that meets every counter-trend condition in the TREND RULE) -> TESTING / WAITING / INVALIDATED, NEVER CONFIRMED. Do NOT double-count: BOS + displacement + FVG from SAME move = ONE event.
 - If entryModel is null or entry/sl/tp1 is null -> CANNOT be CONFIRMED.
 - RR = |tp1-entry| / |entry-sl|. SL must be BEYOND the actual structural invalidation + a volatility-aware buffer. TP1 must be BEFORE the nearest opposing zone.
 - ENTRY ZONE: Return real low/high boundaries from the selected reaction/structure/retest area. The entry must be inside or very near that zone. Never create a fixed +/- percentage band around entry. If no defensible zone exists, entryZone=null and do not CONFIRM.
@@ -1655,6 +1702,7 @@ Rules:
     parsed.htfSource = htfRes.source;
     parsed.setupCandidates = tagCounterTrendCandidates(parsed.setupCandidates, htfRes.direction, parsed.priceAction || null);
     parsed.sideSummary = summarizeSides(parsed.setupCandidates, htfRes.direction, htfRes.source);
+    applyTrendDirectionRules({ parsed, candles, zones, counterTrendEnabled: settings.counterTrendEnabled === true, htfDir: htfRes.direction, htfSource: htfRes.source, confirmTf, symbol: marketData.symbol });
     const parsedForGate = { ...parsed, reactionZones: enrichedZones, activeZone: enrichedActiveZone, priceAction: parsed.priceAction || null };
     const confirmCandles = candles[confirmTf] || candles[confirmTf.toLowerCase()] || candles[confirmTf.toUpperCase()] || [];
     let confirmationPriceAction = null;
@@ -1673,6 +1721,7 @@ Rules:
       confirmationTf: confirmTf,
       strictRules: opts.strictRules || {},
       structure: opts.structure || null,
+      counterTrendApproved: parsed.counterTrendApproved === true,
     });
     if (gate.structuralFailures.length > 0) {
       console.log(`[StructuralGate] ${marketData.symbol} ${parsed.score20} -> ${gate.score20} | ${parsed.validatedStatus} -> ${gate.validatedStatus} | ${gate.structuralFailures.join(' | ')}`);
@@ -1737,7 +1786,7 @@ Rules:
 export const OPEN_REVIEW_SYSTEM = `You review ONE open trade, on the symbol given in OPEN TRADE, from the chart image and candle data.
 The image is the entry-timeframe chart with the trade's entry, stop and TP1 lines and the saved zones.
 Read it yourself: where price sits versus entry, stop, TP1 and zones; whether structure still supports the trade; whether price is accepting or rejecting at the zones.
-Hard safety rules are applied separately in code (a stop breach or a 4H trend against the trade always closes the trade).
+Hard safety rules are applied separately in code (a stop breach always closes the trade; a 4H trend against a with-trend trade closes it; for a counter-trend trade, losing the 4H CHoCH level closes it).
 Return STRICT JSON ONLY, no markdown, with exactly these keys:
 {"verdict":"HOLD or WARN or CLOSE","headline":"one sentence: Yes/No, still structurally valid or not, and why, quoting the key price",
 "holding":["2 to 4 reasons it still holds, each citing a specific price level"],

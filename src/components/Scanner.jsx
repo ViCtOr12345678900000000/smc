@@ -23,7 +23,7 @@ function SystemCard({name, data, symbol}) {
     const entry = Number(data.entry), sl = Number(data.sl), tp1 = Number(data.tp1);
     const tp2 = Number(data?.tp2) > 0 ? Number(data.tp2) : null;
     const now = new Date().toISOString();
-    const trade = { id: `TS-${symbol}-${Date.now()}`, symbol, side, direction: side, system: 'GEMINI', signalOrigin: 'MANUAL', source: 'taken-from-scanner', entry, sl, tp1, tp2, rr: data?.rr ?? null, status: 'CONFIRMED', validatedStatus: 'CONFIRMED', timestamp: now, createdAt: now, reason: data?.reason || '' };
+    const trade = { id: `TS-${symbol}-${Date.now()}`, symbol, side, direction: side, system: 'GEMINI', signalOrigin: 'MANUAL', source: 'taken-from-scanner', entry, sl, tp1, tp2, rr: data?.rr ?? null, status: 'CONFIRMED', validatedStatus: 'CONFIRMED', timestamp: now, createdAt: now, reason: data?.reason || data?.aiExplanation || '', note: data?.reason || data?.aiExplanation || '', score20: Number.isFinite(Number(score)) ? Number(score) : null, counterTrend: data?.counterTrendApproved === true, chochLevel: data?.chochLevel ?? null, trendMode: data?.trendMode || null };
     try { await createHistoryTrade(trade); setTakeState('taken'); }
     catch (e) { setTakeState('error'); setTakeError(e?.message || 'Could not save this setup.'); }
   };
@@ -44,7 +44,7 @@ function SystemCard({name, data, symbol}) {
 const tabs = [
   {id:'CONFIRMED',label:'Confirmed',icon:BadgeCheck,help:'Confirmed trade candidates from either independent system.'},
   {id:'TESTING',label:'Testing',icon:FlaskConical,help:'Setups being evaluated; not published as trades.'},
-  {id:'WATCHING',label:'Watching',icon:Eye,help:'Counter-trend or unconfirmed ideas being watched. Not trades.'},
+  {id:'WATCHING',label:'Watching',icon:Eye,help:'Unconfirmed ideas being watched, including counter-trend ideas when enabled. Not trades.'},
   {id:'WAITING',label:'Waiting',icon:Clock3,help:'No confirmation yet. Keep these under observation.'},
 ];
 export default function Scanner({onSelect, selected}) {

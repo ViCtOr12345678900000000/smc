@@ -47,11 +47,11 @@ export default function TradeAdvisorModal({ trade, onClose }) {
         <div className="flex-1 overflow-y-auto space-y-3 p-4">
           <div>
             <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Screenshots (up to 2)</p>
-            <input type="file" accept="image/*" multiple onChange={e => setFiles(Array.from(e.target.files || []).slice(0, 2))} className="mt-1 block w-full text-[12px]" />
+            <input type="file" accept="image/*" multiple onChange={e => setFiles(Array.from(e.target.files || []).slice(0, 2))} className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-[12px] font-semibold text-slate-900 file:mr-3 file:rounded-md file:border-0 file:bg-slate-100 file:px-3 file:py-1 file:text-[12px] file:font-bold file:text-slate-700" />
           </div>
           <div>
             <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Current price (optional)</p>
-            <input value={currentPrice} onChange={e => setCurrentPrice(e.target.value)} inputMode="decimal" className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-[13px]" />
+            <input value={currentPrice} onChange={e => setCurrentPrice(e.target.value)} inputMode="decimal" placeholder="e.g. 3120.50" className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-[13px] font-semibold text-slate-900 placeholder:font-medium placeholder:text-slate-400 outline-none focus:border-blue-500" />
           </div>
           {thread.map((m, i) => (
             <div key={i} className={`rounded-xl px-3 py-2 text-[13px] whitespace-pre-wrap ${m.role === 'user' ? 'bg-slate-900 text-white ml-8' : 'bg-[var(--smc-subtle)] text-slate-800 mr-8'}`}>{m.text}</div>
@@ -60,7 +60,7 @@ export default function TradeAdvisorModal({ trade, onClose }) {
           {error && <p className="text-[12px] text-rose-700">{error}</p>}
         </div>
         <div className="border-t border-slate-100 p-3 flex gap-2">
-          <input value={message} onChange={e => setMessage(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') send(); }} placeholder="Ask Gemini anything about this trade" className="flex-1 rounded-lg border border-slate-200 px-3 py-2 text-[13px]" />
+          <input value={message} onChange={e => setMessage(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') send(); }} placeholder="Ask Gemini anything about this trade" className="min-w-0 flex-1 rounded-lg border border-slate-300 bg-white px-3 py-2 text-[13px] font-semibold text-slate-900 placeholder:font-medium placeholder:text-slate-400 outline-none focus:border-blue-500" />
           <button type="button" onClick={send} disabled={busy} className="smc-btn-blue rounded-lg bg-blue-600 px-4 text-[12px] font-extrabold text-white disabled:opacity-50">Send</button>
         </div>
       </div>

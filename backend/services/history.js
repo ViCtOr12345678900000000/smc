@@ -87,7 +87,8 @@ export function getSession(date = new Date()) {
   if (h >= 17 && h < 22) return 'New York';
   return 'Asia';
 }
-export async function getHistory() { return readRows(); }
+import { syncCounterTrendState } from './counterTrendState.js';
+export async function getHistory() { const rows = await readRows(); syncCounterTrendState(rows); return rows; }
 
 // One-time safe import helper. Uses stable IDs and upsert, so retries never duplicate trades.
 export async function importLegacyHistory(trades = []) {

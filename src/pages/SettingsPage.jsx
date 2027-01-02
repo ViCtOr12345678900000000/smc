@@ -17,6 +17,7 @@ const DEFAULTS = {
   blockNewsMinutes: 30,
   mode: 'GOD', rulesFrozen: true, frozenAt: null, unfrozenAt: null,
   geminiEnabled: true,
+  counterTrendEnabled: false,
   alertsEnabled: true, alertOnTesting: false, alertOnConfirmed: true, alertOnInvalidated: true, alertOnPending: true, alertTelegram: true,
   telegramBotToken: '', telegramChatId: '', telegramChannelId: '',
   frozenRules: { minRR: FROZEN_MIN_RR, minScore: FROZEN_MIN_SCORE, requireSweep: true, requireDisplacement: true, requireHTFAlignment: true, requireFreshZone: true },
@@ -163,7 +164,7 @@ export default function SettingsPage() {
         <div className="space-y-3 text-[13px] text-[var(--smc-text)]">
           <label className="flex items-center gap-2.5 cursor-pointer"><input type="checkbox" className="accent-[#C9A227] w-4 h-4" checked={s.requireDisplacement} onChange={e => update({ requireDisplacement: e.target.checked })} /> Require Displacement (no weak BOS)</label>
           <label className="flex items-center gap-2.5 cursor-pointer"><input type="checkbox" className="accent-[#C9A227] w-4 h-4" checked={s.requireSweep} onChange={e => update({ requireSweep: e.target.checked })} /> Require Liquidity Sweep</label>
-          <label className="flex items-center gap-2.5 cursor-pointer"><input type="checkbox" className="accent-[#C9A227] w-4 h-4" checked={s.requireHTFAlignment} onChange={e => update({ requireHTFAlignment: e.target.checked })} /> Require 4H Alignment</label>
+          
           <label className="flex items-center gap-2.5 cursor-pointer"><input type="checkbox" className="accent-[#C9A227] w-4 h-4" checked={s.requireFreshZone} onChange={e => update({ requireFreshZone: e.target.checked })} /> Require Fresh Zone (no mitigated OB)</label>
           <label className="flex items-center gap-2.5 cursor-pointer"><input type="checkbox" className="accent-[#C9A227] w-4 h-4" checked={s.requireConfirmationCandle} onChange={e => update({ requireConfirmationCandle: e.target.checked })} /> Require a confirmation candle on the confirmation timeframe (off = allow wick-only setups)</label>
           <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-[12px] pl-6"><span className="font-bold">Confirm 1H entries on</span><select value={(s.confirmationTfOverrides||{})["1H"]||"30M"} onChange={e => update({ confirmationTfOverrides: { ...(s.confirmationTfOverrides||{}), "1H": e.target.value } })} className="rounded-lg border px-2 py-1"><option value="30M">30M (default)</option><option value="15M">15M</option></select><span className="font-bold">Confirm 4H entries on</span><select value={(s.confirmationTfOverrides||{})["4H"]||"1H"} onChange={e => update({ confirmationTfOverrides: { ...(s.confirmationTfOverrides||{}), "4H": e.target.value } })} className="rounded-lg border px-2 py-1"><option value="1H">1H (default)</option><option value="30M">30M</option></select></div>
@@ -189,6 +190,7 @@ export default function SettingsPage() {
       </Field>
       <Field label="Gemini AI" help="Gemini independently analyzes the same raw market candles. Disabling Gemini does not stop the SMC Engine." accent="bg-gradient-to-r from-violet-400 to-violet-300">
         <div className="flex items-center justify-between"><span className="text-[13px] font-medium">Gemini Independent Trader <span className="ml-1 px-2 py-0.5 rounded-full bg-[var(--smc-subtle)] text-violet-700 text-[10px] font-bold">INDEPENDENT</span></span><Toggle checked={s.geminiEnabled} onChange={v => update({ geminiEnabled: v })} /></div>
+        <div className="mt-3 flex items-center justify-between"><span className="text-[13px] font-medium">Counter-trend setups <span className="ml-1 px-2 py-0.5 rounded-full bg-[var(--smc-subtle)] text-amber-700 text-[10px] font-bold">TEST</span><span className="block text-[11px] text-slate-500 font-normal">Off: no setup against the 4H trend. On: only after a 4H CHoCH, a retracement into a fresh zone, and 18+ score with 2R+.</span></span><Toggle checked={!!s.counterTrendEnabled} onChange={v => update({ counterTrendEnabled: v })} /></div>
       </Field>
       <Field label="Alerts — You Control Them" help="Master switch first. Telegram is ALWAYS ON. Then pick which statuses ping you." accent="bg-gradient-to-r from-[var(--smc-accent)] to-sky-400">
         <div className="space-y-1 text-[13px]">

@@ -40,7 +40,8 @@ export function atr(candles = [], n = 14) {
   return k ? sum / k : null;
 }
 
-// FAILED: a closed candle beyond the stop or outside the original zone, or the 4H trend against the trade.
+// FAILED: a closed candle beyond the stop or outside the original zone, the 4H trend against a with-trend trade,
+// or a counter-trend trade losing its 4H CHoCH level.
 // WEAKENED: a closed candle on the wrong side of the zone midpoint, or three closes in a row against the trade.
 // STILL_VALID: neither. UNKNOWN: not enough closed candles or unknown side.
 export function evaluateThesis({ trade = {}, candles = [], htfBias = null } = {}) {
@@ -58,7 +59,9 @@ export function evaluateThesis({ trade = {}, candles = [], htfBias = null } = {}
   const beyondStop = buy ? close < sl : close > sl;
   const mid = zone ? (zone.low + zone.high) / 2 : null;
   const outsideZone = zone ? (buy ? close < zone.low : close > zone.high) : false;
-  const htfAgainst = (buy && htfBias === 'BEARISH') || (!buy && htfBias === 'BULLISH');
+  const htfAgainst = !trade.counterTrend && ((buy && htfBias === 'BEARISH') || (!buy && htfBias === 'BULLISH'));
+  const chochLevel = num(trade.chochLevel);
+  const chochLost = !!trade.counterTrend && chochLevel != null && (buy ? close < chochLevel : close > chochLevel);
   const wrongSideOfMid = mid != null && (buy ? close < mid : close > mid);
   const momentum = buy ? (c3 < c2 && c2 < c1) : (c3 > c2 && c2 > c1);
   const nearStop = a != null && Math.abs(close - sl) <= 0.5 * a;
@@ -67,6 +70,7 @@ export function evaluateThesis({ trade = {}, candles = [], htfBias = null } = {}
   if (beyondStop) failed.push(`last closed candle closed beyond the stop (${close})`);
   if (outsideZone) failed.push(`last closed candle closed outside the original zone (${zone.low}–${zone.high})`);
   if (htfAgainst) failed.push('the 4H trend is against the trade');
+  if (chochLost) failed.push(`last closed candle lost the 4H CHoCH level (${chochLevel})`);
   if (failed.length) return { rule: 'FAILED', reasons: failed, nearStop, atr: a, zone };
 
   const weak = [];

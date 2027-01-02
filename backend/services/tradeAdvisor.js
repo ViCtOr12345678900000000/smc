@@ -14,7 +14,7 @@ Stop now: one line. State the exact stop level to keep now and, if the trade is 
 Why not widen or move it now: two or three bullets. Use the planned R:R from the trade record and recalculate it for any stop you mention. Say whether the current stop sits behind a level that invalidates the thesis. Never recommend widening the stop to avoid a loss.
 When to trail: numbered steps, each with a price trigger and the new stop. Rule: a step only counts after a candle CLOSES. Step 1 is a close beyond the 1R level; step 2 is a held higher low (longs) or lower high (shorts) above entry, or a retest that holds; step 3 is the stop moved just behind that structure, never closer to price than the breakeven buffer from the system block. Every trigger and stop level must come from the trade numbers, the system-calculated levels, or a level clearly visible in the screenshots. Say which source each level came from. Do not invent levels.
 Partials: when to take partial profit and at what price, or say none if the trade has no sensible partial target.
-Invalidation: the exact condition that ends the trade, such as a candle close back beyond the stop level or a 4H trend against the trade. If the 4H trend is against the trade, say exit now.
+Invalidation: the exact condition that ends the trade, such as a candle close back beyond the stop level. For a with-trend trade, a 4H trend against it means exit now. For a counter-trend trade, the 4H trend being against it is expected; the invalidation is a close beyond the 4H CHoCH level or the stop.
 Confidence: high, medium or low, and the one thing that would most change your answer.
 Structure rule: only describe swings or candles you can clearly see in the screenshots. If you cannot confirm a structure, say "not visible in screenshot" rather than guessing.
 Never promise an outcome.
@@ -65,6 +65,7 @@ export function tradeSummary(trade = {}, levels = {}, context = {}) {
     `- 4H trend: ${context.trend4h}`,
     `- Daily trend: ${context.trendD}`,
     `- Trade direction vs 4H: ${context.alignment4h}`,
+    `- Trade type: ${trade.counterTrend ? 'COUNTER-TREND (against the 4H trend)' : 'with the 4H trend'}`,
   ].join('\n');
 }
 
